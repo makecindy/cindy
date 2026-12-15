@@ -18983,6 +18983,13 @@
       "providerSafetyRefusal": "The model provider's safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "switchModelAndRetry": "Switch model & retry",
       "switchModelAndRetryTitle": "Choose another model and retry this turn",
+      "claudeSessionOwnerSwitchBack": "Switch back to {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Switch back to this computer",
+      "claudeSessionOwnerSwitchBackFailed": "Couldn't switch back to the original computer. Make sure it's online, then try again.",
+      "claudeSessionOwnerContinueInCopy": "Continue in a copy with this account",
+      "claudeSessionOwnerCopyConfirmTitle": "Continue in a copy with the current Claude account?",
+      "claudeSessionOwnerCopyConfirmDescription": "The copy sends the conversation up to this point to Claude with the account signed in now. The original session is kept. Unsent messages are placed in the copy's input box for you to review and send.",
+      "claudeSessionOwnerCopyConfirm": "Create copy",
       "silentStopContinue": "Continue",
       "silentStopContinueTitle": "Continue the current session",
       "piTransportClosed": "Remote Pi connection interrupted (SSH channel closed). The remote session is still running — reconnect to continue.",
@@ -20724,7 +20731,8 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
-        "im": "IM sessions"
+        "im": "IM sessions",
+        "emptyProjects": "Empty projects"
       },
       "filterCreatorsNone": "Hide all",
       "filterSelectedCreators": "{{count}} selected",

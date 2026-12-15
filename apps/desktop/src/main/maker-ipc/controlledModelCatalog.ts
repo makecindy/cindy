@@ -29,7 +29,7 @@ function temporarySourceFailure(code: unknown, message: unknown): IpcErrorCode |
 }
 
 export interface ControlledModelCatalogDeps {
-  assertReceivedShareNotRemoved: ((shareId: string) => void) | null;
+  assertReceivedShareNotRemoved: ((shareId: string, pluginEngineDeviceId?: string) => void) | null;
   isAccessRevokedByPeer?(deviceId: string): boolean;
   assertCaller(): void;
   captureOwner(): () => void;
@@ -44,18 +44,29 @@ export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 5_000;
 
 export function createControlledModelCatalogReader(deps: ControlledModelCatalogDeps) {
   let recent: { snapshot: LocationsSnapshot; at: number; assertOwner: () => void } | undefined;
-  let inFlightLocations: { generation: number; promise: Promise<LocationsSnapshot> } | undefined;
+  let inFlightLocations: { generation: number; promise: Promise<LocationsSnapshot>; assertOwner: () => void } | undefined;
   let directoryGeneration = 0;
   const readLocations = async (assertOwner: () => void): Promise<LocationsSnapshot> => {
     const generation = directoryGeneration;
-    if (inFlightLocations && inFlightLocations.generation === generation) {
-      const snapshot = await inFlightLocations.promise;
-      assertOwner();
-      return snapshot;
+    const existing = inFlightLocations;
+    if (existing && existing.generation === generation) {
+      let sameOwner = false;
+      try {
+        existing.assertOwner();
+        sameOwner = true;
+      } catch {
+        if (inFlightLocations === existing) inFlightLocations = undefined;
+      }
+      if (sameOwner) {
+        const snapshot = await existing.promise;
+        existing.assertOwner();
+        assertOwner();
+        return snapshot;
+      }
     }
     const startedAt = Date.now();
     const promise = deps.locations();
-    const flight = { generation, promise };
+    const flight = { generation, promise, assertOwner };
     inFlightLocations = flight;
     try {
       const snapshot = await promise;
@@ -137,8 +148,10 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     const assertSourceAccess = () => {
       assertOwner();
       const shareId = providerShareIdOfAgentDeviceId(deviceId);
-      if (shareId) deps.assertReceivedShareNotRemoved?.(shareId);
-      else if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
+      if (shareId) {
+        if (pluginEngineRead) deps.assertReceivedShareNotRemoved?.(shareId, deviceId);
+        else deps.assertReceivedShareNotRemoved?.(shareId);
+      } else if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
         throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
       }
     };

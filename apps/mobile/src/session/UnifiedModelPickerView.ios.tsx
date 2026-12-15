@@ -31,6 +31,7 @@ import {
   background,
   buttonStyle,
   contentShape,
+  controlSize,
   disabled,
   shapes,
   font,
@@ -1034,6 +1035,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     accessibility: string;
     selected: boolean;
     disabled: boolean;
+    busy?: boolean;
     onPress(): void;
     trailing?: ReactNode;
     testID: string;
@@ -1068,7 +1070,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             {row.details}
           </VStack>
           <Spacer />
-          {row.selected ? (
+          {row.busy ? (
+            <ProgressView modifiers={[controlSize("small")]} />
+          ) : row.selected ? (
             <ChromeSymbol systemName="checkmark" size={iconSize.md} color={colors.textPrimary} />
           ) : null}
         </HStack>
@@ -1111,6 +1115,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ),
       selected: row.selected,
       disabled: p.busy || row.disabled,
+      busy: p.selectingModelKey === `pluginEngine:${row.key}`,
       onPress: () => p.pluginEngines?.onSelect(row),
       trailing: onQuickEffort ? (
         <Menu
@@ -1209,6 +1214,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ),
       selected: row.selected,
       disabled: p.busy,
+      busy: p.selectingModelKey === `modelGroup:${row.id}`,
       onPress: () => p.modelGroups?.onSelect(row.id),
       trailing: effortMenu ? (
         <Menu
@@ -1476,6 +1482,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibility: [p.fallbackOption.title, p.fallbackOption.subtitle].filter(Boolean).join(", "),
             selected: p.fallbackOption.selected,
             disabled: p.busy,
+            busy: p.selectingModelKey === "fallback",
             onPress: p.fallbackOption.onSelect,
           })}
         </Section>

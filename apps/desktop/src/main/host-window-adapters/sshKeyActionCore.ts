@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { randomUUID } from 'node:crypto';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { createSshKeyOperations } from '../remote-ssh/sshKeyOperationsCore.js';
@@ -64,6 +65,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
   const token = frame.frameToken;
   const owner = { ...ports.owner() };
   const lifetime = new AbortController();
+  let detachWindow: (() => void) | undefined;
   const tickets = new Map<string, Pending>();
   const acks = new Map<string, Pending>();
   const generated = new WeakSet<object>();
@@ -84,9 +86,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
     acks.clear();
     ports.signal.removeEventListener('abort', retire);
     registration.signal.removeEventListener('abort', retire);
-    window.off('did-start-navigation', navigate);
-    window.off('destroyed', retire);
-    window.off('render-process-gone', retire);
+    detachWindow?.();
     lifetime.abort();
   };
   function navigate(details: { isMainFrame?: boolean; isSameDocument?: boolean }, _url: string,
@@ -137,9 +137,11 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
     return ack;
   }
   assertCurrent();
-  window.on('did-start-navigation', navigate);
-  window.on('destroyed', retire);
-  window.on('render-process-gone', retire);
+  detachWindow = subscribeWebContentsEvents(window,
+    ['did-start-navigation', navigate],
+    ['destroyed', retire],
+    ['render-process-gone', retire],
+  );
   ports.signal.addEventListener('abort', retire, { once: true });
   registration.signal.addEventListener('abort', retire, { once: true });
   return {

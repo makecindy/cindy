@@ -180,8 +180,7 @@ import {
   projectIdentityKeyForSession,
   projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
-  persistentProjectMatchesVendor,
-  withProjectSessions,
+  filterSidebarProjectNodes,
   type PersistentLocalProject,
   type ProjectNode,
 } from './lib/projectGrouping';
@@ -211,6 +210,7 @@ import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolve
 import {
   buildProjectKeyComparisonSet,
   isProjectHidden,
+  mergeSidebarFocusProjects,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
   visibleSidebarProjects,
@@ -325,7 +325,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
-  sidebarContentFilterCount,
+  canHideEmptyProjects,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   buildManualPinnedReorder,
@@ -338,6 +338,7 @@ import {
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -1767,9 +1768,12 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
-  const includeEmptyRemoteProjects = !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
-
   const { mode: taskListMode } = useTaskListMode();
+  const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
+  const includeEmptyLocalProjects = !hideEmptyProjectRows;
+  const includeEmptyRemoteProjects =
+    !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
+
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -1795,35 +1799,38 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
   );
+  const canReuseAllGroups = activityFilteredSessions === sidebarSessions &&
+    activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+    (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
+    (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0);
   const groups = useProjectGroups(
     activityFilteredSessions,
     projectAliases.aliases,
     false,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allGroups
-      : undefined,
+    canReuseAllGroups ? allGroups : undefined,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    includeEmptyLocalProjects,
   );
+  const inboxProjectSessions = useMemo(
+    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
+  );
+  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
-    activityFilteredSessions,
+    inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
     true,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allProjectGroups
-      : undefined,
+    inboxProjectSessions ? undefined : reusableProjectGroups,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    includeEmptyLocalProjects,
   );
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
@@ -1866,15 +1873,6 @@ function ExpandedView({
   );
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
-  useSidebarProjectFocus({
-    projects: groupsWithPinnedProjects.projects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   useEffect(
     () =>
@@ -1948,12 +1946,8 @@ function ExpandedView({
       )
         return [];
 
-      return [
-        {
-          project,
-          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
-        },
-      ];
+      const row = pinnedProjectRow(project, taskListMode, hideEmptyProjectRows);
+      return row ? [row] : [];
     });
   }, [
     allProjectGroups.projects,
@@ -1961,7 +1955,27 @@ function ExpandedView({
     projectKeyScope,
     pinnedProjectComparisonKeys,
     taskListMode,
+    hideEmptyProjectRows,
   ]);
+
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        groupsWithPinnedProjects.projects,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [
@@ -2186,19 +2200,9 @@ function ExpandedView({
       (project) =>
         !projectKeyComparisonSetHas(pinnedProjectComparisonKeys, project.projectKey, projectKeyScope),
     );
-    const projects = unpinnedProjects.flatMap((project) => {
-      const matchingSessions = vendorPredicate
-        ? project.sessions.filter(vendorPredicate)
-        : project.sessions;
-      if (
-        matchingSessions.length === 0 &&
-        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
-      )
-        return [];
-      return [
-        withProjectSessions(project, matchingSessions.filter((session) => session.pinnedAt == null)),
-      ];
+    const projects = filterSidebarProjectNodes(unpinnedProjects, {
+      vendorPredicate,
+      hideEmptyProjects: hideEmptyProjectRows,
     });
     return sortProjectsForSidebar(
       projects,
@@ -2213,6 +2217,7 @@ function ExpandedView({
     pinnedProjectComparisonKeys,
     projectKeyScope,
     vendorPredicate,
+    hideEmptyProjectRows,
     hostProjectSort,
     projectPriorityContext,
   ]);
@@ -2287,22 +2292,9 @@ function ExpandedView({
   }, [reportUnread, hasUnread]);
 
   const visibleRailProjectsWithVendor = useMemo(() => {
-    const projects = visibleProjects.flatMap((project) => {
-      const matchingSessions = vendorPredicate
-        ? project.sessions.filter(vendorPredicate)
-        : project.sessions;
-      if (
-        matchingSessions.length === 0 &&
-        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
-      )
-        return [];
-      return [
-        {
-          ...project,
-          sessions: matchingSessions.filter((session) => session.pinnedAt == null),
-        },
-      ];
+    const projects = filterSidebarProjectNodes(visibleProjects, {
+      vendorPredicate,
+      hideEmptyProjects: hideEmptyProjectRows,
     });
     return sortProjectsForSidebar(
       projects,
@@ -2312,7 +2304,14 @@ function ExpandedView({
       projectKeyScope,
       projectPriorityContext,
     );
-  }, [visibleProjects, vendorPredicate, hostProjectSort, projectKeyScope, projectPriorityContext]);
+  }, [
+    visibleProjects,
+    vendorPredicate,
+    hideEmptyProjectRows,
+    hostProjectSort,
+    projectKeyScope,
+    projectPriorityContext,
+  ]);
 
   const handlePinnedReorder = useStableCallback((visibleNewOrder: string[]) => {
       const pinnedSessionIds = pinnedSessionIdsInDisplayOrder([
@@ -2962,6 +2961,10 @@ function ExpandedView({
       const ownerKeyAtStart = remoteImportsOwnerKey;
       void refreshProjectImports(deviceId).then((loaded) => {
         if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
+      }).catch(() => {
+        if (hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
           hydratedRemoteImportsRef.current.delete(deviceId);
         }
       });
@@ -4179,6 +4182,7 @@ function ExpandedView({
       )}
       <RailPanels
         projects={visibleRailProjectsWithVendor}
+        hideEmptyProjects={hideEmptyProjectRows}
         sortBy={filter.sortBy}
         unclassified={railUnclassified}
         dialogues={railDialogues}
@@ -4430,6 +4434,7 @@ function RailPanelShell({
 interface RailPanelsProps {
   sortBy: Parameters<typeof sortSessionsForMainList>[1];
   projects: ProjectNode[];
+  hideEmptyProjects?: boolean;
   unclassified: Session[];
   dialogues: Session[];
   activeSessionId: string | undefined;
@@ -4454,6 +4459,7 @@ interface RailPanelsProps {
 
 function RailPanels({
   projects: inputProjects,
+  hideEmptyProjects = false,
   unclassified: inputUnclassified,
   dialogues: inputDialogues,
   sortBy,
@@ -4477,15 +4483,18 @@ function RailPanels({
   onSettings,
 }: RailPanelsProps) {
   const { t } = useTranslation();
-  const { projects, dialogues, unclassified, cindyMake } = useMemo(
-    () =>
-      partitionCindyMakeSessions({
-        projects: inputProjects,
-        dialogues: inputDialogues,
-        unclassified: inputUnclassified,
-      }),
-    [inputProjects, inputDialogues, inputUnclassified],
-  );
+  const { projects, dialogues, unclassified, cindyMake } = useMemo(() => {
+    const partitioned = partitionCindyMakeSessions({
+      projects: inputProjects,
+      dialogues: inputDialogues,
+      unclassified: inputUnclassified,
+    });
+    if (!hideEmptyProjects) return partitioned;
+    return {
+      ...partitioned,
+      projects: partitioned.projects.filter((project) => project.sessions.length > 0),
+    };
+  }, [inputProjects, inputDialogues, inputUnclassified, hideEmptyProjects]);
   const [cindyMakeCollapsed, setCindyMakeCollapsed] = useState(false);
   const panelState = useSyncExternalStore(railPanelStore.subscribe, railPanelStore.getSnapshot);
   const [projectMenu, setProjectMenu] = useState<{
