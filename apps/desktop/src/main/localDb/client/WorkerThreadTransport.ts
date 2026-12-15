@@ -58,6 +58,7 @@ interface QueuedRpc {
   background: boolean;
 }
 
+const DB_WORKER_NAME = 'cindy-db';
 const SLEEP_DETECTION_SLACK_MS = 5_000;
 
 export type RpcTimeoutVerdict =
@@ -482,11 +483,13 @@ export class WorkerThreadTransport implements DbTransport {
 
   private createWorker(): Worker {
     const { onCorruption: _onCorruption, ...workerData } = this.opts;
-    const options = { name: 'cindy-db', workerData };
-    if (!this.opts.workerScriptPath && this.shouldUseInlineWorker()) {
-      return new Worker(getInlineDbWorkerCode(), { ...options, eval: true });
+    if (this.opts.workerScriptPath) {
+      return new Worker(this.resolveWorkerScriptPath(), { name: DB_WORKER_NAME, workerData });
     }
-    return new Worker(this.resolveWorkerScriptPath(), options);
+    if (this.shouldUseInlineWorker()) {
+      return new Worker(getInlineDbWorkerCode(), { name: DB_WORKER_NAME, eval: true, workerData });
+    }
+    return new Worker(this.resolveWorkerScriptPath(), { name: DB_WORKER_NAME, workerData });
   }
 
   private shouldUseInlineWorker(): boolean {
