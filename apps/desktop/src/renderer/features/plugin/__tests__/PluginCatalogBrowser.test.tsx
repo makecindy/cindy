@@ -398,6 +398,46 @@ it('rebuilds a sorted revision from its own first page and ignores the previous 
     .toEqual([['default', null], ['relevance', '10'], ['relevance', '20'], ['default', null], ['relevance', 'fresh:10']]);
 });
 
+it.each(['updated', 'relevance'])('retries an unavailable %s revision from the first page and continues twice', async sort => {
+  const query = sort === 'relevance' ? 'Tool' : '';
+  let phase: 'initial' | 'unavailable' | 'recovered' = 'initial';
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
+    if (input.counts) return page(0, 31);
+    if (phase === 'unavailable') return { ...page(0, 0), counts: null, unavailableReason: 'unavailable' };
+    const start = Number(input.cursor?.split(':').at(-1) ?? 0);
+    const result = page(start, 31);
+    return { ...result, ...searchSort(input), counts: null,
+      nextCursor: result.nextCursor ? `${phase}:${result.nextCursor}` : null };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view(query));
+  const first = await screen.findByText('Tool 0');
+  const intersect = () => act(async () => intersections.forEach(callback => callback()));
+  await intersect();
+  await waitFor(() => expect(cache.current.last).toBe(1));
+
+  phase = 'unavailable';
+  load.mockClear();
+  mounted.rerender(view(query, true, 'all', 'changed'));
+  await waitFor(() => expect(cache.current.metadata?.unavailableReason).toBe('unavailable'));
+  mounted.rerender(view(query, true, 'all', 'changed', undefined, undefined, 'owner', load, false));
+  phase = 'recovered';
+  mounted.rerender(view(query, true, 'all', 'changed'));
+  await intersect();
+  expect(screen.getByText('Tool 0')).toBe(first);
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.cursor)).toEqual([null]);
+  fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
+  await waitFor(() => expect(cache.current.refreshedRevision).toBe('changed'));
+  await intersect();
+  await waitFor(() => expect(cache.current.last).toBe(2));
+  await intersect();
+  await waitFor(() => expect(cache.current.last).toBe(3));
+  expect(cache.current.hasNext).toBe(false);
+  expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([['default', null], ['default', null], [sort, 'recovered:10'], [sort, 'recovered:20'], [sort, 'recovered:30']]);
+});
+
 it.each(serverSorts)('uses the echoed $key option metric for visible rows', async ({ key, metric }) => {
   const sortValue = metric.kind === 'date' ? '2026-11-22T15:40:00Z' : 286849;
   const { view } = fixture(async input => ({
@@ -644,6 +684,43 @@ it('publishes new logical offsets when a refreshed sorted page changes size', as
   expect(restoredIndex).toBe(319);
   const shifted = renderedGrid?.renderItem(319);
   expect(isValidElement<{ item?: PluginMarketItem }>(shifted) && shifted.props.item?.pluginId).toBe('plugin-320');
+});
+
+it('keeps the deep visible page and its anchor when an install revision rebuilds the sorted catalog', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(150);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const row = this.closest<HTMLElement>('[data-index]');
+    const top = this.tagName === 'MAIN' ? 0 : Number(row?.dataset.index ?? 0) * 150 - (this.closest('main')?.scrollTop ?? 0);
+    return new DOMRect(0, top, 800, this.offsetHeight);
+  });
+  let installed = false;
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    const start = Number(input.cursor?.split(':').at(-1) ?? 0);
+    const batch = page(start, 120);
+    return { ...batch, ...sortedBy(input),
+      nextCursor: batch.nextCursor && installed ? `installed:${batch.nextCursor}` : batch.nextCursor };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view());
+  await browseBatches(cache, 9);
+  const scroll = screen.getByRole('main');
+  await act(async () => {
+    fireEvent.scroll(scroll, { target: { scrollTop: 6750 } });
+    readVisibleRange?.(90, 93);
+  });
+  expect(screen.getByText('Tool 90')).toBeTruthy();
+  load.mockClear();
+  installed = true;
+  mounted.rerender(view('', true, 'all', 'installed'));
+  await waitFor(() => expect(cache.current.refreshedRevision).toBe('installed'));
+  expect(cache.current.last).toBe(9);
+  expect(restoredIndex).toBe(90);
+  expect(scroll.scrollTop).toBe(6750);
+  expect(screen.getByText('Tool 90')).toBeTruthy();
+  expect(cache.current.cursors.get(10)).toBe('installed:100');
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.cursor))
+    .toEqual([null, ...Array.from({ length: 9 }, (_, index) => `installed:${(index + 1) * 10}`)]);
 });
 
 it('reads an evicted page from the visible sorted list while bounded recovery is pending', async () => {

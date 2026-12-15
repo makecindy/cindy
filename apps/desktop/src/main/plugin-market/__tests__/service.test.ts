@@ -1626,6 +1626,34 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.catalog).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'updated', cursor: opaqueCursor }));
   });
 
+  it.each(['updated', 'relevance'])('returns an unavailable %s catalog page, then signs two continuations after retry', async sort => {
+    const plugin = summary({ scope: 'public' });
+    const h = harness([plugin]);
+    const sorts = [{ key: sort, label: sort }];
+    const response = { schemaVersion: 2 as const, plugins: [plugin], counts: null, sort, sorts, currentOrganization: null };
+    h.api.catalog.mockResolvedValueOnce({ ...response, nextCursor: 'before-outage' })
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockResolvedValueOnce({ ...response, nextCursor: 'after-outage:1' })
+      .mockResolvedValueOnce({ ...response, nextCursor: 'after-outage:2' })
+      .mockResolvedValueOnce({ ...response, nextCursor: null });
+    const input = { scope: 'public', query: sort === 'relevance' ? 'test' : '', counts: false } as const;
+
+    const before = await h.service.query({ ...input, sort: 'default' });
+    expect(before).toMatchObject({ sort, unavailableReason: null });
+    const unavailable = await h.service.query({ ...input, sort: 'default' });
+    expect(unavailable).toMatchObject({ items: [], counts: null, nextCursor: null, unavailableReason: 'unavailable' });
+    expect(unavailable).not.toHaveProperty('sort');
+    expect(unavailable).not.toHaveProperty('sorts');
+    const first = await h.service.query({ ...input, sort: 'default' });
+    expect(first.nextCursor).not.toBeNull();
+    const second = await h.service.query({ ...input, sort, cursor: first.nextCursor });
+    expect(second.nextCursor).not.toBeNull();
+    const third = await h.service.query({ ...input, sort, cursor: second.nextCursor });
+    expect(third).toMatchObject({ sort, nextCursor: null, unavailableReason: null });
+    expect(h.api.catalog.mock.calls.map(([request]) => [request?.sort, request?.cursor]))
+      .toEqual([['default', null], ['default', null], ['default', null], [sort, 'after-outage:1'], [sort, 'after-outage:2']]);
+  });
+
   it('reports a removed plugin as NOT_FOUND even without a directory summary', async () => {
     const h = harness([]);
     h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
