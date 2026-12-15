@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { companionHistoryRoles } from '@cindy/mcps/history-roles';
 import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type {
   CompanionCloudHistoryFailure,
@@ -528,12 +529,11 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         };
         if (originalCursor && !roomCursor) return readBase();
 
-        const hasRoleMatch = args.roles === null || args.roles.some((role) => role === 'user' || role === 'assistant');
         const deniedScope = args.sessionIds?.length === 0 || (args.scopeUnrestricted === false && !args.sessionIds);
         if (
           args.workdir !== null
           || args.agentKind !== null
-          || !hasRoleMatch
+          || companionHistoryRoles(args.roles).length === 0
           || deniedScope
           || deps.isCallerBlocked(callerSessionId)
         ) {

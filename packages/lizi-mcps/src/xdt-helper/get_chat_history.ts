@@ -3,26 +3,14 @@ import { redactSensitiveTextDeep } from '@cindy/maker-shared/error-redaction';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
-import type { XdtHelperHistoryDeps, HistoryRole } from './_history_types.js';
+import type { XdtHelperHistoryDeps } from './_history_types.js';
+import { DEFAULT_HISTORY_ROLES, HISTORY_ROLES } from './_history_roles.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { parseIsoMs } from './_history_time.js';
 import { stringArrayParam } from './_array-param.js';
 import { encodeCursor, decodeCursor } from './_history_cursor.js';
 import { resolveHistoryScope } from './_history_scope.js';
 import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './historyImageHint.js';
-
-const ROLE_VALUES = [
-  'user',
-  'assistant',
-  'tool_use',
-  'tool_result',
-  'ask_user',
-  'plan_review',
-  'thinking',
-  'error',
-] as const satisfies readonly HistoryRole[];
-
-const DEFAULT_QA_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const satisfies readonly HistoryRole[];
 
 const DEFAULT_WORKDIR_WINDOW_DAYS = 180;
 const DEFAULT_WORKDIR_WINDOW_MS = DEFAULT_WORKDIR_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -110,10 +98,10 @@ export function registerGetChatHistoryTool(
         .enum(['cc', 'codex', 'pi', 'acp'])
         .optional()
         .describe('按 session.agentKind 过滤; 不传 = 全部返。'),
-      roles: stringArrayParam(z.array(z.enum(ROLE_VALUES)))
+      roles: stringArrayParam(z.array(z.enum(HISTORY_ROLES)))
         .optional()
         .describe(
-          '只返这些 role 的消息。不传 = 默认只返问答类(user/assistant/ask_user/plan_review),' +
+          '只返这些 role 的消息。传 [] 表示不限角色。不传 = 默认只返问答类(user/assistant/ask_user/plan_review),' +
             '排除 tool_use/tool_result/thinking/error 等技术性 role。需要技术 role 时, 在数组里显式列出。' +
             'role="error" 是终端错误诊断行(默认不返), 数组里包含 "error" 即返回, 可与其他 role 混合;' +
             '其 content 在出口统一过 redactSensitiveTextDeep 递归脱敏(写入侧只脱敏过 message / sdkError),' +
@@ -192,7 +180,7 @@ export function registerGetChatHistoryTool(
       }
       const cursorObj = decodeCursor(cursor);
 
-      const effectiveRoles: HistoryRole[] = roles ?? [...DEFAULT_QA_ROLES];
+      const effectiveRoles = roles ?? [...DEFAULT_HISTORY_ROLES];
 
       const workdirOnly =
         workdir !== undefined && workdir.length > 0 &&

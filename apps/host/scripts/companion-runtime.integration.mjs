@@ -574,8 +574,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       .toHostTools({ sessionId: canonical, agentKind: harness, workingDir: home });
     const call = async (name, args) => JSON.parse((await mcp.call(name, args)).content[0].text);
     try {
-      const search = { query: 'room history fixture', session_ids: [canonical] };
-      const get = { session_ids: [canonical] };
+      const search = { query: 'room history fixture', session_ids: [canonical], roles: [] };
+      const get = { session_ids: [canonical], roles: [] };
       const matches = await call('search_chat_history', search);
       assert.equal(matches.ok, true, JSON.stringify(matches));
       assert.deepEqual(matches.hits, []);

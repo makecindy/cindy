@@ -2,25 +2,14 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
-import type { XdtHelperHistoryDeps, HistoryRole } from './_history_types.js';
+import type { XdtHelperHistoryDeps } from './_history_types.js';
+import { companionHistoryRoles, DEFAULT_HISTORY_ROLES, SEARCH_HISTORY_ROLES } from './_history_roles.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { parseIsoMs } from './_history_time.js';
 import { stringArrayParam } from './_array-param.js';
 import { resolveHistoryScope } from './_history_scope.js';
 import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './historyImageHint.js';
 import { historyDeviceShape, HISTORY_DEVICE_DESCRIPTION, queryHistoryDevices } from './_history_devices.js';
-
-const ROLE_VALUES = [
-  'user',
-  'assistant',
-  'tool_use',
-  'tool_result',
-  'ask_user',
-  'plan_review',
-  'thinking',
-] as const satisfies readonly HistoryRole[];
-
-const DEFAULT_QA_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const satisfies readonly HistoryRole[];
 
 const DESCRIPTION = [
   'sessions 元数据中的 sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
@@ -82,10 +71,10 @@ export function registerSearchChatHistoryTool(
         .enum(['cc', 'codex', 'pi', 'acp'])
         .optional()
         .describe('按 session.agentKind 过滤; 不传 = 全部搜。'),
-      roles: stringArrayParam(z.array(z.enum(ROLE_VALUES)))
+      roles: stringArrayParam(z.array(z.enum(SEARCH_HISTORY_ROLES)))
         .optional()
         .describe(
-          '只命中这些 role 的消息(也用于上下文窗口过滤)。不传 = 问答类' +
+          '只命中这些 role 的消息(也用于上下文窗口过滤)。传 [] 表示不限角色。不传 = 问答类' +
             '(user/assistant/ask_user/plan_review)。',
         ),
       context_radius: z
@@ -142,7 +131,7 @@ export function registerSearchChatHistoryTool(
 
       const offset = decodeOffsetCursor(cursor);
       const cursorWasBad = cursor !== undefined && cursor !== '' && offset === null;
-      const effectiveRoles: HistoryRole[] = roles ?? [...DEFAULT_QA_ROLES];
+      const effectiveRoles = roles ?? [...DEFAULT_HISTORY_ROLES];
 
       const searchArgs = {
         query: query.trim(),
@@ -174,9 +163,9 @@ export function registerSearchChatHistoryTool(
       const sessionContext = deps.getSessionContext?.();
       const callerSessionId = sessionContext?.sessionId;
       const canQueryCloud = scope.sessionIds === null ? scope.unrestricted : scope.sessionIds.length > 0;
+      const cloudRoles = companionHistoryRoles(effectiveRoles);
       const cloud = callerSessionId && deps.history.searchCompanionRooms && (offset ?? 0) === 0
-        && canQueryCloud && !workdir && !agent_kind && !args.source
-        && effectiveRoles.some((role) => role === 'user' || role === 'assistant')
+        && canQueryCloud && !workdir && !agent_kind && !args.source && cloudRoles.length > 0
         ? await deps.history.searchCompanionRooms({
           query: query.trim(),
           localCandidateIds: result.candidateMessageIds ?? result.hits.map((hit) => hit.messageId),
@@ -187,7 +176,7 @@ export function registerSearchChatHistoryTool(
           scopeUnrestricted: scope.unrestricted,
           fromMs,
           toMs,
-          roles: effectiveRoles.filter((role): role is 'user' | 'assistant' => role === 'user' || role === 'assistant'),
+          roles: cloudRoles,
           ...(args.teammate_id ? { teammateId: args.teammate_id } : {}),
         }).catch(() => null)
         : null;

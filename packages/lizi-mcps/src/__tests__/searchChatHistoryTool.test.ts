@@ -329,6 +329,13 @@ describe('search_chat_history cloud companion rooms', () => {
     expect(plain).not.toHaveProperty('image_view_hint');
   });
 
+  it('searches both cloud roles for an explicit empty role filter', async () => {
+    const { payload, searchCompanionRooms } = await call({ roles: [] }, { session: 'own', scoped: ['own'] });
+    expect(searchCompanionRooms).toHaveBeenCalledWith(expect.objectContaining({ roles: ['user', 'assistant'] }));
+    expect(payload.query.roles).toEqual([]);
+    expect(payload.cloud_hits).toEqual([expect.objectContaining({ messageId: 'm1' })]);
+  });
+
   it('keeps long room messages to one page and says where to continue', async () => {
     const long = (id: string, createdAt: number) => ({ ...room, messageId: id, text: 'x'.repeat(30_000), createdAt });
     let parts = [long('a', 9_000), long('b', 8_000), long('c', 7_000), long('d', 6_000)];

@@ -495,7 +495,11 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       ...overrides,
     });
 
-    it('reads cloud history seamlessly on a fresh machine with zero local messages', async () => {
+    it.each([
+      { name: 'listed roles', roles: ['user', 'assistant'] },
+      { name: 'empty roles', roles: [] },
+      { name: 'unrestricted roles', roles: null },
+    ] satisfies Array<{ name: string; roles: GetMessagesArgs['roles'] }>)('reads cloud history on a fresh machine with $name', async ({ roles }) => {
       const readOwnRoomHistory = vi.fn(async () => ({
         messages: [
           { id: 'c1', seq: '1', role: 'user' as const, text: 'old q', createdAt: 1_000 },
@@ -507,7 +511,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       }));
       const { getMessages } = makeHarness({ readOwnRoomHistory });
 
-      const res = await getMessages(baseArgs({ order: 'asc', fromMs: 500 }));
+      const res = await getMessages(baseArgs({ order: 'asc', fromMs: 500, roles }));
       expect(res.ok).toBe(true);
       if (!res.ok) return;
       expect(res.page.items.map((m) => [m.id, m.sessionId, m.role, m.content])).toEqual([
