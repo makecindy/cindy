@@ -280,7 +280,7 @@ export function useAutomationsData(focused: boolean) {
   const lastListEventVersionRef = useRef(new Map<string, number>());
   const detailLoadGenRef = useRef(new Map<string, number>());
   const inFlightDetailRef = useRef(new Map<string, Promise<RemoteSchedule | null>>());
-  const runsLimitByKeyRef = useRef(new Map<string, number>());
+  const runsLimitByKeyRef = useRef(new Map<string, { requested: number; loaded: number }>());
   const runsLoadGenRef = useRef(new Map<string, number>());
   const inFlightLoadMoreKeysRef = useRef(new Set<string>());
   const deviceItemsCacheRef = useRef(new Map<string, CachedDeviceItemsEntry>());
@@ -762,16 +762,16 @@ export function useAutomationsData(focused: boolean) {
       opts: { silent?: boolean; limit?: number; append?: boolean } = {},
     ) => {
       const key = automationItemKey(deviceId, scheduleId);
-      const resolvedLimit = Math.min(
-        MAX_RUNS_LIMIT,
-        opts.limit ?? runsLimitByKeyRef.current.get(key) ?? INITIAL_RUNS_LIMIT,
-      );
-      runsLimitByKeyRef.current.set(key, resolvedLimit);
+      const previous = runsLimitByKeyRef.current.get(key);
+      const resolvedLimit = Math.min(MAX_RUNS_LIMIT, opts.limit ?? previous?.requested ?? INITIAL_RUNS_LIMIT);
+      const limits = { requested: resolvedLimit, loaded: previous?.loaded ?? INITIAL_RUNS_LIMIT };
+      runsLimitByKeyRef.current.set(key, limits);
 
       const nextGen = (runsLoadGenRef.current.get(key) ?? 0) + 1;
       runsLoadGenRef.current.set(key, nextGen);
 
       if (opts.append) {
+        inFlightLoadMoreKeysRef.current.add(key);
         setRunsByKey((prev) =>
           upsertBoundedRecord(
             prev,
@@ -812,6 +812,7 @@ export function useAutomationsData(focused: boolean) {
         const raw = await maker.schedule.listRuns(scheduleId, resolvedLimit);
         if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
         const runs = normalizeScheduleRuns(raw);
+        limits.loaded = resolvedLimit;
         const hasMore = runs.length >= resolvedLimit && resolvedLimit < MAX_RUNS_LIMIT;
         setRunsByKey((prev) =>
           upsertBoundedRecord(
@@ -845,6 +846,8 @@ export function useAutomationsData(focused: boolean) {
             MAX_CACHED_RUN_HISTORIES,
           ),
         );
+      } finally {
+        if (runsLoadGenRef.current.get(key) === nextGen) inFlightLoadMoreKeysRef.current.delete(key);
       }
     },
     [isCurrent, makeTransport, openLink],
@@ -854,15 +857,10 @@ export function useAutomationsData(focused: boolean) {
     async (deviceId: string, scheduleId: string) => {
       const key = automationItemKey(deviceId, scheduleId);
       if (inFlightLoadMoreKeysRef.current.has(key)) return;
-      const currentLimit = runsLimitByKeyRef.current.get(key) ?? INITIAL_RUNS_LIMIT;
+      const currentLimit = runsLimitByKeyRef.current.get(key)?.loaded ?? INITIAL_RUNS_LIMIT;
       if (currentLimit >= MAX_RUNS_LIMIT) return;
-      inFlightLoadMoreKeysRef.current.add(key);
       const nextLimit = Math.min(MAX_RUNS_LIMIT, currentLimit + RUNS_PAGE_STEP);
-      try {
-        await loadRuns(deviceId, scheduleId, { limit: nextLimit, append: true });
-      } finally {
-        inFlightLoadMoreKeysRef.current.delete(key);
-      }
+      await loadRuns(deviceId, scheduleId, { limit: nextLimit, append: true });
     },
     [loadRuns],
   );

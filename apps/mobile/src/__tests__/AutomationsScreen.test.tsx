@@ -666,6 +666,87 @@ describe('AutomationsScreen', () => {
     });
   });
 
+  async function openRunHistory(override: (request: number) => Promise<unknown> | undefined) {
+    h.devices = h.devices.slice(0, 1);
+    const limits: number[] = [];
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') {
+        return [{ id: 'daily', name: 'Daily', kind: 'cron', status: 'active' }];
+      }
+      if (channel !== 'maker:schedule:list-runs') return null;
+      const limit = Number(args[1]);
+      limits.push(limit);
+      return override(limits.length) ?? Array.from({ length: limit }, (_, i) => ({
+        id: `run-${i + 1}`, scheduleId: 'daily', status: 'skipped', firedAt: 100_000 - i,
+      }));
+    });
+    const byId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`);
+    const press = async (id: string) => {
+      await act(async () => byId(id)!.click());
+      await flush();
+    };
+    await act(async () => root.render(<AutomationsScreen />));
+    await press('row.daily');
+    return { limits, byId, press };
+  }
+
+  it.each([
+    { steps: [40], retry: 'loadMoreRuns' },
+    { steps: [40, 65, 90, 100], retry: 'loadMoreRuns' },
+    { steps: [40], retry: 'retryRuns' },
+    { steps: [40, 65, 90, 100], retry: 'retryRuns' },
+  ])('retries the failed run window via $retry after $steps', async ({ steps, retry }) => {
+    const { limits, byId, press } = await openRunHistory(request =>
+      request === steps.length + 1 || request === steps.length + 2
+        ? Promise.reject(new Error('Temporary failure'))
+        : undefined,
+    );
+    for (const limit of steps) {
+      await press('detail.loadMoreRuns');
+      expect(limits.at(-1)).toBe(limit);
+    }
+    const failedLimit = steps.at(-1);
+    const previousLimit = steps.at(-2) ?? 15;
+    expect(byId('detail.retryRuns')).not.toBeNull();
+    expect(byId(`run.run-${previousLimit}`)).not.toBeNull();
+    expect(byId(`run.run-${failedLimit}`)).toBeNull();
+
+    await press(`detail.${retry}`);
+    expect(limits).toEqual([15, ...steps, failedLimit]);
+    expect(byId('detail.retryRuns')).not.toBeNull();
+    expect(byId(`run.run-${previousLimit}`)).not.toBeNull();
+    await press(`detail.${retry}`);
+    expect(limits).toEqual([15, ...steps, failedLimit, failedLimit]);
+    expect(byId(`run.run-${failedLimit}`)).not.toBeNull();
+    expect(byId('detail.retryRuns')).toBeNull();
+    if (failedLimit === 100) expect(byId('detail.loadMoreRuns')).toBeNull();
+  });
+
+  it('allows the next run page after a completed event supersedes an older load', async () => {
+    vi.useFakeTimers();
+    let finishOlder!: () => void;
+    const { limits, byId, press } = await openRunHistory(request =>
+      request === 2 ? new Promise(resolve => { finishOlder = () => resolve([]); }) : undefined,
+    );
+    await act(async () => {
+      const more = byId('detail.loadMoreRuns')!;
+      more.click();
+      more.click();
+    });
+    expect(limits).toEqual([15, 40]);
+    await act(async () => {
+      remoteScheduleEventStore.apply('mac-1', { type: 'completed', scheduleId: 'other', runId: 'new' });
+    });
+    await act(async () => { vi.advanceTimersByTime(850); });
+    expect(limits).toEqual([15, 40, 40]);
+    expect(byId('run.run-40')).not.toBeNull();
+
+    await press('detail.loadMoreRuns');
+    await act(async () => finishOlder());
+    expect(limits).toEqual([15, 40, 40, 65]);
+    expect(byId('run.run-65')).not.toBeNull();
+  });
+
   it('collapses long prompts by default and paginates run history incrementally on demand', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
