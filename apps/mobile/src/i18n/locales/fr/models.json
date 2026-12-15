@@ -69,6 +69,11 @@
     "browseAccessibility": "Parcourir les modèles {{agent}}"
   },
   "unified": {
+    "hostEngineUnavailable": "Sur cet ordinateur, ce modèle ne prend pas en charge le moteur sélectionné.",
+    "hostCapabilityUnavailableRow": "Impossible de vérifier la compatibilité du moteur.",
+    "hostCapabilityLoading": "Vérification de la compatibilité du moteur…",
+    "hostCapabilityLoadFailed": "Impossible de vérifier quels moteurs sont disponibles sur l’ordinateur de la tâche. Réessayez.",
+    "hostCapabilityRetry": "Réessayer",
     "remoteCopyUnavailableOn": "« {{device}} » ne peut pas utiliser {{provider}} pour le moment.",
     "remoteCopyUnavailableOnTaskComputer": "L’ordinateur de la tâche ne peut pas utiliser {{provider}} pour le moment.",
     "accountCount_one": "{{count}} compte",

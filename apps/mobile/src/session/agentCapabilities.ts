@@ -1,5 +1,5 @@
 import {
-  normalizeMobileAgentCapabilities as normalizeSharedAgentCapabilities,
+  normalizeMobileAgentCapabilities,
   reconcileRuntimeDraftWithCapabilities as reconcileSharedRuntimeDraft,
   type MobileAgentCapabilities,
   type MobileRuntimeDraft,
@@ -11,6 +11,7 @@ export {
   buildSessionRuntimeOptions,
   categorizeMobileModel,
   isMobileHistoryCompatibleModelSwitch,
+  normalizeMobileAgentCapabilities,
   type MobileChoiceOption,
   type MobileModelCategory,
   type MobileModelOption,
@@ -20,18 +21,20 @@ export {
 
 export type { MobileAgentCapabilities, MobileRuntimeDraft };
 
-export function normalizeMobileAgentCapabilities(raw: unknown): MobileAgentCapabilities | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+export function hasTaskHostPickerCapabilityEvidence(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const payload = raw as Record<string, unknown>;
-  // An empty envelope is not a successful capability check. Empty, explicitly
-  // supplied arrays still describe a valid response from an available engine.
-  if (!Array.isArray(payload.availableModels)
-    && !Array.isArray(payload.effortLevels)
-    && !Array.isArray(payload.permissionModes)
-    && typeof payload.hasFastMode !== 'boolean'
-    && !(payload.planMode && typeof payload.planMode === 'object'
-      && 'supported' in payload.planMode && typeof payload.planMode.supported === 'boolean')) return null;
-  return normalizeSharedAgentCapabilities(payload);
+  const planMode = payload.planMode;
+  return Array.isArray(payload.availableModels)
+    || Array.isArray(payload.effortLevels)
+    || Array.isArray(payload.permissionModes)
+    || typeof payload.hasFastMode === 'boolean'
+    || (!!planMode && typeof planMode === 'object'
+      && 'supported' in planMode && typeof planMode.supported === 'boolean');
+}
+
+export function normalizeTaskHostPickerCapabilities(raw: unknown): MobileAgentCapabilities | null {
+  return hasTaskHostPickerCapabilityEvidence(raw) ? normalizeMobileAgentCapabilities(raw) : null;
 }
 
 export interface MobileRuntimeReconcileOptions {

@@ -69,6 +69,11 @@
     "browseAccessibility": "Jelajahi model {{agent}}"
   },
   "unified": {
+    "hostEngineUnavailable": "Model ini tidak mendukung mesin yang dipilih di komputer ini.",
+    "hostCapabilityUnavailableRow": "Dukungan mesin tidak dapat diperiksa.",
+    "hostCapabilityLoading": "Memeriksa dukungan mesin…",
+    "hostCapabilityLoadFailed": "Tidak dapat memeriksa mesin mana yang dapat dijalankan di komputer tempat tugas berada. Coba lagi.",
+    "hostCapabilityRetry": "Coba lagi",
     "remoteCopyUnavailableOn": "{{provider}} di '{{device}}' sedang tidak tersedia.",
     "remoteCopyUnavailableOnTaskComputer": "{{provider}} di komputer tempat tugas berada sedang tidak tersedia.",
     "accountCount_one": "{{count}} akun",

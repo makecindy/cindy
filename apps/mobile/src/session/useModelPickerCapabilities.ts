@@ -41,8 +41,6 @@ export function useModelPickerCapabilities({
       return;
     }
     let scopedAgents: readonly AgentKind[] = [];
-    // Capture the loader when this opening/host is established. A retry cannot
-    // accidentally address a newer host through a ref meant for the next opening.
     const loadForScope = loadRef.current;
     let active = true;
     let states: CapabilityStates = {};
@@ -57,7 +55,6 @@ export function useModelPickerCapabilities({
       if (status && (status === "loading" || !refreshing)) return;
       publish(agent, { status: "loading" });
       void Promise.resolve().then(() => active ? loadForScope(agent) : null).then((value) => {
-        // Empty or malformed replies are not positive capability evidence.
         publish(agent, value ? { status: "ready", value } : { status: "failed" });
       }, (error: unknown) => {
         const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -101,8 +98,6 @@ export function useModelPickerCapabilities({
   useEffect(() => {
     const previous = previousSignal.current;
     previousSignal.current = visible ? { key: scopeKey, agent: refreshAgent, value: refreshSignal } : null;
-    // The generic picker prop may describe a different execution device.
-    // A change only wakes the scoped reader; its value is never cached here.
     if (visible && previous?.key === scopeKey
       && (previous.value !== refreshSignal || previous.agent !== refreshAgent)
       && retryRef.current?.key === scopeKey) {

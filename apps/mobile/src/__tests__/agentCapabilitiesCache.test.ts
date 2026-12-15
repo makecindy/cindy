@@ -34,6 +34,37 @@ function capabilities(label: string): MobileAgentCapabilities {
 }
 
 describe('agentCapabilitiesCache', () => {
+  it('does not confirm the task-host picker from sparse or stale cached replies', () => {
+    const host = 'picker-host';
+    const alias = 'other-host';
+    const agent = 'codex';
+    const hostKey = mod.buildAgentCapabilitiesCacheKey(host, agent);
+    const aliasKey = mod.buildAgentCapabilitiesCacheKey(alias, agent);
+    const generation = mod.getAgentCapabilitiesGeneration(host);
+    const normalized = capabilities('same-model');
+    expect(mod.commitAgentCapabilities(host, agent, generation, normalized, {})).toBe(true);
+    expect(mod.getCachedAgentCapabilities(hostKey)).toBe(normalized);
+    expect(mod.getFreshTaskHostPickerCapabilities(hostKey)).toBeNull();
+
+    expect(mod.commitAgentCapabilities(alias, agent, mod.getAgentCapabilitiesGeneration(alias), normalized, {
+      availableModels: [],
+    })).toBe(true);
+    expect(mod.getFreshTaskHostPickerCapabilities(aliasKey)).toBe(normalized);
+    expect(mod.getFreshTaskHostPickerCapabilities(hostKey)).toBeNull();
+    expect(mod.commitAgentCapabilities(host, agent, generation, normalized, { hasFastMode: false })).toBe(true);
+    expect(mod.getFreshTaskHostPickerCapabilities(hostKey)).toBe(normalized);
+
+    mod.markAgentCapabilitiesStaleForDevice(host);
+    expect(mod.getFreshTaskHostPickerCapabilities(hostKey)).toBeNull();
+    expect(mod.commitAgentCapabilities(host, agent, generation, normalized, { hasFastMode: true })).toBe(false);
+    expect(mod.getFreshTaskHostPickerCapabilities(hostKey)).toBeNull();
+    expect(mod.getFreshTaskHostPickerCapabilities(aliasKey)).toBe(normalized);
+    expect(mod.commitAgentCapabilities(host, agent, mod.getAgentCapabilitiesGeneration(host), normalized, {
+      supportsOrcaWorkerPermissionMode: true,
+    })).toBe(true);
+    expect(mod.getFreshTaskHostPickerCapabilities(hostKey)).toBeNull();
+  });
+
   it('当前代提交会按 deviceId + agentKind 通知对应订阅者', async () => {
     const claudeListener = vi.fn();
     const codexListener = vi.fn();

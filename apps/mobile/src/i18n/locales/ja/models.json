@@ -69,6 +69,11 @@
     "browseAccessibility": "{{agent}} のモデルを表示"
   },
   "unified": {
+    "hostEngineUnavailable": "このパソコンでは、このモデルは選択したエンジンに対応していません。",
+    "hostCapabilityUnavailableRow": "エンジンの対応状況を確認できませんでした。",
+    "hostCapabilityLoading": "エンジンの対応状況を確認しています…",
+    "hostCapabilityLoadFailed": "タスクがあるパソコンで使えるエンジンを確認できませんでした。再試行してください。",
+    "hostCapabilityRetry": "再試行",
     "remoteCopyUnavailableOn": "「{{device}}」の {{provider}} は現在利用できません。",
     "remoteCopyUnavailableOnTaskComputer": "タスクがあるパソコンの {{provider}} は現在利用できません。",
     "accountCount_one": "{{count}} 個のアカウント",

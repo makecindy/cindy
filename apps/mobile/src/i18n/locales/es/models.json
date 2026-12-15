@@ -69,6 +69,11 @@
     "browseAccessibility": "Explorar modelos {{agent}}"
   },
   "unified": {
+    "hostEngineUnavailable": "Este modelo no admite el motor seleccionado en esta computadora.",
+    "hostCapabilityUnavailableRow": "No se pudo comprobar si el motor es compatible.",
+    "hostCapabilityLoading": "Comprobando la compatibilidad del motor…",
+    "hostCapabilityLoadFailed": "No se pudo comprobar qué motores admite la computadora de la tarea. Inténtalo de nuevo.",
+    "hostCapabilityRetry": "Reintentar",
     "remoteCopyUnavailableOn": "«{{device}}» no puede usar {{provider}} en este momento.",
     "remoteCopyUnavailableOnTaskComputer": "La computadora de la tarea no puede usar {{provider}} en este momento.",
     "accountCount_one": "{{count}} cuenta",

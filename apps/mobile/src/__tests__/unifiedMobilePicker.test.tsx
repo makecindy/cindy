@@ -2831,6 +2831,68 @@ it('allows model selection while local preferences are still hydrating and surfa
   expect(test.save).not.toHaveBeenCalled();
 });
 
+it('auto-retries an empty online share once on selection, allows re-tap retry, and uses per-filter remote loading state', async () => {
+  const shareFilter = 'remote:["share:lizi","anthropic"]';
+  const offlineShareFilter = 'remote:["share:offline","anthropic"]';
+  const onRetry = vi.fn();
+  const mountWithCatalogs = async (catalogs: any[], hostLoading: boolean, keepInitialFilter = false) => {
+    await mount(undefined, {
+      loading: hostLoading,
+      unified: {
+        scope: 'user-device',
+        agents: ['codex', 'claude-code'],
+        loadCapabilities: async () => ({ hasFastMode: true }),
+        onSelect: vi.fn(async () => true),
+        remote: { selectedDeviceId: null, catalogs },
+      },
+    }, { keepInitialFilter });
+  };
+  const onlineEmpty = (status: 'error' | 'loading' | 'ready') => ({
+    deviceId: 'share:lizi',
+    name: 'Lizi Mac',
+    status,
+    shareSource: { providerId: 'anthropic', providerLabel: 'Anthropic', offline: false },
+    providers: [],
+    onRetry,
+  });
+  const offlineEmpty = {
+    deviceId: 'share:offline',
+    name: 'Offline Mac',
+    status: 'error' as const,
+    offline: true as const,
+    shareSource: { providerId: 'anthropic', providerLabel: 'Anthropic', offline: true },
+    providers: [],
+    onRetry: vi.fn(),
+  };
+
+  await mountWithCatalogs([onlineEmpty('error'), offlineEmpty], true);
+  expect(test.view.loading).toBe(true);
+  expect(onRetry).not.toHaveBeenCalled();
+
+  await act(async () => test.view.onFilter(shareFilter));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  expect(test.view.loading).toBe(false);
+
+  await mountWithCatalogs([onlineEmpty('loading'), offlineEmpty], false, true);
+  expect(test.view.loading).toBe(true);
+  expect(onRetry).toHaveBeenCalledTimes(1);
+
+  await mountWithCatalogs([onlineEmpty('error'), offlineEmpty], true, true);
+  expect(test.view.loading).toBe(false);
+  expect(onRetry).toHaveBeenCalledTimes(1);
+
+  await act(async () => test.view.onFilter(shareFilter));
+  expect(onRetry).toHaveBeenCalledTimes(2);
+
+  await act(async () => test.view.onFilter(offlineShareFilter));
+  expect(offlineEmpty.onRetry).not.toHaveBeenCalled();
+  expect(test.view.loading).toBe(false);
+  expect(test.view.emptyHint).toBe('providerShare.picker.offlineNote');
+
+  await act(async () => test.view.onFilter(shareFilter));
+  expect(onRetry).toHaveBeenCalledTimes(3);
+});
+
 function pickerCapabilityDeferred() {
   let resolve!: (value: { hasFastMode: boolean }) => void;
   let reject!: (error: Error) => void;
@@ -2849,7 +2911,7 @@ it.each([false, true])('recovers host model rows without blocking remote models 
     agent: 'codex', effort: 'high', fast: false,
   }];
   await mount(onSelect, {
-    capabilities: { hasFastMode: true }, // A generic seed has no catalog provenance.
+    capabilities: { hasFastMode: true },
     existingSessionRoute,
     unified: {
       scope: 'synthetic-account/task-host', agents: ['codex'], loadCapabilities, onSelect,

@@ -1,19 +1,18 @@
 import { isProviderAccessDeniedError, MetadataSnapshotExpiry } from '@cindy/device-link';
 import { getColdStartValue, metadataDiskDeadline, putColdStartValue, subscribeColdStart } from './mobileColdStartCache';
-import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
+import { hasTaskHostPickerCapabilityEvidence, type MobileAgentCapabilities } from '@/session/agentCapabilities';
 
 type CapabilityListener = (value: MobileAgentCapabilities | null) => void;
 
 const cache = new Map<string, MobileAgentCapabilities>();
 const freshKeys = new Set<string>();
+const taskHostPickerKeys = new Set<string>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const requestTimes = new WeakMap<object, { wall: number; mono: number }>();
 const deviceGen = new Map<string, number>();
 const listeners = new Map<string, Set<CapabilityListener>>();
 type CapabilityFlights = Map<string, { generation: number; promise: Promise<unknown> }>;
 const catalogFlights: CapabilityFlights = new Map();
-// A catalog read can call the transport (including through a retry). The wire
-// request must not join the catalog promise that is waiting for its result.
 const transportFlights: CapabilityFlights = new Map();
 
 export function fetchAgentCapabilities(
@@ -54,7 +53,6 @@ function readAgentCapabilities(
   const promise = Promise.resolve().then(fetcher).then((raw) => {
     if (raw && typeof raw === 'object') {
       const earlier = requestTimes.get(raw);
-      // A reader joining an existing wire response must not extend its trust.
       requestTimes.set(raw, earlier ? {
         wall: Math.min(earlier.wall, requestedAt.wall),
         mono: Math.min(earlier.mono, requestedAt.mono),
@@ -85,6 +83,10 @@ export function getCachedAgentCapabilities(key: string): MobileAgentCapabilities
 
 export function isAgentCapabilitiesFresh(key: string): boolean {
   return freshKeys.has(key) && expiry.valid(key) && cache.has(key);
+}
+
+export function getFreshTaskHostPickerCapabilities(key: string): MobileAgentCapabilities | null {
+  return taskHostPickerKeys.has(key) && isAgentCapabilitiesFresh(key) ? cache.get(key) ?? null : null;
 }
 
 export function getAgentCapabilitiesGeneration(deviceId: string): number {
@@ -138,6 +140,8 @@ export function commitAgentCapabilities(
   putColdStartValue('capabilities', key, value, metadataDiskDeadline(raw, requestedAt));
   cache.set(key, value);
   freshKeys.add(key);
+  if (hasTaskHostPickerCapabilityEvidence(raw)) taskHostPickerKeys.add(key);
+  else taskHostPickerKeys.delete(key);
   for (const listener of listeners.get(key) ?? []) listener(value);
   return true;
 }
@@ -145,6 +149,7 @@ export function commitAgentCapabilities(
 function retireSnapshot(key: string): void {
   expiry.forget(key);
   freshKeys.delete(key);
+  taskHostPickerKeys.delete(key);
   if (!cache.delete(key)) return;
   queueMicrotask(() => {
     if (cache.has(key)) return;

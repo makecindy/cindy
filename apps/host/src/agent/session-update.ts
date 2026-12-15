@@ -50,6 +50,10 @@ const DEDICATED_ENTRIES: Record<string, string> = {
   planModeEnabled: '/api/sessions/set-plan-mode (maker:set-plan-mode)',
 };
 
+export function publishDeletedSideChat(sessionId: string, publish: (event: Record<string, unknown>) => void): void {
+  publish({ type: 'session_changed', action: 'update', sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+}
+
 export function createHostSessionUpdate(deps: {
   isBusyForArchive(sessionId: string): boolean;
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
@@ -191,7 +195,7 @@ export function createHostSessionUpdate(deps: {
         catch (error) { logDeleteCleanupFailure(id, error); }
       }
       for (const child of deletedSideChats) {
-        deps.publish({ type: 'session_changed', action: 'update', sessionId: child.sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+        publishDeletedSideChat(child.sessionId, deps.publish);
       }
     } else {
       cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);

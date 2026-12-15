@@ -1,5 +1,5 @@
 import type { FilePeerVideoCompat } from '@cindy/device-link';
-import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
 import { i18n } from '@/i18n';
@@ -159,6 +159,8 @@ export async function fetchRemoteAbsFileToMedia(
     if (abort?.signal.aborted) throw new Error(i18n.t('files.export.leftPage'));
   };
   const timer = abort ? setInterval(check, 100) : null;
+  let exporting = false;
+  let unclaimedKey: string | undefined;
   try {
     const fetchRemoteMedia: RemoteAbsFileFetchDeps['maker']['fetchRemoteMedia'] = async (url, opts) => {
       if (deps.stream !== false && !forceSkipCache) {
@@ -195,6 +197,10 @@ export async function fetchRemoteAbsFileToMedia(
       }
     };
     const fetchOpts = {
+      ...(deps.stream === false && !eff && !deps.videoCompat ? {
+        onFileExportStart: () => { exporting = true; },
+        onOssKey: (value: string) => { if (exporting) unclaimedKey = value; },
+      } : {}),
       beforeFetch: () => deps.openLink(deps.deviceId),
       ...(deps.deleteOssObject ? { discardBackgroundOssKey: deps.deleteOssObject } : {}),
       ...(deps.stream === false ? { stream: false } : { reusable: true }),
@@ -208,10 +214,19 @@ export async function fetchRemoteAbsFileToMedia(
       return resolveMobileRemoteMedia(
         { kind, url: remoteFileMediaUrl(absPath, undefined, ssh) },
         { fetchRemoteMedia, presignGet },
-        Object.keys(fetchOpts).length ? fetchOpts : undefined,
-      );
+        fetchOpts,
+      ).catch((error: unknown) => {
+        if (!exporting) throw error;
+        return { error };
+      });
     });
+    if ('error' in resolved) throw resolved.error;
+    if (exporting && !isMobileAuthOwnerCurrent(owner)) {
+      resolved.protectLocalFile?.()?.();
+      throw new Error('FILE_PEER_CANCELLED');
+    }
     if (deps.stream === false && resolved.ossKey && resolved.url.startsWith('file://')) {
+      unclaimedKey = undefined;
       deps.deleteOssObject?.(resolved.ossKey);
     }
     check();
@@ -219,10 +234,12 @@ export async function fetchRemoteAbsFileToMedia(
       resolved.protectLocalFile?.()?.();
       throw new Error(i18n.t('files.export.leftPage'));
     }
+    unclaimedKey = undefined;
     if (deps.stream !== false && !resolved.protectLocalFile) rememberFetch(key, resolved, Date.now());
     return resolved;
   } finally {
     if (timer) clearInterval(timer);
+    if (unclaimedKey && isMobileAuthOwnerCurrent(owner)) deps.deleteOssObject?.(unclaimedKey);
   }
 }
 

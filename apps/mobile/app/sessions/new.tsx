@@ -15,6 +15,7 @@ import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -226,6 +227,7 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import {
   buildSessionRuntimeOptions,
   normalizeMobileAgentCapabilities,
+  normalizeTaskHostPickerCapabilities,
   reconcileRuntimeDraftWithCapabilities,
   type MobileAgentCapabilities,
   type MobileModelOption,
@@ -258,6 +260,7 @@ import {
   fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
+  getFreshTaskHostPickerCapabilities,
   isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
   subscribeAgentCapabilities,
@@ -506,6 +509,7 @@ import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  bindHostModelGroupSession,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
   hostModelGroupRowEffort,
@@ -1497,7 +1501,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
   const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
-    // The cache key and the transport must be bound to the same render.
     const targetDeviceId = selectedDeviceId;
     const assertTarget = () => {
       if (selectedDeviceIdRef.current !== targetDeviceId) throw new Error('Capabilities unavailable');
@@ -1505,22 +1508,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     assertTarget();
     if (targetDeviceId) {
       const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
-      const cached = getCachedAgentCapabilities(cacheKey);
-      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
+      const cached = getFreshTaskHostPickerCapabilities(cacheKey);
+      if (cached) return cached;
       const generation = getAgentCapabilitiesGeneration(targetDeviceId);
       const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
         await openLink(targetDeviceId);
         return maker.getCapabilities(agent);
       });
       assertTarget();
-      const result = normalizeMobileAgentCapabilities(raw);
+      const result = normalizeTaskHostPickerCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
       if (!commitAgentCapabilities(targetDeviceId, agent, generation, result, raw)) {
         throw new Error('Capabilities unavailable');
       }
       return result;
     }
-    const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+    const result = normalizeTaskHostPickerCapabilities(await maker.getCapabilities(agent));
     assertTarget();
     if (!result) throw new Error('Capabilities unavailable');
     return result;
@@ -5449,6 +5452,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ),
                 );
               }
+              let preboundModelGroup = false;
+              const taskEffortOptions = customRouteTaskEffortAtSend
+                ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
+                : undefined;
               return {
                 draft: routedDraft,
                 confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine
@@ -5463,6 +5470,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       t,
                     ),
                 authGateHint: agentAuthGateHint(routedDraft.agentKind),
+                beforeSessionCreate: async (targetSessionId: string) => {
+                  preboundModelGroup = await bindHostModelGroupSession(
+                    submissionMaker, targetSessionId, explicitOrImplicitRouteId, modelGroupResult, taskEffortOptions,
+                  );
+                },
                 onSessionCreated: (createdSessionId: string) => applyHostModelGroupResult(
                   submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
                   buildHostModelGroupRouteNote(
@@ -5470,9 +5482,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
                       ?? t('models.modelGroups.anotherDevice'),
                   ),
-                  customRouteTaskEffortAtSend
-                    ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
-                    : undefined,
+                  {
+                    ...taskEffortOptions,
+                    ...(preboundModelGroup ? { skipBind: true } : {}),
+                  },
                 ),
               };
             }
@@ -6317,6 +6330,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       if (!isCurrentOwner()) return;
       if (await abortIfDeviceSwitched()) return;
+      const goalTaskEffortOptions = goalCustomRouteTaskEffort
+        ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
+        : undefined;
+      const preboundGoalModelGroup = goalRouteId
+        ? await bindHostModelGroupSession(maker, sessionId, goalRouteId, goalModelGroupResult, goalTaskEffortOptions)
+        : false;
+      if (!isCurrentOwner()) return;
+      if (await abortIfDeviceSwitched()) return;
       let guardResult: SubmitGuardCatalog = {
         rows: [], providers: [], catalogKnown: false, genAt: getDeviceProvidersGen(guardDeviceId),
       };
@@ -6474,9 +6495,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
               ?? t('models.modelGroups.anotherDevice'),
           ),
-          goalCustomRouteTaskEffort
-            ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
-            : undefined,
+          {
+            ...goalTaskEffortOptions,
+            ...(preboundGoalModelGroup ? { skipBind: true } : {}),
+          },
         );
       }
       let collabEnabled = false;
@@ -6699,6 +6721,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
+      <ChatSnowfall />
       {Platform.OS === 'ios' && paneLayout.persistent ? (
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
       ) : Platform.OS === 'ios' ? (
@@ -8748,6 +8771,7 @@ function NewSessionComposerInput({
           voicePlacement={composerVoicePlacement}
           floatingVoiceButton={voiceUiAvailable ? renderComposerVoiceButton : undefined}
         />
+        <ChatSnowcap />
       </View>
     </>
   );

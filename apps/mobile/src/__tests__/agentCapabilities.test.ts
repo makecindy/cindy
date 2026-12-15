@@ -3,6 +3,7 @@ import {
   buildMobileModelSwitchConfirmation,
   buildSessionRuntimeOptions,
   normalizeMobileAgentCapabilities,
+  normalizeTaskHostPickerCapabilities,
   reconcileRuntimeDraftWithCapabilities,
 } from '@/session/agentCapabilities';
 import type { RemoteSession } from '@/session/types';
@@ -65,12 +66,15 @@ const desktopCapabilitiesPayload = {
 };
 
 describe('mobile agent capabilities', () => {
-  it('distinguishes an empty or malformed envelope from a valid empty model list', () => {
+  it('requires positive task-host model picker evidence without rejecting compatibility-only replies elsewhere', () => {
     for (const value of [null, {}, { availableModels: null }, { hasFastMode: 'yes' }, { metadata: {} }]) {
-      expect(normalizeMobileAgentCapabilities(value)).toBeNull();
+      expect(normalizeTaskHostPickerCapabilities(value)).toBeNull();
     }
-    expect(normalizeMobileAgentCapabilities({ availableModels: [] })?.availableModels).toEqual([]);
-    expect(normalizeMobileAgentCapabilities({ hasFastMode: false })?.hasFastMode).toBe(false);
+    const workerFlags = { supportsOrcaWorkerPermissionMode: true };
+    expect(normalizeTaskHostPickerCapabilities(workerFlags)).toBeNull();
+    expect(normalizeMobileAgentCapabilities(workerFlags)?.supportsOrcaWorkerPermissionMode).toBe(true);
+    expect(normalizeTaskHostPickerCapabilities({ availableModels: [] })?.availableModels).toEqual([]);
+    expect(normalizeTaskHostPickerCapabilities({ hasFastMode: false })?.hasFastMode).toBe(false);
   });
 
   it('normalizes desktop capability payloads for mobile runtime controls', () => {

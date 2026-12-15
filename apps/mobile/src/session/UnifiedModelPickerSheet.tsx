@@ -538,6 +538,11 @@ export function UnifiedModelPickerSheet(
   );
 }
 
+function modelPickerAuthScope(): string {
+  const owner = getMobileAuthOwner();
+  return `${owner.switching ? "switching" : "ready"}:${owner.generation}`;
+}
+
 function UnifiedModelPickerSheetBody(
   p: ModelPickerSheetProps & {
     unified: UnifiedMobilePickerOptions;
@@ -595,12 +600,12 @@ function UnifiedModelPickerSheetBody(
     effort: PluginEngineEffort | null;
   } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const authOwner = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner, getMobileAuthOwner);
+  const authScope = useSyncExternalStore(subscribeMobileAuthOwner, modelPickerAuthScope, modelPickerAuthScope);
   const pickerRequestScope = JSON.stringify([
-    authOwner.generation, p.unified.scope, p.unified.remote?.hostDeviceId, p.subscriptionTaskId, rememberRemote,
+    authScope, p.unified.scope, p.unified.remote?.hostDeviceId, p.subscriptionTaskId, rememberRemote,
   ]);
   const { states: hostCapabilities, retryFailed } = useModelPickerCapabilities({
-    visible: p.visible && !authOwner.switching,
+    visible: p.visible && !authScope.startsWith("switching:"),
     scope: pickerRequestScope,
     agents: p.unified.agents,
     load: p.unified.loadCapabilities,
@@ -3241,6 +3246,39 @@ function UnifiedModelPickerSheetBody(
     i18n?.language,
     t,
   ]);
+  const shownRemoteFilter = useMemo(
+    () => viewFilters.find((item) => item.id === shownFilter)?.remote,
+    [viewFilters, shownFilter],
+  );
+  const shownRemoteCatalog = shownRemoteFilter
+    ? remoteCatalogById.get(shownRemoteFilter.deviceId)
+    : undefined;
+  const autoRetriedShareRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!p.visible || query.trim()) {
+      autoRetriedShareRef.current = null;
+      return;
+    }
+    const catalog = shownRemoteCatalog;
+    const retryKey = catalog ? `${p.unified.scope}\0${catalog.deviceId}` : null;
+    if (!catalog || retryKey !== autoRetriedShareRef.current) {
+      autoRetriedShareRef.current = null;
+    }
+    if (
+      !catalog
+      || !catalog.shareSource
+      || catalog.shareSource.offline
+      || catalog.status !== "error"
+      || catalog.providers.length > 0
+      || !catalog.onRetry
+      || !retryKey
+    ) {
+      return;
+    }
+    if (autoRetriedShareRef.current === retryKey) return;
+    autoRetriedShareRef.current = retryKey;
+    catalog.onRetry();
+  }, [p.visible, p.unified.scope, query, shownRemoteCatalog]);
   const selectedCatalogStatus = selectedCatalog?.status;
   const selectedRemoteFilter =
     selectedDeviceId && selectedSourceId
@@ -3334,9 +3372,22 @@ function UnifiedModelPickerSheetBody(
   }, []);
   const handleFilter = useCallback((value: string) => {
     filterTouched.current = true;
+    if (value === shownFilter) {
+      const catalog = shownRemoteCatalog;
+      if (
+        catalog?.shareSource
+        && !catalog.shareSource.offline
+        && catalog.status === "error"
+        && catalog.providers.length === 0
+        && catalog.onRetry
+      ) {
+        autoRetriedShareRef.current = `${p.unified.scope}\0${catalog.deviceId}`;
+        catalog.onRetry();
+      }
+    }
     setFilter(value);
     setOtherExpanded(null);
-  }, []);
+  }, [p.unified.scope, shownFilter, shownRemoteCatalog]);
   const brandFilterId = !deferredTrimmed && displayProviderById.has(shownFilter) ? shownFilter : null;
   const { shownGroups, brandTabs, activeBrand } = useMemo(() => {
     const brandsInView = new Map<string, ModelBrand>();
@@ -3672,7 +3723,7 @@ function UnifiedModelPickerSheetBody(
             ? t('models.unified.saveFailed')
             : null
       )}
-      loading={!!p.loading}
+      loading={!query.trim() && shownRemoteCatalog ? shownRemoteCatalog.status === "loading" : !!p.loading}
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)
         ? t("providerShare.picker.offlineNote")
         : allFavoritesSub

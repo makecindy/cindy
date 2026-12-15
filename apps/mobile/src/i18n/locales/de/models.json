@@ -69,6 +69,11 @@
     "browseAccessibility": "Modelle für {{agent}} durchsuchen"
   },
   "unified": {
+    "hostEngineUnavailable": "Dieses Modell unterstützt die ausgewählte Engine auf diesem Computer nicht.",
+    "hostCapabilityUnavailableRow": "Die Engine-Unterstützung konnte nicht geprüft werden.",
+    "hostCapabilityLoading": "Engine-Unterstützung wird geprüft…",
+    "hostCapabilityLoadFailed": "Es konnte nicht ermittelt werden, welche Engines dieser Computer ausführen kann. Bitte erneut versuchen.",
+    "hostCapabilityRetry": "Erneut versuchen",
     "remoteCopyUnavailableOn": "„{{device}}“ kann {{provider}} derzeit nicht verwenden.",
     "remoteCopyUnavailableOnTaskComputer": "Der Computer der Aufgabe kann {{provider}} derzeit nicht verwenden.",
     "accountCount_one": "{{count}} Konto",
