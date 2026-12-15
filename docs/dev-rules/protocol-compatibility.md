@@ -102,6 +102,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
 
+### 手机控制任务所在电脑时的企业 BYOK 选模
+
+手机在现有 `maker:provider:list` 的 `capabilities` 和控制链路已有的能力列表声明 `mobile-bound-byok-picker-v1`。同账号 Desktop 在该目录响应附上 `mobileBoundByok: { version: 1, routes }`。每条路线包含供应商 ID、模型 ID 和名称、带供应商后缀的 ACP 路线 ID、引擎名称、管理员开放的思考档位、默认档位、权限选项及插件是否自行管理登录。空路线列表表示已支持但当前没有可选绑定。无确认位、未知版本、旧手机、共享任务访客、供应商分享或 Node Host 沿用原目录。
+
+选择后继续使用已有任务创建、设置模型和切换引擎入口。Desktop 按当前同账号手机连接、任务执行位置、绑定目录和模型档位复核。无效路线返回既有 `MODEL_SELECTION_UNAVAILABLE`，手机保留草稿并提示重新选择。已配置任务的消息操作沿用原授权和转发检查。目录能力不会改变帧格式、通道、订阅频率、重连或重试逻辑。
+
 ## 插件下载确认
 
 - 新桌面宿主提供 `cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText? })`。插件先检查 `typeof cindy.downloads.confirm === 'function'`；旧宿主没有这个方法，保留插件原有确认和 `downloads.start({ id, url, sha256, bytes? })` 流程。旧插件无需修改调用。

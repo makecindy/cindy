@@ -1,3 +1,4 @@
+import { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
 import { captureMemberWrite } from './memberWriteFence.js';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
@@ -124,6 +125,7 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  mobileBoundByok: { project: projectMobileBoundByokCatalog, admit: admitMobileBoundByokSelection },
   captureMemberNotification() {
     const db = getCurrentDbClientSnapshot();
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
