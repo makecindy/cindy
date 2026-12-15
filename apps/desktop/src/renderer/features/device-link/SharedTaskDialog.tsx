@@ -25,7 +25,7 @@ import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
 import { SharedTaskGuestDelegationSetting } from './SharedTaskGuestDelegationSetting';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
-import { excludeClosedOwnedShares, filterVisibleSharedTasks, recordOwnedShareClosure, subscribeOwnedShareClosure } from './sharedTaskVisibility';
+import { excludeClosedOwnedShares, filterVisibleSharedTasks, recordOwnedShareClosures, subscribeOwnedShareClosure } from './sharedTaskVisibility';
 import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
 
@@ -167,7 +167,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
           setState(null); setDetailError('sharedTask.statusUnconfirmed'); return;
         }
         if (snapshot.status === 'closed') {
-          recordOwnedShareClosure(share);
+          recordOwnedShareClosures([share]);
           setState({ available: true, detail: snapshot }); setDetailError(null); return;
         }
         if (snapshot.status !== 'active') {
@@ -271,19 +271,19 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     invalidateLists(); targetEpoch.current++;
     if (snapshot.kind === 'close') {
       const failed: SharedTaskOwnedItem[] = [];
-      const closed: string[] = [];
+      const closed: SharedTaskOwnedItem[] = [];
       for (const item of snapshot.targets) {
         if (!current()) return;
         try {
           const succeeded = await closeOwnedSharedTask(item.sharedTaskId, item.local ? undefined : item.hostDeviceId, current);
           if (!current()) return;
-          if (succeeded) closed.push(item.sharedTaskId);
+          if (succeeded) closed.push(item);
           else failed.push(item);
         } catch { if (!current()) return; failed.push(item); }
       }
-      setOwned(items => items?.filter(item => !closed.includes(item.sharedTaskId)) ?? null);
+      recordOwnedShareClosures(closed);
       setConfirm(failed.length ? { ...snapshot, targets: failed } : null);
-      if (closed.length) { changed(); toast.success(t('sharedTask.closedToast', { count: closed.length })); }
+      if (closed.length) toast.success(t('sharedTask.closedToast', { count: closed.length }));
       if (failed.length) toast.error(t('sharedTask.closeFailedToast', { count: failed.length }));
       else { setTarget(null); setTab('owned'); void loadList('owned'); }
     } else if (snapshot.kind === 'remove') {

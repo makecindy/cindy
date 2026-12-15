@@ -53,16 +53,20 @@ export function excludeClosedOwnedShares(items: SharedTaskOwnedItem[]): SharedTa
   return items.filter(item => !closedOwnedShares.has(ownedShareKey(item)));
 }
 
-export function recordOwnedShareClosure(item: SharedTaskOwnedItem): void {
+export function recordOwnedShareClosures(items: readonly SharedTaskOwnedItem[]): void {
   ensureCooldownOwnerScope();
-  const key = ownedShareKey(item);
-  if (closedOwnedShares.has(key)) return;
-  if (closedOwnedShares.size >= MAX_CLOSED_OWNED_SHARES) {
-    const oldest = closedOwnedShares.values().next().value;
-    if (oldest !== undefined) closedOwnedShares.delete(oldest);
+  let changed = false;
+  for (const item of items) {
+    const key = ownedShareKey(item);
+    if (closedOwnedShares.has(key)) continue;
+    if (closedOwnedShares.size >= MAX_CLOSED_OWNED_SHARES) {
+      const oldest = closedOwnedShares.values().next().value;
+      if (oldest !== undefined) closedOwnedShares.delete(oldest);
+    }
+    closedOwnedShares.add(key);
+    changed = true;
   }
-  closedOwnedShares.add(key);
-  for (const listener of closureListeners) listener();
+  if (changed) for (const listener of closureListeners) listener();
 }
 
 export function subscribeOwnedShareClosure(listener: () => void): () => void {

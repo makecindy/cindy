@@ -3,7 +3,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { recordOwnedShareClosure } from '../sharedTaskVisibility';
+import { recordOwnedShareClosures } from '../sharedTaskVisibility';
 import { SharedTasksSection } from '../SharedTasksSection';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
@@ -306,7 +306,7 @@ it('removes only the confirmed share even while the directory still returns it',
   state.account.mockResolvedValue([share]);
   render(<SharedTasksSection onSelect={vi.fn()} />);
   await screen.findByText('Original');
-  await act(async () => recordOwnedShareClosure(share));
+  await act(async () => recordOwnedShareClosures([share]));
   expect(screen.queryByText('Original')).toBeNull();
   expect(state.account).toHaveBeenCalledWith({ action: 'owned', fresh: true });
   state.account.mockResolvedValue([share, { ...share, sharedTaskId: 'new', title: 'Reopened' }]);

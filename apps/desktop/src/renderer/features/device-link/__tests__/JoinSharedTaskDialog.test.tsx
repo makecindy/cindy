@@ -428,6 +428,22 @@ it.each(['response', 'rejection'])('retries only failed confirmed tasks after a 
     ['other-pc', 'maker:shared-task', [{ action: 'close', sharedTaskId: 'own-2' }]],
   ]);
 });
+it('keeps only failed shares after partial cancellation even when the next directory response is stale', async () => {
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'close' ? { closed: [], failed: [owned[0]] } : original(command));
+  state.invoke.mockResolvedValue({ ok: true });
+  open(); await closeAll(); click('closeAllAction');
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  click('closeAllKeep');
+  fireEvent(window, new Event('focus'));
+  await act(async () => {});
+  expect(screen.getByText(owned[0].title)).toBeTruthy();
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+  ownedItems = [owned[0], { ...owned[1], sharedTaskId: 'replacement' }];
+  fireEvent(window, new Event('focus'));
+  await screen.findByText(owned[1].title);
+});
+
 it.each(['account', 'unmount'])('stops the batch after %s invalidation', async invalidation => {
   let finish!: (value: unknown) => void;
   const original = state.account.getMockImplementation()!;
