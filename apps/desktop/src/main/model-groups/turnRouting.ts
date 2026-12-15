@@ -136,7 +136,7 @@ export interface ModelGroupStatefulPick {
 export interface ModelGroupTurnRoutingDeps {
   clearAlignment?(sessionId: string, expected: ModelGroupPendingAlignment): void;
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
   candidateFacts(
     route: ModelGroupRoute,
@@ -176,18 +176,6 @@ export async function evaluateModelGroupBeforeSend(
   const storedBinding = await deps.readBinding(sessionId);
   const bindingActive = !!storedBinding && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
   const recordedAccountId = bindingActive ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
-  const currentAccountId = recordedAccountId && !currentLocation
-    ? deps.readTaskAccount?.(sessionId, current.providerId) ?? recordedAccountId
-    : recordedAccountId;
-  const currentKey = bindingActive
-    ? modelGroupCandidateKey({
-      agentKind: current.agentKind,
-      providerId: current.providerId,
-      model: current.model,
-      agentDeviceId: currentLocation,
-      accountId: currentAccountId,
-    })
-    : currentBaseKey;
   const selection = bindingActive ? storedBinding.selection : (turn.overrideSelection ?? null);
   if (!selection) {
     return { action: 'keep', reason: 'unbound' };
@@ -203,6 +191,17 @@ export async function evaluateModelGroupBeforeSend(
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
   const sshHostId = current.remoteHostId || undefined;
+  const taskAccountId = recordedAccountId && !currentLocation
+    ? deps.readTaskAccount?.(sessionId, current.providerId) : undefined;
+  const nativeId = current.sdkSessionId;
+  const nativeAccountId = autoSwitchOn && !turn.forceCurrentUnavailable && current.agentKind === 'acp'
+    && !currentLocation && !sshHostId && !current.readOnlyLocal && !selection.deviceId
+    && taskAccountId && taskAccountId === recordedAccountId && nativeId && nativeId !== '<pending>' && nativeId !== '<failed>'
+    ? deps.readTaskAccount?.(sessionId, current.providerId, nativeId) : undefined;
+  const boundAccountId = taskAccountId ?? recordedAccountId;
+  const boundKey = boundAccountId ? modelGroupCandidateKey({ ...current, accountId: boundAccountId }) : currentBaseKey;
+  const nativeKey = nativeAccountId && nativeAccountId !== boundAccountId
+    ? modelGroupCandidateKey({ ...current, accountId: nativeAccountId }) : undefined;
   const route: ModelGroupRoute = sshHostId || current.readOnlyLocal
     ? {
         ...target.route,
@@ -212,10 +211,10 @@ export async function evaluateModelGroupBeforeSend(
 
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
-  const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
+  const continuingSourceKey = hasRunNativeThread ? nativeKey ?? boundKey : undefined;
   const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
   const boundCandidate = bindingActive && !currentLocation && !sshHostId && route.candidates.find((candidate) =>
-    !candidate.accountId && modelGroupCandidateKey(candidate) === currentKey && candidateReservePercent(route, candidate) > 0);
+    !candidate.accountId && modelGroupCandidateKey(candidate) === boundKey && candidateReservePercent(route, candidate) > 0);
   const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId) : undefined;
   const candidateFacts = await deps.candidateFacts(
     route,
@@ -224,11 +223,18 @@ export async function evaluateModelGroupBeforeSend(
       ...(sshHostId ? { sshHostId } : {}),
       cachedQuota: true,
       continuingSourceKey,
-      ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
+      ...(boundQuotaAccount ? { boundQuotaSource: { key: boundKey, accountId: boundQuotaAccount } } : {}),
     },
   );
 
-  const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
+  const boundIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === boundKey);
+  const rebuildBoundAccount = nativeKey && boundIdx >= 0 && !turn.excludedCandidateKeys?.has(boundKey)
+    && modelGroupCandidateHasQuota(route.candidates[boundIdx], candidateFacts[boundIdx], now, route)
+    && (!turn.hasImages || candidateFacts[boundIdx].acceptsImage);
+  const currentAccountId = rebuildBoundAccount ? nativeAccountId : boundAccountId;
+  const currentKey = rebuildBoundAccount ? nativeKey : boundKey;
+  const currentIdx = rebuildBoundAccount
+    ? route.candidates.findIndex(c => modelGroupCandidateKey(c) === currentKey) : boundIdx;
   const currentFact = candidateFacts[currentIdx];
   const taskWindow = current.contextWindow;
   const currentWindow = typeof taskWindow === 'number' && Number.isFinite(taskWindow) && taskWindow > 0
@@ -377,6 +383,18 @@ export async function evaluateModelGroupBeforeSend(
       reasons,
     };
   };
+
+  if (bindingActive && rebuildBoundAccount) {
+    const latest = await deps.readBinding(sessionId);
+    if (!latest || latest.at !== storedBinding.at || latest.pickedKey !== storedBinding.pickedKey
+      || latest.selection.id !== selection.id || latest.selection.deviceId !== selection.deviceId
+      || latest.manualChoiceRevision !== storedBinding.manualChoiceRevision
+      || deps.readTaskAccount?.(sessionId, current.providerId) !== taskAccountId
+      || deps.readTaskAccount?.(sessionId, current.providerId, nativeId) !== nativeAccountId) {
+      return { action: 'keep', reason: 'unbound' };
+    }
+    return switchTo('preflight-unavailable', { ...fullPick, index: boundIdx });
+  }
 
   const alignment = bindingActive ? storedBinding.alignment : undefined;
   if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable) {

@@ -80,7 +80,7 @@ import {
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import {
@@ -143,6 +143,9 @@ import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { runSessionExecutionAction } from '../sessionExecutionActions';
 import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting';
 import * as sessionBindings from '../../model-groups/sessionBindings';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups';
+import { evaluateModelGroupBeforeSend } from '../../model-groups/turnRouting';
+import { createSessionOptionsReconciler } from '../sessionOptionsReconciler';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { IpcHarness } from './helpers/ipcHarness';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
@@ -601,6 +604,93 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
   };
   return { deps, session };
 }
+
+it.each(['first', 'second', 'stop'])('handles a persisted ACP queue head once (%s)', async owner => {
+  const profile = { agentKind: 'acp', providerId: 'acp-plugin:fixture:engine', model: 'gemini' } as const;
+  const session = createSession(profile);
+  const dispatched = Promise.withResolvers<void>();
+  const id = session.id;
+  const candidates = ['first', 'second'].map(accountId => ({ ...profile, accountId }));
+  const binding = { selection: { type: 'route' as const, id: 'order' }, pickedKey: modelGroupCandidateKey(candidates[1]), at: 1 };
+  const bind = vi.spyOn(sessionBindings, 'bindModelGroupSession').mockReturnValue(true);
+  const detached = vi.spyOn(sessionBindings, 'isModelGroupSessionDetachedForDispatch').mockResolvedValue(false);
+  onTestFinished(() => { bind.mockRestore(); detached.mockRestore(); });
+  const row = { ...profile, id, source: 'bot', sdkSessionId: 'old' as string | null, status: 'active',
+    remoteHostId: null, orcaRole: null, agentDeviceId: null };
+  const log = { info: vi.fn(), warn: vi.fn() };
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    getSessionRow: async () => ({ ...row }), getLiveSession: () => undefined, closeSession: vi.fn(),
+    listMessagesForHandoff: async () => [{ role: 'user', content: 'previous turn', createdAt: 1 }],
+    admitPluginEngineTarget: target => ({ ...target, engineName: 'Fixture', effort: 'medium', permissionMode: 'ask' }),
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row.sdkSessionId = patch.sdkSessionId ?? null; }),
+    setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(async () => 'boundary'),
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+    withCloseSuppressed: (_id, run) => run(), log,
+  };
+  const { deps } = createDeps({
+    getSession: () => undefined,
+    applyPendingAgentSwitch: async (sid, options) => {
+      await runModelGroupBeforeSend({
+        readSession: async () => ({ ...row }), commitRoutePick: vi.fn(), applySameEngineRoute: vi.fn(),
+        evaluateTurnRouting: (key, current, turn) => evaluateModelGroupBeforeSend({
+          readBinding: () => binding, now: () => 100,
+          readTaskAccount: (_id, _provider, native?: string | null) => native === 'old' && owner !== 'second' ? 'first' : 'second',
+          config: () => ({ routes: [{ id: 'order', name: 'Order', strategy: 'order', candidates }] }),
+          candidateFacts: async () => {
+            if (owner === 'stop') queue.stop(id);
+            return candidates.map(c => ({ available: c.accountId === 'second',
+              sourceName: c.accountId, modelName: c.model, windows: [], acceptsImage: true }));
+          },
+        }, key, current, turn),
+        performCrossSwitch: ({ accountChanges, commitLocalRoute, accountId, ...target }) =>
+          performSessionAgentSwitch(switchDeps, { ...target, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+            localSubscriptionAccount: { changes: accountChanges === true, commit: async () => {
+              if (accountId !== 'second') throw new Error('Unexpected account');
+              commitLocalRoute?.();
+            } } }),
+      }, sid, { signal: options?.signal, bootstrapAfterSwitch: false });
+    },
+    reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log, readSession: async () => row }),
+    bootstrapSession: vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+  }, session);
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: vi.fn(), isTurnRunning: () => false, hasPendingInteraction: () => false,
+    sendToAgent: async (sid, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(sid, msg, opts, sendOpts).finally(dispatched.resolve)).outcome,
+    getAgentKind: () => session.agentKind, getSdkSessionId: async () => row.sdkSessionId ?? undefined,
+    emitProjection: vi.fn(), touchUserSend: async () => {}, steerToAgent: vi.fn(), abortSession: async () => {},
+    createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const clientId = 'wake';
+  queue.enqueue(id, {
+    clientId, text: 'wake', persistedContent: 'wake', workingDir: session.workDir, model: profile.model,
+    effort: 'medium', permissionMode: 'default',
+    chatMessage: { clientId, content: 'wake', role: 'user', createdAt: new Date(0).toISOString() },
+    createOpts: { ...profile, workingDir: session.workDir, resumeSessionId: 'old' },
+  });
+  await dispatched.promise;
+  if (owner === 'stop') {
+    expect(switchDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    return;
+  }
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  expect(vi.mocked(deps.bootstrapSession).mock.calls[0][0].resumeSessionId).toBe(owner === 'first' ? undefined : 'old');
+  expect(switchDeps.applyAgentSwitchToDb).toHaveBeenCalledTimes(owner === 'first' ? 1 : 0);
+  if (owner === 'first') {
+    expect(switchDeps.setPendingHandoff).toHaveBeenCalledWith(id, expect.stringContaining('previous turn'), undefined);
+    expect(bind).toHaveBeenCalledOnce();
+  }
+  expect(switchDeps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  expect(session.send).toHaveBeenCalledOnce();
+  expect(deps.createDbMessage).toHaveBeenCalledOnce();
+  expect(queue.getProjection(id).pendingQueue).toEqual([]);
+});
 
 it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-disabled', 'acp-restricted'])('projects queued buddy references after lazy startup (%s)', async kind => {
   const { deps, session } = createDeps();

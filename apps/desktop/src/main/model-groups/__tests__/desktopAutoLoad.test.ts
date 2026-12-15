@@ -54,7 +54,7 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
-  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
+  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string, nativeId?: string | null) => string | undefined>(),
   subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
   providerGroupChangedListeners: new Set<(providerId: string) => void>(),
@@ -231,6 +231,7 @@ afterEach(() => {
   host.openAiGroup = null;
   host.engines = [];
   host.pluginPoolSources.clear();
+  host.pluginProbeOverride = null;
   host.pluginPoolReads = 0;
   host.quotaSources = [];
   host.quotaRouting = null;
@@ -273,6 +274,47 @@ it.each([
   expect(reader).toHaveBeenCalledExactlyOnceWith(sessionId, providerId);
   expect(projectModelGroupSessionBinding(params)?.currentAccountId).toBe('recorded');
 });
+
+it.each(['unavailable', 'healthy', 'same', 'off', 'empty', 'pending', 'changed', 'unknown', 'no pool', 'excluded'] as const)(
+  'checks the native owner of a persisted ACP route before sending (%s)', async scenario => {
+    const providerId = 'acp-plugin:fixture:engine';
+    const current = { agentKind: 'acp' as const, providerId, model: 'gemini', source: 'bot',
+      sdkSessionId: scenario === 'pending' ? '<pending>' : 'old' };
+    const candidates = ['default', 'second'].map(accountId => ({
+      agentKind: current.agentKind, providerId, model: current.model, accountId,
+    }));
+    host.route = { ...route, strategy: 'order', candidates, ...(scenario === 'off' ? { autoSwitch: false } : {}) };
+    host.binding = { selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(candidates[1]), at: 1 };
+    host.engines = [{
+      key: 'fixture:engine', providerId, ghostId: 'fixture', harnessId: 'engine', name: 'Fixture',
+      availability: { state: 'available' }, models: [{ id: 'gemini', displayName: 'Gemini' }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    }];
+    host.pluginTaskAccount.mockImplementation((_id, _provider, native) =>
+      native && scenario === 'unknown' ? undefined : native && scenario !== 'same' ? 'default' : 'second');
+    host.pluginPoolSources.set(providerId, candidates.map(({ accountId }) => ({
+      id: accountId, label: accountId, paused: false, running: 0,
+      usable: accountId === 'default' ? scenario === 'healthy' : scenario !== 'empty',
+    })));
+    if (scenario === 'no pool') host.pluginPoolSources.set(providerId, null);
+    if (scenario === 'changed') {
+      host.pluginProbeOverride = async (_id, _model, accountId) => {
+        host.binding = null;
+        return { available: accountId === 'second', pending: false };
+      };
+    }
+    const decision = await desktopModelGroupRuntime.evaluateTurnRouting('cold', current,
+      scenario === 'excluded' ? { excludedCandidateKeys: new Set([host.binding.pickedKey]) } : {});
+    if (scenario === 'changed') expect(host.binding).toBeNull();
+    if (scenario === 'unavailable' || scenario === 'healthy') {
+      expect(decision).toMatchObject({ action: 'switch', cause: 'preflight-unavailable', crossAccount: true,
+        target: { accountId: 'second' } });
+      expect(host.pluginTaskAccount).toHaveBeenCalledWith('cold', providerId, 'old');
+    } else {
+      expect(decision.action).toBe('keep');
+    }
+  },
+);
 
 it('goes on with credits that the local Codex usage shows once every source is out of quota', async () => {
   const now = Date.now();
