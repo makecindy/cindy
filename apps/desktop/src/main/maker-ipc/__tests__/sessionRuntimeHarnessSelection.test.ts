@@ -14,7 +14,11 @@ import {
   type HarnessRuntimeSelectionDeps,
 } from '../sessionRuntimeHarnessSelection';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
-import { clearAllSessionRuntimeControlStates, type SessionRuntimeProfile } from '../sessionRuntimeControl';
+import {
+  clearAllSessionRuntimeControlStates,
+  getSessionRuntimeControlSnapshot,
+  type SessionRuntimeProfile,
+} from '../sessionRuntimeControl';
 
 function setup(running = false) {
   let generation = 4;
@@ -666,7 +670,7 @@ describe('runtime harness selection', () => {
     clearAllSessionRuntimeControlStates();
   });
 
-  it('switches a plugin-engine (acp) task onto a built-in harness via readAcpSessionRuntimeProfiles and rejects device-only patches', async () => {
+  it('supports switching ACP tasks across built-in harnesses, devices, and same-engine models while keeping builtinSourceOnly blocked', async () => {
     clearAllSessionRuntimeControlStates();
     const pending = createPendingAgentSwitchRegistry();
     const acpEffective = {
@@ -677,6 +681,18 @@ describe('runtime harness selection', () => {
       effort: 'xhigh' as const,
       fastMode: false,
     };
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      permissionMode: 'ask',
+      engineName: 'Antigravity',
+    }));
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      permissionMode: 'ask',
+      engineName: 'Antigravity',
+    }));
     const switchDeps = {
       getSessionRow: vi.fn(async () => ({
         id: 'acp-s1',
@@ -691,6 +707,8 @@ describe('runtime harness selection', () => {
         sdkSessionId: 'native-acp-1',
       })),
       getLiveSession: () => ({ isTurnRunning: () => false }),
+      admitPluginEngineTarget,
+      admitRemotePluginEngineTarget,
       pendingSwitches: pending,
       onPendingSwitchChanged: vi.fn(),
       closeSession: vi.fn(),
@@ -711,6 +729,12 @@ describe('runtime harness selection', () => {
         codex: [{ id: 'gpt-6-astra', name: 'GPT-6', contextWindow: 128_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }],
       },
     };
+    const applySessionRuntimeSelection = vi.fn(async (_sid: string, model: string) => ({
+      deferred: false,
+      superseded: false,
+      generation: 1,
+      effectiveModelId: model,
+    }));
     const writer = createSessionControlRuntimeWriter({
       agentSwitchPending: pending,
       agentSwitchDeps: switchDeps,
@@ -724,7 +748,7 @@ describe('runtime harness selection', () => {
       readAcpSessionRuntimeProfiles: vi.fn(async () => ({ effective: acpEffective })),
       readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
       shouldApplyExclusiveProviderRerouteLive: () => false,
-      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      applySessionRuntimeSelection,
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       isSelfDeviceId: (id) => id === 'self-mac',
     });
@@ -732,8 +756,99 @@ describe('runtime harness selection', () => {
     expect(await writer({
       targetSessionId: 'acp-s1',
       expectedGeneration: 0,
+      patch: { fastMode: true },
+    })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: { model: 'gemini-4-carbon', effort: 'high' },
+    })).toMatchObject({
+      ok: true,
+      status: 'applied',
+      generation: 1,
+    });
+    expect(applySessionRuntimeSelection).toHaveBeenCalledWith(
+      'acp-s1',
+      'gemini-4-carbon',
+      'acp-plugin:_root__cindy-antigravity-acp:agy',
+      { effort: 'high', fastMode: false },
+      expect.objectContaining({ source: 'agent', expectedGeneration: 0 }),
+    );
+
+    const relocated = await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
       patch: { agentDeviceId: 'self-mac' },
-    })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    });
+    expect(relocated).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      effectiveProfile: acpEffective,
+      pendingMutation: {
+        profile: {
+          agentDeviceId: null,
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          effort: 'xhigh',
+          fastMode: false,
+        },
+      },
+    });
+    expect(admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+    }));
+
+    const revisedAcp = await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: { model: 'gemini-4-hydrogen', effort: 'medium' },
+    });
+    expect(revisedAcp).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      pendingMutation: {
+        profile: {
+          agentDeviceId: null,
+          agentKind: 'acp',
+          model: 'gemini-4-hydrogen',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          effort: 'medium',
+          fastMode: false,
+        },
+      },
+    });
+
+    const appliedSameAcp = await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: 'offline-mini',
+        model: 'gemini-4-carbon',
+      },
+    });
+    expect(appliedSameAcp).toMatchObject({
+      ok: true,
+      status: 'applied',
+      effectiveProfile: {
+        agentKind: 'acp',
+        agentDeviceId: 'offline-mini',
+        model: 'gemini-4-carbon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      },
+      pendingMutation: null,
+    });
+    expect(pending.get('acp-s1')).toBeUndefined();
+    expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('offline-mini', expect.objectContaining({
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-carbon',
+    }));
 
     expect(await writer({
       targetSessionId: 'acp-s1',
@@ -741,6 +856,12 @@ describe('runtime harness selection', () => {
       builtinSourceOnly: true,
       patch: { harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null },
     })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      builtinSourceOnly: true,
+      patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', model: 'default' },
+    })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
     expect(pending.get('acp-s1')).toBeUndefined();
 
     const switched = await writer({
@@ -764,6 +885,99 @@ describe('runtime harness selection', () => {
         },
       },
     });
+    clearAllSessionRuntimeControlStates();
+  });
+
+  it('switches a built-in task onto a remote ACP plugin engine via harness="acp"', async () => {
+    clearAllSessionRuntimeControlStates();
+    const pending = createPendingAgentSwitchRegistry();
+    const builtinEffective = {
+      agentKind: 'codex' as const,
+      agentDeviceId: null,
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      effort: 'high' as const,
+      fastMode: true,
+    };
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' && target.effort ? target.effort : 'high',
+      permissionMode: 'ask',
+      engineName: 'Antigravity',
+    }));
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({
+        id: 'codex-s1',
+        source: 'desktop',
+        agentKind: 'codex',
+        agentDeviceId: null,
+        model: 'gpt-6-astra',
+        providerId: 'openai',
+        status: 'active',
+        remoteHostId: null,
+        orcaRole: null,
+        sdkSessionId: 'native-codex-1',
+      })),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      admitRemotePluginEngineTarget,
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [] as never) }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => undefined) },
+        updateScheduledPreference: vi.fn(async () => true),
+      }),
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: builtinEffective,
+        effective: builtinEffective,
+        control: getSessionRuntimeControlSnapshot('codex-s1'),
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    });
+
+    const switched = await writer({
+      targetSessionId: 'codex-s1',
+      expectedGeneration: 0,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-neon',
+      },
+    });
+    expect(switched).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      effectiveProfile: builtinEffective,
+      pendingMutation: {
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: 'studio-mac',
+          model: 'gemini-4-neon',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+    expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', expect.objectContaining({
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+    }));
     clearAllSessionRuntimeControlStates();
   });
 });

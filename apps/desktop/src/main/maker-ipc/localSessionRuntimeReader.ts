@@ -30,7 +30,7 @@ export function createLocalSessionRuntimeReader(deps: {
   readControl(
     id: string,
     agentDeviceId: string | null,
-  ): Promise<Pick<SessionRuntimeSnapshot,
+  ): Promise<Pick<SessionRuntimeSnapshot<EngineKind>,
     'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource' | 'contextTokens'>>;
   ownerGuard(): () => boolean;
   readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;

@@ -465,7 +465,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         assertSharedTaskCurrent.admit();
       };
       if (runtimeStatus.agentKind === 'acp') {
-        if ((internalOptions.source !== 'user' && internalOptions.source !== 'fallback') || (live && live.agentKind !== 'acp')) {
+        if (
+          (internalOptions.source !== 'user' && internalOptions.source !== 'fallback' && internalOptions.source !== 'agent')
+          || (live && live.agentKind !== 'acp')
+        ) {
           return { deferred: false, superseded: true };
         }
         if (!runtimeStatus.providerId || !acpHarnessKeyFromProviderId(runtimeStatus.providerId)
@@ -483,15 +486,23 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const target = engineElsewhere
-          ? {
-              model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
-              effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
-            }
+          ? (internalOptions.source === 'agent' && agentSwitchDeps.admitRemotePluginEngineTarget
+              ? await agentSwitchDeps.admitRemotePluginEngineTarget(runtimeStatus.agentDeviceId!, {
+                  providerId: runtimeStatus.providerId,
+                  model,
+                  effort: atomicSelection?.effort,
+                })
+              : {
+                  model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
+                  effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
+                })
           : agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
               effort: atomicSelection?.effort,
             });
+        assertRuntimeOwnerCurrent();
+        assertSharedTaskCurrent.admit();
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
         const sameAcpModelOnly = atomicSelection?.taskChoice === true && target.model === runtimeStatus.model
           && (providerId == null || providerId === runtimeStatus.providerId);
@@ -559,7 +570,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             internalOptions.routeChangeAttribution?.by ??
             (internalOptions.source === 'fallback'
               ? 'fallback'
-              : internalOptions.runtimeSource === 'agent'
+              : internalOptions.source === 'agent' || internalOptions.runtimeSource === 'agent'
                 ? 'agent'
                 : internalOptions.configStaged
                   ? 'config-sync'
@@ -592,7 +603,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           effectiveModelId: target.model,
           effectiveProviderId: runtimeStatus.providerId,
         };
-        if (internalOptions.modelChoiceCommit) await broadcastSessionRuntimeProjection(sessionId);
+        if (internalOptions.modelChoiceCommit || internalOptions.source === 'agent') await broadcastSessionRuntimeProjection(sessionId);
         if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
         return response;
       }
