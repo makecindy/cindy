@@ -118,6 +118,8 @@ import {
 } from '../runner.desktop';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
 import { withScheduleLock } from '../scheduleLock';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
+import { scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.desktop.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
@@ -439,6 +441,7 @@ function createRunnerHarness(
     prepareModelPreferences?: MakerScheduleRunnerDeps['prepareModelPreferences'];
     resolveModelSelection?: MakerScheduleRunnerDeps['resolveModelSelection'];
     bootstrapSession?: MakerScheduleRunnerDeps['bootstrapSession'];
+    replyRequest?: MakerScheduleRunnerDeps['replyRequest'];
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
     modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
@@ -479,6 +482,7 @@ function createRunnerHarness(
     logger,
     schedulerQueue,
     bootstrapSession: opts.bootstrapSession,
+    replyRequest: opts.replyRequest,
     checkModelRoute: opts.checkModelRoute,
     acquirePendingAgentSwitch: opts.acquirePendingAgentSwitch,
     applyQueuedModelSelection: opts.applyQueuedModelSelection,
@@ -1052,6 +1056,44 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       release();
       await ordinary;
       await resumed.catch(() => {});
+    }
+  });
+
+  it.each([true, false])('checks standalone ownership before admitting a detached continuation: %s', async active => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const ctx = { ...createFireContext(), resumeSessionId: SESSION_ID };
+    const schedule = heartbeatSchedule({ targetSessionId: undefined });
+    const isActiveStandaloneRun = vi.fn(() => active);
+    let record: string | null = null;
+    const origins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {}, async read() { return record; }, async write(_, next) { record = next; },
+    }));
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'input' } }, async () => {
+      await (await origins.prepare(schedule.id, 'old'))();
+    });
+    await (await origins.prepare(schedule.id, undefined, true))();
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation(origins.read.bind(origins));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { replyRequest: scheduledReplyRequest });
+    runner.attachScheduler({ isActiveStandaloneRun, isRunSilenced: () => false } as unknown as Scheduler);
+    const fire = runner.fireManualContinuation(schedule, ctx, queue.deps.enqueuePrompt);
+    const outcome = fire.catch(error => error);
+    try {
+      if (active) {
+        await Promise.race([vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1)), fire]);
+        expect(enqueueLast(queue).origin.replyRequest).toBeUndefined();
+        await queue.accept();
+        h.emit({ type: 'done', data: {}, source: 'claude-code' });
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      } else {
+        await expect(fire).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(queue.enqueueCalls).toHaveLength(0);
+      }
+      expect(isActiveStandaloneRun).toHaveBeenCalledWith(schedule.id, ctx.runId, SESSION_ID);
+    } finally {
+      read.mockRestore();
+      ctx.abortController.abort();
+      await outcome;
     }
   });
 
