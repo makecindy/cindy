@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DeviceLinkError } from '@cindy/device-link';
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2033,7 +2034,10 @@ describe("chrome toggle, loading and video pages", () => {
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(false);
   });
 
-  it("keeps the zoomed preview through original failures and retries until the original paints", async () => {
+  it.each([
+    [Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }), 'message.lightbox.deviceOffline'],
+    [new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'), 'message.lightbox.agentNetUnavailable'],
+  ] as const)('keeps the zoomed preview through %s and retries until the original paints', async (failure, messageKey) => {
     const url = "xdt-image://cache/broken.png";
     const image = {
       key: "broken", title: "Broken", url,
@@ -2060,13 +2064,14 @@ describe("chrome toggle, loading and video pages", () => {
     finishAnimations();
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
 
-    await act(async () => { fail(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' })); });
+    await act(async () => { fail(failure); });
     const preview = () => runtime.nodes.get('message.imageLightboxPreviewLayer');
     expect(isMounted('message.imageLightboxPreviewLayer')).toBe(true);
     expect(preview().source.uri).toBe('file:///thumb.png');
     expect(preview().style[1].current.transform[4].scale).toBe(2.5);
     expect(container.textContent).toContain('message.lightbox.originalUnavailable');
-    expect(container.textContent).toContain('message.lightbox.deviceOffline');
+    expect(container.textContent).toContain(messageKey);
+    expect(container.textContent).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(true);
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
     expect(isMounted('message.imageLightboxLoadingBar')).toBe(false);

@@ -376,6 +376,8 @@
     "loadingOriginal": "方载原图…",
     "sourceMissing": "原图已不在此机，请重纳原卷。",
     "deviceOffline": "机尚未连接，请复连后再试。",
+    "agentNetUnavailable": "请查手机与电脑是否皆已启用 Agent-Net，复连后再试。",
+    "checkAgentNet": "请查 Agent-Net 设置",
     "cancelAnnotation": "罢标注",
     "cancel": "罢",
     "undoLastStroke": "撤上一笔",

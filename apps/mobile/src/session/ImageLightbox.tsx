@@ -24,7 +24,7 @@ import { Download, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
   X,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
-import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, typeScale } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
   cancelAnimation,
@@ -1964,7 +1964,13 @@ const makeStyles = (colors: ThemeColors) =>
   pagePreviewLayer: { ...absoluteFill },
   pageSpinnerLayer: { ...absoluteFill, alignItems: 'center', justifyContent: 'center' },
   originalNotice: { position: 'absolute' },
-    stateText: { color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
+  stateText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    paddingHorizontal: spacing.xl,
+    textAlign: 'center',
+  },
   retryButton: {
     borderColor: colors.border,
     borderRadius: radius.pill,
