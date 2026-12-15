@@ -1,4 +1,5 @@
 import type { SidebarSessionEntry } from './automationSidebarGrouping';
+import { mergeVisibleReorder } from '../hooks/helpers/sidebarFilterCore';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 
 const AUTOMATION_GROUP_ENTRY_PREFIX = 'automation-group:';
@@ -15,12 +16,16 @@ export function sidebarSessionEntrySessionKeys(entry: SidebarSessionEntry): stri
     : entry.group.sessions.map(sessionRowKey);
 }
 
-export function visibleSessionOrderFromEntryIds(
+export function mergedSessionOrderFromEntryIds(
   entries: readonly SidebarSessionEntry[],
   orderedEntryIds: readonly string[],
 ): string[] {
   const entryById = new Map(entries.map((entry) => [sidebarSessionEntrySortId(entry), entry]));
-  return orderedEntryIds.flatMap((id) => {
+  const mergedIds = mergeVisibleReorder(
+    entries.map(sidebarSessionEntrySortId),
+    orderedEntryIds,
+  );
+  return mergedIds.flatMap((id) => {
     const entry = entryById.get(id);
     return entry ? sidebarSessionEntrySessionKeys(entry) : [];
   });

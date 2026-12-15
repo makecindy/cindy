@@ -25,8 +25,8 @@ import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
 import {
+  mergedSessionOrderFromEntryIds,
   sidebarSessionEntrySortId,
-  visibleSessionOrderFromEntryIds,
 } from '../lib/sidebarSessionOrder';
 
 const MANUAL_SESSION_SORT_SCOPE = 'project-sessions';
@@ -223,9 +223,9 @@ export function SessionEntryList({
   const handleManualReorder = useCallback(
     (newOrderIds: readonly string[]) => {
       if (!manualReorder) return;
-      const visibleSessionOrder = visibleSessionOrderFromEntryIds(entries, newOrderIds);
-      if (visibleSessionOrder.length === 0) return;
-      manualReorder(visibleSessionOrder, activeSessionKeys);
+      const orderedSessionKeys = mergedSessionOrderFromEntryIds(entries, newOrderIds);
+      if (orderedSessionKeys.length === 0) return;
+      manualReorder(orderedSessionKeys, activeSessionKeys);
     },
     [activeSessionKeys, entries, manualReorder],
   );

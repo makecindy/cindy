@@ -1081,18 +1081,6 @@ export function retainStoredSessionKeys(
   return result;
 }
 
-export function nextManualSessionOrder(
-  stored: readonly string[],
-  displayedKeys: readonly string[],
-  visibleOrder: readonly string[],
-): string[] {
-  const base =
-    stored.length > 0
-      ? retainStoredSessionKeys(reconcileManualSessionOrder(stored, displayedKeys), stored)
-      : [...displayedKeys];
-  return mergeVisibleManualSessionOrder(base, visibleOrder);
-}
-
 export function resolveManualSessionOrderEntry(
   orders: Readonly<Record<string, readonly string[]>>,
   projectKey: string,

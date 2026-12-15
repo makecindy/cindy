@@ -69,7 +69,8 @@ import {
   loadManualProjectOrder,
   loadManualProjectSessionOrders,
   persistManualProjectSessionOrders,
-  nextManualSessionOrder,
+  filterManualSessionOrder,
+  retainStoredSessionKeys,
   resolveManualSessionOrderEntry,
   migrateLegacyManualSort,
   loadManualPinnedOrder,
@@ -718,7 +719,8 @@ export function useSidebarFilter(
       setManualSessionOrdersState((prev) => {
         const entry = resolveManualSessionOrderEntry(prev, key, projectKeyScope);
         const stored = entry.order;
-        const next = nextManualSessionOrder(stored, activeSessionKeys, visibleSessionOrder);
+        const ordered = filterManualSessionOrder(visibleSessionOrder, activeSessionKeys);
+        const next = stored.length > 0 ? retainStoredSessionKeys(ordered, stored) : ordered;
         if (stored.length === 0 && sameStringArray(next, activeSessionKeys)) return prev;
         if (stored.length > 0 && sameStringArray(stored, next)) return prev;
         const updated: Record<string, string[]> = { ...prev };

@@ -8,7 +8,6 @@ import {
   loadProjectOrder,
   loadSortBy,
   mergeVisibleManualSessionOrder,
-  nextManualSessionOrder,
   persistManualProjectSessionOrders,
   persistSortBy,
   reconcileManualSessionOrder,
@@ -22,9 +21,9 @@ import {
 } from '@/features/cc-agent/lib/mainListModel';
 import { withProjectSessions, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
 import {
+  mergedSessionOrderFromEntryIds,
   sidebarSessionEntrySortId,
   sidebarSessionEntrySessionKeys,
-  visibleSessionOrderFromEntryIds,
 } from '@/features/cc-agent/lib/sidebarSessionOrder';
 import type { SidebarSessionEntry } from '@/features/cc-agent/lib/automationSidebarGrouping';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
@@ -224,39 +223,59 @@ describe('reconcileManualSessionOrder', () => {
   });
 });
 
-describe('nextManualSessionOrder', () => {
-  it('merges a visible reorder into the displayed baseline so hidden rows keep their slot', () => {
-    const stored = ['a', 'b', 'c', 'd', 'e'];
-    const displayed = ['n', 'a', 'b', 'c', 'd', 'e'];
-    expect(nextManualSessionOrder(stored, displayed, ['d', 'n', 'a', 'b', 'c'])).toEqual([
-      'd',
-      'n',
-      'a',
-      'b',
-      'c',
-      'e',
-    ]);
+describe('mergedSessionOrderFromEntryIds', () => {
+  const groupEntry = (members: Session[]): SidebarSessionEntry => ({
+    kind: 'automation-group',
+    group: {
+      id: 'auto',
+      legacyId: null,
+      scheduleId: 'schedule',
+      scheduleStatus: 'active',
+      scheduleSource: 'user',
+      nextFireAt: null,
+      workingDir: '/repo',
+      projectConfigId: null,
+      title: 'auto',
+      sessions: members,
+      attentionSessionIds: [],
+    } as unknown as Extract<SidebarSessionEntry, { kind: 'automation-group' }>['group'],
   });
 
-  it('keeps filtered-out stored keys while a new task is inserted by display position', () => {
-    const stored = ['a', 'b', 'c', 'd', 'e'];
-    const displayed = ['n', 'a', 'b', 'c', 'd'];
-    expect(nextManualSessionOrder(stored, displayed, ['d', 'n', 'a', 'b', 'c'])).toEqual([
-      'd',
-      'n',
-      'a',
-      'b',
-      'c',
-      'e',
-    ]);
+  it('keeps automation groups atomic and leaves rows below the fold in place', () => {
+    const entries: SidebarSessionEntry[] = [
+      { kind: 'session', session: session({ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }) },
+      groupEntry([
+        session({ id: 'g1', updatedAt: '2026-01-07T00:00:00.000Z' }),
+        session({ id: 'g2', updatedAt: '2026-01-08T00:00:00.000Z' }),
+      ]),
+      { kind: 'session', session: session({ id: 'b', updatedAt: '2026-01-03T00:00:00.000Z' }) },
+      { kind: 'session', session: session({ id: 'c', updatedAt: '2026-01-04T00:00:00.000Z' }) },
+      { kind: 'session', session: session({ id: 'd', updatedAt: '2026-01-05T00:00:00.000Z' }) },
+      { kind: 'session', session: session({ id: 'h', updatedAt: '2026-01-06T00:00:00.000Z' }) },
+    ];
+    expect(
+      mergedSessionOrderFromEntryIds(entries, [
+        'automation-group:auto',
+        ':a',
+        ':b',
+        ':c',
+        ':d',
+      ]),
+    ).toEqual([':g1', ':g2', ':a', ':b', ':c', ':d', ':h']);
   });
 
-  it('starts from the displayed order when the project has no stored order', () => {
-    expect(nextManualSessionOrder([], ['n', 'a', 'b', 'c'], ['b', 'n', 'a'])).toEqual([
-      'b',
-      'n',
-      'a',
-      'c',
+  it('expands automation members in their own order and ignores unknown entry ids', () => {
+    const entries: SidebarSessionEntry[] = [
+      { kind: 'session', session: session({ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }) },
+      groupEntry([
+        session({ id: 'b', updatedAt: '2026-01-02T00:00:00.000Z' }),
+        session({ id: 'c', updatedAt: '2026-01-03T00:00:00.000Z' }),
+      ]),
+    ];
+    expect(mergedSessionOrderFromEntryIds(entries, ['automation-group:auto', ':a', ':missing'])).toEqual([
+      ':b',
+      ':c',
+      ':a',
     ]);
   });
 });
@@ -480,7 +499,7 @@ describe('sidebar session entry order helpers', () => {
     expect(entries.map(sidebarSessionEntrySortId)).toEqual([':a', 'automation-group:auto']);
     expect(sidebarSessionEntrySessionKeys(entries[1] as SidebarSessionEntry)).toEqual([':b', ':c']);
     expect(
-      visibleSessionOrderFromEntryIds(entries, ['automation-group:auto', ':a', ':missing']),
+      mergedSessionOrderFromEntryIds(entries, ['automation-group:auto', ':a', ':missing']),
     ).toEqual([':b', ':c', ':a']);
   });
 });
