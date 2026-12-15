@@ -24,6 +24,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CreateWorkerForm, WorkerDraftValues } from './workerFormDraft';
+import { writeWorkerModelMemoryEdits } from './workerModelMemory';
 import { workerStarterTaskKey } from './workerTemplates';
 
 type MemoryHome = 'host' | 'controller' | 'none';
@@ -176,10 +177,14 @@ export function createTeamSubmissionRecorder(
     if (form.botId || form.carrySourceContext !== undefined || !isDataOwnerGenerationCurrent(owner)) return;
     const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, translate, true);
     const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
-    const remember = () => rememberWorkerSubmission({
-      owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,
-      permission, route: teamModelRoute(form, values), memoryHome: 'none',
-    });
+    const remember = () => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (values?.pendingModelMemoryEdits) writeWorkerModelMemoryEdits(values.pendingModelMemoryEdits);
+      return rememberWorkerSubmission({
+        owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,
+        permission, route: teamModelRoute(form, values), memoryHome: 'none',
+      });
+    };
     if (!leadDeviceId) {
       void remember();
       return;

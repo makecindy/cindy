@@ -71,16 +71,8 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 import {
-  agentDeviceModelMemoryAccessors,
   useAgentDeviceModelMemoryVersion,
 } from '@/state/agentDeviceModelMemory';
-import {
-  getProviderModelEffort,
-  getProviderModelFast,
-  setProviderModelChoice,
-  setProviderModelEffort,
-  setProviderModelFast,
-} from '@/state/providerModelMemory';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   EMPTY_WORKER_ROLE_PREFS,
@@ -151,6 +143,7 @@ import {
   type WorkerTeamLimits,
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
+import { deferWorkerModelMemory, workerModelMemoryFor, type WorkerModelMemoryEdit } from './workerModelMemory';
 import { rememberTeamRoleEdit, teamRoleDraftDefaults, workerModelSnapshot, type TeamRoleEdit } from './workerTeamRoleSettings';
 import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from './workerTeamDraftMemory';
 import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavoriteDraft';
@@ -173,14 +166,6 @@ import {
 type PermissionResetErrorKey =
   | 'orca.createWorker.permissionRestoreFailed'
   | 'orca.createWorker.permissionRestoreWindowUnavailable';
-
-const LOCAL_WORKER_MODEL_MEMORY = {
-  getEffort: getProviderModelEffort,
-  setEffort: setProviderModelEffort,
-  setChoice: setProviderModelChoice,
-  getFast: getProviderModelFast,
-  setFast: setProviderModelFast,
-};
 
 export { isAbsoluteRemoteDir, type CreateWorkerForm, type ExecutionDeviceOption };
 
@@ -392,6 +377,21 @@ function CreateWorkerPopoverForm({
     if (teamMemberRef.current) teamMemberRef.current.onChange(update);
     else setSingleDraft(update);
   }, []);
+  const pickerModelMemory = useCallback((deviceId: string | null) => teamMemberRef.current
+    ? deferWorkerModelMemory(
+      deviceId,
+      () => teamMemberRef.current?.member.values.pendingModelMemoryEdits ?? [],
+      (edit: WorkerModelMemoryEdit) => setDraft(current => ({
+        ...current,
+        pendingModelMemoryEdits: [
+          ...(current.pendingModelMemoryEdits ?? []).filter(previous =>
+            previous.kind !== edit.kind || previous.deviceId !== edit.deviceId
+            || edit.args.slice(0, 3).some((value, index) => value !== previous.args[index])),
+          edit,
+        ],
+      })),
+    )
+    : workerModelMemoryFor(deviceId), [setDraft]);
   const rememberRoleEdit = useCallback((edit: TeamRoleEdit) => {
     const member = teamMemberRef.current;
     if (member) member.context.rememberRoleEdit(member.member.id, edit);
@@ -448,11 +448,11 @@ function CreateWorkerPopoverForm({
       const next = typeof action === 'function' ? action(previous) : action;
       if (previous === next) return memory;
       if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) {
-        const { unsavedDraft, favoriteDrafts, selection, roleSettings, roleSettingsLeadId } = memory;
-        if (!selection?.favoriteId) return { confirmedDraft: memory.confirmedDraft, unsavedDraft, roleSettings, roleSettingsLeadId, favoriteDrafts };
+        const { unsavedDraft, favoriteDrafts, selection, roleSettings } = memory;
+        if (!selection?.favoriteId) return { confirmedDraft: memory.confirmedDraft, unsavedDraft, roleSettings, favoriteDrafts };
         const remaining = new Map(favoriteDrafts);
         remaining.delete(selection.favoriteId);
-        return { confirmedDraft: memory.confirmedDraft, unsavedDraft, roleSettings, roleSettingsLeadId, favoriteDrafts: remaining.size ? remaining : undefined };
+        return { confirmedDraft: memory.confirmedDraft, unsavedDraft, roleSettings, favoriteDrafts: remaining.size ? remaining : undefined };
       }
       return { ...memory, draft: next };
     });
@@ -1490,8 +1490,8 @@ function CreateWorkerPopoverForm({
       patchDraft({ providerSource: narrowed });
       if (!modelId) return;
       if (modelId === model && narrowed !== null && narrowed === effectiveBefore && reconciledEffort === undefined && reconciledFast === undefined) {
-        if (!editingTeamMember && !deviceId && currentModel && currentModel.efforts.length > 0) {
-          setProviderModelChoice(agent, narrowed, modelId, effort);
+        if (!deviceId && currentModel && currentModel.efforts.length > 0) {
+          pickerModelMemory(null).setChoice?.(agent, narrowed, modelId, effort);
         }
         return;
       }
@@ -1510,7 +1510,7 @@ function CreateWorkerPopoverForm({
       const validEfforts: readonly string[] = effortMeta.efforts;
       const remembered =
         reconciledEffort ??
-        (!deviceId && providerId ? getProviderModelEffort(agent, providerId, modelId) : undefined);
+        (!deviceId && providerId ? pickerModelMemory(null).getEffort(agent, providerId, modelId) : undefined);
       let nextEffort: Effort | null = null;
       if (remembered && validEfforts.includes(remembered)) {
         nextEffort = remembered;
@@ -1518,14 +1518,14 @@ function CreateWorkerPopoverForm({
         nextEffort = effortMeta.defaultEffort ?? effortMeta.efforts[effortMeta.efforts.length - 1];
       }
       if (nextEffort) patchDraft({ effort: nextEffort });
-      if (!editingTeamMember && !deviceId && effortSourceId && nextEffort) {
-        setProviderModelChoice(agent, effortSourceId, modelId, nextEffort);
+      if (!deviceId && effortSourceId && nextEffort) {
+        pickerModelMemory(null).setChoice?.(agent, effortSourceId, modelId, nextEffort);
       }
       if (!providerFastSupported(narrowed, modelId)) {
         patchDraft({ fast: false });
       } else {
         const rememberedFast = !deviceId && providerId
-          ? getProviderModelFast(agent, providerId, modelId)
+          ? pickerModelMemory(null).getFast(agent, providerId, modelId)
           : undefined;
         patchDraft({ fast: (reconciledFast ?? rememberedFast) === true });
       }
@@ -1535,9 +1535,9 @@ function CreateWorkerPopoverForm({
       agent,
       currentModel,
       deviceId,
-      editingTeamMember,
       effort,
       model,
+      pickerModelMemory,
       narrowProviderSource,
       providerFastSupported,
       providerSource,
@@ -1545,15 +1545,9 @@ function CreateWorkerPopoverForm({
     ],
   );
 
-  const modelMemory = useMemo(
-    () =>
-      editingTeamMember ? undefined : agentDeviceId
-        ? agentDeviceModelMemoryAccessors(agentDeviceId)
-        : deviceId
-          ? undefined
-          : LOCAL_WORKER_MODEL_MEMORY,
-    [agentDeviceId, deviceId, editingTeamMember],
-  );
+  const modelMemory = useMemo(() => agentDeviceId || !deviceId
+    ? pickerModelMemory(agentDeviceId)
+    : undefined, [agentDeviceId, deviceId, pickerModelMemory]);
   const activeMemorySourceId = !modelMemory
     ? null
     : narrowProviderSource(providerSource, model)
@@ -1590,14 +1584,11 @@ function CreateWorkerPopoverForm({
             devices: agentDevices,
             catalogHostDeviceId: executionDeviceId ? undefined : catalogHostDeviceId,
             selectedDeviceId: agentDeviceId,
-            ...(workerHostDeviceId ? { homeDeviceId: workerHostDeviceId } : {}),
-            ...(!editingTeamMember && {
-              ...(!workerHostDeviceId && { localModelMemory: LOCAL_WORKER_MODEL_MEMORY }),
-              deviceModelMemory: agentDeviceModelMemoryAccessors,
-            }),
+            ...(workerHostDeviceId ? { homeDeviceId: workerHostDeviceId } : { localModelMemory: pickerModelMemory(null) }),
+            deviceModelMemory: pickerModelMemory,
           }
         : undefined,
-    [agentDeviceId, agentLocationSelectable, workerHostDeviceId, agentDevices, executionDeviceId, catalogHostDeviceId, editingTeamMember],
+    [agentDeviceId, agentLocationSelectable, workerHostDeviceId, agentDevices, executionDeviceId, catalogHostDeviceId, pickerModelMemory],
   );
   const agentDeviceName = agentDeviceId
     ? (agentDevices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
@@ -2472,7 +2463,7 @@ function CreateWorkerPopoverForm({
       const values = memory.draft?.members.find(member => member.id === id)?.values;
       if (!values) return memory;
       const roleSettings = rememberTeamRoleEdit(memory.roleSettings, values, scopeForExecution(values.executionDeviceId), edit);
-      return roleSettings === memory.roleSettings ? memory : { ...memory, roleSettings, roleSettingsLeadId: leadSessionId };
+      return roleSettings === memory.roleSettings ? memory : { ...memory, roleSettings };
     }),
     modelSnapshots,
     props: {

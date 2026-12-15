@@ -1,3 +1,4 @@
+import type { WorkerModelMemoryEdit } from './workerModelMemory';
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -62,6 +63,7 @@ export interface WorkerDraftValues {
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
   modelSettingsEdited?: true;
+  pendingModelMemoryEdits?: readonly WorkerModelMemoryEdit[];
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;
 }

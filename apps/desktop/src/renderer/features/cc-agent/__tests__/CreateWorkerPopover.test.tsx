@@ -840,7 +840,7 @@ describe('CreateWorkerPopover', () => {
     const owner = 'team-panel-role-memory';
     const remote = 'mac-mini';
     const localModel = model('codex/gpt-5.5', ['high'], 'high');
-    const pickedModel = model('gpt-5.5', ['low', 'high'], 'high');
+    const pickedModel = model('gpt-5.5', ['low', 'medium', 'high'], 'high');
     const remoteModel = model('codex/remote-default', ['low'], 'low');
     const role = 'Architect';
     setUpNewTaskFavorites(owner);
@@ -876,12 +876,15 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(screen.getByTestId('permission-selector'));
     expect(permission()).toBe('auto');
     await expectModel(pickedModel.id);
+    fireEvent.click(screen.getByTestId('edit-active-effort'));
     fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), { target: { value: 'First member only' } });
     addLocal();
     await pick();
     await expectModel(pickedModel.id);
     expect(permission()).toBe('auto');
     expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' }).value).toBe('');
+    fireEvent.click(screen.getByTestId('pick-medium-effort'));
+    expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBeUndefined();
     view.unmount();
 
     const single = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} leadModel={props.leadModel} />);
@@ -918,7 +921,11 @@ describe('CreateWorkerPopover', () => {
     expect(submit.mock.calls[0][0].map(member => member.form.model)).toEqual([
       pickedModel.id, pickedModel.id, localModel.id, remoteModel.id,
     ]);
+    expect(submit.mock.calls[0][0].slice(0, 2).map(member => member.form.effort)).toEqual(['low', 'medium']);
+    for (const member of submit.mock.calls[0][0]) expect(member.form).not.toHaveProperty('pendingModelMemoryEdits');
+    expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBeUndefined();
     await finish();
+    expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBe('medium');
     expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory[role]?.modelSelectionByHost?.[
       workerModelSelectionScope(owner, 'local')
     ]).toMatchObject({ model: localModel.id });

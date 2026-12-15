@@ -6,7 +6,8 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import { createTeamSubmissionRecorder } from '../workerSubmissionMemory';
-import type { CreateWorkerForm } from '../workerFormDraft';
+import { getAgentDeviceModelFast, setAgentDeviceModelFast } from '@/state/agentDeviceModelMemory';
+import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
 
 const first: CreateWorkerForm = {
   role: 'reviewer', initialTask: 'First actual task', workerPermissionMode: 'auto',
@@ -92,6 +93,15 @@ it('remembers a Worker once when the roster confirms a lost creation receipt', a
     .mockResolvedValueOnce({ teamId: 'existing-team', workers: [] })
     .mockResolvedValue({ teamId: 'existing-team', workers: [worker] });
   const members = [{ id: 'reviewer', form: first, displayName: 'Reviewer' }];
+  const provider = 'receipt-provider';
+  const device = 'receipt-execution-computer';
+  const readFast = () => getAgentDeviceModelFast(device, 'codex', provider, first.model);
+  const draft = { pinnedDevices: [], customRoles: [], members: [{
+    id: 'reviewer',
+    values: { ...createWorkerDraft(false), initialTask: first.initialTask, pendingModelMemoryEdits: [{
+      deviceId: device, kind: 'fast' as const, args: ['codex', provider, first.model, true],
+    }] },
+  }] } satisfies import('../workerTeamDraft').WorkerTeamDraft;
   const run = orcaTeamEnableRuns.start({
     translate: key => key,
     leadSessionId, members,
@@ -102,18 +112,22 @@ it('remembers a Worker once when the roster confirms a lost creation receipt', a
       return { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Lost receipt after creation') } };
     },
     readRoster,
-  }, { members: [], pinnedDevices: [], customRoles: [] }, undefined, { appendTeam: { id: 'existing-team', existingMembers: [] } });
+  }, draft, undefined, { appendTeam: { id: 'existing-team', existingMembers: [] } });
   const result = await run!.queue.start();
   expect(result.reconciliation).toEqual([]);
   expect(result.members[0].progress.status).toBe('uncertain');
   expect(readWorkerCreationPrefs()).toEqual(previous);
   expect(dispatchEvent).not.toHaveBeenCalled();
+  expect(readFast()).toBeUndefined();
   await expect(run!.queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'reviewer', worker }]);
   const saved = readWorkerCreationPrefs();
   expect(readWorkerRolePrefs(saved, owner).memory.reviewer).toEqual({ task: first.initialTask, permission: 'auto' });
   expect(workerPermissionOverride(saved, owner)).toBe('auto');
   expect(saved.lastAgent).toBe(previous.lastAgent);
   expect(dispatchEvent).toHaveBeenCalledOnce();
+  expect(readFast()).toBe(true);
+  setAgentDeviceModelFast(device, 'codex', provider, first.model, false);
   await expect(run!.queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'reviewer', worker }]);
   expect(dispatchEvent).toHaveBeenCalledOnce();
+  expect(readFast()).toBe(false);
 });
