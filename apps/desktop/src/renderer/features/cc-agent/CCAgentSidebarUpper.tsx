@@ -2382,7 +2382,10 @@ function ExpandedView({
     visibleUnclassified.length > 0 ||
     visibleProjectsWithVendor.length > 0 ||
     visibleDialogues.length > 0;
+  const hasHiddenProjectEntries =
+    taskListMode === 'tasks' && hiddenSidebarProjectNodes.length > 0;
   const hasVisibleSidebarContent = visiblePinnedEntries.length > 0
+    || hasHiddenProjectEntries
     || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());

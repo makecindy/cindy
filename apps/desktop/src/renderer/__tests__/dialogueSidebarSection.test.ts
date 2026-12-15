@@ -88,6 +88,22 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     expect(sidebarSource).toContain('matchesSidebarSessionStatus');
   });
 
+  it('keeps the hidden-project restore entry alive while remote tasks load or fail', () => {
+    const contentDefinitionIndex = sidebarSource.indexOf('const hasHiddenProjectEntries');
+    expect(contentDefinitionIndex).toBeGreaterThanOrEqual(0);
+    const contentDefinition = sidebarSource.slice(
+      contentDefinitionIndex,
+      contentDefinitionIndex + 400,
+    );
+    expect(contentDefinition).toContain(
+      "taskListMode === 'tasks' && hiddenSidebarProjectNodes.length > 0",
+    );
+    expect(contentDefinition).toContain('|| hasHiddenProjectEntries');
+    expect(sidebarSource).toContain(
+      'remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent',
+    );
+  });
+
   it('shows remote directory/task loading and failures before connecting or authoritative empty states', () => {
     const failureIndex = sidebarSource.indexOf(
       'remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent',
