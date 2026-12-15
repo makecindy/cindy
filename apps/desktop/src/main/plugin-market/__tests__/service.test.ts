@@ -20,6 +20,12 @@ import { handleGhostHarnessesRequest } from '../../cindy-brain/runtime/ghostHarn
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { readInitializedGhostUninstallRoster, uninstallGhostAndCleanup } from '../../cindy-brain/index.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
+import { GhostIdleReaper } from '../../cindy-brain/ghostIdleReaper.js';
+import { GhostPanelGuestRegistry } from '../../cindy-brain/ghostPanelGuestRegistry.js';
+import { AppConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
+import { McpAppsHost, appServerRevision } from '../../mcp-apps/host.js';
+import { createPluginAppTransport } from '../../mcp-apps/pluginServer.js';
+import { createMcpAppsRuntime } from '../../mcp-apps/runtimeCore.js';
 import { assertConfirmedGhostUninstallOwner } from '../../cindy-brain/confirmedGhostUninstall.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement.js';
@@ -1618,6 +1624,45 @@ describe('PluginMarketService migration and defaultInstall', () => {
     await expect(h.service.query({ scope: 'public', sort: 'updated', counts: false, cursor: page.nextCursor }))
       .rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
     expect(h.api.catalog).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'updated', cursor: opaqueCursor }));
+  });
+
+  it.each(['browse', 'search', 'legacy search'])('recovers the %s catalog and signs two continuations after retry', async mode => {
+    const plugin = summary({ scope: 'public' });
+    const h = harness([plugin]);
+    const browsing = mode === 'browse';
+    const sort = browsing ? 'updated' : 'relevance';
+    const sortFields = mode === 'legacy search' ? {} : { sort, sorts: [{ key: sort, label: sort }] };
+    const response = { schemaVersion: 2 as const, plugins: [plugin], counts: null, ...sortFields, currentOrganization: null };
+    const prefix = mode === 'search' ? 's4.' : '';
+    h.api.catalog.mockResolvedValueOnce({ ...response, nextCursor: 'before-outage' })
+      .mockRejectedValueOnce(mode === 'search' ? new ServerApiError('HTTP_400', 400, 'Invalid cursor') : new Error('fetch failed'))
+      .mockResolvedValueOnce({ ...response, nextCursor: `${prefix}after-outage:1` })
+      .mockResolvedValueOnce({ ...response, nextCursor: `${prefix}after-outage:2` })
+      .mockResolvedValueOnce({ ...response, nextCursor: null });
+    const input = { scope: 'public', query: browsing ? '' : 'test', counts: false } as const;
+    const head = { ...input, ...(browsing ? { sort: 'default' } : {}) };
+    const continuation = { ...input, ...(browsing ? { sort } : {}) };
+
+    const before = await h.service.query(head);
+    expect(before.unavailableReason).toBeNull();
+    const unavailable = await h.service.query(mode === 'search' ? { ...continuation, cursor: before.nextCursor } : head);
+    expect(unavailable).toMatchObject({ items: [], counts: null, nextCursor: null, unavailableReason: 'unavailable' });
+    expect(unavailable).not.toHaveProperty('sort');
+    expect(unavailable).not.toHaveProperty('sorts');
+    const first = await h.service.query(head);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await h.service.query({ ...continuation, cursor: first.nextCursor });
+    expect(second.nextCursor).not.toBeNull();
+    const third = await h.service.query({ ...continuation, cursor: second.nextCursor });
+    expect(third).toMatchObject({ nextCursor: null, unavailableReason: null });
+    if (browsing) expect(third.sort).toBe(sort);
+    else {
+      expect(third).not.toHaveProperty('sort');
+      for (const [request] of h.api.catalog.mock.calls) expect(request).not.toHaveProperty('sort');
+    }
+    expect(h.api.catalog.mock.calls.map(([request]) => [request?.sort, request?.cursor]))
+      .toEqual([[head.sort, null], [head.sort, mode === 'search' ? 'before-outage' : null], [head.sort, null],
+        [continuation.sort, `${prefix}after-outage:1`], [continuation.sort, `${prefix}after-outage:2`]]);
   });
 
   it('reports a removed plugin as NOT_FOUND even without a directory summary', async () => {
@@ -8579,6 +8624,102 @@ describe('PluginMarketService install consent', () => {
       items: [{ installState: 'installed', version: '2.0.0' }],
     });
     expect(runtime.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a hidden plugin View busy for upgrades and idle reaping independently of its legacy panel', async () => {
+    const { item, h } = upgradeFixture({});
+    const ghost = runtime.ghosts[0] as InstalledGhost;
+    const instance = installedGhostStoragePart(ghost);
+    let visible = true;
+    let now = 1_000_000;
+    const caller = 'renderer:41';
+    const task = 'upgrade-view-task';
+    const resourceUri = 'ui://upgrade-proof';
+    const config: AppServerConfig = {
+      id: 'upgrade-proof', url: '', transport: 'in-process', plugin: {
+        instance, directory: ghost.dir, revision: 'approved', packageSha256: 'approved',
+        trust: 'unverified', title: 'Upgrade proof', domains: [], assertCurrent() {},
+        assetPage: () => undefined, browserFeatures: () => undefined,
+        createTransport: () => createPluginAppTransport({
+          instance, revision: 'approved', tools: [],
+          ui: { resources: [{ uri: resourceUri, file: 'page.html' }], tools: {} },
+          assertCurrent() {}, readHtml: () => '<main>Upgrade proof</main>',
+          call: async () => ({ content: [] }),
+        }),
+      },
+    };
+    const appRuntime = createMcpAppsRuntime();
+    const connection = new AppConnection(config);
+    const host = new McpAppsHost({
+      owner: () => ghost, config: () => config, connection: () => connection,
+      readCard: async () => { throw new Error('Expected a named resource'); },
+      writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
+      localPluginEnvironment: () => ({
+        read: () => ({ region: 'global', window: { visible, focused: visible } }),
+        subscribe: () => () => {},
+      }),
+    });
+    appRuntime.setMcpAppsHost(host);
+    const { hasAdditionalGhostActivity } = await import('../../cindy-brain/index.js');
+    const busyPort = vi.mocked(hasAdditionalGhostActivity);
+    const previousBusyPort = busyPort.getMockImplementation();
+    busyPort.mockImplementation(appRuntime.hasActivePluginAppInstance);
+    const panels = new GhostPanelGuestRegistry();
+    const hasActivePanel = (id: string) => panels.hasActiveHolderForInstance(id);
+    const stopped = vi.fn();
+    const reaper = new GhostIdleReaper({
+      listRuntimeStates: () => ({ [instance]: 'running' }),
+      getGhost: () => ghost, stopRuntime: stopped, isEventSubscribed: () => false,
+      hasActivePanel, isBusy: appRuntime.hasActivePluginAppInstance,
+      getLastActivityAt: () => null, now: () => now,
+    });
+    reaper.onRuntimeStateChanged(instance, 'running');
+    now += 6 * 60_000;
+    try {
+      const panel = await panels.acquire(instance);
+      expect(panel.acquired).toBe(true);
+      expect(hasActivePanel(instance)).toBe(true);
+      expect(appRuntime.hasActivePluginAppInstance(instance)).toBe(false);
+      expect(reaper.sweep()).toEqual([]);
+      const { viewId } = await host.openResource(caller, task, {
+        id: 'upgrade-proof', title: 'Upgrade proof', serverId: config.id,
+        serverRevision: appServerRevision(config), resourceUri, assertCurrent() {},
+      }, {});
+      expect(appRuntime.hasActivePluginAppInstance(instance)).toBe(true);
+      visible = false;
+      await host.setSuspended(caller, task, viewId, true, true);
+      const released = vi.fn();
+      const release = host.waitForRetentionRelease(caller, task, viewId, Date.now(), true).then(released);
+      expect(hasActivePanel(instance)).toBe(true);
+      expect(panels.release(instance, panel.token!)).toBe(true);
+      expect(hasActivePanel(instance)).toBe(false);
+      expect(appRuntime.hasActivePluginAppInstance(instance)).toBe(true);
+      expect(reaper.sweep()).toEqual([]);
+      await expect(h.service.snapshot()).resolves.toMatchObject({
+        items: [{ installState: 'update-available', version: '2.0.0' }],
+      });
+      expect(h.api.download).not.toHaveBeenCalled();
+      expect(released).not.toHaveBeenCalled();
+
+      await host.teardown(caller, task, viewId, true);
+      await release;
+      expect(released).toHaveBeenCalledExactlyOnceWith(false);
+      expect(appRuntime.hasActivePluginAppInstance(instance)).toBe(false);
+      expect(hasActivePanel(instance)).toBe(false);
+      expect(reaper.sweep()).toEqual([instance]);
+      expect(stopped).toHaveBeenCalledExactlyOnceWith(instance);
+      expect(h.api.download).not.toHaveBeenCalled();
+      await expect(h.service.snapshot()).resolves.toMatchObject({
+        items: [{ installState: 'installed', version: '2.0.0' }],
+      });
+      expect(runtime.install).toHaveBeenCalledOnce();
+    } finally {
+      busyPort.mockImplementation(previousBusyPort!);
+      reaper.dispose();
+      panels.dispose();
+      await host.reset();
+      await connection.close();
+    }
   });
 
   it('defers automatic updates during active tasks or recent use and drains on idle without re-polling catalog', async () => {

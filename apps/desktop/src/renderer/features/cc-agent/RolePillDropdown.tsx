@@ -176,7 +176,7 @@ function useWorkerMetadata(worker: WorkerInfo) {
   const device = worker.executionDevice;
   const leadDeviceId = useContext(WorkerEngineDeviceContext);
   const model = useWorkerModelName({
-    ...worker, modelId: worker.model, modelLabel: worker.modelGroupRouteName, executionDeviceId: device?.deviceId,
+    ...worker, modelId: worker.model, executionDeviceId: device?.deviceId,
   }, leadDeviceId, device?.reachable !== false);
   const effort = model ? workerEffortLabel(t, worker.effort) : null;
   const deviceName = device ? workerDeviceName(t, device) : null;
@@ -316,7 +316,7 @@ function WorkerAvatar({
   const icon = agent === 'acp' && providerId ? (
     <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
-    <ModelIconMark icon={provider ? getModel(provider, worker.model, agent)?.icon : undefined}
+    <ModelIconMark icon={provider && worker.model ? getModel(provider, worker.model, agent)?.icon : undefined}
       providerId={providerId} name={provider?.name} routing={provider?.routing}
       logoKind={provider?.logoKind} customIcon={provider?.customIcon}
       colorClass="text-current" withMargin={false} dense={compact} />

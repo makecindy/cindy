@@ -89,7 +89,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
-import { createSleepSchedulerGate } from '../sleepAware.js';
+import { createSleepSchedulerGate, didSystemSuspendSince } from '../sleepAware.js';
 import { forwardOrcaFollowUpEvent } from './orcaFollowUpEvent.desktop.js';
 import type { OnPreRunHookReport } from './pre-run-hook-report.js';
 
@@ -214,7 +214,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
@@ -271,6 +271,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     probeConnectivity: () => checkHostOutboundConnectivity(),
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
+  didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),

@@ -374,3 +374,21 @@ it.each(['unsupported', 'unusable'] as const)('reuses a completed %s manifest wi
   await act(async () => result.refresh());
   expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
 });
+
+it('re-queries only the device whose presence epoch changed when per-device presence epochs are available', async () => {
+  const epochs: Record<string, number> = { old: 1, new: 1 };
+  const linkWithEpochs = h.link as typeof h.link & { getDevicePresenceEpoch?: (deviceId: string) => number };
+  linkWithEpochs.getDevicePresenceEpoch = (deviceId: string) => epochs[deviceId] ?? 0;
+  try {
+    await render();
+    expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
+    h.link.invoke.mockClear();
+
+    epochs.new = 2;
+    h.link.availabilityVersion += 1;
+    await render();
+    expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  } finally {
+    delete linkWithEpochs.getDevicePresenceEpoch;
+  }
+});

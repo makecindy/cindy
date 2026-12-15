@@ -90,8 +90,9 @@ function mergeCooling(
   return merged;
 }
 
-export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
-  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey)).then(() => undefined).catch((error: unknown) => {
+export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> {
+  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable }).then(() => undefined).catch((error: unknown) => {
+    if (assertWritable) throw error;
     log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }

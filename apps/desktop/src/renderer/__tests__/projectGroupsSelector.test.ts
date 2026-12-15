@@ -345,4 +345,14 @@ describe('project grouping projection', () => {
     const changed = { persistentLocalProjects: [{ ...projects[0], knownAgentKinds: ['cc'] }] };
     expect(select(rows, changed)).toEqual(groupSessions(rows, changed));
   });
+
+  it('recomputes when includeEmptyLocalProjects changes', () => {
+    const rows = [session('a', { workingDir: '/active', userSendAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' })];
+    const persistent = [{ workingDir: '/empty', lastUsedAt: '2026-09-01T00:00:00Z', knownAgentKinds: ['cc'] }];
+    const select = createProjectGroupsSelector();
+    const shown = select(rows, { persistentLocalProjects: persistent, includeEmptyLocalProjects: true });
+    expect(shown.projects.map((p) => p.workingDir)).toEqual(['/active', '/empty']);
+    const hidden = select(rows, { persistentLocalProjects: persistent, includeEmptyLocalProjects: false });
+    expect(hidden.projects.map((p) => p.workingDir)).toEqual(['/active']);
+  });
 });

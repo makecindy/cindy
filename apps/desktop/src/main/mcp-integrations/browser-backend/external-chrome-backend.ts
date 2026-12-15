@@ -99,7 +99,7 @@ export class ExternalChromeBackend implements BrowserBackend {
   private runtimeRoute: BrowserProxyRoute = { mode: 'direct' };
   private runtimeOwnsNextLaunch = false;
   private routeBlockedByUnprovenLiveness = false;
-  private quiescing = false;
+  private lifecycle: 'active' | 'inactive' | 'quitting' = 'active';
   private readonly linkHandoff: Pick<ExternalLinkHandoff, 'ensure' | 'dispose'> | undefined;
   private tabOpensInFlight = 0;
   private lastTabOpenEndedAt = Number.NEGATIVE_INFINITY;
@@ -135,7 +135,7 @@ export class ExternalChromeBackend implements BrowserBackend {
   }
 
   async call(request: BackendRequest, options?: BrowserBackendCallOptions): Promise<BackendResult> {
-    if (this.quiescing && request.action !== 'stop') {
+    if (this.lifecycle !== 'active' && request.action !== 'stop') {
       return this.withBackendIdentity(request, {
         ok: false,
         action: request.action,
@@ -154,7 +154,7 @@ export class ExternalChromeBackend implements BrowserBackend {
         return res;
       }),
     );
-    if (!this.quiescing && shouldEnsureHandoff) {
+    if (this.lifecycle === 'active' && shouldEnsureHandoff) {
       this.linkHandoff?.ensure();
     }
     return this.withBackendIdentity(request, result);
@@ -177,12 +177,16 @@ export class ExternalChromeBackend implements BrowserBackend {
     return { ...result, data: { ...data, backend: this.kind } };
   }
 
+  activate(): void {
+    if (this.lifecycle === 'inactive') this.lifecycle = 'active';
+  }
+
   beginQuiescence(): void {
-    this.quiescing = true;
+    this.lifecycle = 'quitting';
   }
 
   async dispose(): Promise<void> {
-    this.quiescing = true;
+    if (this.lifecycle === 'active') this.lifecycle = 'inactive';
     this.linkHandoff?.dispose();
     return this.enqueue(async () => {
       try {

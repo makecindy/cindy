@@ -106,6 +106,7 @@ interface MutableLine {
   id: number;
   cells: Cell[];
   wrapped?: boolean;
+  snapshotSpans?: TerminalSpan[];
 }
 
 function sameStyle(a: TextStyle, b: TextStyle): boolean {
@@ -117,6 +118,28 @@ function sameStyle(a: TextStyle, b: TextStyle): boolean {
     a.underline === b.underline &&
     a.inverse === b.inverse
   );
+}
+
+function projectLineSpans(line: MutableLine): TerminalSpan[] {
+  const spans: TerminalSpan[] = [];
+  for (const cell of line.cells) {
+    if (cell.continuation) continue;
+    const last = spans[spans.length - 1];
+    if (last && sameStyle(last, cell.style)) {
+      last.text += cell.ch;
+    } else {
+      spans.push({
+        text: cell.ch,
+        tone: cell.style.tone,
+        bold: cell.style.bold,
+        dim: cell.style.dim,
+        italic: cell.style.italic,
+        underline: cell.style.underline,
+        inverse: cell.style.inverse,
+      });
+    }
+  }
+  return spans;
 }
 
 function ansiColorToTone(code: number): AnsiTone {
@@ -386,25 +409,8 @@ export class AnsiTerminalBuffer {
 
   snapshot(): TerminalBufferSnapshot {
     const out: TerminalLine[] = this.lines.map((line) => {
-      const spans: TerminalSpan[] = [];
-      for (const cell of line.cells) {
-        if (cell.continuation) continue;
-        const last = spans[spans.length - 1];
-        if (last && sameStyle(last, cell.style)) {
-          last.text += cell.ch;
-        } else {
-          spans.push({
-            text: cell.ch,
-            tone: cell.style.tone,
-            bold: cell.style.bold,
-            dim: cell.style.dim,
-            italic: cell.style.italic,
-            underline: cell.style.underline,
-            inverse: cell.style.inverse,
-          });
-        }
-      }
-      return { id: line.id, spans };
+      const spans = line.snapshotSpans ??= projectLineSpans(line);
+      return { id: line.id, spans: spans.map((span) => ({ ...span })) };
     });
     return {
       lines: out,
@@ -427,6 +433,12 @@ export class AnsiTerminalBuffer {
     if (this.cursorRow < 0) this.cursorRow = 0;
     if (this.cursorRow >= this.lines.length) this.cursorRow = this.lines.length - 1;
     return this.lines[this.cursorRow]!;
+  }
+
+  private editCurrentLine(): MutableLine {
+    const line = this.currentLine();
+    if (line.snapshotSpans) line.snapshotSpans = undefined;
+    return line;
   }
 
   private newLine(): void {
@@ -465,7 +477,7 @@ export class AnsiTerminalBuffer {
       }
       this.cursorCol = 0;
     }
-    const line = this.currentLine();
+    const line = this.editCurrentLine();
     if (this.cursorCol > line.cells.length && this.cursorCol > this.maxLineCells) {
       this.cursorCol = Math.max(line.cells.length, this.maxLineCells);
     }
@@ -509,7 +521,7 @@ export class AnsiTerminalBuffer {
     if (cmd === 'J') {
       const mode = params === '' ? 0 : Number.parseInt(params, 10);
       if (mode === 0) {
-        const line = this.currentLine();
+        const line = this.editCurrentLine();
         if (this.cursorCol < line.cells.length && line.cells[this.cursorCol]?.continuation) {
           this.clearOverlappedWideCell(line, this.cursorCol);
         }
@@ -526,7 +538,7 @@ export class AnsiTerminalBuffer {
       return;
     }
     if (cmd === 'K') {
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       const mode = params === '' ? 0 : Number.parseInt(params, 10);
       if (mode === 0) {
         if (this.cursorCol < line.cells.length && line.cells[this.cursorCol]?.continuation) {
@@ -554,7 +566,7 @@ export class AnsiTerminalBuffer {
     }
     if (cmd === '@') {
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       const colCap = this.cols !== null ? this.cols : this.maxLineCells;
       if (this.cursorCol < colCap && this.cursorCol < line.cells.length) {
         const insertCount = Math.min(n, colCap - this.cursorCol);
@@ -579,7 +591,7 @@ export class AnsiTerminalBuffer {
     }
     if (cmd === 'P') {
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       if (this.cursorCol < line.cells.length) {
         const deleteCount = Math.min(n, line.cells.length - this.cursorCol);
         if (line.cells[this.cursorCol]?.continuation) {
@@ -602,7 +614,7 @@ export class AnsiTerminalBuffer {
     }
     if (cmd === 'X') {
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       const colCap = this.cols !== null ? this.cols : this.maxLineCells;
       const end = Math.min(colCap, line.cells.length, this.cursorCol + n);
       for (let idx = this.cursorCol; idx < end; idx += 1) {
@@ -727,6 +739,7 @@ export class AnsiTerminalBuffer {
       dropCount += 1;
     }
     if (dropCount > 0) {
+      line.snapshotSpans = undefined;
       line.cells.splice(0, dropCount);
       this.totalChars = Math.max(0, this.totalChars - removedChars);
       this.cursorCol = Math.max(0, this.cursorCol - dropCount);

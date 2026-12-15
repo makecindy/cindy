@@ -66,7 +66,11 @@ export interface DesktopTaskDigestHost {
   readPersistedRouteChange?: (sessionId: string) => Promise<unknown>;
   getSessionRuntime(sessionId: string): Promise<{ ok: true; runtime: RuntimeLike } | { ok: false }>;
   listSessionQueuedCounts(sessionIds: string[]): Promise<{ ok: true; counts: Record<string, number> } | { ok: false }>;
-  readRemoteQueueBlock?: NonNullable<TaskDigestDeps['remote']>['readQueueBlock'];
+  readRemoteRuntime?: (
+    deviceId: string,
+    sessionId: string,
+    callerSessionId?: string,
+  ) => Promise<{ ok: true; runtime: RuntimeLike } | { ok: false; errorCode?: string }>;
   readLocalQueuePaused?(sessionId: string): boolean | undefined;
   readWorktreeProvisioning?(sessionId: string): {
     status: 'provisioning' | 'failed';
@@ -234,6 +238,22 @@ async function readRemoteMessageItems(invoke: Invoke, deviceId: string, sessionI
   };
 }
 
+function runtimeActivity(runtime: RuntimeLike): TaskDigestActivity {
+  return {
+    queueBlock: runtime.queueBlock,
+    phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
+    ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
+    ...(typeof runtime.currentActionSummary === 'string' && runtime.currentActionSummary.trim()
+      ? { currentActionSummary: runtime.currentActionSummary.trim() }
+      : {}),
+    source: typeof runtime.source === 'string' ? runtime.source : undefined,
+    interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
+    startedAtMs: num(runtime.startedAtMs),
+    lastActivityAtMs: num(runtime.lastActivityAtMs),
+    runtimeGeneration: num(runtime.runtimeGeneration),
+  };
+}
+
 export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDigestDeps {
   return {
     now: () => Date.now(),
@@ -305,17 +325,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           : runtime.lastRouteChange;
         const lastRouteChange = visibleLocalRouteChange(sessionId, candidateRouteChange);
         return {
-          queueBlock: runtime.queueBlock,
-          phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
-          ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
-          ...(typeof runtime.currentActionSummary === 'string' && runtime.currentActionSummary.trim()
-            ? { currentActionSummary: runtime.currentActionSummary.trim() }
-            : {}),
-          source: typeof runtime.source === 'string' ? runtime.source : undefined,
-          interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
-          startedAtMs: num(runtime.startedAtMs),
-          lastActivityAtMs: num(runtime.lastActivityAtMs),
-          runtimeGeneration: num(runtime.runtimeGeneration),
+          ...runtimeActivity(runtime),
           route: routeFromProfile(runtime.effectiveProfile, runtime.routeSource, host.describeAgentDevice),
           ...(lastRouteChange || runtime.lastRouteChange === null || candidateRouteChange != null
             ? { lastRouteChange }
@@ -488,7 +498,10 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const result = await readRemoteMessageItems(host.invokeRemote, deviceId, sessionId, 20);
         return result.ok ? lastExchange(result.items) : { lastUserAsk: null, lastAssistantLine: null };
       },
-      readQueueBlock: host.readRemoteQueueBlock,
+      readRuntime: async (deviceId, sessionId, callerSessionId) => {
+        const result = await host.readRemoteRuntime?.(deviceId, sessionId, callerSessionId);
+        return result?.ok && typeof result.runtime.phase === 'string' ? runtimeActivity(result.runtime) : null;
+      },
       readQueueState: async (deviceId, sessionId) => {
         const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId, { summary: true }]);
         if (!projection || typeof projection !== 'object' || Array.isArray(projection)) {
