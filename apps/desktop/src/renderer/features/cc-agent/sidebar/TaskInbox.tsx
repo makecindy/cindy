@@ -175,7 +175,6 @@ export function TaskInbox({
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
       const rowKey = sessionRowKey(session);
-      // Archived status wins before any live inbox signals are considered.
       if (session.status === 'archived') {
         workingByRow.set(rowKey, false);
         result.get('archived')!.push(session);
