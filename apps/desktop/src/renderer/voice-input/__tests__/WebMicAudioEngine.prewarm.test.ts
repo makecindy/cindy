@@ -16,6 +16,7 @@ import {
 
 vi.mock('../audioContextPool', () => ({
   PCM16K_WORKLET_NAME: 'pcm16k-worklet',
+  getSharedVoiceInputAudio: vi.fn(),
   invalidateSharedVoiceInputAudio: vi.fn(),
   prewarmVoiceInputAudio: vi.fn(),
 }));
