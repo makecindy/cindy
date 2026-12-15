@@ -378,4 +378,75 @@ describe('audioContextPool timeout eviction and WebMicAudioEngine fallback / can
     await second.stop();
     expect(createdContexts[0].state).toBe('suspended');
   });
+
+  it.each([false, true])('rebuilds the audio graph after a frame stall (keepAlive=%s)', async (keepAlive) => {
+    addModuleFactory = () => Promise.resolve();
+    const onInterrupted = vi.fn();
+    const first = new WebMicAudioEngine({
+      workletUrl: 'http://localhost/pcm16k-worklet.js', keepAlive, onInterrupted,
+    });
+    await first.start();
+    const failedContext = createdContexts[0];
+    const failedTrack = track;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(onInterrupted).toHaveBeenCalledExactlyOnceWith(
+      'Microphone input stopped unexpectedly. Please try again.',
+    );
+    await first.stop();
+    expect(failedTrack.stopped).toBe(true);
+    expect(failedContext.close).toHaveBeenCalledTimes(1);
+    expect(getSharedVoiceInputAudio()).toBeNull();
+
+    track = createFakeTrack();
+    const second = new WebMicAudioEngine({
+      workletUrl: 'http://localhost/pcm16k-worklet.js', keepAlive,
+    });
+    const captured: PcmChunk[] = [];
+    second.onPcm16k((chunk) => captured.push(chunk));
+    await second.start();
+    expect(createdContexts).toHaveLength(2);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    const worklet = vi.mocked(AudioWorkletNode).mock.results.at(-1)!.value as AudioWorkletNode;
+    worklet.port.onmessage?.({ data: {
+      type: 'pcm16k', pcm16k: new Int16Array([12, 24]).buffer, trace: { sampleRate: 16_000 },
+    } } as MessageEvent);
+    expect(captured).toHaveLength(1);
+    expect(createdContexts[1].state).toBe('running');
+    await second.stop();
+    expect(createdContexts[1].close).not.toHaveBeenCalled();
+  });
+
+  it('keeps another recording on the retired context alive until its owner stops', async () => {
+    addModuleFactory = () => Promise.resolve();
+    const first = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js' });
+    const second = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js' });
+    await first.start();
+    await second.start();
+    const shared = createdContexts[0];
+    const secondWorklet = vi.mocked(AudioWorkletNode).mock.results[1].value as AudioWorkletNode;
+    const secondPcm = vi.fn();
+    second.onPcm16k(secondPcm);
+    for (let i = 0; i < 3; i += 1) {
+      secondWorklet.port.onmessage?.({ data: {
+        type: 'pcm16k', pcm16k: new Int16Array([12, 24]).buffer, trace: { sampleRate: 16_000 },
+      } } as MessageEvent);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    await first.stop();
+    expect(getSharedVoiceInputAudio()).toBeNull();
+    expect(shared.close).not.toHaveBeenCalled();
+    expect(shared.state).toBe('running');
+    expect(secondPcm).toHaveBeenCalledTimes(3);
+    const replacement = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js' });
+    await replacement.start();
+    expect(createdContexts).toHaveLength(2);
+    await second.stop();
+    expect(shared.close).not.toHaveBeenCalled();
+    expect(getSharedVoiceInputAudio()?.context).toBe(createdContexts[1]);
+    await replacement.stop();
+    expect(shared.close).toHaveBeenCalledTimes(1);
+    expect(getSharedVoiceInputAudio()?.context).toBe(createdContexts[1]);
+    expect(createdContexts[1].close).not.toHaveBeenCalled();
+  });
+
 });

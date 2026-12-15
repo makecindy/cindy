@@ -2,6 +2,7 @@ import type { AudioTrace } from '@cindy/voice-input-core';
 
 import {
   PCM16K_WORKLET_NAME,
+  invalidateSharedVoiceInputAudio,
   prewarmVoiceInputAudio,
 } from './audioContextPool';
 import {
@@ -196,18 +197,25 @@ let keepAliveIdleDisposeTimer: number | undefined;
 let keepAliveIdleDeadlineAt: number | undefined;
 let lastVoiceInputUseAt: number | undefined;
 let pendingSharedAudioContextSuspend: Promise<void> | null = null;
+const retiredSharedAudioContexts = new Set<AudioContext>();
 
 function suspendIdleSharedAudioContext(context: AudioContext | undefined): Promise<void> {
-  if (
-    !context ||
-    context.state !== 'running' ||
-    typeof context.suspend !== 'function' ||
-    liveDirectCaptureEngines.size > 0 ||
-    keepAliveSession?.isBusy()
-  ) {
+  if (liveDirectCaptureEngines.size > 0 || keepAliveSession?.isBusy()) {
     return Promise.resolve();
   }
-  const task = Promise.resolve()
+  const retired = [...retiredSharedAudioContexts];
+  retiredSharedAudioContexts.clear();
+  const closing = Promise.all(retired.map((failed) => {
+    if (failed.state === 'closed') return Promise.resolve();
+    return Promise.resolve().then(() => failed.close()).catch(() => undefined);
+  })).then(() => undefined);
+  if (
+    !context || context.state !== 'running' || typeof context.suspend !== 'function' ||
+    retired.includes(context)
+  ) {
+    return closing;
+  }
+  const task = closing
     .then(() => context.suspend())
     .catch(() => undefined)
     .finally(() => {
@@ -1261,13 +1269,10 @@ export class WebMicAudioEngine {
     this.carry = 0;
     this.previousSample = 0;
 
-    if (context && context.state !== 'closed') {
-      if (!usingSharedContext) {
-        await context.close();
-      } else {
-        await suspendIdleSharedAudioContext(context);
-      }
+    if (context && !usingSharedContext && context.state !== 'closed') {
+      await context.close();
     }
+    await suspendIdleSharedAudioContext(usingSharedContext ? context : undefined);
   }
 
   async drainBufferedAudio(): Promise<void> {
@@ -1557,6 +1562,13 @@ export class WebMicAudioEngine {
   private interrupt(message: string): void {
     if (this.stopped || this.interrupted) return;
     this.interrupted = true;
+    if (this.context && (this.usingSharedContext || this.usingKeepAliveSession)) {
+      invalidateSharedVoiceInputAudio(this.context);
+      retiredSharedAudioContexts.add(this.context);
+      if (keepAliveSession?.context === this.context) {
+        keepAliveSession.markStaleForReplacement();
+      }
+    }
     this.onInterrupted?.(message);
   }
 

@@ -5,6 +5,7 @@ import * as pool from '../audioContextPool';
 
 vi.mock('../audioContextPool', () => ({
   PCM16K_WORKLET_NAME: 'pcm16k-worklet',
+  invalidateSharedVoiceInputAudio: vi.fn(),
   prewarmVoiceInputAudio: vi.fn(),
 }));
 
@@ -86,6 +87,7 @@ describe('keep-alive microphone idle window', () => {
         createGain: vi.fn(() => sink),
         createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
         resume: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
       } as unknown as AudioContext,
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
@@ -695,6 +697,7 @@ describe('keep-alive microphone idle window', () => {
         createGain: vi.fn(() => sink),
         createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
         resume: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
       },
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
@@ -734,6 +737,7 @@ describe('keep-alive microphone idle window', () => {
         createGain: vi.fn(() => sink),
         createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
         resume: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
       },
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,

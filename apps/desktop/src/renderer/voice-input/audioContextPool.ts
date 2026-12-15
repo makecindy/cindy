@@ -78,6 +78,11 @@ export function getSharedVoiceInputAudio(): SharedAudioState | null {
   return sharedState;
 }
 
+/** Evict a failed graph without closing it underneath another active recorder. */
+export function invalidateSharedVoiceInputAudio(context: AudioContext): void {
+  if (sharedState?.context === context) sharedState = null;
+}
+
 export function disposeSharedVoiceInputAudio(): Promise<void> {
   const current = sharedState;
   sharedState = null;
