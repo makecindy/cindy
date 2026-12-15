@@ -36,10 +36,16 @@ vi.mock('@/lib/editLastUserMessage', () => ({
   commitEditAndResendWithRunningRetry: vi.fn(async () => true),
 }));
 
+vi.mock('@/lib/rewindDraftAttachments', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/rewindDraftAttachments')>();
+  return { ...actual, dropMissingAnnotationSources: vi.fn(actual.dropMissingAnnotationSources) };
+});
+
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { rewindPreview } from '@/lib/sessionService';
 import { commitEditAndResendWithRunningRetry } from '@/lib/editLastUserMessage';
+import { dropMissingAnnotationSources } from '@/lib/rewindDraftAttachments';
 import {
   readFollowLatestRequestKey,
   bumpSendFollowCancelGeneration,
@@ -627,5 +633,52 @@ describe('UserMessageEditBox — 附件与图片粘贴', () => {
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
     const attachments = commitMock.mock.calls[0][0].attachments as Array<Record<string, unknown>>;
     expect(attachments.map((file) => file.name)).toEqual(['notes.md']);
+  });
+
+  it('删除原消息附件时不删磁盘缓存与暂存文件', async () => {
+    const api = stubElectron();
+    const box = renderBox({
+      images: [originalImage],
+      files: [{ name: 'setup.exe', path: '/cache/setup.exe.bin' }],
+    });
+    await waitFor(() => expect(box.container.querySelectorAll('img').length).toBe(1));
+
+    fireEvent.click(box.getByLabelText('Remove a.png'));
+    fireEvent.click(box.getByLabelText('Remove setup.exe'));
+
+    expect(api.cleanupCachedImages).not.toHaveBeenCalled();
+    expect(api.cleanupStagedChatAttachments).not.toHaveBeenCalled();
+  });
+
+  it('标注源探测完成前不能发送，完成后原附件随重发提交', async () => {
+    stubElectron();
+    const annotated = {
+      url: 'xdt-image://cache/a.png',
+      mimeType: 'image/png',
+      originalName: 'a.png',
+      annotationSourceUrl: 'xdt-image://cache/source.png',
+      annotationStrokes: [{ points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }],
+    };
+    let resolveProbe!: (value: typeof annotated[]) => void;
+    const probeMock = dropMissingAnnotationSources as unknown as ReturnType<typeof vi.fn>;
+    probeMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveProbe = resolve as typeof resolveProbe; }),
+    );
+
+    const box = renderBox({
+      images: [annotated],
+      files: [{ name: 'notes.md', path: '/repo/notes.md' }],
+    });
+    await act(async () => {});
+    expect(box.sendBtn.disabled).toBe(true);
+
+    resolveProbe([annotated]);
+    await waitFor(() => expect(box.container.querySelectorAll('img').length).toBe(1));
+    await waitFor(() => expect(box.sendBtn.disabled).toBe(false));
+
+    fireEvent.click(box.sendBtn);
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    const attachments = commitMock.mock.calls[0][0].attachments as Array<Record<string, unknown>>;
+    expect(attachments.map((file) => file.name)).toEqual(['a.png', 'notes.md']);
   });
 });

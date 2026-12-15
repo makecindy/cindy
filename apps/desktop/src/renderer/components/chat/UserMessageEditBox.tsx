@@ -110,18 +110,27 @@ export function UserMessageEditBox({
     dismissRejection,
   } = useAttachments(sessionId, undefined, { ephemeral: true });
   const seededRef = useRef(false);
+  const [attachmentsSeeded, setAttachmentsSeeded] = useState(false);
 
   useEffect(() => {
     if (seededRef.current) return;
     seededRef.current = true;
     const originalImages = images ?? [];
+    const seed = (restorableImages: readonly RewindDraftImage[]) => {
+      restoreFiles(
+        buildRewindDraftAttachments({ images: restorableImages, files }).map((file) => ({
+          ...file,
+          cacheUrlShared: true,
+          stagedPathShared: true,
+        })),
+      );
+      setAttachmentsSeeded(true);
+    };
     if (!hasRestorableAnnotationSources(originalImages)) {
-      restoreFiles(buildRewindDraftAttachments({ images: originalImages, files }));
+      seed(originalImages);
       return;
     }
-    void dropMissingAnnotationSources(originalImages).then((probed) => {
-      restoreFiles(buildRewindDraftAttachments({ images: probed, files }));
-    });
+    void dropMissingAnnotationSources(originalImages).then(seed);
   }, [images, files, restoreFiles]);
 
   const voice = useFieldVoiceInput({
@@ -168,7 +177,7 @@ export function UserMessageEditBox({
 
   const hasAttachments = attachments.length > 0;
   const busy = submitting || stoppingVoice;
-  const canSend = (voice.displayText.trim().length > 0 || hasAttachments) && !busy;
+  const canSend = (voice.displayText.trim().length > 0 || hasAttachments) && !busy && attachmentsSeeded;
 
   const startWaitTimeout = useCallback((kind: 'persist' | 'stop') => {
     if (waitTimeoutRef.current) clearTimeout(waitTimeoutRef.current);
