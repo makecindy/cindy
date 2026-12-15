@@ -80,6 +80,29 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
 }
 
 describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
+  it('reads the switched account immediately and ignores a late reading from the old account', async () => {
+    const i18n = await makeI18n();
+    setDataOwnerGeneration('switch-quota');
+    const reading = (remainingPercent: number) => ({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent }] });
+    const oldAccount = Promise.withResolvers<ReturnType<typeof reading>>();
+    const getPluginEngineUsage = vi.fn().mockReturnValueOnce(oldAccount.promise).mockResolvedValue(reading(87));
+    let notify: (event: { providerId: string; change?: 'usage' }) => void = () => {};
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage },
+      subscriptionAccounts: { onChanged: (cb: typeof notify) => { notify = cb; return () => {}; } },
+    });
+    render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="antigravity:agy" deviceId={null} sessionId="switch-task" running={false} />
+    </I18nextProvider>);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => notify({ providerId: 'acp-plugin:antigravity:agy', change: 'usage' }));
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    await act(async () => notify({ providerId: 'acp-plugin:antigravity:agy' }));
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button').textContent).toContain('87%');
+    await act(async () => oldAccount.resolve(reading(12)));
+    expect(screen.getByRole('button').textContent).toContain('87%');
+  });
   it('recovers the remote task quota after its first read fails while the conversation stays open', async () => {
     const i18n = await makeI18n();
     vi.useFakeTimers();

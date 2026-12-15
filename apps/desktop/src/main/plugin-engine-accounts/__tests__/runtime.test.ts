@@ -95,6 +95,7 @@ const {
   readPluginEnginePoolAccountUsages,
   readPluginEnginePoolView,
   readPluginEngineTaskUsage,
+  listPluginEngineAccountModels,
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
   runPluginEngineAccountCommand,
@@ -146,6 +147,55 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('refreshes the bound Antigravity account quota and records models after the switched session connects', async () => {
+    const engine = 'antigravity-switch:agy';
+    const provider = `acp-plugin:${engine}`;
+    const harness = { ...h.harnesses[0], key: engine, name: 'Antigravity', ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true };
+    h.harnesses = [harness];
+    await updatePluginEnginePool(engine, pool => ({
+      ...pool,
+      accounts: [...pool.accounts, { id: A, paused: false, limit: 4, weight: 1 }, { id: B, paused: false, limit: 4, weight: 1 }],
+    }));
+    const usage = (remainingPercent: number) => ({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent }] });
+    h.usage.set(A, usage(10));
+    h.usage.set(B, usage(20));
+    await readPluginEnginePoolView(provider);
+    await writePluginEngineBindings(engine, ['task:task'], A, provider);
+    expect(await readPluginEngineTaskUsage(engine, 'task')).toEqual(h.usage.get(A));
+
+    h.usage.set(B, usage(80));
+    const events = vi.fn();
+    const off = onPluginEngineAccountsChanged(events);
+    try {
+      expect(await bindSessionPluginEngineAccount('task', provider, B, { replace: true })).toBe(true);
+      expect(events).toHaveBeenCalledWith(provider, undefined);
+      expect(h.invalidateUsage).toHaveBeenCalledWith(engine, expect.stringContaining(B));
+      expect(await readPluginEngineTaskUsage(engine, 'task')).toEqual(h.usage.get(B));
+
+      const startSession = vi.fn(async (_options: StartSessionOptions) => ({ id: 'native-b',
+        negotiatedCapabilities: { availableModels: [{ id: 'gemini-new', displayName: 'Gemini New' }] },
+      } as unknown as AgentSessionHandle));
+      await withPluginEngineAccounts({ startSession } as unknown as BaseAgent).startSession({
+        sessionId: 'task', providerId: provider, workingDir: h.root, model: 'default',
+      });
+      expect(startSession.mock.calls[0]?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.id).toBe(`plugin-engine:${B}`);
+      expect(listPluginEngineAccountModels(harness as unknown as import('../../cindy-brain/pluginHarnesses.js').PluginHarness, engine))
+        .toEqual([{ id: 'gemini-new', displayName: 'Gemini New' }]);
+      await readPluginEngineTaskUsage(engine, 'task');
+
+      h.status.set(B, { state: 'signed-in', identity: { email: 'replacement@example.com' } });
+      h.usage.set(B, usage(95));
+      h.invalidateUsage.mockClear();
+      events.mockClear();
+      await readPluginEnginePoolView(provider, undefined, { retryStatus: B });
+      expect(h.invalidateUsage).toHaveBeenCalledWith(engine, expect.stringContaining(B));
+      expect(events).toHaveBeenCalledWith(provider, undefined);
+      expect(await readPluginEngineTaskUsage(engine, 'task')).toEqual(h.usage.get(B));
+      expect(listPluginEngineAccountModels(harness as unknown as import('../../cindy-brain/pluginHarnesses.js').PluginHarness, engine)).toBeUndefined();
+    } finally {
+      off();
+    }
+  });
   it('keeps quota rows visible when a shared probe finishes after the confirmed tier changes', async () => {
     const engine = 'antigravity:agy';
     const provider = `acp-plugin:${engine}`;

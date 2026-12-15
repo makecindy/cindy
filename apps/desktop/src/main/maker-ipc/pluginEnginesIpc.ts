@@ -36,17 +36,28 @@ import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
-function engineModels(harness: PluginHarness): PluginEngineView['models'] {
-  if (harness.models?.length) {
-    return harness.models.map((model) => ({
+function engineModels(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
+  const declared = harness.models?.map((model) => ({
       id: model.id,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
       ...(model.group ? { group: model.group } : {}),
       ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
-    }));
+  })) ?? [];
+  const scoped = accountProvidersAccess?.models?.(harness, key);
+  if (scoped) {
+    const fallback = new Map(declared.map(model => [model.id, model]));
+    return scoped.map(model => {
+      const defaults = fallback.get(model.id);
+      return {
+        ...defaults,
+        ...model,
+        displayName: model.displayName === model.id ? defaults?.displayName ?? model.displayName : model.displayName,
+      };
+    });
   }
+  if (declared.length) return declared;
   return getCachedPluginHarnessModels(harness.key).map((model) => ({
     id: model.id,
     displayName: model.displayName,
@@ -56,8 +67,8 @@ function engineModels(harness: PluginHarness): PluginEngineView['models'] {
   }));
 }
 
-export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['models'] {
-  return engineModels(harness);
+export function pluginEngineModelsOf(harness: PluginHarness, key?: string): PluginEngineView['models'] {
+  return engineModels(harness, key);
 }
 
 function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
@@ -129,6 +140,7 @@ let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
+  models?(harness: PluginHarness, key: string): PluginEngineView['models'] | undefined;
   onChange(listener: () => void): () => void;
 }
 let accountProvidersAccess: PluginEngineAccountProvidersAccess | null = null;
@@ -155,7 +167,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     iconDataUrl: harness.iconDataUrl,
   };
   const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
-  const listed = engineModels(harness).map(model => {
+  const listed = engineModels(harness, key).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
@@ -446,12 +458,12 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
     if (harness && patch.models?.disabled) {
-      const listed = new Set(engineModels(harness).map((model) => model.id));
+      const listed = new Set(engineModels(harness, key).map((model) => model.id));
       if (patch.models.ids.some((id) => !listed.has(id))) throwIpcError('INVALID_PARAMS', 'Unknown plugin engine model');
     }
     if (harness && patch.modelEffort?.effort) {
       const { id, effort } = patch.modelEffort;
-      if (!engineModels(harness).find(model => model.id === id)?.efforts?.includes(effort)) {
+      if (!engineModels(harness, key).find(model => model.id === id)?.efforts?.includes(effort)) {
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }

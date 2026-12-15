@@ -94,7 +94,7 @@ const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
 let disposers: Array<() => void> = [];
 let caseIndex = 0;
 
-function register(harnesses: PluginHarness[] = [dsh()]) {
+function register(harnesses: PluginHarness[] = [dsh()], accountProviders?: Parameters<typeof registerPluginEnginesIpc>[0]['accountProviders']) {
   host.owner = `account-${caseIndex += 1}`;
   host.harnesses = harnesses;
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
@@ -109,6 +109,7 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
     settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+    accountProviders,
     isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
   }));
   const invoke = (channel: string, input?: unknown) => handlers.get(channel)!({}, input);
@@ -137,6 +138,26 @@ afterEach(() => {
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
 describe('plugin engines with the settings from Settings → Model providers', () => {
+  it('publishes the new account models when the registry still declares the former model', () => {
+    const engine = dsh({ key: 'antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
+      accounts: { methods: [{ id: 'login', label: 'Sign in', kind: 'browser' }] },
+      models: [{ id: 'former', name: 'Former Model' }],
+    });
+    let notify = () => {};
+    let accountModel: PluginEngineView['models'][number] | undefined;
+    const ipc = register([engine], {
+      list: () => [{ suffix: 'abcdefgh' }],
+      onChange: listener => { notify = listener; return () => {}; },
+      models: (_harness, key) => key.endsWith('~abcdefgh') && accountModel ? [accountModel] : undefined,
+    });
+    expect(ipc.list()[1]?.models).toEqual([{ id: 'former', displayName: 'Former Model' }]);
+    accountModel = { id: 'new', displayName: 'New Model' };
+    notify();
+    expect(ipc.pushes.at(-1)?.map(view => view.models)).toEqual([
+      [{ id: 'former', displayName: 'Former Model' }], [accountModel],
+    ]);
+    expect(ipc.list()[1]?.models).toEqual([accountModel]);
+  });
   it('publishes model details locally and removes them when the ACP endpoint ends', () => {
     const ipc = register();
     const catalogueChanged = vi.fn();

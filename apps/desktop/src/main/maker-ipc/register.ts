@@ -72,6 +72,7 @@ import {
   clearSessionPluginEngineAccount,
   listPluginEngineSeparateProviders,
   onPluginEngineAccountsChanged,
+  listPluginEngineAccountModels,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
 } from '../plugin-engine-accounts/runtime.js';
@@ -9212,6 +9213,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readTaskUsage: readPluginEngineTaskUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
+      models: listPluginEngineAccountModels,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner: (stamp) => {

@@ -152,21 +152,26 @@ export async function writePluginEngineBindings(
   accountId: string,
   via?: string,
   { onReplaced, assertCurrent }: TaskAccountBindingOptions = {},
-): Promise<void> {
+): Promise<boolean> {
   const through = via ? { via } : {};
   let restore: (() => Promise<void>) | undefined;
+  let changed = false;
   await store.updateAtomic(({ value }) => {
     if (onReplaced && keys.length === 1) {
       restore = taskAccountRestore(store, value.bindings, bindingKey(engineKey, keys[0]!), accountId, via, assertCurrent);
     }
     const bindings = { ...value.bindings };
     for (const key of keys.filter(Boolean)) {
-      delete bindings[bindingKey(engineKey, key)];
-      bindings[bindingKey(engineKey, key)] = { accountId, ...through };
+      const fullKey = bindingKey(engineKey, key);
+      const previous = bindings[fullKey];
+      changed ||= previous?.accountId !== accountId || previous.via !== via;
+      delete bindings[fullKey];
+      bindings[fullKey] = { accountId, ...through };
     }
     return { bindings };
   }, { assertWritable: assertCurrent });
   if (restore) onReplaced?.(restore);
+  return changed;
 }
 
 export async function deletePluginEngineBindings(

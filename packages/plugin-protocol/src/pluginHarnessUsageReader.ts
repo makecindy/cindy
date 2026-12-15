@@ -38,6 +38,9 @@ export function createPluginHarnessUsageReader() {
       scope.set(engine, read);
       return read;
     },
+    invalidate(owner: object, device: string | null, key: string): void {
+      owners.get(owner)?.get(device)?.delete(key);
+    },
     retainReportingEngines(owner: object, device: string | null, engines: readonly { key: string; reportsUsage?: boolean }[]): void {
       const targets = owners.get(owner);
       const scope = targets?.get(device);
