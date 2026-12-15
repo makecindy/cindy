@@ -867,3 +867,36 @@ it('detaches small buffered body and lane chunks from oversized backing ArrayBuf
   expect(bodyChunks).toHaveLength(1);
   expect(bodyChunks[0].buffer.byteLength).toBe(16);
 });
+
+it('cleans up inboundLane when onRequest throws synchronously or rejects asynchronously', async () => {
+  let toCallee!: (lane: SessionLane, bytes: Uint8Array) => void;
+  let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
+  const caller = new SessionPeer({
+    laneFor: () => 'normal',
+    wire: {
+      write: (lane, bytes) => toCallee(lane, bytes),
+      bufferedAmount: 0,
+      onData: (handler) => { toCaller = handler; },
+    },
+  });
+  const callee = new SessionPeer({
+    laneFor: () => 'normal',
+    wire: {
+      write: (lane, bytes) => toCaller(lane, bytes),
+      bufferedAmount: 0,
+      onData: (handler) => { toCallee = handler; },
+    },
+    onRequest: (request) => {
+      if (request.channel === 'sync-throw') throw new Error('sync boom');
+      if (request.channel === 'async-reject') return Promise.reject(new Error('async boom'));
+    },
+  });
+  void caller.request('sync-throw', [], { id: 'req-sync' });
+  void caller.request('async-reject', [], { id: 'req-async' });
+  await Promise.resolve();
+  await Promise.resolve();
+  const inboundLane = (callee as unknown as { inboundLane: Map<string, SessionLane> }).inboundLane;
+  expect(inboundLane.size).toBe(0);
+  caller.dispose('done');
+  callee.dispose('done');
+});

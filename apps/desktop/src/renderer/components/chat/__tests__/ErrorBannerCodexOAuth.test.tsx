@@ -2041,6 +2041,12 @@ describe('ErrorBanner OpenAI connection recovery', () => {
 
 
 describe('output-limit guidance', () => {
+  it('shows the same guidance without usage in live and historical Codex errors', () => {
+    render(<ErrorBanner agentKind="codex" error="limit" errorReason="output-limit" onRetry={vi.fn()} />);
+    render(<ErrorMessageCard message="limit" reason="output-limit" />);
+    expect(screen.getAllByText('logic.errors.outputLimit')).toHaveLength(2);
+  });
+
   it.each([131064, 1000])('renders reasoning-aware usage and guidance (%s)', (reasoningTokens) => {
     render(<ErrorBanner error="limit" errorReason="output-limit" outputLimit={{ outputTokens: 131072, reasoningTokens }} onRetry={vi.fn()} />);
     const expected = reasoningTokens === 131064 ? 'logic.errors.outputLimitReasoning' : 'logic.errors.outputLimit';
