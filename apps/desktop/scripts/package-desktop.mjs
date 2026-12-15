@@ -4,6 +4,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopDaemonTarget } from '../../remote-daemon/scripts/desktop-target.mjs';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
 import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
 import { installPinnedPlatform as installPinnedRipgrep } from '../../../tools/ripgrep/update.mjs';
@@ -152,12 +153,13 @@ function runForgeMake({
   let release = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
   if (!release) {
     const daemonVersion = versionless ? '0.0.1' : version;
-    if (arch !== process.arch) throw new Error('Cross builds require a matching CINDY_REMOTE_DAEMON_RELEASE_DIR');
+    const bundleId = region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+    const target = desktopDaemonTarget(daemonRoot, platform, arch, bundleId);
     execFileSync(process.execPath, ['scripts/package-release.mjs', '--version', daemonVersion,
-      '--bundle-id', region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon'], {
+      '--bundle-id', bundleId, ...target.args], {
       cwd: daemonRoot, stdio: 'inherit',
     });
-    release = path.join(daemonRoot, 'dist', 'release', daemonVersion);
+    release = path.join(target.releaseBase, daemonVersion);
   }
   const forgeEnv = {
     ...process.env,
