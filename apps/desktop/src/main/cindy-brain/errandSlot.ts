@@ -57,6 +57,7 @@ export type GhostErrandRunner = (
 
 export interface GhostErrandSlotDeps {
   resolveSourceSessionId?(ghostId: string, callId: string): string | undefined;
+  isSharedGuestCall?(ghostId: string, callId?: string): boolean;
   getGhost(id: string): InstalledGhost | null;
   runner?: GhostErrandRunner | null;
   holdPipeCall?(ghostId: string, callId: string, budgetMs: number): void;
@@ -77,6 +78,7 @@ interface ErrandJob {
   status: 'running' | 'done' | 'failed';
   sessionId?: string;
   revealed?: boolean;
+  sharedGuest?: boolean;
   origin: GhostErrandOrigin;
   result?: { sessionId: string; text: string; agentKind?: string; model?: string };
   errorCode?: GhostAgentErrandErrorCode;
@@ -127,6 +129,15 @@ export class GhostErrandSlot {
     return this.inFlightGhosts.has(ghostId) || [...this.jobs.values()].some(
       (job) => job.ghostId === ghostId && job.status === 'running',
     );
+  }
+
+  hasPendingSharedGuestWorkFor(ghostId: string): boolean {
+    for (const job of this.jobs.values()) {
+      if (job.ghostId === ghostId && job.status === 'running' && job.sharedGuest === true) {
+        return true;
+      }
+    }
+    return false;
   }
 
   noteUserGesture(ghostId: string): void {
@@ -242,7 +253,9 @@ export class GhostErrandSlot {
     this.evictSettledJobs(ghostId);
     const jobId = (this.deps.createJobId ?? randomUUID)();
     const origin = this.resolveOrigin(ghostId, userActionToken);
-    const job: ErrandJob = { ghostId, startedAt: now, status: 'running', origin };
+    const rawCallId = typeof payload.callId === 'string' && payload.callId.length > 0 ? payload.callId : undefined;
+    const sharedGuest = this.deps.isSharedGuestCall?.(ghostId, rawCallId) === true;
+    const job: ErrandJob = { ghostId, startedAt: now, status: 'running', origin, ...(sharedGuest ? { sharedGuest: true } : {}) };
     this.jobs.set(jobId, job);
     this.inFlightGhosts.add(ghostId);
 

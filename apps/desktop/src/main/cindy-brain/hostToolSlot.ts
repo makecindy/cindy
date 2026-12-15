@@ -120,12 +120,18 @@ export interface PendingGhostHookLookup {
   hasPendingSharedGuestHookFor(ghostId: string, isGuestSession?: (sessionId: string) => boolean): boolean;
 }
 
+export interface PendingGhostBackgroundLookup {
+  hasPendingSharedGuestWorkFor(ghostId: string): boolean;
+}
+
 export function composePendingGhostCallLookup(
   dispatcher: PendingGhostCallLookup | null | undefined,
   nodeBroker: PendingGhostNodeRpcLookup | null | undefined,
   hookGateway?: PendingGhostHookLookup | null | undefined,
+  backgroundLookups?: readonly (PendingGhostBackgroundLookup | null | undefined)[],
 ): PendingGhostCallLookup | null {
-  if (!dispatcher && !nodeBroker && !hookGateway) return null;
+  const activeBackground = backgroundLookups?.filter((item): item is PendingGhostBackgroundLookup => Boolean(item)) ?? [];
+  if (!dispatcher && !nodeBroker && !hookGateway && activeBackground.length === 0) return null;
   return {
     pendingCallInfoFor: (id, cid) => dispatcher?.pendingCallInfoFor(id, cid) ?? null,
     pendingCallSessionIdFor: (id, cid) => dispatcher?.pendingCallSessionIdFor(id, cid) ?? null,
@@ -133,7 +139,8 @@ export function composePendingGhostCallLookup(
     hasPendingSharedGuestCallFor: (id, isGuestSession) =>
       (dispatcher?.hasPendingSharedGuestCallFor(id, isGuestSession) ?? false)
       || (nodeBroker?.hasPendingSharedGuestRpcFor(id) ?? false)
-      || (hookGateway?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false),
+      || (hookGateway?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false)
+      || activeBackground.some(lookup => lookup.hasPendingSharedGuestWorkFor(id)),
   };
 }
 

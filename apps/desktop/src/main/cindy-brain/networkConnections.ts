@@ -11,6 +11,7 @@ const IDLE_MS = 5 * 60_000;
 interface Connection {
   id: string;
   owner: string;
+  sharedGuest?: boolean;
   assertCurrent(): void;
   events: GhostNetworkEvent[];
   bytes: number;
@@ -34,12 +35,25 @@ export class HostNetworkConnections {
     return [...this.entries.values()].filter(entry => entry.owner === owner).length;
   }
 
-  private create(owner: string, assertCurrent: () => void, signal?: AbortSignal): Connection {
+  hasSharedGuestConnection(owner: string): boolean {
+    for (const entry of [...this.entries.values()]) {
+      if (entry.owner !== owner || entry.sharedGuest !== true) continue;
+      try {
+        entry.assertCurrent();
+        return true;
+      } catch {
+        this.remove(entry);
+      }
+    }
+    return false;
+  }
+
+  private create(owner: string, assertCurrent: () => void, signal?: AbortSignal, sharedGuest?: boolean): Connection {
     assertCurrent();
     signal?.throwIfAborted();
     if (this.count(owner) >= this.limit) throw new Error('NETWORK_CONNECTION_LIMIT');
     const entry: Connection = {
-      id: randomUUID(), owner, assertCurrent, events: [], bytes: 0, sequence: 0,
+      id: randomUUID(), owner, ...(sharedGuest ? { sharedGuest: true } : {}), assertCurrent, events: [], bytes: 0, sequence: 0,
       closed: false, disposed: false, waiters: new Set(), stop: () => {}, detach: () => {},
     };
     const abort = () => this.remove(entry);
@@ -92,9 +106,10 @@ export class HostNetworkConnections {
     body: ReadableStream<Uint8Array> | null;
     assertCurrent(): void;
     signal?: AbortSignal;
+    sharedGuest?: boolean;
     release(): Promise<void>;
   }): string {
-    const entry = this.create(owner, input.assertCurrent, input.signal);
+    const entry = this.create(owner, input.assertCurrent, input.signal, input.sharedGuest);
     const reader = input.body?.getReader();
     entry.stop = () => { this.track(reader?.cancel().catch(() => {}) ?? Promise.resolve()); };
     const pump = async () => {
@@ -137,8 +152,9 @@ export class HostNetworkConnections {
     agent?(): Promise<Agent | undefined>;
     assertCurrent(): void;
     signal?: AbortSignal;
+    sharedGuest?: boolean;
   }): Promise<string> {
-    const entry = this.create(owner, input.assertCurrent, input.signal);
+    const entry = this.create(owner, input.assertCurrent, input.signal, input.sharedGuest);
     try {
       const agent = await input.agent?.();
       entry.assertCurrent();

@@ -403,6 +403,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const network = new GhostNetworkSlot({ getGhost, captureRequestGuard: guard,
     inFlightCallInfo: id => current() ? cards.inFlightCallInfoOf(id) : null,
     getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId) ?? undefined,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     resolveWebSocketAgent: hostOutbound.createOutboundHttpAgent,
     readSecret: secret.readGhostSecret, getLoginEmail: options.getLoginEmail,
     readGhCliToken: () => ghTokenSource.readToken(),
@@ -535,7 +537,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ? network.handleFetchRequest(id, request) : network.handleNetworkRequest(id, request)),
     sendToGhost: (id, payload) => { void sandbox.deliver(id, payload); }, log,
   }, options.maintenance?.assertAccepting);
-  const download = new PluginDownloadSlot({ getGhost, root: id => root('plugin-downloads', id), scope: () => owner,
+  const download = new PluginDownloadSlot({ getGhost,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
+    root: id => root('plugin-downloads', id), scope: () => owner,
     send: (id, event) => { void sandbox.deliver(id, event); }, download: createDownloader(), guardedFetch: hostOutbound.guardedOutboundFetch });
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
@@ -810,7 +815,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   const dispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     spawn: ghost => runtime.spawnForTool(ghost), sendToGhost: sandbox.deliver, ownerScope, log });
-  const pendingCallLookup = composePendingGhostCallLookup(dispatcher, node, taskPlugins)!;
+  const pendingCallLookup = composePendingGhostCallLookup(dispatcher, node, taskPlugins, [network, download])!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     isAvailable: id => current() && identityLookup.isGhostAvailableForActiveSession(id) && !suspended.has(id),

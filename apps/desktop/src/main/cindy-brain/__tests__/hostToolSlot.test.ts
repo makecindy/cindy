@@ -48,6 +48,7 @@ import { createRuntimePluginInputHooks } from '../../maker-ipc/runtimePluginTask
 import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, withSharedGuestInput, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
+import { GhostNetworkSlot } from '../networkSlot.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
 
 const uiPipe = createGhostProductionCallbacks<{
@@ -1885,6 +1886,303 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
     expect(payload(await callWorkerHostTool('req-after-guest-net', 'send_group_message', { group_id: ROOM_ID, text: 'owner after guest fetch' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(3);
   } finally {
+    broker.destroyAll();
+  }
+});
+
+it('retains shared-guest isolation for live network streams and async errands after RPC settlement', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000077';
+  const SELF_ID = '10000000-0000-4000-8000-000000000077';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.agent!.errand = true;
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.network = { hosts: ['api.example.test'] };
+  f.ghost.manifest.node = {
+    entry: 'worker.mjs',
+    protocol: 'json-rpc-stdio',
+    lifecycle: 'on-demand',
+  };
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  const controlListeners = new Set<(message: unknown) => void>();
+  const controlReplies: Array<Record<string, unknown>> = [];
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 4245,
+    killed: false,
+    onControl(listener: (message: unknown) => void) { controlListeners.add(listener); },
+    sendControl(message: unknown) { controlReplies.push(message as Record<string, unknown>); return true; },
+    kill: () => { worker.killed = true; queueMicrotask(() => worker.emit('exit', 0, null)); return true; },
+  });
+  const rpcInbox: Array<{ id: string; method: string }> = [];
+  let buf = '';
+  worker.stdin.on('data', chunk => {
+    buf += chunk.toString();
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line) as { id?: string; method?: string };
+      if (msg.id && msg.method) rpcInbox.push({ id: msg.id, method: msg.method });
+    }
+  });
+  const replyRpc = (id: string, result: unknown) => {
+    worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+  };
+  const sendControlToHost = (message: Record<string, unknown>) => {
+    for (const listener of controlListeners) listener(message);
+  };
+
+  const streamControllers: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+  let resolveErrand!: () => void;
+  let errandGate: Promise<void> | null = null;
+
+  let broker!: GhostNodeRuntimeBroker;
+  let networkSlot!: GhostNetworkSlot;
+  let errandSlot!: GhostErrandSlot;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+    undefined,
+    [
+      { hasPendingSharedGuestWorkFor: id => networkSlot.hasPendingSharedGuestWorkFor(id) },
+      { hasPendingSharedGuestWorkFor: id => errandSlot.hasPendingSharedGuestWorkFor(id) },
+    ],
+  )!;
+
+  networkSlot = new GhostNetworkSlot({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    readSecret: () => null,
+    getLoginEmail: () => null,
+    fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamControllers.push(controller);
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    fetchPublicImpl: async () => ({
+      response: new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamControllers.push(controller);
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      release: async () => undefined,
+    }),
+    readGhostMedia: async () => null,
+    takeDirDeposit: () => null,
+    writeSaveDeposit: async () => null,
+    saveGhostMedia: async () => ({ url: 'cindy://media/1', hash: 'h1', ext: 'png' }),
+    isSupportedMediaMime: () => false,
+  });
+
+  errandSlot = new GhostErrandSlot({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    runner: async () => {
+      if (errandGate) await errandGate;
+      return { ok: true, sessionId: 'errand-sess-1', text: 'done' };
+    },
+  });
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-15T12:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000003${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+
+  broker = new GhostNodeRuntimeBroker({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (ghostId, callId) => isPluginHostToolSharedGuestCaller(ghostId, callId, lookup, isSharedGuestTurnActive),
+    hostToolRequest: (id, req, current) => handlePluginHostToolRequest(id, req, current, ports),
+    networkRequest: (id, req) => req.op === 'fetch'
+      ? networkSlot.handleFetchRequest(id, req)
+      : networkSlot.handleNetworkRequest(id, req),
+    spawnProcess: () => {
+      queueMicrotask(() => worker.emit('spawn'));
+      return worker as unknown as NodeWorkerProcess;
+    },
+    spawnChildProcess: () => worker as unknown as NodeWorkerProcess,
+  });
+
+  const callWorkerControl = async <T,>(message: Record<string, unknown> & { reqId: string }): Promise<T> => {
+    const start = controlReplies.length;
+    sendControlToHost(message);
+    await vi.waitFor(() => {
+      expect(controlReplies.slice(start).some(reply => reply.type === 'node-host-result' && reply.reqId === message.reqId)).toBe(true);
+    });
+    const match = controlReplies.slice(start).find(reply => reply.type === 'node-host-result' && reply.reqId === message.reqId);
+    return match!.result as T;
+  };
+  const callWorkerHostTool = (reqId: string, tool: 'send_group_message' | 'list_groups', args: Record<string, unknown>) =>
+    callWorkerControl<{ isError?: boolean; content: Array<{ type: string; text: string }> }>({
+      type: 'host-tool-request',
+      reqId,
+      server: 'cindy_helper',
+      tool,
+      args,
+    });
+
+  try {
+    const guestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-stream',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    const guestRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'open_stream_job', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(1));
+
+    const openResult = await callWorkerControl<{ ok: boolean; connectionId?: string }>({
+      type: 'network-request',
+      reqId: 'stream-open-1',
+      request: { op: 'fetch', url: 'https://api.example.test/stream', as: 'stream' },
+    });
+    expect(openResult.ok).toBe(true);
+    const connectionId = openResult.connectionId!;
+    expect(connectionId).toBeTruthy();
+
+    replyRpc(rpcInbox[0]!.id, { jobId: connectionId });
+    await expect(guestRpc).resolves.toMatchObject({ ok: true });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: connectionId } });
+    await expect(guestCall).resolves.toMatchObject({ ok: true });
+
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+    expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+
+    streamControllers[0]!.enqueue(new TextEncoder().encode('data: guest stream event\n\n'));
+    const readResult = await callWorkerControl<{ ok: boolean; events?: Array<{ data?: string }> }>({
+      type: 'network-request',
+      reqId: 'stream-read-1',
+      request: { op: 'read', connectionId, cursor: 0, waitMs: 500 },
+    });
+    expect(readResult.ok).toBe(true);
+    expect(readResult.events?.[0]?.data).toContain('guest stream event');
+
+    expect(code(await callWorkerHostTool('stream-write-denied', 'send_group_message', { group_id: ROOM_ID, text: 'from surviving guest stream' }))).toBe('PERMISSION_DENIED');
+    expect(code(await callWorkerHostTool('stream-read-denied', 'list_groups', {}))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(0);
+
+    const closeResult = await callWorkerControl<{ ok: boolean }>({
+      type: 'network-request',
+      reqId: 'stream-close-1',
+      request: { op: 'close', connectionId },
+    });
+    expect(closeResult.ok).toBe(true);
+    expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await callWorkerHostTool('stream-after-close', 'send_group_message', { group_id: ROOM_ID, text: 'owner after guest stream close' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    const ownerOpen = await networkSlot.handleFetchRequest('dashboard', {
+      url: 'https://api.example.test/owner-stream',
+      as: 'stream',
+    });
+    expect(ownerOpen.ok).toBe(true);
+    expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await callWorkerHostTool('owner-during-owner-stream', 'send_group_message', { group_id: ROOM_ID, text: 'owner during owner stream' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+    await networkSlot.handleNetworkRequest('dashboard', { op: 'close', connectionId: (ownerOpen as { connectionId: string }).connectionId });
+
+    errandGate = new Promise<void>(resolve => { resolveErrand = resolve; });
+    const errandGuestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-errand',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    const errandSubmitted = await errandSlot.handleRequest('dashboard', {
+      type: 'agent-errand-request',
+      kind: 'run',
+      task: 'background guest errand',
+    });
+    expect(errandSubmitted).toMatchObject({ ok: true, status: 'running' });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: errandSubmitted });
+    await expect(errandGuestCall).resolves.toMatchObject({ ok: true });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await callWorkerHostTool('errand-write-denied', 'send_group_message', { group_id: ROOM_ID, text: 'during surviving guest errand' }))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    resolveErrand();
+    await vi.waitFor(() => expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false));
+    expect(payload(await callWorkerHostTool('errand-write-after', 'send_group_message', { group_id: ROOM_ID, text: 'owner after guest errand' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+  } finally {
+    await networkSlot.disposeAll();
     broker.destroyAll();
   }
 });

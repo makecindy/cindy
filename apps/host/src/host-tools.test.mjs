@@ -33,6 +33,7 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
 import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDispatcher.ts';
 import { GhostNodeRuntimeBroker } from '../../desktop/src/main/cindy-brain/nodeRuntimeBroker.ts';
+import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { GhostSubscriptionGateway } from '../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
@@ -789,6 +790,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         manifest: {
           ...ghost.manifest,
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
+          network: { hosts: ['api.example.test'] },
           node: { entry: 'node/worker.cjs', entries: ['node/child.cjs'], protocol: 'json-rpc-stdio', lifecycle: 'resident', childSpawn: true },
           subscribe: { hooks: ['will-tool-call'], topics: ['tool-execution'] },
         },
@@ -818,6 +820,8 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         }
       });
       let nodeBroker;
+      let hostNetwork;
+      const hostStreamControllers = [];
       const deliveredHooks = [];
       let hostHookRunning = true;
       let hostHookWakeGate = null;
@@ -835,7 +839,28 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         dispatcher,
         { hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id) },
         hookGateway,
+        [{ hasPendingSharedGuestWorkFor: id => hostNetwork.hasPendingSharedGuestWorkFor(id) }],
       );
+      hostNetwork = new GhostNetworkSlot({
+        getGhost: id => (id === 'tavern' ? nodeGhost : null),
+        isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
+        readSecret: () => null,
+        getLoginEmail: () => null,
+        fetchImpl: async () => new Response(new ReadableStream({
+          start(controller) { hostStreamControllers.push(controller); },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        fetchPublicImpl: async () => ({
+          response: new Response(new ReadableStream({
+            start(controller) { hostStreamControllers.push(controller); },
+          }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+          release: async () => undefined,
+        }),
+        readGhostMedia: async () => null,
+        takeDirDeposit: () => null,
+        writeSaveDeposit: async () => null,
+        saveGhostMedia: async () => ({ url: 'cindy://media/1', hash: 'h1', ext: 'png' }),
+        isSupportedMediaMime: () => false,
+      });
       const composedService = createHostToolService({
         profileDir: '/fixture',
         ownerId: 'owner',
@@ -857,6 +882,9 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
         isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
         hostToolRequest: (id, req, current) => composedService.request(id, req, current),
+        networkRequest: (id, req) => req.op === 'fetch'
+          ? hostNetwork.handleFetchRequest(id, req)
+          : hostNetwork.handleNetworkRequest(id, req),
         setTimer: (fn, delayMs) => {
           const id = nextTimerId++;
           scheduledTimers.set(id, { fn, delayMs });
@@ -1140,7 +1168,57 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         }
         assert.equal(body(await callFromWorker('host-bg-child-after-exit', 'after surviving host child exit')).ok, true);
         assert.equal(writes.length, 11);
+
+        const callHostNetwork = async (reqId, request) => {
+          const start = controlReplies.length;
+          for (const listener of controlListeners) {
+            listener({ type: 'network-request', reqId, request });
+          }
+          while (!controlReplies.slice(start).some(reply => reply.type === 'node-host-result' && reply.reqId === reqId)) {
+            await new Promise(resolve => setTimeout(resolve, 1));
+          }
+          return controlReplies.slice(start).find(reply => reply.type === 'node-host-result' && reply.reqId === reqId).result;
+        };
+        const streamParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-stream',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const streamRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'open_stream', params: {} });
+        while (rpcInbox.length < 5) await new Promise(resolve => setTimeout(resolve, 1));
+        const openedStream = await callHostNetwork('host-stream-open-1', {
+          op: 'fetch',
+          url: 'https://api.example.test/stream',
+          as: 'stream',
+        });
+        assert.equal(openedStream.ok, true);
+        const hostStreamId = openedStream.connectionId;
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[4].id, result: { jobId: hostStreamId } })}\n`);
+        await streamRpc;
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[6], ok: true, result: { jobId: hostStreamId } });
+        await streamParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), false);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        hostStreamControllers[0].enqueue(new TextEncoder().encode('data: host stream chunk\n\n'));
+        const readHostStream = await callHostNetwork('host-stream-read-1', {
+          op: 'read',
+          connectionId: hostStreamId,
+          cursor: 0,
+          waitMs: 500,
+        });
+        assert.equal(readHostStream.ok, true);
+        assert.equal(body(await callFromWorker('host-stream-denied', 'from live host guest stream')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 11);
+        assert.equal((await callHostNetwork('host-stream-close-1', { op: 'close', connectionId: hostStreamId })).ok, true);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(body(await callFromWorker('host-stream-after-close', 'after host guest stream close')).ok, true);
+        assert.equal(writes.length, 12);
       } finally {
+        await hostNetwork.disposeAll();
         nodeBroker.destroyAll();
         composedService.close();
       }

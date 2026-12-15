@@ -3118,7 +3118,12 @@ export const pluginLiveScreenViews = new PluginLiveScreenViews({
 let dispatcherSingleton: GhostPipeDispatcher | null = null;
 
 export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
-  return composePendingGhostCallLookup(dispatcherSingleton, nodeRuntimeBrokerSingleton, runtimePluginHost);
+  return composePendingGhostCallLookup(
+    dispatcherSingleton,
+    nodeRuntimeBrokerSingleton,
+    runtimePluginHost,
+    [networkSlotSingleton, pluginDownloads, errandSlotSingleton],
+  );
 }
 
 export function getPendingGhostCallSessionIds(pluginId: string, callId?: string): string[] {
@@ -3349,6 +3354,8 @@ export function getGhostErrandSlot(): GhostErrandSlot {
   if (!errandSlotSingleton) {
     errandSlotSingleton = new GhostErrandSlot({
       resolveSourceSessionId: getPluginTaskSourceSessionId,
+      isSharedGuestCall: (ghostId, callId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       getGhost: findGhostForInstanceId,
       holdPipeCall: (ghostId, callId, budgetMs) =>
         getGhostPipeDispatcher().holdCall(ghostId, callId, budgetMs),
@@ -4456,7 +4463,10 @@ let cindySlotSingleton: GhostCindySlot | null = null;
 const anonymousDownloadRoots = new Map<string, { root: string; scope: string }>();
 const pluginDownloads = new PluginDownloadSlot({
   guardedFetch: (...args) => guardedOutboundFetch(...args),
-  getGhost: findGhostForInstanceId, root: id => {
+  getGhost: findGhostForInstanceId,
+  isSharedGuestCall: (ghostId, callId) =>
+    isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+  root: id => {
     const root = ownerScopedUserDataPath('plugin-downloads', id);
     if (!getActiveAppSession().dataOwnerId) anonymousDownloadRoots.set(id, { root, scope: activeOwnerScopeKey() });
     return root;
@@ -7551,6 +7561,8 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
         'confirmation-required');
       },
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId) ?? undefined,
+      isSharedGuestCall: (id, callId) =>
+        isPluginHostToolSharedGuestCaller(id, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       resolveWebSocketAgent: createOutboundHttpAgent,
       createTransferProgress: createGhostFileTransferProgress,
       saveLibraryStream: (id, input) => getGhostLibrarySlot().importStream(id, input),
