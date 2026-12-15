@@ -32,7 +32,7 @@ function normalizeAckMap(value: unknown): Record<string, number> {
       entries.push([key, Math.floor(timestamp)]);
     }
   }
-  entries.sort((left, right) => right[1] - left[1]);
+  entries.sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
   for (const [key, timestamp] of entries.slice(0, MAX_ACK_ENTRIES)) {
     normalized[key] = timestamp;
   }
@@ -63,6 +63,10 @@ function sameAckMaps(
 
 function readPersistedAckMap(ownerId: string): Record<string, number> {
   const raw = readSidebarOwnerStorage(PARTNER_TASK_DONE_ACK_KEY, ownerId);
+  return parseAckMap(raw);
+}
+
+function parseAckMap(raw: string | null): Record<string, number> {
   if (!raw) return normalizeAckMap(null);
   try {
     return normalizeAckMap(JSON.parse(raw));
@@ -95,21 +99,24 @@ export function acknowledgePartnerTaskDone(
 ): boolean {
   if (!partnerKey || completionKeys.length === 0) return false;
   const current = ensureHydrated(ownerId);
+  const persisted = ownerId ? readPersistedAckMap(ownerId) : EMPTY_ACK_MAP;
+  const available = ownerId ? mergeAckMaps(current, persisted) : current;
   const additions: Record<string, number> = Object.create(null);
   const acknowledgedAt = Math.max(1, Date.now());
   for (const completion of completionKeys) {
     const key = partnerTaskDoneAckKey(partnerKey, completion);
-    if (completion && !current[key]) additions[key] = acknowledgedAt;
+    if (completion && !available[key]) additions[key] = acknowledgedAt;
   }
-  if (Object.keys(additions).length === 0) return false;
   const bucket = ownerBucketKey(ownerId);
-  const nextMap = normalizeAckMap({ ...current, ...additions });
-  memoryByOwner.set(bucket, nextMap);
-
-  if (ownerId) {
+  const nextMap = normalizeAckMap({ ...available, ...additions });
+  const changed = !sameAckMaps(current, nextMap);
+  const persist = ownerId && !sameAckMaps(persisted, nextMap);
+  if (!changed && !persist) return false;
+  if (changed) memoryByOwner.set(bucket, nextMap);
+  if (persist) {
     writeSidebarOwnerStorage(PARTNER_TASK_DONE_ACK_KEY, ownerId, JSON.stringify(nextMap));
   }
-  emit();
+  if (changed) emit();
   return true;
 }
 
@@ -129,10 +136,16 @@ export function usePartnerTaskDoneAckMap(ownerId: string | null): Readonly<Recor
       const bucket = ownerBucketKey(ownerId);
       const current = memoryByOwner.get(bucket) ?? EMPTY_ACK_MAP;
       const persisted = readPersistedAckMap(ownerId);
-      const merged = mergeAckMaps(current, persisted);
-      if (sameAckMaps(current, merged)) return;
-      memoryByOwner.set(bucket, Object.keys(merged).length > 0 ? merged : EMPTY_ACK_MAP);
-      emit();
+      const received = event.key === expectedKey ? parseAckMap(event.newValue) : EMPTY_ACK_MAP;
+      const merged = mergeAckMaps(current, mergeAckMaps(persisted, received));
+      const changed = !sameAckMaps(current, merged);
+      if (changed) {
+        memoryByOwner.set(bucket, Object.keys(merged).length > 0 ? merged : EMPTY_ACK_MAP);
+      }
+      if (event.key === expectedKey && event.newValue !== null && !sameAckMaps(persisted, merged)) {
+        writeSidebarOwnerStorage(PARTNER_TASK_DONE_ACK_KEY, ownerId, JSON.stringify(merged));
+      }
+      if (changed) emit();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);

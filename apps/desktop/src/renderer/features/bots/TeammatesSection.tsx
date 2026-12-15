@@ -1,4 +1,6 @@
 import { companionDragProps } from './companionDragProps';
+import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
 import {
@@ -158,6 +160,7 @@ import {
   type BotProfile,
 } from './botStore';
 
+const log = createLogger('TeammatesSection');
 const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 
 const HEADER_HOVER_ACTION_CLASS = cn(
@@ -776,6 +779,20 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       summary.unreadDoneKeys,
     );
   };
+  const openPartnerInNewWindow = (
+    route: string,
+    bot?: { id: string; deviceId?: string; templateId?: string },
+    nestedKey?: string,
+  ) => {
+    const owner = getDataOwnerGeneration();
+    const ackKey = ackKeyForBot(bot);
+    const completions = bot ? nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot))?.unreadDoneKeys : undefined;
+    void openTargetInNewWindow(route)?.then(() => {
+      if (ackKey && completions && isDataOwnerGenerationCurrent(owner)) {
+        acknowledgePartnerTaskDone(dataOwnerId, ackKey, completions);
+      }
+    }, error => { log.warn('Companion window activation failed', { phase: 'open-window', code: extractIpcError(error)?.code ?? 'INTERNAL' }); });
+  };
   const needsAttention = (entry: (typeof visibleChats)[number]) => {
     const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
@@ -1076,7 +1093,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           <Pin size={14} className="mr-2" />
           {t(bot.pinnedAt ? 'bots.list.unpin' : 'bots.list.pin')}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`)}>
+        <DropdownMenuItem onSelect={() => openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot)}>
           <AppWindow size={14} className="mr-2" />
           {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
           <DropdownMenuShortcut aria-hidden>{newWindowShortcut}</DropdownMenuShortcut>
@@ -1311,7 +1328,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   const route = `/bots/${encodeURIComponent(bot.id)}`;
                   if (isSidebarNewWindowActivation(event)) {
                     event.preventDefault();
-                    void openTargetInNewWindow(route);
+                    openPartnerInNewWindow(route, bot);
                     return;
                   }
                   openLocalBot(bot);
@@ -1320,7 +1337,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   if (event.button !== 1) return;
                   event.preventDefault();
                   event.stopPropagation();
-                  void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
+                  openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
                 }}
                 className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left opacity-60"
               >
@@ -1377,7 +1394,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   onClick={(event) => {
                     if (isSidebarNewWindowActivation(event)) {
                       event.preventDefault();
-                      void openTargetInNewWindow(route);
+                      openPartnerInNewWindow(route, bot);
                       return;
                     }
                     resetPartnerGlanceToOverview(bot.sessionId ?? null);
@@ -1387,7 +1404,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                     if (event.button !== 1) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    void openTargetInNewWindow(route);
+                    openPartnerInNewWindow(route, bot);
                   }}
                   className={cn(
                     'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
@@ -1530,7 +1547,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           && (menuRemoteBot.online || cloudSyncedRemote);
         return (
           <>
-            <DropdownMenuItem onSelect={() => void openTargetInNewWindow(route)}>
+            <DropdownMenuItem onSelect={() => openPartnerInNewWindow(route, menuRemoteBot)}>
               <AppWindow size={14} className="mr-2" />
               {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
               <DropdownMenuShortcut aria-hidden>{newWindowShortcut}</DropdownMenuShortcut>
@@ -1730,7 +1747,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         if (!route) return;
                         if (isSidebarNewWindowActivation(event)) {
                           event.preventDefault();
-                          void openTargetInNewWindow(route);
+                          openPartnerInNewWindow(route, entry.kind === 'group' ? undefined : entry.kind === 'cindy' ? currentCindy?.bot : entry.bot);
                           return;
                         }
                         if (entry.kind === 'cindy' && currentCindy && !('deviceId' in currentCindy.bot)) {
@@ -1758,7 +1775,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         event.preventDefault();
                         event.stopPropagation();
                         const route = chatRoute(entry);
-                        if (route) void openTargetInNewWindow(route);
+                        if (route) openPartnerInNewWindow(route, entry.kind === 'group' ? undefined : entry.kind === 'cindy' ? currentCindy?.bot : entry.bot);
                       }}
                       aria-label={label}
                       aria-current={selected ? 'page' : undefined}
@@ -1943,7 +1960,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       }}
                       onOpen={(event) => {
                         if (event && isSidebarNewWindowActivation(event)) {
-                          void openTargetInNewWindow(currentCindy.route);
+                          openPartnerInNewWindow(currentCindy.route, bot, 'cindy-devices');
                           return;
                         }
                         if (local) {
@@ -2034,7 +2051,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           if (!route) return;
                           if (isSidebarNewWindowActivation(event)) {
                             event.preventDefault();
-                            void openTargetInNewWindow(route);
+                            openPartnerInNewWindow(route, bot, remoteKey);
                             return;
                           }
                           acknowledgeBotTaskDone(bot, remoteKey);
@@ -2046,7 +2063,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           event.preventDefault();
                           event.stopPropagation();
                           const route = chatRoute(entry);
-                          if (route) void openTargetInNewWindow(route);
+                          if (route) openPartnerInNewWindow(route, bot, remoteKey);
                         }}
                         className={cn(
                           'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
@@ -2154,7 +2171,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                     onClick={(event) => {
                       if (isSidebarNewWindowActivation(event)) {
                         event.preventDefault();
-                        void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
+                        openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
                         return;
                       }
                       openLocalBot(bot);
@@ -2163,7 +2180,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       if (event.button !== 1) return;
                       event.preventDefault();
                       event.stopPropagation();
-                      void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
+                      openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
                     }}
                     aria-current={localRowActive ? 'page' : undefined}
                     onContextMenu={(event) => {

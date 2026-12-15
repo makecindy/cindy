@@ -1596,6 +1596,79 @@ it('opens local, remote and icon-strip teammates in a new window on primary-mod 
   }
 });
 
+it.each([
+  ['local', 'list', 'modifier'], ['local', 'list', 'middle'], ['local', 'list', 'menu'],
+  ['remote', 'list', 'modifier'], ['remote', 'icons', 'middle'], ['remote', 'list', 'menu'],
+] as const)('acknowledges %s %s results only after the %s new-window activation succeeds', async (location, mode, activation) => {
+  const opening = Promise.withResolvers<void>();
+  const previousApi = window.electronAPI;
+  window.electronAPI = { ...previousApi, platform: 'darwin', maker: { ...previousApi.maker,
+    openSessionInNewWindow: vi.fn(() => opening.promise) } };
+  const id = 'window-partner';
+  mocks.profiles = location === 'local' ? [bot({ id, name: 'Window Partner' })] : [];
+  mocks.remoteBots = location === 'remote' ? [{ id, deviceId: 'peer', deviceName: 'Peer', name: 'Window Partner',
+    avatar: '🤖', avatarColor: 'blue', description: '', preview: '', activityAt: 1, sessionId: 'peer-chat', online: true }] : [];
+  const summary: workspaceData.BotWorkspaceTasksSummary = {
+    allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
+    inbox: [], working: [], snoozed: [], archived: [], inboxCount: 1, workingCount: 0,
+    snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
+    unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
+  };
+  const key = location === 'local' ? `local:${id}` : `peer:${id}`;
+  const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[key, summary]]));
+  try {
+    writeTeammatesViewMode('fixture-owner', mode === 'icons' ? 'icons' : 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    const row = screen.getByRole('button', { name: /Window Partner/ });
+    const done = () => screen.getByRole('button', { name: /Window Partner/ }).querySelector('[data-teammate-status="done"]');
+    expect(done()).not.toBeNull();
+    if (activation === 'menu') {
+      fireEvent.contextMenu(row);
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' }));
+    } else if (activation === 'middle') fireEvent(row, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    else fireEvent.click(row, { metaKey: true });
+    expect(window.electronAPI.maker.openSessionInNewWindow).toHaveBeenCalledOnce();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(done()).not.toBeNull();
+    tasks.mockReturnValue(new Map([[key, { ...summary, unreadDoneKeys: ['before-open', 'while-opening'], unreadDoneCount: 2 }]]));
+    view.rerender(<TeammatesSection />);
+    await act(async () => { opening.resolve(); await opening.promise; });
+    expect(done()).not.toBeNull();
+    tasks.mockReturnValue(new Map([[key, summary]]));
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(done()).toBeNull());
+    expect(summary.unreadDoneKeys).toEqual(['before-open']);
+  } finally { tasks.mockRestore(); window.electronAPI = previousApi; }
+});
+
+it.each(['rejected', 'owner-changed'] as const)('keeps task completions unacknowledged when new-window activation is %s', async outcome => {
+  const opening = Promise.withResolvers<void>();
+  const previousApi = window.electronAPI;
+  window.electronAPI = { ...previousApi, platform: 'darwin', maker: { ...previousApi.maker,
+    openSessionInNewWindow: vi.fn(() => opening.promise) } };
+  const summary: workspaceData.BotWorkspaceTasksSummary = {
+    allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
+    inbox: [], working: [], snoozed: [], archived: [], inboxCount: 1, workingCount: 0,
+    snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
+    unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
+  };
+  const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:window-partner', summary]]));
+  try {
+    mocks.profiles = [bot({ id: 'window-partner', name: 'Window Partner' })];
+    writeTeammatesViewMode('fixture-owner', 'list');
+    await renderSidebar();
+    fireEvent.click(screen.getByRole('button', { name: /Window Partner/ }), { metaKey: true });
+    if (outcome === 'owner-changed') setDataOwnerGeneration('next-owner', 2);
+    await act(async () => {
+      if (outcome === 'rejected') opening.reject(new Error('QA window unavailable'));
+      else opening.resolve();
+      await opening.promise.catch(() => {});
+    });
+    expect(screen.getByRole('button', { name: /Window Partner/ }).querySelector('[data-teammate-status="done"]')).not.toBeNull();
+  } finally { tasks.mockRestore(); window.electronAPI = previousApi; }
+});
+
 it('hides remote companions locally, merges them into the hidden section, opens and restores them', async () => {
   localStorage.clear();
   mocks.profiles = [
