@@ -80,6 +80,7 @@ export interface RemoteSessionHandoffParams {
   modelDisplayName?: string;
   catalogDeviceId?: string;
   modelGroupBinding?: Session['modelGroupBinding'];
+  discardModelGroupPreview?: boolean;
   modelGroupPreview?: {
     selection: ModelGroupSelection;
     config: ModelGroupsConfig;
@@ -133,7 +134,8 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
   if (existing) return;
   if (p.workDir) {
     const previewRow = remoteProjectsStore.getCreationPreview(p.remoteSessionId)?.row;
-    const modelGroupBinding = resolveProvisionalModelGroupBinding(p) ?? previewRow?.modelGroupBinding;
+    const modelGroupBinding = p.discardModelGroupPreview ? undefined
+      : resolveProvisionalModelGroupBinding(p) ?? previewRow?.modelGroupBinding;
     const row = buildProvisionalRemoteSession({
       sessionId: p.remoteSessionId,
       workDir: p.workDir,

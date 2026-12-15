@@ -265,8 +265,8 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       clientBarrier: { signal, assertCurrent, async release() {} },
       cutover: {
         ...proof,
-        async verifyRetirement(root: string) {
-          const evidence = await proof.verifyRetirement(root);
+        async verifyRetirement(...args: Parameters<typeof proof.verifyRetirement>) {
+          const evidence = await proof.verifyRetirement(...args);
           await inspect(verifications === 0);
           verifications++;
           verify();

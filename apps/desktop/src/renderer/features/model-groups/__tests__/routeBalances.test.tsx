@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ProviderView } from '@cindy/model-providers';
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1781,9 +1782,21 @@ describe('credits left on spent OpenAI subscriptions', () => {
       remotePools: new Map(remote ? [['laptop\u0000openai', remote]] : []),
       shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
       decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
-      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+      namesOf: () => ({ provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' } } as ProviderView, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
     });
   };
+
+  it('keeps the tighter remote subscription window visible with zero credits', () => {
+    const remote = spent('remote', { hasCredits: false, unlimited: false, balance: '0' });
+    const bucket = remote.usage!.codex!.buckets.codex!;
+    bucket.primary!.usedPercent = 86;
+    bucket.secondary!.usedPercent = 50;
+    const graph = graphOf(pool(spent('local', null)), pool(remote));
+    const source = graph.groups.flatMap(group => group.sources).find(node => node.candidate?.agentDeviceId === 'laptop');
+    expect(source?.subscriptionQuota?.left).toBe(14);
+    expect(source?.remoteCredits).toBeNull();
+    expect(graph.accounts.find(node => node.id === 'account:laptop\u0000openai\u0000remote')?.subscriptionQuota?.left).toBe(14);
+  });
 
   it('marks a single local account source with its remaining credits', () => {
     const source = graphOf(pool(spent('only', { hasCredits: true, unlimited: false, balance: '33,804.31' }))).groups.flatMap((group) => group.sources)[0]!;
@@ -1839,5 +1852,32 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(creditsAt(reference.id)).toEqual({ unlimited: false, balance: 100 });
     expect(creditsAt(routeBalanceKey('r'))).toEqual({ unlimited: false, balance: 100 });
     expect(creditsAt(routeBalanceKey(sourceRoute.id))).toEqual({ unlimited: false, balance: 1000 });
+  });
+
+  it('matches shared ACP windows by group label when every window has empty models and ignores empty windows once resolved', () => {
+    const nowMs = Date.now();
+    const resetsAt = nowMs + 4 * HOUR * 1000;
+    const unresolvedAccount = {
+      state: 'ready' as const,
+      updatedAt: nowMs,
+      balance: null,
+      windows: [
+        { kind: 'session' as const, label: 'Gemini models · 5h', remainingPercent: 85, resetsAt, windowMinutes: 300, models: [] },
+        { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 32, resetsAt, windowMinutes: 10_080, models: [] },
+        { kind: 'session' as const, label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+      ],
+    };
+    expect(shareAccountLeftPercent(unresolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
+    expect(shareAccountLeftPercent(unresolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBe(32);
+
+    const resolvedAccount = {
+      ...unresolvedAccount,
+      windows: [
+        { kind: 'session' as const, label: 'Gemini models · 5h', remainingPercent: 85, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+        { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+      ],
+    };
+    expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
+    expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBeNull();
   });
 });
