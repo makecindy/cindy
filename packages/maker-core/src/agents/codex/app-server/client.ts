@@ -190,7 +190,8 @@ export function codexThreadStartupRejection(error: unknown): 'model-not-found' |
       if (hasModelCode(JSON.parse(body))) return 'model-not-found';
     } catch {}
   }
-  if (status?.[1] || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*:?[ \t]*not found)?[.\s]*$/i.test(detail)) {
+  const bareNotFound = /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*(?::[ \t]*)?not found)?[.\s]*$/i;
+  if (status?.[1] || bareNotFound.test(detail)) {
     return 'http-not-found';
   }
 }
