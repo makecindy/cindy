@@ -689,6 +689,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       const compositionAtCapture = compositionStartedAt;
       const settleComposition = composing && compositionAtCapture <= clickedAt;
       const refocus = settleComposition && document.activeElement === root;
+      const restoreFocus = () => {
+        if (refocus && !document.hidden && document.activeElement === document.body) root.focus();
+      };
       const finish = (timedOut = false) => {
         if (pendingSendCapture !== finish || documentId !== captureDocumentId) return;
         if (settleComposition && composing && compositionStartedAt === compositionAtCapture) {
@@ -706,14 +709,19 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
           pendingPaste: hasPendingPaste() || !sendDocument || truncated
             || (settleComposition && composing && compositionStartedAt === compositionAtCapture),
           sendDocument, sendRevision });
-        if (refocus && !document.hidden) root.focus();
+        restoreFocus();
       };
       pendingSendCapture = finish;
       if (!settleComposition) {
         finish();
         return;
       }
-      if (refocus) root.blur();
+      if (refocus) {
+        root.blur();
+        setTimeout(() => {
+          if (pendingSendCapture === finish && documentId === captureDocumentId) restoreFocus();
+        }, 0);
+      }
       setTimeout(() => finish(true), 2200);
     },
     detachDraftForSend(requestId, expected) {

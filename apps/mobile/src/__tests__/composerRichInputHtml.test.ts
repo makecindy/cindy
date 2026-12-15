@@ -382,7 +382,7 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
-  it.each(['late-change', 'active-composition', 'delayed-compositionend', 'missing-compositionend', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
+  it.each(['late-change', 'active-composition', 'refocus-compositionend', 'delayed-compositionend', 'missing-compositionend', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
     'captures the original send and preserves the newest editor state for %s', (scenario) => {
       const first = textComposerDocument('甲');
       const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
@@ -422,7 +422,7 @@ describe('mobile composer rich input HTML', () => {
             edit('甲你好', 1, 'insertCompositionText');
           }
         });
-        if (scenario === 'active-composition' || scenario === 'delayed-compositionend'
+        if (scenario === 'active-composition' || scenario === 'refocus-compositionend' || scenario === 'delayed-compositionend'
           || scenario === 'missing-compositionend' || scenario === 'settle-before-capture') {
           composition('start');
           edit('甲nihao', 1, 'insertCompositionText');
@@ -442,11 +442,23 @@ describe('mobile composer rich input HTML', () => {
           composition('start');
           edit('甲末ni', 2, 'insertCompositionText');
         }
+        const refocused = vi.fn();
+        root.addEventListener('focus', refocused);
         composer.captureDraftForSend?.(33, clickTime);
         tick();
+        if (scenario === 'refocus-compositionend') {
+          expect(messages.find(message => message.requestId === 33)).toBeUndefined();
+          expect(refocused).toHaveBeenCalledOnce();
+          now += 50;
+          edit('甲', 1, 'deleteCompositionText');
+          now += 52;
+          edit('甲你好', 1, 'insertFromComposition');
+          composition('end');
+          tick();
+        }
         if (scenario === 'delayed-compositionend') {
           expect(messages.find(message => message.requestId === 33)).toBeUndefined();
-          expect(window.document.activeElement).not.toBe(root);
+          expect(window.document.activeElement).toBe(root);
           now += 60;
           edit('甲', 1, 'deleteCompositionText');
           now += 240;
@@ -455,7 +467,14 @@ describe('mobile composer rich input HTML', () => {
           composition('end');
           tick();
         }
-        if (scenario === 'missing-compositionend') deadlines.splice(0).forEach(finish => finish());
+        if (scenario === 'missing-compositionend') {
+          deadlines.splice(0).forEach(finish => finish());
+          expect(messages.find(message => message.requestId === 33)).toMatchObject({
+            pendingPaste: true, document: textComposerDocument('甲你好'),
+          });
+          expect(root.textContent).toBe('甲你好');
+          return;
+        }
         const captured = messages.find(message => message.requestId === 33);
         const sent = captured?.sendDocument ?? first;
         const boundaryRevision = captured?.sendRevision ?? 0;
