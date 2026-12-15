@@ -3,7 +3,7 @@ import Animated from 'react-native-reanimated';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { motionDuration, radius, useTheme } from '@/theme';
 import type { AttachmentTileLayout } from './mediaThumbnail';
-import { ScrollView, StyleSheet } from 'react-native';
+import { Platform, ScrollView, StyleSheet } from 'react-native';
 import { USER_IMAGE_TILE_GAP } from '@cindy/maker-shared/user-image-strip';
 
 export function AttachmentImageRow({
@@ -21,6 +21,7 @@ export function AttachmentImageRow({
     <ScrollView
       horizontal
       nestedScrollEnabled
+      keyboardShouldPersistTaps={Platform.OS === 'android' ? 'handled' : undefined}
       directionalLockEnabled
       alwaysBounceHorizontal={false}
       showsHorizontalScrollIndicator={false}
