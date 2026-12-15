@@ -69,9 +69,9 @@ html[data-winter-dragging], html[data-winter-dragging] * { cursor: grabbing !imp
   .winter-mascot[data-napping] .winter-head { transition: transform 2.7s cubic-bezier(.38,0,.24,1) .12s; will-change: transform; }
   .winter-perch-tail { transition: d 1.45s cubic-bezier(.36,0,.32,1); }
   .winter-mascot[data-napping] .winter-perch-tail { transition: d .72s cubic-bezier(.34,0,.24,1) .3s; }
-  .winter-mascot[data-napping] .winter-tail-sweep { transform-origin: 68px 74px; animation: winter-sleepy-sweep 16s ease-in-out 5s infinite; will-change: transform; }
+  .winter-mascot[data-napping] .winter-tail-sweep { transform-origin: 68px 74px; animation: winter-sleepy-sweep 16s steps(16) 5s infinite; will-change: transform; }
   @keyframes winter-sleepy-sweep { 0%, 62%, 76%, 100% { transform: translate(0px); } 68% { transform: rotate(5deg); } }
-  .winter-mascot[data-napping] .winter-cat-flank { transform-origin: 56px 83px; animation: winter-cat-breathe 3.6s ease-in-out infinite; will-change: transform; }
+  .winter-mascot[data-napping] .winter-cat-flank { transform-origin: 56px 83px; animation: winter-cat-breathe 3.6s steps(8) infinite; will-change: transform; }
   @keyframes winter-cat-breathe { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.045); } }
 }
 .winter-eye-expression {
