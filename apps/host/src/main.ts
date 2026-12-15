@@ -135,8 +135,6 @@ import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWork
 import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
 import { startIdleWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
 import { startBotCanonicalRotationMaintenance } from '../../desktop/src/main/localDb/ipc/botCanonicalRotationCore.js';
-import { createBotCanonicalSessionCore } from '../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
-import { reconcileBotProfileFolderCore } from '../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
 import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
 import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
@@ -231,9 +229,11 @@ import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/his
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
+import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
+import { createWave4GroupRoomWindowCapabilities } from './assembly/wave4-group-rooms-window.js';
 import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
@@ -1663,7 +1663,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       onReportRejected }));
   const confirmations = wave4.bindConfirmations(createHostConfirmations({
     current: toolOwnerCurrent,
-    onRegistered: createWave4WindowRegistrar(wave4.registerSessionWindow),
+    onRegistered: createWave4WindowRegistrar(wave4.registerSessionWindow, createWave4GroupRoomWindowCapabilities({
+      profile: dataDir, realm: () => account.realm ?? resolveHostRegion(),
+      admission: () => profileOccupancy.admission, groupEntry: () => groupEntry,
+    })),
   }));
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
@@ -2405,21 +2408,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         if (!toolOwnerCurrent() || getCurrentDbClientSnapshot() !== snapshot) throw new Error('Account changed');
         assertHostIpcWritable();
       };
-      const owner = { client: snapshot.client, userDataDir: ownerScopedUserDataPath(), assertCurrent, assertWritable: assertCurrent };
-      const createCanonical = createBotCanonicalSessionCore({
-        captureOwner: () => owner,
-        async readPrimaryRoute(config) { return (await companionProfilePorts.readEffectiveBotModelChain(config))[0] ?? null; },
-        reconcileProfileFolder: (botId, assertFolderCurrent) =>
-          reconcileBotProfileFolderCore(botId, { ...owner, assertCurrent: assertFolderCurrent }, profileDir, companionProfilePorts.log.warn),
-        closeSession: companionProfilePorts.closeSession,
-        onChanged: botId => publishCompanionProfileChanged(botId, 'updated'),
-        warn: companionProfilePorts.log.warn,
-      });
       return {
         client: snapshot.client,
         assertCurrent,
+        assertWritable: assertCurrent,
+        closeSession: companionProfilePorts.closeSession,
+        onSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+        onBotProfileChanged: botId => publishCompanionProfileChanged(botId, 'updated'),
         hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
-        rotate: input => createCanonical(input, undefined, { allowMissingModel: true }),
         log: companionProfilePorts.log,
       };
     }, { log: companionProfilePorts.log });
@@ -6208,7 +6204,7 @@ function startDeviceLink(): void {
     sshAccessMachine: nodeSshAccessMachine(),
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
-    schedules: hostScheduler.operations,
+    schedules: withScheduleTemplate(hostScheduler.operations, wiredMaintenance.capture),
     inboxCompletion: {
       patch: (id, patch, assertCommit, onWriteDispatched) => serverDeps.updateSession(id, patch, undefined, assertCommit, onWriteDispatched),
       waitForError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),

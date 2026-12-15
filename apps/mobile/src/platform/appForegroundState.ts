@@ -43,6 +43,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const log = deps.log ?? ((event, data) => mobileDebugLog('info', 'lifecycle', event, data));
 
   let reconciledActive = false;
+  let reconciliationSuspectedSuspended = false;
   let reconciledGeneration = 0;
   let lastRawState: AppStateStatus = deps.getRawState();
   let backgroundEnteredFromForegroundAt = -Infinity;
@@ -65,6 +66,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const clearReconciliation = () => {
     reconciledGeneration += 1;
     reconciledActive = false;
+    reconciliationSuspectedSuspended = false;
     pendingSuspensionGapMs = 0;
     verifyingGeneration = null;
     stopWatchdog();
@@ -132,7 +134,10 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     const suspended = gapMs > RECONCILED_SUSPENSION_GAP_MS
       && now() - lastInteractionAt > RECONCILED_SUSPENSION_GAP_MS
       && !isNativeForegroundActive(snapshot);
-    if (!nativeBackground && !suspended) return;
+    if (!nativeBackground && !suspended) {
+      reconciliationSuspectedSuspended = false;
+      return;
+    }
 
     if (nativeBackground) backgroundEnteredFromForegroundAt = now();
     clearReconciliation();
@@ -162,6 +167,9 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
       }
       if (gapMs > RECONCILED_SUSPENSION_GAP_MS) {
         pendingSuspensionGapMs = Math.max(pendingSuspensionGapMs, gapMs);
+        if (current - lastInteractionAt > RECONCILED_SUSPENSION_GAP_MS) {
+          reconciliationSuspectedSuspended = true;
+        }
       }
       void verifyReconciliation('watchdog');
     }, RECONCILED_WATCHDOG_INTERVAL_MS);
@@ -172,10 +180,12 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     syncRawState(raw);
     if (raw !== 'background') return false;
     if (reconciledActive) {
+      reconciliationSuspectedSuspended = false;
       lastInteractionAt = now();
       return false;
     }
     reconciledActive = true;
+    reconciliationSuspectedSuspended = false;
     reconciledGeneration += 1;
     lastInteractionAt = now();
     startWatchdog();
@@ -191,7 +201,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const getEffectiveState = (): AppStateStatus => {
     const raw = deps.getRawState();
     syncRawState(raw);
-    if (raw === 'background' && reconciledActive) {
+    if (raw === 'background' && reconciledActive && !reconciliationSuspectedSuspended) {
       return 'active';
     }
     return raw;

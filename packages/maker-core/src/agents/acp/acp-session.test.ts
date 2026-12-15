@@ -2055,7 +2055,12 @@ describe('AcpSession per-turn permission gate', () => {
     await expect(session.send({ type: 'user', content: 'from the group' }, policyTurn)).rejects.toMatchObject({
       code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
     });
-    await session.send({ type: 'user', content: 'welcome' }, { toolsDisabled: true });
+    expect(() => session.validateSendOptions({ toolsDisabled: true })).toThrow(TurnPermissionPolicyUnsupportedError);
+    await expect(session.send({ type: 'user', content: 'guest input' }, { toolsDisabled: true })).rejects.toMatchObject({
+      code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
+    });
+    expect(agent.prompts).toHaveLength(0);
+    await session.send({ type: 'user', content: 'welcome' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     expect(agent.prompts[0]!.params).not.toHaveProperty('_meta');
     expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'welcome' }]);
@@ -2293,6 +2298,24 @@ describe('AcpSession stop and failure', () => {
       sent ? { mode: 'append', content: [{ type: 'text', text: 'x' }] } : undefined,
     );
     await handle.close();
+  });
+
+  it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    const message = 'agent executor error: generating and executing: resolving message[204] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+      sdkError: 'invalid_request',
+      usageLimit: false,
+    });
+    await session.close();
   });
 
   it.each([

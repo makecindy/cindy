@@ -7551,8 +7551,23 @@ describe('on-demand official project runner', () => {
     expect(result.status).toBe('ok');
     expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it('enables group history in project query only when groupHistoryAccess is provided', async () => {
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+      workingDir: projectAccess.root,
+      projectAccess,
+      groupHistoryAccess: { access: 'lane', provider: 'slack', lane: null },
+    }));
+    expect(result.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      imProjectQuery: expect.objectContaining({ allowGroupHistory: true, imLazyWorktree: true }),
+    }));
   });
 
   async function persistedQuery() {
@@ -7573,6 +7588,22 @@ describe('on-demand official project runner', () => {
     const run = vi.fn(async () => ({ changes: 1 }));
     const set = vi.fn(() => ({ where: () => ({ run }) }));
     dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const lockOrder: string[] = [];
+    const releaseInitialContinuationLock = vi.fn(() => {
+      lockOrder.push('release-initial');
+    });
+    const releaseReacquiredLock = vi.fn(() => {
+      lockOrder.push('release-reacquired');
+    });
+    h.acquirePendingAgentSwitch.mockResolvedValueOnce(releaseInitialContinuationLock);
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      lockOrder.push('reacquire');
+      return releaseReacquiredLock;
+    });
+    projectAccess.prepare.mockImplementationOnce(async () => {
+      lockOrder.push('prepare');
+      return { path: 'D:/repo/.cindy-worktrees/feature', cleanup: vi.fn(async () => {}) };
+    });
     try {
       querySession(true);
       await persistedQuery();
@@ -7582,6 +7613,7 @@ describe('on-demand official project runner', () => {
       const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess, onProviderAccepted, onTurnTerminal }));
       expect(result).toMatchObject({ status: 'ok' });
       expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
+      expect(lockOrder).toEqual(['release-initial', 'prepare', 'reacquire', 'release-reacquired']);
       expect(set).toHaveBeenCalledWith(expect.objectContaining({ sdkSessionId: null, workingDir: 'D:/repo/.cindy-worktrees/feature' }));
       expect(fakeMaker.createSession).toHaveBeenLastCalledWith(expect.objectContaining({
         id: 'sess-new', workingDir: 'D:/repo/.cindy-worktrees/feature', resumeSessionId: undefined,
@@ -7592,6 +7624,22 @@ describe('on-demand official project runner', () => {
     } finally {
       dbAccount.current = previous;
     }
+  });
+
+  it('cleans up prepared worktree and returns busy when reacquiring send lock reports session running', async () => {
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+    h.acquirePendingAgentSwitchForDirectSend.mockRejectedValueOnce(
+      Object.assign(new Error('SESSION_RUNNING: busy'), { code: 'SESSION_RUNNING' }),
+    );
+    querySession(true);
+    await persistedQuery();
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result).toMatchObject({ status: 'error', errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH });
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
   });
 
   it('does not fall back to a writable root on checkout failure', async () => {

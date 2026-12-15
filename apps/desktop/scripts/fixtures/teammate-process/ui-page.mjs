@@ -297,6 +297,7 @@ export default {
         await page.getByTestId('refresh-end').click();
         assert.equal((await journal.boundingBox()).height, height);
         assert.equal(await heading.locator('.animate-spinner').count(), ui.data.done ? 0 : 1);
+        assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), ui.data.done ? 1 : 0, 'Completed heading restores the resting icon after refresh');
         assert.equal((await title.boundingBox()).x, titleX, 'Finishing the refresh keeps the title in place');
       }
       await page.getByTestId('refresh-fail').click();
@@ -428,6 +429,8 @@ export default {
     }
     if (definition.data.done) {
       assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+      assert.equal(await heading.locator('.animate-spinner').count(), 0);
+      assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), 1, 'Completed process heading displays the resting icon');
       assert.equal(await journal.getByText('任务与 PR 的进展已整理。未处理完的事项和需要你判断的部分，已分别列出。').count(), 0);
       await ui.capture('collapsed');
       await heading.click();

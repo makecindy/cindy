@@ -217,6 +217,14 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
   }
 
   return {
+    receivedShares: {
+      state() { deliver(); return guest.state(); },
+      accessEpoch(id: string) { deliver(); return guest.accessEpoch(id); },
+      list(options?: { retainUnavailable: true }) {
+        deliver();
+        return running ? guest.list(options) : [];
+      },
+    },
     start, close, active: () => guest.snapshot().active,
     refresh() { writable(); if (!running) refused(); return guest.refresh('manual'); },
     'maker:provider-share:received-catalogs': catalogs,
