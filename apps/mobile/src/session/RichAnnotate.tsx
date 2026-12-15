@@ -48,8 +48,6 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
   const scale = fit * zoom;
   const width = natural ? natural.w * scale : 0, height = natural ? natural.h * scale : 0;
   const screen = Platform.OS === "android" ? Dimensions.get("screen") : null;
-  // A tablet can keep its device size while the app's split viewport shrinks.
-  // Store its pan at the image's original scale so the same spot stays in view.
   const offsetScale = screen && Math.min(screen.width, screen.height) >= 600 ? fit : 1;
   const offset = { x: panOffset.x * offsetScale, y: panOffset.y * offsetScale };
   live.current = { tool, marks, draft, offset, offsetScale, width, height };
