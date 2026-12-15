@@ -686,7 +686,7 @@ it('publishes new logical offsets when a refreshed sorted page changes size', as
   expect(isValidElement<{ item?: PluginMarketItem }>(shifted) && shifted.props.item?.pluginId).toBe('plugin-320');
 });
 
-it('keeps the deep visible page and its anchor when an install revision rebuilds the sorted catalog', async () => {
+it.each([false, true])('keeps the deep visible page and its anchor during a sorted rebuild (scrolls while pending: %s)', async scrollsDuringRefresh => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(150);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -695,8 +695,11 @@ it('keeps the deep visible page and its anchor when an install revision rebuilds
     return new DOMRect(0, top, 800, this.offsetHeight);
   });
   let installed = false;
+  let resumeThirdPage!: () => void;
+  const thirdPage = new Promise<void>(resolve => { resumeThirdPage = resolve; });
   const load = vi.fn(async (input: PluginMarketQuery) => {
     const start = Number(input.cursor?.split(':').at(-1) ?? 0);
+    if (scrollsDuringRefresh && installed && start === 20) await thirdPage;
     const batch = page(start, 120);
     return { ...batch, ...sortedBy(input),
       nextCursor: batch.nextCursor && installed ? `installed:${batch.nextCursor}` : batch.nextCursor };
@@ -705,16 +708,24 @@ it('keeps the deep visible page and its anchor when an install revision rebuilds
   const mounted = render(view());
   await browseBatches(cache, 9);
   const scroll = screen.getByRole('main');
-  await act(async () => {
-    fireEvent.scroll(scroll, { target: { scrollTop: 6750 } });
-    readVisibleRange?.(90, 93);
+  const scrollTo = (index: number) => act(async () => {
+    fireEvent.scroll(scroll, { target: { scrollTop: index * 75 } });
+    readVisibleRange?.(index, index + 3);
   });
-  expect(screen.getByText('Tool 90')).toBeTruthy();
+  await scrollTo(scrollsDuringRefresh ? 40 : 90);
   load.mockClear();
   installed = true;
   mounted.rerender(view('', true, 'all', 'installed'));
+  if (scrollsDuringRefresh) {
+    await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'installed:20', counts: false })));
+    await scrollTo(90);
+    expect(screen.getByText('Tool 90')).toBeTruthy();
+    expect(cache.current.refreshedRevision).toBe('revision');
+    await act(async () => { resumeThirdPage(); });
+  }
   await waitFor(() => expect(cache.current.refreshedRevision).toBe('installed'));
   expect(cache.current.last).toBe(9);
+  expect(renderedGrid?.count).toBe(100);
   expect(restoredIndex).toBe(90);
   expect(scroll.scrollTop).toBe(6750);
   expect(screen.getByText('Tool 90')).toBeTruthy();

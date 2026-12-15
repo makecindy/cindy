@@ -435,14 +435,13 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           if (cache.restartAt !== undefined && cache.error !== null && !options?.retry) return;
           const rebuilding = cache.restartAt !== undefined || cache.refreshedRevision !== requestedRevision;
           const revisionChanged = cache.refreshedRevision !== undefined && cache.refreshedRevision !== requestedRevision;
-          const rebuildLimit = revisionChanged
+          const rebuildPageCount = () => Math.min(Math.max(cache.last, cache.restartAt ?? 0) + 1, revisionChanged
             ? Math.max(PLUGIN_CACHED_PAGES, Math.min(cache.last, visiblePages.current.last) + 1)
-            : PLUGIN_CACHED_PAGES;
+            : PLUGIN_CACHED_PAGES);
           const refreshWindow = new Map(cache.pages);
           trimPluginPages(refreshWindow, PLUGIN_CACHED_PAGES, visiblePages.current);
-          const indices = rebuilding
-            ? Array.from({ length: Math.min(rebuildLimit, Math.max(cache.last, cache.restartAt ?? 0) + 1) }, (_, index) => index)
-            : [...refreshWindow.keys()].filter(index => cache.cursors.has(index)).sort((a, b) => a - b);
+          const refreshIndices = [...refreshWindow.keys()].filter(index => cache.cursors.has(index)).sort((a, b) => a - b);
+          let pageCount = rebuilding ? rebuildPageCount() : refreshIndices.length;
           const pages: PluginBrowserCache['pages'] = new Map();
           const sizes: PluginBrowserCache['sizes'] = new Map();
           const cursors: PluginBrowserCache['cursors'] = rebuilding ? new Map([[0, null]]) : new Map(cache.cursors);
@@ -456,8 +455,8 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           let previousIndex: number | undefined;
           let index = 0;
           try {
-            for (const pageIndex of indices) {
-              index = pageIndex;
+            for (let offset = 0; offset < pageCount; offset++) {
+              index = rebuilding ? offset : refreshIndices[offset];
               if (!coversRevision() || !onlineRef.current) return;
               const cursor = cursors.get(index);
               if (cursor === undefined || (truncateAfter !== undefined && index !== truncateAfter + 1)) break;
@@ -497,6 +496,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
               if (page.nextCursor) cursors.set(index + 1, page.nextCursor);
               else cursors.delete(index + 1);
               if (!page.nextCursor || (changedSort && !rebuilding)) break;
+              if (revisionChanged && offset + 1 === pageCount) pageCount = Math.max(pageCount, rebuildPageCount());
             }
           } catch (error) {
             if (coversRevision() && (rebuilding || cursorRejected(error))) {
