@@ -79,7 +79,6 @@ function CompatibleSheetModal({
     awaitDismiss: Platform.OS === 'ios',
   });
   const keyboard = useMobileKeyboardState(keyboardAvoiding && (visible || mounted) && Platform.OS !== 'android');
-  // Android resizes this dialog independently of the parent window when the IME opens.
   const androidKeyboardHeight = Platform.OS === 'android' && keyboardAvoiding && dialogViewport
     && Math.abs(dialogViewport.width - geometry.width) < 1
     ? Math.max(0, geometry.height - dialogViewport.height) : 0;

@@ -102,7 +102,7 @@ it('keeps an Android tablet form above a keyboard that resizes only the dialog',
   const resizedBottom = panelBottom();
   native.window = { width: 1024, height: 440 };
   render(true);
-  expect(panelBottom()).toBe(resizedBottom); // Do not subtract twice when both windows resize.
+  expect(panelBottom()).toBe(resizedBottom);
 
   native.window = { width: 1024, height: 760 };
   render(true);
