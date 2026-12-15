@@ -1,9 +1,20 @@
-vi.mock("../session/ProjectPickerIcon", () => ({ ProjectPickerIcon: () => null }));
 // @vitest-environment jsdom
 import React, { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import type { HostProjectAliasesSnapshot } from "@cindy/maker-shared/project-alias-sync";
 
+const picker = vi.hoisted(() => ({
+  width: 400,
+  snapshot: undefined as HostProjectAliasesSnapshot | undefined,
+}));
+vi.mock("@/session/remoteProjectAliases", () => ({
+  useRemoteDeviceProjectAliasSnapshot: () => picker.snapshot,
+}));
+vi.mock("@/device-link/useDeviceLinkActions", () => ({ useDeviceLinkActions: () => ({}) }));
+vi.mock("@/session/ProjectIcon", () => ({
+  ProjectIcon: ({ projectName }: { projectName: string }) => <span data-icon-name={projectName} />,
+}));
 const modal = vi.hoisted(() => ({ props: null as any }));
 const surface = vi.hoisted(() => ({ props: null as any, mounts: 0 }));
 const driveMenu = vi.hoisted(() => ({ props: null as any }));
@@ -16,7 +27,7 @@ vi.mock("react-native", () => ({
   ),
   ActivityIndicator: () => <span>loading</span>,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-  useWindowDimensions: () => ({ width: 400, height: 800 }),
+  useWindowDimensions: () => ({ width: picker.width, height: 800 }),
 }));
 vi.mock("@/platform/ClassicSwipeable", () => ({
   default: ({ children }: any) => <div>{children}</div>,
@@ -51,14 +62,14 @@ vi.mock("lucide-react-native", () => ({
   X: () => null,
 }));
 vi.mock("@/session/NewTaskSelectionRow", () => ({
-  NewTaskSelectionRow: ({ title, testID, selected, disabled, onPress }: any) => (
+  NewTaskSelectionRow: ({ title, leading, testID, selected, disabled, onPress }: any) => (
     <button
       data-testid={testID}
       aria-pressed={selected}
       disabled={disabled}
       onClick={onPress}
     >
-      {title}
+      {leading}{title}
     </button>
   ),
 }));
@@ -100,6 +111,8 @@ let container: HTMLDivElement;
 let props: NewTaskSelectionSheetProps;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  picker.width = 400;
+  picker.snapshot = undefined;
   container = document.createElement("div");
   root = createRoot(container);
   props = {
@@ -289,4 +302,38 @@ it("restores the surface after a busy drag-dismiss and retains the failure retry
   expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project");
   act(() => surface.props.onClose());
   expect(props.onClose).toHaveBeenCalledOnce();
+});
+
+it("reuses workspace alias lookups across Android tablet split-screen resizes", () => {
+  let reads = 0;
+  const workspaces = Array.from({ length: 8 }, (_, i) => ({ workingDir: "d:/repo/" + i, title: "Repo " + i }));
+  picker.snapshot = {
+    platform: "win32",
+    aliases: workspaces.map((_, i) => ({
+      get projectKey() { reads++; return "local:D:/REPO/" + i + "/"; },
+      alias: "Alias " + i,
+    })),
+  };
+  for (const width of [1024, 800, 600, 380, 720]) {
+    picker.width = width;
+    render({ page: "workspace", workspaces });
+    expect(Array.from(container.querySelectorAll("[data-icon-name]"), icon => icon.getAttribute("data-icon-name")))
+      .toEqual(workspaces.map((_, i) => "Alias " + i));
+  }
+  expect(reads).toBeLessThanOrEqual(workspaces.length);
+});
+
+it("updates the project icon on replacement snapshots without borrowing other hosts' aliases", () => {
+  const name = () => container.querySelector("[data-icon-name]")?.getAttribute("data-icon-name");
+  picker.snapshot = { platform: "win32", aliases: [{ projectKey: "local:d:/PROJECT", alias: "First" }] };
+  render({ page: "workspace" });
+  expect(name()).toBe("First");
+  picker.snapshot = { platform: "win32", aliases: [{ projectKey: "local:D:/project", alias: "Updated" }] };
+  render();
+  expect(name()).toBe("Updated");
+  picker.snapshot = { platform: "win32", aliases: [{ projectKey: "remote:ssh:D:/project", alias: "Remote" }] };
+  render();
+  expect(name()).toBe("Project");
+  click("workspaceProjectOption");
+  expect(props.onProject).toHaveBeenCalledWith("D:/project");
 });
