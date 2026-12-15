@@ -1124,6 +1124,7 @@ import {
   registerMakerIpc as registerMakerCoreIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
+  retryOrcaRemoteWorkerReleases,
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
   isSessionInTurn,
@@ -2539,7 +2540,7 @@ function installHostClientMode(): boolean {
         skillInstallProgress.forward(payload, ownerStamp);
         return;
       }
-      if (channel === 'learn:event') {
+      if (channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED) {
         if (!authManager.getAuthState().ownerBoundaryPending) deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
@@ -5876,7 +5877,7 @@ const createWindow = () => {
   });
   let devLoadRetries = 0;
   if (personalMonitorEnvironment) {
-    mainWindow.webContents.on('did-start-navigation', (event) => {
+    onWebContentsEvent(mainWindow.webContents, 'did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) personalLoadFailures.delete(mainWindow);
     });
   }
@@ -7681,7 +7682,7 @@ const registerIpcHandlers = () => {
     const owner = sender.id;
     if (!contactChangeOwners.has(owner)) {
       contactChangeOwners.add(owner);
-      sender.once('destroyed', () => {
+      onceWebContentsEvent(sender, 'destroyed', () => {
         contactChangeOwners.delete(owner);
         contactChangeHandlers.cancel(owner);
       });
@@ -11303,21 +11304,25 @@ async function initializeReadyDesktop(): Promise<void> {
     recoverReceivedShares();
     notifyNetworkRecoveryConnectivityChange('system-resume');
     notifyGoalConnectivityRecovered();
+    retryOrcaRemoteWorkerReleases();
   });
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'relay-online') {
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('device-link-connected');
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'peer-online') {
       notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases(signal.deviceId);
     }
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
@@ -11847,6 +11852,7 @@ function startReadyWorktreeMaintenance(): void {
     },
     recycleCurrentSession: (sessionId, status) =>
       recycleSessionWorktreeForStatusChange(sessionId, status),
+    onWorktreeChanged: broadcastWorktreeChanged,
     onAttemptComplete: async () => {
       await auditRegisteredWorktrees();
       broadcastWorktreeChanged('');

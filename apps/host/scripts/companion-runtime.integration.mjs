@@ -24,6 +24,7 @@ import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } 
 import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { botProjectMemoryReview } from '../../desktop/src/main/maker-ipc/botProjectMode.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { withBotProfileLocks } from '../../desktop/src/main/maker-ipc/botProfileLock.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
@@ -53,6 +54,7 @@ import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
+import { writeProjectsRootDirectory } from '../../desktop/src/main/projects-root-settings.ts';
 
 const until = async (check, reason, timeoutMs = 5000) => {
   const end = Date.now() + timeoutMs;
@@ -1278,6 +1280,13 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     await lstat(fixture.definitionPath);
   });
 
+  await writeProjectsRootDirectory(path.join(home, 'retained-projects'));
+  const waitForRetainedCopyCleanup = async (id, reason) => {
+    await until(() => !profileRow(id), reason);
+    await withBotProfileLocks([id], () =>
+      assert.rejects(lstat(botProfileDir(ownerScopedUserDataPath(), id)), { code: 'ENOENT' }));
+  };
+
   await t.test('converges an offline-deleted Host companion using actor.deleteDisposition without preference lookup', async () => {
     const id = 'offline-keep-project';
     const fixture = await installDeletionFixture(id);
@@ -1286,7 +1295,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project',
     });
     changed([{ type: 'actor.changed', entityId: actor.id, data: { homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' } }]);
-    await until(() => !profileRow(id), 'Host did not converge offline-deleted companion using actor.deleteDisposition');
+    await waitForRetainedCopyCleanup(id, 'Host did not converge offline-deleted companion using actor.deleteDisposition');
     assert.equal(accountPreferenceReads.length, markerReadsBefore, 'actor.deleteDisposition avoids querying preference markers');
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId), 'keep_project preserves project automation schedule');
   });
@@ -1298,7 +1307,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     accountPreferences.set(key, { key, value: { actorId: actor.id, disposition: 'keep_project' }, revision: 1 });
     await request(`/actors/${actor.id}`, undefined, 'PATCH', { disabled: true, homeDeviceId: null });
     changed(actorChanged);
-    await until(() => !profileRow(id), 'Host did not converge keep_project using the v2 deletion marker');
+    await waitForRetainedCopyCleanup(id, 'Host did not converge keep_project using the v2 deletion marker');
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
     assert.equal(accountPreferences.has(`companion.deleted.v1:${actor.id}`), false);
   });

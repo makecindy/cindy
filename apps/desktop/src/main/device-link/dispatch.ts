@@ -103,6 +103,7 @@ import {
   topicForPush,
   isBotGroupViewTopic,
   DL_SUBSCRIBE_CHANNEL,
+  DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING,
   DL_UNSUBSCRIBE_CHANNEL,
   DL_MEDIA_FETCH_CHANNEL,
   DL_VOICE_TRANSCRIBE_CHANNEL,
@@ -6591,7 +6592,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
       const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
         ownerIsCurrent() && linkIsCurrent() && !!activeClient && canUsePeerDataPath(activeClient, src));
       if (!subscription || !linkIsCurrent()) {
-        throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
+        throw new DeviceLinkError('NOT_CONNECTED', DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING);
       }
       result = subscription;
     } else if (!result && isMember) {

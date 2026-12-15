@@ -16,7 +16,7 @@ export function selectReleaseRegion(value) {
   throw new Error(`A Host release needs --region cn or --region global; received ${value === undefined ? 'none' : JSON.stringify(value)}`);
 }
 
-const WEB_REGION_MARKER = /VITE_CINDY_AUTH_REGION\s*:\s*["'`]([a-z]+)["'`]/g;
+const WEB_REGION_MARKER = /\bVITE_CINDY_AUTH_REGION\s*:\s*(["'`])([a-z]+)\1/g;
 
 function scriptFiles(dir) {
   const files = [];
@@ -37,7 +37,7 @@ function scriptFiles(dir) {
 export function readWebRegions(webDir) {
   const regions = new Set();
   for (const file of scriptFiles(webDir)) {
-    for (const match of fs.readFileSync(file, 'utf8').matchAll(WEB_REGION_MARKER)) regions.add(match[1]);
+    for (const match of fs.readFileSync(file, 'utf8').matchAll(WEB_REGION_MARKER)) regions.add(match[2]);
   }
   return [...regions].sort();
 }

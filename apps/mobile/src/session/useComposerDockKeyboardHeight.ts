@@ -70,7 +70,7 @@ export function useComposerDockKeyboardHeight() {
       }),
       Keyboard.addListener("keyboardDidShow", (event) => {
         if (isForeignKeyboardEvent(event) || hiding) return;
-        if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewport)) {
+        if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewport, overlapRef.current)) {
           shown = false;
           lastFrame = undefined;
           settledHeight.value = 0;

@@ -5135,6 +5135,17 @@ export function stopOrcaRemoteWorkersForOwnerBoundary(): void {
   orcaRemoteWorkersForHost?.stop();
 }
 
+export function retryOrcaRemoteWorkerReleases(deviceId?: string): void {
+  const remote = orcaRemoteWorkersForHost;
+  if (!remote || !tryGetDbClient() || isAppSessionBoundaryPending()) return;
+  void remote.retryPendingReleases(deviceId).catch((err) =>
+    log.warn('orca remote workers: release retry failed', {
+      ...(deviceId ? { deviceId } : {}),
+      err: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
 export function captureRemoteWorkerReportSettlement(
   sessionId: string, reportedInputClientIds: readonly string[],
 ): () => Promise<void> {
@@ -12598,7 +12609,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     promise: ReturnType<typeof readWorkerAgentLocations>;
   } | undefined;
   const readControlledCatalog = createControlledModelCatalogReader({
-    assertReceivedShareNotRemoved,
+    assertReceivedShareNotRemoved: (shareId, pluginEngineDeviceId) => {
+      assertReceivedShareNotRemoved(shareId);
+      if (pluginEngineDeviceId) resolveRemoteAgentTarget(pluginEngineDeviceId);
+    },
     isAccessRevokedByPeer,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
@@ -12629,7 +12643,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return promise;
     },
     invoke: (deviceId, channel, args, assertOwner) =>
-      remoteBackgroundInvoke(deviceId, channel, args, { preSend: assertOwner }),
+      remoteBackgroundInvoke(deviceId, channel, args, {
+        preSend: assertOwner,
+        emptyPluginListOnShareRefusal: true,
+      }),
   });
   makerSessionRegistry.handle(CONTROLLED_MODEL_CATALOG_CHANNEL, (_event, request) => readControlledCatalog(request));
   const notifyPluginSessionCreated = (input: { sessionId: string; workdir?: string }) => notifyGhostSessionEvent('created', input);

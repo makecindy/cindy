@@ -1784,11 +1784,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const hasRememberedModelGroupDevice = Boolean(
     rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
   );
+  const rememberedModelGroupSettled = rememberedModelGroupDeviceId
+    ? (devicesModelGroupsSettled.get(rememberedModelGroupDeviceId) ?? true)
+    : true;
   useEffect(() => {
-    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice) {
+    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice && !rememberedModelGroupSettled) {
       readDeviceModelGroupsOnce(rememberedModelGroupDeviceId);
     }
-  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, readDeviceModelGroupsOnce]);
+  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, rememberedModelGroupSettled, readDeviceModelGroupsOnce]);
   const modelGroupDevices = useMemo(
     () => modelGroupDeviceIds.flatMap((deviceId) => {
       const routes = userDefinedModelGroupRoutes(devicesModelGroups.get(deviceId)?.config);
