@@ -50,7 +50,12 @@ vi.mock("@/theme", () => ({
 }));
 vi.mock("@/components/AppText", () => ({
   Text: "span",
-  TextInput: () => null,
+  TextInput: ({ accessibilityLabel, value, editable, onChangeText }: {
+    accessibilityLabel: string; value: string; editable: boolean; onChangeText(value: string): void;
+  }) => createElement("input", {
+    "aria-label": accessibilityLabel, value, readOnly: !editable,
+    onInput: (event: { currentTarget: HTMLInputElement }) => onChangeText(event.currentTarget.value),
+  }),
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
   useDeviceLink: () => ({ connectionEpoch: 1, invoke: h.invoke }),
@@ -341,4 +346,55 @@ it("selects local and remote plugin engines and submits acp schedule inputs", as
     fastMode: false,
     preRunPlugin: draftIntent.preRunPlugin,
   });
+});
+
+async function editScheduleField(label: string, value: string) {
+  const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  await act(async () => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it.each(["interval", "daily", "weekdays", "custom"])("keeps an edited plugin interval after choosing %s", async (mode) => {
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await editScheduleField("plugins.automationInterval", "15");
+  await clickButton(`plugins.frequency_${mode}`);
+  if (mode !== "interval") await clickButton("plugins.frequency_interval");
+  await clickButton("plugins.saveConfiguration");
+  expect(h.invoke).toHaveBeenCalledWith("host", "maker:schedule:create", [
+    expect.objectContaining({ intervalMs: 900000, cronExpr: "*/15 * * * *" }),
+  ], expect.anything());
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="plugins.automationInterval"]')?.value).toBe("15");
+});
+
+it("does not validate a hidden custom expression while saving an interval", async () => {
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton("plugins.frequency_custom");
+  await editScheduleField("plugins.automationCron", "");
+  await clickButton("plugins.saveConfiguration");
+  expect(h.invoke).not.toHaveBeenCalled();
+  await clickButton("plugins.frequency_interval");
+  await editScheduleField("plugins.automationInterval", "30");
+  await clickButton("plugins.saveConfiguration");
+  expect(h.invoke).toHaveBeenCalledWith("host", "maker:schedule:create", [
+    expect.objectContaining({ intervalMs: 1800000, cronExpr: "*/30 * * * *" }),
+  ], expect.anything());
+});
+
+it("keeps a cleared interval invalid but excludes it from a weekday schedule", async () => {
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await editScheduleField("plugins.automationInterval", "15");
+  await editScheduleField("plugins.automationInterval", "");
+  await clickButton("plugins.frequency_interval");
+  await clickButton("plugins.saveConfiguration");
+  expect(h.invoke).not.toHaveBeenCalled();
+  await clickButton("plugins.frequency_weekdays");
+  await clickButton("plugins.saveConfiguration");
+  expect(h.invoke).toHaveBeenCalledWith("host", "maker:schedule:create", [
+    expect.objectContaining({ intervalMs: null, cronExpr: "0 9 * * 1-5" }),
+  ], expect.anything());
 });
