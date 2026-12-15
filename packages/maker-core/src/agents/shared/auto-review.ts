@@ -4966,44 +4966,6 @@ const FFPROBE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-read_intervals', '-i', '-f', '-probesize', '-analyzeduration',
 ]);
 
-const FFMPEG_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
-  '-y', '-n', '-vn', '-an', '-sn', '-dn', '-hide_banner', '-nostdin', '-nostats', '-accurate_seek',
-]);
-
-const FFMPEG_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  '-i', '-ss', '-t', '-to', '-r', '-s', '-f', '-vf', '-af', '-filter:v', '-filter:a',
-  '-filter_complex', '-frames', '-frames:v', '-frames:a', '-vframes', '-aframes',
-  '-q', '-q:v', '-q:a', '-qscale:v', '-c', '-c:v', '-c:a', '-vcodec', '-acodec',
-  '-ar', '-ac', '-ab', '-b:v', '-b:a', '-map', '-pix_fmt', '-loglevel', '-v',
-  '-threads', '-skip_frame', '-fps_mode', '-vsync', '-update',
-]);
-
-const FFMPEG_FILTER_FLAGS: ReadonlySet<string> = new Set([
-  '-vf', '-af', '-filter:v', '-filter:a', '-filter_complex',
-]);
-
-const FFMPEG_SAFE_FILTER_NAMES: ReadonlySet<string> = new Set([
-  'scale', 'fps', 'select', 'crop', 'thumbnail', 'format', 'trim', 'atrim', 'setpts', 'asetpts',
-  'transpose', 'hflip', 'vflip', 'rotate', 'eq', 'yadif', 'tile', 'pad', 'setsar', 'null',
-  'anull', 'aresample', 'volume', 'atempo',
-]);
-
-function isSafeFfmpegFilterGraph(value: string): boolean {
-  if (!/^[\w=:.,;+\-*/()<>'"\[\] ]+$/.test(value)) return false;
-  for (const part of value.split(/[,;]/)) {
-    const stripped = part.replace(/\[[^\]]*\]/g, '').trim();
-    if (!stripped) continue;
-    const name = /^([a-z0-9_]+)(?:[=:]|$)/i.exec(stripped)?.[1]?.toLowerCase();
-    if (!name || !FFMPEG_SAFE_FILTER_NAMES.has(name)) return false;
-    if (/\b(?:file|filename|f|textfile|path)\s*=/i.test(stripped)) return false;
-  }
-  return true;
-}
-
-function isSafeFfmpegScalarValue(value: string): boolean {
-  return /^[\w.:+\-]+$/.test(value);
-}
-
 function isReadOnlyAttachmentInspection(
   bin: string,
   tokens: readonly string[],
@@ -5020,40 +4982,6 @@ function isReadOnlyAttachmentInspection(
     if (!isAbsolutePath(forward)) return false;
     if (forward.split('/').includes('..')) return false;
     return allowedSet.has(canonicalPath(forward, aliasFirmlinks));
-  };
-  const isSafeScratchOutputPath = (raw: string): boolean => {
-    if (raw === '-') return true;
-    if (!raw || raw.startsWith('~') || /[$`*?[\]{}]/.test(raw)) return false;
-    if (/^[a-z][\w+.-]+:/i.test(raw)) return false;
-    const forward = toForwardSlashes(raw);
-    if (forward.split('/').includes('..')) return false;
-    if (opts.cwdUnknown && !isAbsolutePath(forward)) return false;
-    const base = opts.cwd ?? workspaceRoots[0];
-    if (!isAbsolutePath(forward) && !base) return false;
-    const normalizedTarget = normalizeTarget(raw, base ? [base] : []);
-    const resolved = canonicalPath(normalizedTarget, aliasFirmlinks);
-    if (allowedSet.has(resolved) || isProtectedSystemPath(resolved) || isSensitiveCredentialPath(resolved)) {
-      return false;
-    }
-    const allowedRoots = [
-      ...resolveWritableRoots(workspaceRoots, opts.writableRoots),
-      '/tmp',
-      '/private/tmp',
-      nodeOs.tmpdir(),
-    ];
-    if (!isInsideWorkspace(resolved, allowedRoots, aliasFirmlinks)) return false;
-    const realTarget = resolveDestructiveTargetPath(normalizedTarget);
-    if (realTarget === null) return false;
-    const realResolved = canonicalPath(realTarget, aliasFirmlinks);
-    if (allowedSet.has(realResolved) || isProtectedSystemPath(realResolved) || isSensitiveCredentialPath(realResolved)) {
-      return false;
-    }
-    const realRoots: string[] = [];
-    for (const root of allowedRoots) {
-      const realRoot = resolveDestructiveTargetPath(root);
-      if (realRoot !== null) realRoots.push(canonicalPath(realRoot, aliasFirmlinks));
-    }
-    return isInsideWorkspace(realResolved, realRoots, aliasFirmlinks);
   };
 
   const args = tokens.slice(1);
@@ -5077,36 +5005,6 @@ function isReadOnlyAttachmentInspection(
       inputs.push(t);
     }
     return inputs.length > 0 && inputs.every(isExactAllowedAttachment);
-  }
-
-  if (bin === 'ffmpeg') {
-    const inputs: string[] = [];
-    const outputs: string[] = [];
-    let optionsEnded = false;
-    for (let i = 0; i < args.length; i++) {
-      const t = args[i]!;
-      if (!optionsEnded && t === '--') { optionsEnded = true; continue; }
-      if (!optionsEnded && t.startsWith('-') && t !== '-') {
-        if (FFMPEG_VALUELESS_FLAGS.has(t)) continue;
-        if (FFMPEG_VALUE_FLAGS.has(t)) {
-          const value = args[i + 1];
-          if (value === undefined) return false;
-          if (t === '-i') inputs.push(value);
-          else if (FFMPEG_FILTER_FLAGS.has(t)) {
-            if (!isSafeFfmpegFilterGraph(value)) return false;
-          } else if (!isSafeFfmpegScalarValue(value)) return false;
-          if (t === '-f' && value.toLowerCase() === 'tee') return false;
-          i += 1;
-          continue;
-        }
-        return false;
-      }
-      outputs.push(t);
-    }
-    return inputs.length > 0
-      && inputs.every(isExactAllowedAttachment)
-      && outputs.length === 1
-      && isSafeScratchOutputPath(outputs[0]!);
   }
 
   if (bin === 'sips') {

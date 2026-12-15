@@ -453,7 +453,7 @@ describe('createAutoPermissionReviewer', () => {
       { kind: 'network', operation: 'WebSearch', target: 'cindy auto review release' },
       { kind: 'network', operation: 'WebFetch', target: 'https://example.com/status' },
       { kind: 'exec', command: 'cd ~/code/Cindy/cindy && git fetch -q origin tag v0.1.179-beta 2>/dev/null; git log --oneline -n 10', cwd: '/repo' },
-      { kind: 'exec', command: `ffmpeg -i "${videoBlob}" -frames:v 1 /tmp/frame.jpg 2>/dev/null`, cwd: '/repo' },
+      { kind: 'exec', command: `ffprobe -v error -show_format "${videoBlob}" 2>&1`, cwd: '/repo' },
     ];
     for (const action of allowedActions) {
       await expect(reviewer(request({ userIntent: imageOnlyIntent, action }))).resolves.toEqual({ verdict: 'allow' });
@@ -465,6 +465,7 @@ describe('createAutoPermissionReviewer', () => {
       { kind: 'exec', command: 'git commit -m "auto"', cwd: '/repo' },
       { kind: 'exec', command: 'git fetch --force origin main', cwd: '/repo' },
       { kind: 'exec', command: `ffmpeg -i "${videoBlob}" /Users/alice/Desktop/out.jpg`, cwd: '/repo' },
+      { kind: 'exec', command: `ffmpeg -i "${videoBlob}" -frames:v 1 /tmp/frame.jpg`, cwd: '/repo' },
       { kind: 'network', operation: 'WebFetch', target: 'http://127.0.0.1:8080/internal' },
       { kind: 'network', operation: 'fetch', target: 'https://example.com/api', request: JSON.stringify({ method: 'POST', body: '{}' }) },
     ];
