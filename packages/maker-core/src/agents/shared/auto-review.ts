@@ -2855,7 +2855,7 @@ function isSafeReadonlySed(tokens: string[]): boolean {
 }
 
 const AWK_SCRIPT_SIDE_EFFECT =
-  />>|\\\r?\n|\b(?:print|printf)\b[^;}\n]*>|\b(?:PROCINFO|SYMTAB|FUNCTAB|@load|@include|@namespace)\b|\/dev\/(?:tcp|udp|inet|fd|pid)\b/i;
+  />>|\\\r?\n|\b(?:print|printf)\b[^;}\n]*>|\b(?:PROCINFO|SYMTAB|FUNCTAB)\b|@(?:load|include|namespace)\b|\/dev\/(?:tcp|udp|inet|fd|pid)\b/i;
 
 function isSafeReadonlyAwk(bin: string, tokens: readonly string[]): boolean {
   if (!/^[gmn]?awk$/.test(bin)) return false;
@@ -3186,6 +3186,11 @@ function gitBranchOrTagIsReadOnly(sub: 'branch' | 'tag', args: readonly string[]
         const name = token.split('=', 1)[0]!;
         if (name === '--list') {
           explicitList = true;
+          continue;
+        }
+        // Git accepts unambiguous abbreviations of --no-list; the last list-mode flag wins.
+        if (name.length >= 6 && '--no-list'.startsWith(name)) {
+          explicitList = false;
           continue;
         }
         if (name.length >= 4 && mutatingLongFlags.some((flag) => flag.startsWith(name))) {
