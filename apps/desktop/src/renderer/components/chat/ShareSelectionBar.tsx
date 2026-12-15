@@ -162,7 +162,7 @@ export function ShareSelectionBar({
       if (e.key === 'Escape') {
         if (e.repeat) return;
         const bar = barRef.current;
-        if (!bar || !isForegroundComposerEscapeLayer(bar)) return;
+        if (!bar || !isForegroundComposerEscapeLayer(bar, e)) return;
         e.preventDefault();
         shareSelectionStore.exit();
         return;

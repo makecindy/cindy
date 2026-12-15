@@ -4615,7 +4615,7 @@ function RailPanels({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const panels = document.querySelectorAll<HTMLElement>('[data-rail-panel]');
-      if (!Array.from(panels).some(isForegroundComposerEscapeLayer)) return;
+      if (!Array.from(panels).some((panel) => isForegroundComposerEscapeLayer(panel, e))) return;
       if (panelHasEditingFocus()) return;
       if (
         document.querySelector('[data-radix-popper-content-wrapper], [data-preview-scrim]:not([data-preview-closing])') ||

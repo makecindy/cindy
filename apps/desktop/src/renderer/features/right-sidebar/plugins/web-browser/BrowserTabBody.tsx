@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Gauge, RotateCw, X } from 'lucide-react';
 
-import { getForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
+import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
@@ -351,9 +351,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   useEffect(() => {
     const root = rootRef.current;
     if (!commentEscapeActive || !root) return;
-    const unregister = registerComposerEscapeLayer(root, (event) => event !== undefined && canHandleHostEscape(event));
+    const unregister = registerComposerEscapeLayer(root, canHandleHostEscape);
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || getForegroundComposerEscapeLayer(event) !== root) return;
+      if (event.key !== 'Escape' || !isForegroundComposerEscapeLayer(root, event)) return;
       event.preventDefault();
       commentExitRef.current();
     };

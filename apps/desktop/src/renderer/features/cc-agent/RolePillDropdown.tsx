@@ -794,7 +794,7 @@ function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, openMo
     menu.addEventListener('focusin', onFocusIn);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (!isForegroundComposerEscapeLayer(menu)) return;
+      if (!isForegroundComposerEscapeLayer(menu, event)) return;
       if (document.querySelector('[data-preview-scrim]:not([data-preview-closing])')) return;
       event.preventDefault();
       close();

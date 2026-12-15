@@ -12,7 +12,7 @@ import type { MessageRenderTodoItem } from '@cindy/maker-shared/message-render';
 
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { getForegroundComposerEscapeLayer, registerComposerEscapeLayer } from './composerEscapeLayers';
+import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from './composerEscapeLayers';
 import { trackFullscreenEscape } from './fullscreenEscape';
 
 export type TodoItem = MessageRenderTodoItem;
@@ -257,7 +257,7 @@ export const TodoListCard = memo(function TodoListCard({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (getForegroundComposerEscapeLayer(event) !== card) return;
+      if (!isForegroundComposerEscapeLayer(card, event)) return;
       const focusedTopic = document.activeElement?.closest('[data-dm-thread-panel]');
       if (focusedTopic && !focusedTopic.contains(card)) return;
       if (document.querySelector(

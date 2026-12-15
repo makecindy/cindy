@@ -97,7 +97,7 @@ export function DiffPanelShell({
       if (isFloating) {
         const panel = panelRef.current;
         if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229
-          || !panel || !isForegroundComposerEscapeLayer(panel)) return;
+          || !panel || !isForegroundComposerEscapeLayer(panel, e)) return;
       }
       e.preventDefault();
       e.stopPropagation();

@@ -1385,7 +1385,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.target !== document.body && !contains(event.target)) return;
-      if (!isForegroundComposerEscapeLayer(layout)) return;
+      if (!isForegroundComposerEscapeLayer(layout, event)) return;
       if (document.querySelector(
         '[data-preview-scrim]:not([data-preview-closing]), [data-text-lightbox-overlay], [data-mermaid-lightbox-overlay]',
       )) return;

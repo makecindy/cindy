@@ -16,6 +16,8 @@ import {
 } from '../../../../../../shared/browserComment';
 import { TodoListCard } from '@/components/chat/TodoListCard';
 import { useRightSidebarMaximizeEscape } from '@/components/layout/useRightSidebarMaximizeEscape';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { WorkerListToolbar } from '@/features/cc-agent/RolePillDropdown';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { VIM_HINTS_ACTIVE_DATASET_KEY } from '@/lib/vimModePreference';
 import type { UseBrowserWebviewResult } from '../../../hooks/useBrowserWebview';
@@ -38,7 +40,8 @@ const toastMocks = vi.hoisted(() => ({
 
 let browserState: UseBrowserWebviewResult;
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string) => key,
   }),
@@ -366,6 +369,35 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
     expect(plan.getAttribute('aria-expanded')).toBe('true');
     expect(dispatchEscape(comment).defaultPrevented).toBe(true);
     expect(plan.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('exits page comments before an older keyboard-opened Worker menu', async () => {
+    const { comment } = renderPlanAndBrowser();
+    render(
+      <WorkerListToolbar
+        worker={null}
+        workers={[]}
+        selectedWorkerId={null}
+        activeWorkerCount={0}
+        softLimit={5}
+        hardLimit={8}
+        onSwitchFocus={vi.fn()}
+        onArchiveWorker={vi.fn()}
+        onOpenCreate={vi.fn()}
+      />,
+      { wrapper: ConfirmDialogProvider },
+    );
+    const menuButton = () => screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' });
+    fireEvent.click(menuButton(), { detail: 0 });
+    fireEvent.click(comment, { detail: 0 });
+    await webview.ackLastCommand(true);
+    expect(menuButton().getAttribute('aria-expanded')).toBe('true');
+
+    expect(dispatchEscape(document.body).defaultPrevented).toBe(true);
+    expect(webview.lastCommand().command).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+    expect(menuButton().getAttribute('aria-expanded')).toBe('true');
+    expect(dispatchEscape(document.body).defaultPrevented).toBe(true);
+    expect(menuButton().getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps the newer plan in front when the browser acknowledges comment selection', async () => {

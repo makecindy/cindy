@@ -474,19 +474,20 @@ describe('private topic panel resize', () => {
     const rail = screen.getByRole('button', { name: 'sidebar rail' });
     const unregister = registerComposerEscapeLayer(rail);
     const railEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isForegroundComposerEscapeLayer(rail)) event.preventDefault();
+      if (event.key === 'Escape' && isForegroundComposerEscapeLayer(rail, event)) event.preventDefault();
     };
     window.addEventListener('keydown', railEscape);
     try {
       fireEvent.click(screen.getByRole('button', { name: 'open topic' }), { detail: 0 });
       const panel = await screen.findByRole('complementary');
       rail.focus();
-      expect(isForegroundComposerEscapeLayer(rail)).toBe(true);
+      const escape = new KeyboardEvent('keydown', { key: 'Escape' });
+      expect(isForegroundComposerEscapeLayer(rail, escape)).toBe(true);
       const close = within(panel).getByRole('button', { name: 'bots.close' });
       close.focus();
       fireEvent.keyDown(close, { key: 'Escape' });
       expect(screen.queryByRole('complementary')).toBeNull();
-      expect(isForegroundComposerEscapeLayer(rail)).toBe(true);
+      expect(isForegroundComposerEscapeLayer(rail, escape)).toBe(true);
     } finally {
       window.removeEventListener('keydown', railEscape);
       unregister();

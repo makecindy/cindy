@@ -130,7 +130,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const panel = panelRef.current;
-      if (!panel || !isForegroundComposerEscapeLayer(panel)) return;
+      if (!panel || !isForegroundComposerEscapeLayer(panel, event)) return;
       if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
       event.preventDefault();
       onClose();
