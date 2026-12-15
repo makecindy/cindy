@@ -5665,6 +5665,46 @@ it('refreshes a running topic before its first reply without leaking main group 
   expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
 });
 
+it.each(['select', 'dismiss', 'blur'])('honors the first thread index action on Android during %s', async action => {
+  h.platform.OS = 'android';
+  h.chat.server = true;
+  const first = {
+    rootId: 'index-a', rootText: 'First topic', rootAuthorName: 'Jo', rootAuthorBotId: null,
+    replyCount: 1, participated: true, unread: { count: 1, mentioned: true },
+    lastReply: { messageId: 'reply-a', authorName: 'Jo', text: 'Hello', createdAt: 100 },
+    lastMention: { messageId: 'reply-a', authorName: 'Jo', text: 'Hello', createdAt: 100 },
+  };
+  const other = {
+    ...first, rootId: 'index-b', rootText: 'Second topic', unread: { count: 0, mentioned: false },
+  };
+  const data = group({ serverBacked: true, threads: [first, other] });
+  await render(data, 'ready', undefined, '');
+  await click('botGroup.threadsButton');
+  const firstAction = byId(action === 'dismiss' ? 'botGroup.threadIndex.sheet.close' : 'botGroup.threadIndex.row.index-a')!;
+  const second = byId('botGroup.threadIndex.row.index-b')!;
+  await act(async () => {
+    firstAction.click();
+    if (action === 'blur') h.focused = false;
+    else second.click();
+  });
+  if (action === 'select') {
+    expect(h.push).toHaveBeenCalledExactlyOnceWith({
+      pathname: '/companions/groups/[groupId]',
+      params: { groupId: 'g1', threadRootId: 'index-a', messageId: 'reply-a' },
+    });
+    return;
+  }
+  expect(h.push).not.toHaveBeenCalled();
+  h.focused = true;
+  await render(data, 'ready', undefined, '');
+  await click('botGroup.threadsButton');
+  await click('botGroup.threadIndex.row.index-b');
+  expect(h.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: 'index-b' },
+  });
+});
+
 it('opens the in-group thread index sheet, filters tabs and search, and jumps to the mention message', async () => {
   h.chat.server = true;
   const threads = [

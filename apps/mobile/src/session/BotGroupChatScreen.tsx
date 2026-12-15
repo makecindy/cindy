@@ -289,6 +289,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [settings, setSettings] = useState(false);
   const openGroupSettings = useCallback(() => setSettings(true), []);
   const [threadsOpen, setThreadsOpen] = useState(false);
+  const acceptingThreadChoice = useRef(false);
   const [threadListFilter, setThreadListFilter] = useState<BotGroupThreadFilter>('mine');
   const [maskSettings, setMaskSettings] = useState(false), [catchup, setCatchup] = useState<'unread' | 'history' | null>(null);
   const [inlineFailures, setInlineFailures] = useState<readonly BotGroupExecutionFailureView[] | null>(null);
@@ -299,6 +300,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   useLayoutEffect(() => {
     if (!focused || catchupOwner.current !== catchupScope) {
       locateAfterCatchup.current = null;
+      openThreadAfterIndex.current = null;
       setCatchup(null);
     }
     catchupOwner.current = catchupScope;
@@ -1415,7 +1417,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     [threadsOpen, separate, latestGroup, page.messages, group?.messages],
   );
   const hasUnreadThreads = canBrowseThreads && hasActionableGroupThreads(group?.threads);
+  const closeThreadsIndex = () => {
+    acceptingThreadChoice.current = false;
+    setThreadsOpen(false);
+  };
   const openThreadsIndex = (filter?: BotGroupThreadFilter) => {
+    acceptingThreadChoice.current = true;
+    openThreadAfterIndex.current = null;
     Keyboard.dismiss();
     if (filter) setThreadListFilter(filter);
     setThreadsOpen(true);
@@ -2029,14 +2037,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         listThreads={group?.supportsGroupThreadIndex ? chat.listThreads : undefined}
         identityFor={identityFor}
         onSelect={(rootId, focusMessageId) => {
+          if (!acceptingThreadChoice.current || !focused || catchupOwner.current !== catchupScope) return;
           openThreadAfterIndex.current = { rootId, messageId: focusMessageId };
-          setThreadsOpen(false);
+          closeThreadsIndex();
         }}
-        onClose={() => setThreadsOpen(false)}
+        onClose={closeThreadsIndex}
         onClosed={() => {
           const target = openThreadAfterIndex.current;
           openThreadAfterIndex.current = null;
-          if (target) openTopic(target.rootId, target.messageId);
+          if (target && focused && catchupOwner.current === catchupScope) openTopic(target.rootId, target.messageId);
         }}
       />
     ) : null}
