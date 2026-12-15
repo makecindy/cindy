@@ -793,6 +793,33 @@ async function saveDraftFixture() {
   }))!;
 }
 
+it.each([
+  ['D:\\Projects\\Cindy', 'd:/projects/cindy/'],
+  ['\\\\Server\\Share\\Project', '//server/share/project/'],
+  ['/repo/App', '/repo/App/'],
+])('restores the newest draft across equivalent project paths after restart: %s', async (savedDir, selectedDir) => {
+  const first = await saveDraftFixture();
+  const saved = await mobileDurableOutbox.update(first, {
+    ...cancelledCreationDraft({ ...first, creation: { ...first.creation!, originalWorkingDir: savedDir } }),
+    createdAt: 20,
+  });
+  await mobileDurableOutbox.add({
+    ...saved, createdAt: 1, uploads: [],
+    creation: { ...saved.creation!, originalWorkingDir: selectedDir,
+      draft: { ...saved.creation!.draft, workingDir: selectedDir, firstMessage: 'older' } },
+    item: { ...saved.item, clientId: 'older-message', sessionId: 'older-task',
+      text: 'older', attachmentSlots: [], slotMeta: [] },
+  });
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  expect(findNewSessionEditDraft('pc', selectedDir)).toMatchObject({
+    item: saved.item, uploads: saved.uploads, creation: { draft: { workingDir: savedDir } },
+  });
+  expect(findNewSessionEditDraft('other-pc', selectedDir)).toBeUndefined();
+  expect(findNewSessionEditDraft('pc', selectedDir + '.cindy-worktrees/topic')).toBeUndefined();
+  if (savedDir.startsWith('/')) expect(findNewSessionEditDraft('pc', '/repo/app')).toBeUndefined();
+});
+
 it('reopens an unconfirmed creation from the blank editor with its original message and attachment', async () => {
   const saved = await saveDraftFixture();
   await mobileDurableOutbox.update(saved, { state: 'failed', creation: { ...saved.creation!, originalWorkingDir: undefined } });

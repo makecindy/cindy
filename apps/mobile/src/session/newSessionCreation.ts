@@ -31,6 +31,7 @@ import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
 import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
+import { workspacePathsEqual } from './workspaceSelection';
 import { mergeAttachmentsWithinLimit } from './attachments';
 import { composerDocumentProjectedText, textComposerDocument } from './composerDocument';
 import { readComposerDocumentDraft, readComposerDraft, reconcileCommittedComposerDraft } from './composerDraftStore';
@@ -579,12 +580,16 @@ export function restoreNewSessionDurableEdit(record: DurableOutboxRecord): boole
   return true;
 }
 
+function matchesDraftProject(selected: string | null | undefined, saved: string | undefined): boolean {
+  return !selected || (typeof saved === 'string' && saved.length > 0 && workspacePathsEqual(saved, selected));
+}
+
 export function findNewSessionEditDraft(deviceId: string, workingDir?: string | null): DurableOutboxRecord | undefined {
   return getCurrentMobileOutboxRecords().filter(record => record.deviceId === deviceId
     && record.accountId === getMobileAuthOwner().accountKey
     && (isDurableCreationDraft(record) || isUnclaimedFailedCreation(record)) && !hasLiveNewSessionCreation(record.item.sessionId)
     && !claimedDurableEdits.has(durableEditKey(record))
-    && (!workingDir || record.creation?.draft.workingDir === workingDir))
+    && matchesDraftProject(workingDir, record.creation?.draft.workingDir))
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }
 
@@ -593,7 +598,7 @@ export function findFailedCreationForEditor(deviceId: string, workingDir?: strin
   for (const task of tasks.values()) {
     if (task.deviceId !== deviceId || task.status !== 'create-failed' || task.returningToEdit || !isTaskOwnerCurrent(task)) continue;
     const project = task.precreatedWorktree?.originalWorkingDir ?? task.draft.workingDir;
-    if (workingDir && workingDir !== project) continue;
+    if (!matchesDraftProject(workingDir, project)) continue;
     if (!latest || latest.startedAt < task.startedAt) latest = task;
   }
   return latest;
