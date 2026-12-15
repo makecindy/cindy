@@ -231,7 +231,8 @@ it('pages the my-questions fixture and excludes messages from other senders', as
     .flatMap(item => item.type === 'messages' ? item.messages : []);
   const allCurrent = deriveMyQuestions(buildMobileMessageRenderItems(rows(latest)));
   const currentQuestions = allCurrent.filter(q => q.isOwn);
-  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(3);
+  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(2);
+  expect(allCurrent.some(q => /定时检查登录页稳定性/.test(q.preview))).toBe(false);
   const allQuestions = deriveMyQuestions(buildMobileMessageRenderItems([...rows(older), ...rows(latest)])).filter(q => q.isOwn);
   expect(currentQuestions).toEqual(expect.arrayContaining([
     expect.objectContaining({ preview: '白屏截图.png', attachmentKind: 'image' }),
@@ -870,3 +871,37 @@ it('keeps a model picked for the next message, as the Host does when it advertis
   expect(await invoke('maker:switch-session-agent', [sessionId, runningAgent, running.model, running.providerId ?? null, null, false])).toEqual({});
   expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
 });
+
+it.each(['target', 'phone'])('publishes simulated %s reconnect events to the device provider', async (scenario) => {
+  vi.stubEnv('EXPO_PUBLIC_CINDY_MOBILE_PEER_UPDATE_RECONNECT', scenario);
+  try {
+    const mock = await import('@/debug/visualMock');
+    const { PEER_APP_UPDATE_CHANNEL } = await import('@cindy/device-link');
+    const deviceId = mock.VISUAL_MOCK_DEVICE_ID;
+    const events: Array<[string, boolean | null, number | undefined, number]> = [];
+    const unsubscribe = mock.subscribeVisualPeerReconnect(() => {
+      const link = mock.createVisualMockDeviceLinkContext();
+      events.push([link.status, link.getPresenceAvailability(deviceId), link.getDevicePresenceEpoch?.(deviceId), link.connectionEpoch]);
+    });
+    vi.useFakeTimers();
+    try {
+      const link = mock.createVisualMockDeviceLinkContext();
+      await link.invoke(deviceId, PEER_APP_UPDATE_CHANNEL, [{ action: 'install', expectedVersion: '2.4.0' }]);
+      await vi.advanceTimersByTimeAsync(7_000);
+      await expect(link.invoke(deviceId, PEER_APP_UPDATE_CHANNEL, [{ action: 'status', forceRefresh: true }])).rejects.toMatchObject({
+        code: scenario === 'phone' ? 'NOT_CONNECTED' : 'DEVICE_OFFLINE',
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(events).toEqual(scenario === 'phone'
+        ? [['connecting', true, 1, 2], ['online', true, 1, 3]]
+        : [['online', false, 2, 1], ['online', true, 3, 1]]);
+      expect(await link.invoke(deviceId, PEER_APP_UPDATE_CHANNEL, [{ action: 'status', forceRefresh: true }])).toMatchObject({
+        state: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', channelChecked: true,
+      });
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 30_000);

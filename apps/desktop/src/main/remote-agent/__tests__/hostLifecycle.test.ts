@@ -2424,3 +2424,215 @@ describe('hosted MCP session teardown during run close', () => {
     }
   });
 });
+
+describe('run closed while its native session is still starting', () => {
+  function waitForAbortOr(signal: AbortSignal | undefined, fallback: Promise<void>): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (signal?.aborted) return resolve();
+      signal?.addEventListener('abort', () => resolve(), { once: true });
+      void fallback.then(resolve);
+    });
+  }
+
+  async function tunnelStatus(url: string, init: RequestInit): Promise<number> {
+    return fetch(url, init).then((response) => response.status, () => 0);
+  }
+
+  function hostWith(startHosted: (input: HostedStartInput) => Promise<AgentSessionHandle>) {
+    return createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+  }
+
+  const openRun = (host: ReturnType<typeof createRemoteAgentHost>, sessionId: string) => host.handle('controller-1', {
+    op: 'open',
+    runId: RUN_1,
+    agentKind: 'codex',
+    payload: { json: { ...openPayload(sessionId), mcpServers: ['cindy_helper'] } },
+  });
+
+  const closeRun = (host: ReturnType<typeof createRemoteAgentHost>) =>
+    host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+
+  it('cancels the native startup and keeps the tunnel until the returned startup handle has closed', async () => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    let input: HostedStartInput | undefined;
+    const deleteStatuses: number[] = [];
+    const host = hostWith(async (start) => {
+      input = start;
+      entered.resolve();
+      await waitForAbortOr(start.startupSignal, release.promise);
+      return {
+        ...idleHandle(start),
+        async close() {
+          deleteStatuses.push(await tunnelStatus(
+            `${start.tunnel.url}/t/${encodeURIComponent(start.tunnel.token)}/mcp/cindy_helper`,
+            { method: 'DELETE', headers: { 'mcp-session-id': 'sess-1' } },
+          ));
+        },
+      };
+    });
+    try {
+      await openRun(host, 'task-close-while-starting');
+      await entered.promise;
+      await closeRun(host);
+      expect(input!.startupSignal?.aborted).toBe(true);
+      release.resolve();
+      await vi.waitFor(() => expect(deleteStatuses).toHaveLength(1));
+      expect(deleteStatuses).toEqual([204]);
+      await vi.waitFor(async () => expect(await tunnelStatus(input!.tunnel.url, {})).toBe(0));
+    } finally {
+      release.resolve();
+      await host.dispose();
+    }
+  });
+
+  it('lets a cancelled startup fail through start-failed without blocking close, and only then closes the tunnel', async () => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    let input: HostedStartInput | undefined;
+    const drainingWindow: { mcpDelete?: number; mcpPost?: number; wsClosedByHost?: boolean } = {};
+    const host = hostWith(async (start) => {
+      input = start;
+      entered.resolve();
+      await waitForAbortOr(start.startupSignal, release.promise);
+      const auth = { authorization: `Bearer ${start.tunnel.token}` };
+      drainingWindow.mcpDelete = await tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, { method: 'DELETE', headers: auth });
+      drainingWindow.mcpPost = await tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, {
+        method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}',
+      });
+      const ws = { opened: false, closed: false };
+      const socket = new WebSocket(`${start.tunnel.url.replace(/^http/, 'ws')}/t/${encodeURIComponent(start.tunnel.token)}/ws/exec-server`);
+      socket.addEventListener('open', () => { ws.opened = true; });
+      socket.addEventListener('close', () => { ws.closed = true; });
+      socket.addEventListener('error', () => undefined);
+      drainingWindow.wsClosedByHost = await vi.waitFor(() => expect(ws.closed).toBe(true))
+        .then(() => ws.opened, () => false)
+        .finally(() => socket.close());
+      throw new AgentStartupStoppedError(start.startupSignal?.reason ?? new Error('released'));
+    });
+    try {
+      await openRun(host, 'task-cancelled-start-failed');
+      await entered.promise;
+      await closeRun(host);
+      expect(input!.startupSignal?.aborted).toBe(true);
+      release.resolve();
+      await vi.waitFor(() => expect(drainingWindow.wsClosedByHost).toBeDefined());
+      expect(drainingWindow).toEqual({ mcpDelete: 204, mcpPost: 502, wsClosedByHost: true });
+      await vi.waitFor(async () => expect(await tunnelStatus(input!.tunnel.url, {})).toBe(0));
+      await host.dispose();
+    } finally {
+      release.resolve();
+      await host.dispose();
+    }
+  });
+
+  it('closes the tunnel when a startup fails on its own', async () => {
+    let input: HostedStartInput | undefined;
+    const host = hostWith(async (start) => {
+      input = start;
+      throw new Error('native start failed');
+    });
+    try {
+      await openRun(host, 'task-start-failed');
+      await vi.waitFor(() => expect(input).toBeDefined());
+      await vi.waitFor(async () => expect(await tunnelStatus(input!.tunnel.url, {})).toBe(0));
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('stops replaying prewarmed MCP handshakes once the starting plugin-engine run is closed', async () => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    const providerId = 'acp-plugin:_root__engine:main';
+    const initializeStatuses: number[] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => idleHandle(input),
+      pluginEngines: {
+        isOffered: (id: string) => id === providerId,
+        start: async (start) => {
+          const initialize = (id: number) => tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${start.tunnel.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0', id, method: 'initialize',
+              params: { protocolVersion: '2025-06-18', clientInfo: { name: 'acp-client', version: '1' } },
+            }),
+          });
+          initializeStatuses.push(await initialize(1));
+          entered.resolve();
+          await waitForAbortOr(start.startupSignal, release.promise);
+          initializeStatuses.push(await initialize(2));
+          return { ...idleHandle({ ...start, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'acp',
+        payload: {
+          json: {
+            ...openPayload('task-plugin-prewarm-close'),
+            virtualWorkspace: true,
+            mcpServers: ['cindy_helper'],
+            options: { model: 'default', providerId },
+          },
+        },
+      });
+      const prewarm = await vi.waitFor(async () => {
+        const polled = await host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 200 }) as {
+          runs: Array<{ data?: string }>;
+        };
+        const rows = Buffer.from(polled.runs[0]?.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)
+          .map((line) => JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } });
+        const request = rows.find((row) => row.t === 'request' && row.request?.path === '/cindy/mcp-prewarm');
+        expect(request?.requestId).toBeTruthy();
+        return request!;
+      });
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: prewarm.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 200,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({
+              servers: {
+                cindy_helper: {
+                  clientName: 'acp-client',
+                  protocolVersion: '2025-06-18',
+                  supportedVersions: ['2025-06-18'],
+                  initialize: { capabilities: {}, serverInfo: { name: 'cindy_helper', version: '1' } },
+                },
+              },
+            })).toString('base64'),
+          },
+        },
+      });
+      await entered.promise;
+      await closeRun(host);
+      release.resolve();
+      await vi.waitFor(() => expect(initializeStatuses).toHaveLength(2));
+      expect(initializeStatuses).toEqual([200, 502]);
+    } finally {
+      release.resolve();
+      await host.dispose();
+    }
+  });
+});

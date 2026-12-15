@@ -582,6 +582,46 @@ describe('presence availability epochs', () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it('fast-fails via rejectBeforeReuse without joining or cancelling an in-flight probe', async () => {
+    const epochs = createPresenceAvailabilityEpochs();
+    const responseEvidenceEpochs = createPresenceAvailabilityEpochs();
+    const tracked = new Map();
+    let resolveProbe!: (value: string) => void;
+    const createProbe = vi.fn(() => new Promise<string>((resolve) => {
+      resolveProbe = resolve;
+    }));
+    const createBlocked = vi.fn(() => Promise.resolve('should-not-run'));
+
+    const probe = getOrCreatePresenceTrackedRequest(
+      tracked,
+      epochs,
+      responseEvidenceEpochs,
+      'dev-1',
+      createProbe,
+      { retainSuccessful: true },
+    );
+    const rejected = getOrCreatePresenceTrackedRequest(
+      tracked,
+      epochs,
+      responseEvidenceEpochs,
+      'dev-1',
+      createBlocked,
+      {
+        retainSuccessful: true,
+        rejectBeforeReuse: () => new Error('DEVICE_UNRESPONSIVE'),
+      },
+    );
+
+    expect(rejected).not.toBe(probe);
+    expect(rejected.pending).toBe(false);
+    expect(createBlocked).not.toHaveBeenCalled();
+    expect(tracked.get('dev-1')).toBe(probe);
+    await expect(rejected.request).rejects.toThrow('DEVICE_UNRESPONSIVE');
+
+    resolveProbe('probe-accepted');
+    await expect(probe.request).resolves.toBe('probe-accepted');
+  });
+
   it('resets epochs on logout or account change', () => {
     const epochs = createPresenceAvailabilityEpochs();
     markPresenceAvailabilityEpoch(epochs, 'dev-1');

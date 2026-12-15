@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:workspace-migration:status",
+  "row": "| `local-db:bots:workspace-migration:status` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

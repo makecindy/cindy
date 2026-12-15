@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { projectSkillList } from './customizationScanHost';
 import { inspectSkillListGrants } from './customizationScanHost';
 import { createRemoteSkillsHost } from './remoteManagementHost';
@@ -167,11 +168,11 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       localSkillsBySender.delete(event.sender.id);
       scanGenerationBySender.set(event.sender.id, (scanGenerationBySender.get(event.sender.id) ?? 0) + 1);
     };
-    event.sender.once('destroyed', () => {
+    onceWebContentsEvent(event.sender, 'destroyed', () => {
       revokeWindowGrants();
       scanGenerationBySender.delete(event.sender.id);
     });
-    event.sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onWebContentsEvent(event.sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) revokeWindowGrants();
     });
   };
@@ -543,7 +544,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     async (event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
       const controller = new AbortController();
       const cancel = () => controller.abort();
-      event.sender.once('destroyed', cancel);
+      const offDestroyed = onceWebContentsEvent(event.sender, 'destroyed', cancel);
       try {
         return await marketService.sync(params, { signal: controller.signal });
       } catch (err) {
@@ -551,7 +552,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         log.error('[skillhub:sync] failed:', err);
         return { success: false, error: message };
       } finally {
-        event.sender.removeListener('destroyed', cancel);
+        offDestroyed();
       }
     },
   );

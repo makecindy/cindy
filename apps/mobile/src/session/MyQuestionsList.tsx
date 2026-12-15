@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
-import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send, Timer } from 'lucide-react-native';
+import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -9,7 +9,7 @@ import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScal
 import { messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
-import { agentSenderName, automationOriginLabel, imSourceHeaderTitle, sessionOriginLabel, sourcePluginLabel } from './messageSourceLabels';
+import { agentSenderName, imSourceHeaderTitle, sessionOriginLabel, sourcePluginLabel } from './messageSourceLabels';
 import type { MyQuestion } from './myQuestions';
 
 export interface MyQuestionsMenu {
@@ -88,12 +88,11 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
       }] : source?.orcaCard ? [{ label: source.orcaCard.title, Icon: Bot }] : [
         ...(authorName ? [{ label: authorName, Icon: undefined }] : []),
         ...(source?.sourcePlugin ? [{ label: sourcePluginLabel(source.sourcePlugin), Icon: Ghost }]
-          : source?.automationOrigin ? [{ label: automationOriginLabel(source.automationOrigin), Icon: Timer }]
           : source?.sessionOrigin ? [{ label: sessionOriginLabel(source.sessionOrigin),
             Icon: source.sessionOrigin.groupRequest || source.sessionOrigin.groupThread ? MessageSquare : Send }] : []),
         ...(source?.hookSource ? [{
-          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im), source.hookSource.channelName].filter(Boolean).join(' · '),
-          Icon: source.hookSource.im === 'telegram' ? Send : MessageSquare,
+          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im, source.hookSource), source.hookSource.channelName].filter(Boolean).join(' · '),
+          Icon: source.hookSource.im === 'telegram' && !source.hookSource.platformName ? Send : MessageSquare,
         }] : []),
       ];
       const previewRow = (

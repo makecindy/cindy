@@ -21,11 +21,12 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsTools.js';
 import type { OrcaSavedTeamsService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsCore.js';
 import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
-import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
@@ -38,6 +39,7 @@ import type { OrcaWorkerApprovalContext } from '../../../desktop/src/main/maker-
 import type { createHostGroupToolAuthority } from './group-execution-local.js';
 import type { HostOrca } from './orca.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
+import { assertHostProductTaskSupported } from './send-preflight.js';
 
 type HostSavedTeamsGroupTools = Pick<ReturnType<typeof createHostGroupToolAuthority>, 'readOwnerSource' | 'authorizeOwnerAction'>;
 
@@ -79,7 +81,7 @@ interface OrcaMcpPorts {
     confirmDelete(id: string, target: { id: string; name: string; revision: number }, signal?: AbortSignal): Promise<boolean>;
   };
   getMaker(): Maker;
-  readProviderViews(): Promise<ProviderView[]>;
+  readProviderViews(snapshotOnly?: boolean): Promise<ProviderView[]>;
   readSessionActivity: NonNullable<OrcaDiagnosticsDeps['readSessionActivity']>;
   selection: Pick<ReturnType<typeof createHostRuntimeSelection>, 'setOrcaWorkerRuntime' | 'pendingSwitches'>;
   persistUserMessage(id: string, message: { clientId: string; content: string }): Promise<void>;
@@ -127,10 +129,47 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         message: error instanceof Error ? error.message : 'Collaboration request failed' };
     }
   }
+  async function listModels({ agent, executionDeviceId, agentDeviceId }: Parameters<OrcaMcpDeps['listAvailableModels']>[0], snapshotOnly: boolean) {
+    orca.assertWorkerOptions({ executionDeviceId, agentDeviceId });
+    if (executionDeviceId && executionDeviceId !== 'local' && executionDeviceId !== orca.selfDeviceId()) {
+      const result = await orca.remoteWorkers.readModels(executionDeviceId, {
+        ...(agent && agent !== 'acp' ? { agent } : {}), agentDeviceId: agentDeviceId ?? null,
+      });
+      if (agent === 'acp') return { ok: true as const,
+        ...(result.agentDeviceId !== undefined ? { agentDeviceId: result.agentDeviceId } : {}),
+        ...(result.locations ? { locations: result.locations } : {}),
+        ...(result.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
+        pluginEngines: result.pluginEngines ?? [],
+        ...(result.customRoutes?.length ? { customRoutes: result.customRoutes } : {}),
+        ...(result.mergedProviderRoutes?.length ? { mergedProviderRoutes: result.mergedProviderRoutes } : {}),
+        ...(result.modelGroups?.length ? { modelGroups: result.modelGroups } : {}) };
+      return { ok: true as const, ...result };
+    }
+    const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
+    const views = await ports.readProviderViews(snapshotOnly);
+    const context = buildLocalProviderRoutingContext(visibleDiscoveryProviders(views, readHostModelVisibility));
+    const pluginEngineViews = listPluginEngineViews();
+    const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
+    if (!snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+    const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+      providers: views,
+      pluginEngines: pluginEngineViews,
+    });
+    return {
+      ok: true as const, agentDeviceId: null,
+      ...((!agent || agent === 'acp') ? { pluginEngines } : {}),
+      ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+      ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+      ...Object.fromEntries(kinds.map(kind => [kind === 'claude-code' ? 'claude_code' : kind,
+        localAvailableModels(ports.getMaker().getCapabilities(kind).availableModels,
+          context.availability[kind], context.resolveDefaultProviderIdForModel, kind)])),
+    };
+  }
   const savedTeams = ports.savedTeams;
   const deps: OrcaMcpDeps = {
     ...(savedTeams ? { savedTeams: createOrcaSavedTeamsToolPort({
       service: savedTeams.service,
+      readActiveTeam: store.getActiveTeamByLead,
       readWorkers: store.listWorkersByLead,
       readWorkerPlacement: createSavedTeamWorkerPlacementReader({
         readSession: getSessionRowSnapshotStrict, readWorktree: readManagedWorktree,
@@ -154,10 +193,22 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     captureRosterReceipt: id => store.orcaTeamRosterNotes.captureReceipt(id),
     withInputAttempt: orca.withInputAttempt,
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
-    startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
-    createWorker: params => fromLead(params.leadSessionId, async () => {
-      orca.assertWorkerOptions(params);
-      return orca.createWorker({ ...params, useCreationPrefs: true });
+    approveSavedTeamBatch: params => fromLead(params.leadSessionId, () => orca.approveSavedTeamBatch(params)),
+    startTeam: ({ leadSessionId, workerPermissionMode, savedTeam }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode, savedTeam)),
+    createWorker: ({ savedTeam, ...params }) => fromLead(params.leadSessionId, async () => {
+      if (!savedTeam) {
+        orca.assertWorkerOptions(params);
+        return orca.createWorker({ ...params, useCreationPrefs: true });
+      }
+      try {
+        orca.assertWorkerOptions(params);
+        return await orca.createWorkerFromSavedTeam(params, savedTeam);
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+        const errorCode = code === 'UNSUPPORTED_CAPABILITY' || code === 'PERMISSION_DENIED' || code === 'DEVICE_LINK_ACCESS_REVOKED'
+          ? code : 'INTERNAL' as const;
+        return { ok: false as const, errorCode, message: error instanceof Error ? error.message : 'Collaboration request failed' };
+      }
     }),
     listWorkers: ({ leadSessionId }) => fromLead(leadSessionId, async () => ({
       ok: true as const,
@@ -189,11 +240,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ...result, errorCode: result.errorCode === 'WORKER_NOT_FOUND' ? 'WORKER_NOT_FOUND' as const : 'INTERNAL' as const };
     }),
     updateWorker: params => fromLead(params.callerLeadSessionId, () => team.updateWorker(params)),
-    endTeam: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
-      const result = await orca.endTeam(leadSessionId);
-      orca.publishWorkerChanged(leadSessionId);
-      return result;
-    }),
+    endTeam: ({ leadSessionId, retryOnly }) => retryOnly
+      ? Promise.resolve({ ok: false, errorCode: 'NOT_ENABLED', message: '当前 session 未开启协同模式, 无需结束。' })
+      : fromLead(leadSessionId, async () => {
+        const result = await orca.endTeam(leadSessionId);
+        orca.publishWorkerChanged(leadSessionId);
+        return result;
+      }),
     setWorkerRuntime: ({ callerLeadSessionId, workerId, expectedGeneration, patch }) =>
       fromLead(callerLeadSessionId, async check => {
         const found = await team.resolveWorkerSession({ callerLeadSessionId, workerId });
@@ -315,45 +368,10 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           sessionId: found.sessionId,
         };
       }),
-    listAvailableModels: ({ callerSessionId, agent, executionDeviceId, agentDeviceId }) =>
-      fromLead(callerSessionId!, async () => {
-        orca.assertWorkerOptions({ executionDeviceId, agentDeviceId });
-        if (executionDeviceId && executionDeviceId !== 'local' && executionDeviceId !== orca.selfDeviceId()) {
-          const result = await orca.remoteWorkers.readModels(executionDeviceId, {
-            ...(agent && agent !== 'acp' ? { agent } : {}), agentDeviceId: agentDeviceId ?? null,
-          });
-          if (agent === 'acp') return { ok: true as const,
-            ...(result.agentDeviceId !== undefined ? { agentDeviceId: result.agentDeviceId } : {}),
-            ...(result.locations ? { locations: result.locations } : {}),
-            ...(result.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
-            pluginEngines: result.pluginEngines ?? [],
-            ...(result.customRoutes?.length ? { customRoutes: result.customRoutes } : {}),
-            ...(result.mergedProviderRoutes?.length ? { mergedProviderRoutes: result.mergedProviderRoutes } : {}),
-            ...(result.modelGroups?.length ? { modelGroups: result.modelGroups } : {}) };
-          return { ok: true as const, ...result };
-        }
-        const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
-        const views = await ports.readProviderViews();
-        const context = buildLocalProviderRoutingContext(views);
-        const pluginEngineViews = listPluginEngineViews();
-        const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
-        await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
-        const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
-          providers: views,
-          pluginEngines: pluginEngineViews,
-        });
-        return {
-          ok: true as const, agentDeviceId: null,
-          ...((!agent || agent === 'acp') ? { pluginEngines } : {}),
-          ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
-          ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
-          ...Object.fromEntries(kinds.map(kind => [kind === 'claude-code' ? 'claude_code' : kind,
-            localAvailableModels(ports.getMaker().getCapabilities(kind).availableModels,
-              context.availability[kind], context.resolveDefaultProviderIdForModel, kind)])),
-        };
-      }),
+    listAvailableModels: params => fromLead(params.callerSessionId!, () => listModels(params, false)),
     getWorkspaceInfo: ({ leadSessionId }) => fromLead(leadSessionId,
-      () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory)),
+      async () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory,
+        (await orca.readSettings()).remoteWorkerModel)),
     getWorkerStatus: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>
@@ -407,5 +425,20 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     },
   });
   orca.bindRestoredReportAcceptance(bridge.prepareLeadReportAcceptance);
-  return { deps: { ...deps, ...ports.approval?.catalogLookups(deps) }, bridge };
+  const listTaskModels: OrcaMcpDeps['listAvailableModels'] = async params => {
+    const id = params.callerSessionId;
+    const check = orca.captureAuthority();
+    const row = id && await getSessionRowSnapshotStrict(id);
+    if (!id || !row || row.status !== 'active' || row.source === 'shared' || row.source === 'plugin' || row.source === 'plugin-page')
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+    if (row.agentDeviceId || row.remoteHostId)
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task execution is on another host' };
+    assertHostProductTaskSupported(row.source);
+    await orca.assertLocalExecution(id, row);
+    check();
+    const result = await listModels(params, true);
+    check();
+    return result;
+  };
+  return { listTaskModels, deps: { ...deps, ...ports.approval?.catalogLookups(deps) }, bridge };
 }

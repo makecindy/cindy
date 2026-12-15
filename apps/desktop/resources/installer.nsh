@@ -103,7 +103,39 @@
   ${EndIf}
 !macroend
 
+!macro cindyRemoveDesktopStandby PROFILE TASK
+  ${If} $installMode == "all"
+    SetShellVarContext current
+  ${EndIf}
+  ${If} ${FileExists} "$APPDATA\${PROFILE}\remote-desktop-service\state\grant.json"
+    Delete "$APPDATA\${PROFILE}\remote-desktop-service\state\grant.json"
+    Push $0
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "\
+      $$task = Get-ScheduledTask -TaskPath '\' -TaskName '${TASK}' -ErrorAction SilentlyContinue; \
+      $$expected = [IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), '${PROFILE}\remote-desktop-service\state\node.exe'); \
+      $$launcher = [IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher.exe'); \
+      if ($$task -and @($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher)) { \
+        Stop-ScheduledTask -InputObject $$task -ErrorAction SilentlyContinue; \
+        Unregister-ScheduledTask -InputObject $$task -Confirm:$$false \
+      }"`
+    Pop $0
+    Pop $0
+  ${EndIf}
+  ${If} $installMode == "all"
+    SetShellVarContext all
+  ${EndIf}
+!macroend
+
 !macro customUnInstall
+  ${IfNot} ${isUpdated}
+    !if "${APP_ID}" == "com.xd.cindycn"
+      !insertmacro cindyRemoveDesktopStandby "Cindy" "cindycn-remote-daemon"
+    !else if "${APP_ID}" == "com.xd.cindydev"
+      !insertmacro cindyRemoveDesktopStandby "CindyDev" "cindy-remote-daemon"
+    !else if "${APP_ID}" == "com.xd.cindy"
+      !insertmacro cindyRemoveDesktopStandby "CindyGlobal" "cindy-remote-daemon"
+    !endif
+  ${EndIf}
   !insertmacro cindyRemoveLoginItemOnUninstall
   ; Only --keep-shortcuts opts out: manual reinstall still uses its old cleanup
   ; path, although electron-builder also passes --updated to that uninstaller.

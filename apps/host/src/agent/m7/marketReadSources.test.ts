@@ -9,7 +9,11 @@ import { marketCloneSlug } from '../../../../desktop/src/main/plugin-market/sour
 import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
-import { createIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
+import { randomUUID } from 'node:crypto';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { createHostServer } from '../../server.mjs';
+import { createEventHub } from '../../events.mjs';
+import { createHostConfirmations } from '../../host-confirmations.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
 import type { HostIpcBinding } from '../../ipc-bindings/index.js';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
@@ -61,25 +65,63 @@ function seedOwnerMarket(root: string, directory: string, label: string) {
   fs.writeFileSync(path.join(directory, 'source-id', 'v1', 'key'), 'damaged');
 }
 
-function routeFor(entry: HostIpcEntry, binding: HostIpcBinding) {
+async function routeFor(t: TestContext, entry: HostIpcEntry, binding: HostIpcBinding) {
   const route = createHostIpcRoute({
     instanceId: 'host-a', entries: [entry], bindings: { [entry.channel]: binding },
     readOwnerStamp: () => getActiveDataOwnerPushStamp(), isOwnerBoundaryPending: isAppSessionBoundaryPending,
   });
+  const confirmations = createHostConfirmations({ current: () => true });
+  const token = randomUUID(), id = randomUUID(), owner = getActiveDataOwnerPushStamp();
+  let beforeSend = async () => {};
+  let requestSignal: AbortSignal | undefined;
+  const server = createHostServer({ instanceId: 'host-a', token, events: createEventHub(),
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
+    connectController(caller: string, send: () => boolean) {
+      const close = confirmations.connect(caller, send);
+      const register = close.registerDocument;
+      return Object.assign(close, { registerDocument: (doc: string, deliver: () => boolean) => register(doc, owner, deliver) });
+    },
+    ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
+      const response = await route.handle(requestSignal && request.channel === entry.channel
+        ? { ...request, signal: AbortSignal.any([request.signal, requestSignal]) } : request);
+      if (request.channel !== entry.channel || !response.prepareReply) return response;
+      const finalize = await response.prepareReply();
+      return { ...response, prepareReply: async () => { await beforeSend(); return finalize; } };
+    } },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
+  const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': 'host-a', 'x-cindy-model-connection': id,
+    'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
+  const post = async (channel: string, doc: string, body: object) => fetch(url + '/api/ipc/' + encodeURIComponent(channel), {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json', [HOST_IPC_CALLER_DOCUMENT_HEADER]: doc,
+      'x-cindy-ipc-contract': hostIpcFingerprint(entry) }, body: JSON.stringify({ ...body, owner }),
+  });
+  const ready = Promise.withResolvers<void>();
+  t.after(() => { confirmations.close(); server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
+  assert.equal((await post(entry.channel, 'missing', { args: [] })).status, 403);
+  const stream = startHostEventStream({ confirmations: true,
+    open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
+    onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {} });
+  t.after(() => stream.stop());
+  await ready.promise;
   return async (args: unknown[], perturb: (request: { abort(): void; revokeDocument(): void }) => void) => {
-    const controller = new AbortController();
-    let authorized = true;
-    const response = await route.handle({
-      channel: entry.channel, caller: 'local-api:host-a', signal: controller.signal,
-      headers: { 'x-cindy-host-instance': 'host-a', 'x-cindy-ipc-contract': hostIpcFingerprint(entry), [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc-1' },
-      body: { args, owner: getActiveDataOwnerPushStamp() },
-      assertCallerAuthorized: () => { if (!authorized) throw createIpcError('PERMISSION_DENIED', 'Caller document revoked'); },
-    });
-    assert.equal(response.status, 200);
-    assert.equal(typeof response.prepareReply, 'function');
-    const finalize = await response.prepareReply();
-    perturb({ abort: () => controller.abort(), revokeDocument: () => { authorized = false; } });
-    return finalize();
+    const doc = randomUUID();
+    const opened = await post('internal:document-lifetime', doc, { operation: 'open', born: Date.now() });
+    assert.equal(opened.status, 200);
+    const ticket = (await opened.json()).result;
+    assert.equal(typeof ticket, 'string');
+    const target = route.authenticatedDocument(id, doc, owner);
+    assert.ok(target);
+    const cancel = new AbortController();
+    requestSignal = cancel.signal;
+    beforeSend = async () => {
+      let retire: Promise<Response> | undefined;
+      perturb({ abort: () => cancel.abort(), revokeDocument: () => { retire = post('internal:document-lifetime', doc, { operation: 'retire', ticket }); } });
+      if (retire) assert.equal((await retire).status, 200);
+    };
+    const response = await post(entry.channel, doc, { args, documentTicket: ticket });
+    return { status: response.status, body: await response.json() };
   };
 }
 
@@ -224,7 +266,7 @@ test('an account switch during the read refuses the listing instead of returning
 
 test('the Host route withholds a finished plugin-market:list-sources reply when the request is aborted or the caller document is revoked before the final reply', async t => {
   const f = await fixture(t);
-  const send = routeFor({ channel: 'plugin-market:list-sources', contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } } as const satisfies HostIpcEntry, f.source['plugin-market:list-sources']);
+  const send = await routeFor(t, { channel: 'plugin-market:list-sources', contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } } as const satisfies HostIpcEntry, f.source['plugin-market:list-sources']);
   const delivered = await send([], () => {});
   assert.equal(delivered.status, 200);
   assert.deepEqual((delivered.body as { result: Array<{ name: string }> }).result.map(entry => entry.name), ['a-local', 'a-git', 'a-gone']);

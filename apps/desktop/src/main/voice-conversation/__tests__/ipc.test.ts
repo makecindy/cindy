@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -128,7 +129,7 @@ import {
 import { voiceCallCoordinator } from '../callCoordinator.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
-const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
+const sender = (id = 1) => ({ sender: Object.assign(new EventEmitter(), { id }) });
 const call = (name: string, ...args: unknown[]) =>
   h.handlers.get(`voice-conversation:${name}`)!(sender(), ...args);
 beforeEach(() => {
@@ -736,10 +737,8 @@ it('validates preview boundaries before synthesis and cleans up when its sender 
   const event = sender(3);
   await h.handlers.get('voice-conversation:preview')!(event, input);
   expect(h.append).not.toHaveBeenCalled();
-  const destroyed = event.sender.once.mock.calls.find(([name]) => name === 'destroyed')?.[1] as
-    (() => void) | undefined;
-  expect(destroyed).toBeTypeOf('function');
-  destroyed!();
+  expect(event.sender.emit('destroyed')).toBe(true);
+  expect(event.sender.listenerCount('destroyed')).toBe(0);
   await expect(
     h.handlers.get('voice-conversation:read-preview')!(event, 'preview'),
   ).rejects.toThrow();
@@ -753,10 +752,7 @@ it('reports a held voice lease distinctly and releases it when the owner window 
   await expect(h.handlers.get('voice-conversation:start')!(sender(2), startInput())).rejects.toThrow(
     '[VOICE_CONVERSATION_BUSY]',
   );
-  const reloaded = event.sender.on.mock.calls.find(([name]) => name === 'did-navigate')?.[1] as
-    | (() => void)
-    | undefined;
-  reloaded!();
+  expect(event.sender.emit('did-navigate')).toBe(true);
   await vi.waitFor(async () => {
     await expect(h.handlers.get('voice-conversation:start')!(sender(2), startInput())).resolves.toEqual({
       callId: 'call',

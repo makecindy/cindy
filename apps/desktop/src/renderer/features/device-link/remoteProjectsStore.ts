@@ -51,6 +51,7 @@ export type CreationPreview = {
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
+  failureMessage?: string;
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
@@ -773,12 +774,19 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
     : explicitlyRemovedDevices.has(deviceId);
   if (markExplicitlyRemoved) explicitlyRemovedDevices.add(deviceId);
   else explicitlyRemovedDevices.delete(deviceId);
-  let removedPreview = false;
+  let previewsChanged = false;
   for (const preview of creationPreviews.values()) {
     if (preview.row.deviceLinkDeviceId !== deviceId) continue;
     dropSessionOverlays(preview.row.id);
-    creationPreviews.delete(preview.row.id);
-    removedPreview = true;
+    if (markExplicitlyRemoved) {
+      if (preview.row.deviceLinkConnectionStatus === 'disconnected') continue;
+      creationPreviews.set(preview.row.id, {
+        ...preview, row: { ...preview.row, deviceLinkConnectionStatus: 'disconnected' },
+      });
+    } else {
+      creationPreviews.delete(preview.row.id);
+    }
+    previewsChanged = true;
   }
   invalidateDeviceSnapshotEpochs(deviceId);
   remoteScheduleReadQueue.clearDevice(deviceId);
@@ -799,7 +807,7 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
   const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
   const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
   const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
-  if (shardDeleted || removedPreview) recompute();
+  if (shardDeleted || previewsChanged) recompute();
   else if (
     explicitRemovalChanged ||
     recentWorkdirsLoadingCleared ||
@@ -814,7 +822,7 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
 const actions = {
   setCreationPreview(preview: CreationPreview): void {
     const previous = creationPreviews.get(preview.row.id);
-    if (preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
+    if (!previous && preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
     creationPreviews.set(preview.row.id, preview);
     if (preview.editAfterFailure) {
       failPendingRemoteCreation(preview.row.id);
@@ -1564,6 +1572,11 @@ const actions = {
 
   hasLocalCompanionSessionOrigin(sessionId: string): boolean {
     return pinnedOrigins.get(sessionId)?.deviceId === null;
+  },
+
+  hasRemoteCompanionSessionOrigin(sessionId: string, deviceId: string): boolean {
+    const origin = pinnedOrigins.get(sessionId);
+    return origin?.deviceId === deviceId && origin.companion;
   },
 
   canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string | null): boolean {

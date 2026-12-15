@@ -470,19 +470,26 @@ export function createOverrideSettingsFile<T>(options: {
       }
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
+    beforePublish?.();
     const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
       | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
     let replaced = false;
+    let identity: fs.BigIntStats | undefined;
     try {
       try {
+        identity = fs.fstatSync(fd, { bigint: true });
+        beforePublish?.();
         fs.writeFileSync(fd, serialized, 'utf-8');
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
       renameSyncWithRetry(tmp, file, true, beforePublish);
       replaced = true;
     } finally {
-      if (!replaced) {
-        try { fs.rmSync(tmp, { force: true }); } catch { }
+      if (!replaced && identity) {
+        try {
+          const entry = fs.lstatSync(tmp, { bigint: true, throwIfNoEntry: false });
+          if (entry && entry.dev === identity.dev && entry.ino === identity.ino && entry.ino !== 0n) fs.rmSync(tmp, { force: true });
+        } catch { }
       }
     }
     cachedFileIdentity = statFileIdentity();

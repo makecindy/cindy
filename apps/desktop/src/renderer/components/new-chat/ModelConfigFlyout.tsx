@@ -14,9 +14,10 @@ import {
   type ModelPricePresentation,
 } from '@/lib/modelPriceFormat';
 import type { Effort } from '@/lib/userPreferences.types';
-import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
+import { EFFORT_TIER_COLORS, effortTierColor } from '@/themes/effortTierColors';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import { ModelHarnessPicker, type HostRoutedPluginHarnessOption } from './ModelHarnessPicker';
 import { EffortQuickMenu } from './EffortQuickMenu';
 import { Switch } from '@/components/ui/switch';
@@ -72,8 +73,20 @@ export function ModelConfigFlyout({
 }: ModelConfigFlyoutProps) {
   const { t } = useTranslation();
   const displayName = localizedModelName(entry.displayName, t);
-  const showThinking = config?.agent === 'pi' && config.capability?.thinkingToggle === true;
+  const activePlugin = pluginHarnesses?.find(option => option.active)
+    ?? (!config && pluginHarnesses?.length === 1 ? pluginHarnesses[0] : undefined);
+  const byokEffort = activePlugin?.byokEffort;
+  const showThinking = !byokEffort && config?.agent === 'pi' && config.capability?.thinkingToggle === true;
   const showSlider = config && !showThinking && config.efforts.length > 1;
+  const effortStatusKind =
+    config && !harnessOnly && !byokEffort && !showThinking && !showSlider
+      ? config.efforts.length === 1
+        ? 'fixed'
+        : config.capability?.effortsUnknown === true
+          ? 'unknown'
+          : 'none'
+      : null;
+  const fixedEffort = effortStatusKind === 'fixed' ? (config?.efforts[0] ?? null) : null;
   const contextLimit = useModelContextLimit(deviceId || !config ? null : {
     providerId: entry.providerId,
     agent: config.engine === 'cc' ? 'claude-code' : config.engine,
@@ -185,9 +198,49 @@ export function ModelConfigFlyout({
           />
         </div>
       )}
-      {config && !harnessOnly && (showSlider || config.fastCapable) && (
+      {config && effortStatusKind === 'fixed' && fixedEffort && (
+        <div
+          data-effort-status="fixed"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-3 text-12 leading-[1.333]"
+        >
+          <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
+          <span className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-primary)]">
+            <span
+              aria-hidden
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: effortTierColor(fixedEffort) }}
+            />
+            <span className="truncate">{effortLabelOf(config.agent, fixedEffort)}</span>
+            <span className="shrink-0 font-normal text-[var(--text-tertiary)]">
+              · {t('newChat.modelSelector.effortStatus.fixed')}
+            </span>
+          </span>
+        </div>
+      )}
+      {effortStatusKind === 'unknown' && (
+        <div data-effort-status="unknown" className="flex flex-col gap-0.5 pt-3">
+          <span className="text-12 leading-[1.333] text-[var(--text-tertiary)]">
+            {t('newChat.modelSelector.effortLabel')}
+          </span>
+          <p className="text-11 leading-[1.45] text-[var(--text-secondary)]">
+            {t('newChat.modelSelector.effortStatus.unknown')}
+          </p>
+        </div>
+      )}
+      {effortStatusKind === 'none' && (
+        <div
+          data-effort-status="none"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-3 text-12 leading-[1.333]"
+        >
+          <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
+          <span className="ml-auto text-[var(--text-secondary)]">
+            {t('newChat.modelSelector.effortStatus.none')}
+          </span>
+        </div>
+      )}
+      {config && !harnessOnly && !byokEffort && (showSlider || config.fastCapable) && (
         <EffortQuickMenu
-          className="w-full pt-3.5"
+          className={cn('w-full', effortStatusKind ? 'pt-2.5' : 'pt-3.5')}
           efforts={showSlider ? config.efforts : []}
           effort={config.effort}
           recommended={config.capability?.defaultEffort ?? null}
@@ -200,6 +253,20 @@ export function ModelConfigFlyout({
                 onChange: onFastChange,
               }
             : null}
+          disabled={disabled}
+        />
+      )}
+
+      {byokEffort && byokEffort.efforts.length > 1 && (
+        <EffortQuickMenu
+          className="w-full pt-3.5"
+          efforts={byokEffort.efforts}
+          effort={byokEffort.effort}
+          recommended={byokEffort.defaultEffort}
+          unselectedLabel={t('newChat.modelSelector.effortLabel')}
+          labelOf={(effort) => t(`effortLevels.${effort}`, { defaultValue: effort })}
+          onEffortChange={(effort) => isPluginEngineEffort(effort) && activePlugin?.onSelectEffort?.(effort)}
+          speed={null}
           disabled={disabled}
         />
       )}

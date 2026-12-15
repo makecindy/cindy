@@ -257,8 +257,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       const scheduleId = requireString(id, 'id');
       const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
         ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+      const runOptions = {
+        ...(options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : {}),
+        ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
+      };
+      return withScheduler(({ scheduler }) => scheduler.runNow(
+        scheduleId,
+        Object.keys(runOptions).length > 0 ? runOptions : undefined,
+      ));
     },
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {
