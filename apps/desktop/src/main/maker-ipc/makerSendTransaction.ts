@@ -344,7 +344,8 @@ export interface CapturedSharedReconnectRecovery {
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
-  close(): Promise<boolean>;
+  close(signal?: AbortSignal): Promise<boolean>;
+  releaseBeforeWriteGuard?(): void;
   captureOffer<T>(send: () => Promise<T>, evidence?: SharedReconnectSendEvidence, replacement?: boolean): Promise<T>;
   takeOffer(error: unknown): (() => void) | undefined;
   dispose(): void;
@@ -2777,19 +2778,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               const retry = async () => {
                 requestedSendOpts.onUndispatchedRetry?.();
                 assertCurrent();
-                const closed = await reconnect.close().catch((error: unknown) => {
+                const signal = AbortSignal.any([reconnectInput.signal, reconnect.signal,
+                  ...(schedulerRunSignal ? [schedulerRunSignal] : []),
+                  ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
+                ]);
+                const closed = await reconnect.close(signal).catch((error: unknown) => {
                   deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-failed' });
                   throw error;
                 });
                 if (closed) {
                   assertCurrent();
-                  const signal = AbortSignal.any([reconnectInput.signal, reconnect.signal,
-                    ...(schedulerRunSignal ? [schedulerRunSignal] : []),
-                    ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
-                  ]);
                   const replacementOpts = guardReplacement ? { ...so, signal }
                     : schedulerRunSignal ? { ...so, signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal } : so;
                   if (guardReplacement) replacementEvidence.captureLiveQuota = 'replacement';
+                  if (quotaReopen) replacementEvidence.onRequestWritten = reconnect.releaseBeforeWriteGuard;
                   const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
                     {
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,

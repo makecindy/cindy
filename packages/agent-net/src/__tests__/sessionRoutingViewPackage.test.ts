@@ -1,7 +1,7 @@
 import { PROTOCOL_VERSION, type DeviceLinkClient, type Envelope, type InvokePayload } from '@cindy/device-link';
 import { expect, it, vi } from 'vitest';
 import type { AgentNetSessionLinks } from '../session/sessionLinks.js';
-import { routeSessionPeers } from '../session/sessionRouting.js';
+import { routeSessionPeers, type RouteSessionPeersOptions } from '../session/sessionRouting.js';
 
 const peer = 'device-one';
 const channel = 'maker:mcp-apps:v1';
@@ -10,11 +10,13 @@ const open = { channel, args: ['task', { op: 'open', viewPackage: 1, context: {}
 const localOnly = { ok: false, error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } };
 const accept = { appVersion: 'test', allowlistHash: 'test', capabilities: ['view-package-v1', 'other'] };
 
-function setup(ownsSession = false) {
+function setup(ownsSession = false, routeOptions?: RouteSessionPeersOptions) {
   const target = {
     onPresenceChanged: vi.fn(), isLinkReady: vi.fn(() => true), needsLinkRecovery: vi.fn(() => false),
     getPeerLinkGeneration: vi.fn(() => 1), hasBackgroundTransferPressure: vi.fn(() => false),
     hasPendingInvokeResult: vi.fn(() => true), hasReliableSendProgress: vi.fn(() => true),
+    getReliableSendQueueDepth: vi.fn(() => 0), hasPendingRequestsTo: vi.fn(() => false),
+    openLink: vi.fn<DeviceLinkClient['openLink']>().mockResolvedValue(accept),
     sendLinkAccept: vi.fn(() => false), invoke: vi.fn<DeviceLinkClient['invoke']>().mockResolvedValue({ ok: true, result: 'device link' }),
     onFrame: vi.fn(() => () => {}),
   };
@@ -22,14 +24,35 @@ function setup(ownsSession = false) {
     ownsOutbound: vi.fn(() => ownsSession), ownsInbound: vi.fn(() => ownsSession), ownsLinkOpen: vi.fn(() => ownsSession),
     isLinkReady: vi.fn(() => ownsSession),
     noteDeviceLinkLink: vi.fn(),
+    hasPendingRequestsTo: vi.fn(() => false), involves: vi.fn(() => ownsSession),
+    openLink: vi.fn<AgentNetSessionLinks['openLink']>().mockResolvedValue(accept),
     available: vi.fn(() => ownsSession), hasReliableSendProgress: vi.fn(() => false),
     sessionStreamId: vi.fn(() => ownsSession ? 'session' : undefined),
     sendLinkAccept: vi.fn(() => false), invoke: vi.fn<AgentNetSessionLinks['invoke']>().mockResolvedValue({ ok: true, result: 'session' }),
     onFrame: vi.fn((_callback: (env: Envelope) => unknown) => () => {}),
   };
-  const router = routeSessionPeers(target as unknown as DeviceLinkClient, links as unknown as AgentNetSessionLinks);
+  const router = routeSessionPeers(target as unknown as DeviceLinkClient, links as unknown as AgentNetSessionLinks, undefined, routeOptions);
   return { router, target, links, moveToSession: () => { ownsSession = true; } };
 }
+
+it.each([true, false])('defers Agent-Net takeover while a share switch is preparing its first write (Device Link ready: %s)', async ready => {
+  let switching = true;
+  const { router, target, links } = setup(false, { isHandoffBlocked: dst => switching && dst === peer });
+  target.isLinkReady.mockReturnValue(ready);
+  links.available.mockReturnValue(true);
+  const payload = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' };
+
+  expect(router.hasPendingRequestsTo(peer)).toBe(false);
+  await router.openLink(peer, payload);
+  expect(target.openLink).toHaveBeenCalledOnce();
+  expect(links.openLink).not.toHaveBeenCalled();
+
+  switching = false;
+  await router.openLink(peer, payload);
+  expect(target.openLink).toHaveBeenCalledOnce();
+  expect(links.openLink).toHaveBeenCalledExactlyOnceWith(peer, payload, undefined, undefined);
+  expect(router.hasPendingRequestsTo(peer)).toBe(false);
+});
 
 it('preserves ordinary Device Link capability negotiation and its real send state', async () => {
   const { router, target, links } = setup();

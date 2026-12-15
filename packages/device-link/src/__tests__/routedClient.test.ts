@@ -75,28 +75,6 @@ async function onlineSelfHosted() {
 describe('RoutedDeviceLinkClient', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-  it('keeps the exact routed peer busy until the last local request settles', async () => {
-    const h = await onlineSelfHosted();
-    const onProgress = vi.fn();
-    const unsubscribe = h.client.onPeerSendProgress(onProgress);
-    try {
-      const first = h.client.retainPendingRequestTo(SHARED_PEER);
-      const second = h.client.retainPendingRequestTo(SHARED_PEER);
-      expect(h.client.connectionFor(SHARED_PEER)).not.toBe(h.client);
-      expect(h.client.hasPendingRequestsTo(SHARED_PEER)).toBe(true);
-      expect(h.client.hasPendingRequestsTo('host-device')).toBe(false);
-      first();
-      first();
-      expect(h.client.hasPendingRequestsTo(SHARED_PEER)).toBe(true);
-      expect(onProgress).not.toHaveBeenCalled();
-      second();
-      expect(h.client.hasPendingRequestsTo(SHARED_PEER)).toBe(false);
-      expect(onProgress).toHaveBeenCalledExactlyOnceWith(SHARED_PEER);
-    } finally {
-      unsubscribe();
-      h.client.stop();
-    }
-  });
   it('observes hold expiry for both active relay connections even when the observer fails', async () => {
     const h = await onlineSelfHosted();
     const onHoldExpired = vi.fn(() => { throw new Error('diagnostics unavailable'); });

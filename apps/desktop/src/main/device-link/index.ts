@@ -285,7 +285,7 @@ import {
   createPeerRestartNoticeTracker,
   reconcileReceivedShareRestartState,
 } from './peerRestartNotice.js';
-import { crossRegionInvoke, isCrossRegionProviderShareTarget, retainGuardedCrossRegionInvoke } from './providerShareCrossRegion.js';
+import { canCancelCrossRegionInvokeBeforeWrite, crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
   MobileNotifyDeduper,
@@ -331,6 +331,7 @@ export { setBusyProbe };
 
 const log = createLogger('device-link');
 let linkedShareUpgrade: LinkedShareUpgradeController | null = null;
+const pendingShareSwitches = new Map<string, Set<symbol>>();
 let offLinkedShareSocketState: (() => void) | null = null;
 let canUpgradeLinkedShareBackgroundLink: (peer: string) => boolean = () => false;
 const relayDnsLookup = createDnsFallbackLookup({ log });
@@ -1112,9 +1113,18 @@ export function retainGuardedProviderShareInvoke(shareId: string): (() => void) 
   const share = findReceivedShare(shareId);
   if (share?.status !== 'active') return undefined;
   const peer = providerShareHostPeer(shareId, share.hostDeviceId);
-  if (isCrossRegionProviderShareTarget(peer)) return retainGuardedCrossRegionInvoke(peer);
-  if (isDelegatedToLiveDaemon() || !client?.canCancelInvokeBeforeWrite?.(peer)) return undefined;
-  return client.retainPendingRequestTo(peer);
+  const canGuard = isCrossRegionProviderShareTarget(peer)
+    ? canCancelCrossRegionInvokeBeforeWrite(peer)
+    : !isDelegatedToLiveDaemon() && client?.canCancelInvokeBeforeWrite?.(peer);
+  if (!canGuard) return undefined;
+  const token = Symbol();
+  const switches = pendingShareSwitches.get(peer) ?? new Set<symbol>();
+  pendingShareSwitches.set(peer, switches.add(token));
+  return () => {
+    if (!switches.delete(token) || switches.size > 0) return;
+    pendingShareSwitches.delete(peer);
+    linkedShareUpgrade?.notePeerDrained(peer);
+  };
 }
 
 const sendProcessPush = createProcessPushSender({
@@ -1718,7 +1728,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     isOnSession: (peer) => sessionLinks.ownsOutbound(peer),
     isSessionAvailable: (peer) => sessionLinks.available(peer),
     hasOldDeviceLink: (peer) => routedClient.isLinkReady(peer) || routedClient.needsLinkRecovery(peer),
-    isOldDeviceLinkDrained: (peer) => routedClient.getReliableSendQueueDepth(peer) === 0 && !routedClient.hasPendingRequestsTo(peer),
+    isOldDeviceLinkDrained: (peer) => !pendingShareSwitches.has(peer)
+      && routedClient.getReliableSendQueueDepth(peer) === 0 && !routedClient.hasPendingRequestsTo(peer),
     getCloseEpoch: (peer) => openLinkCloseEpochs.get(peer) ?? 0,
     prepareSession: (peer) => sessionLinks.prepareSession(peer),
     openLink: (peer) => openRemoteLink(peer, { observed: false }).then(() => undefined),
@@ -1779,6 +1790,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
   client = routeSessionPeers(routedClient, sessionLinks, log, {
+    isHandoffBlocked: (peer) => pendingShareSwitches.has(peer),
     onSessionHandoff: (peer) => {
       linkedShareUpgrade?.noteUpgraded(peer);
       if (isProviderSharePeer(peer) && !linkTornDown && snapshotSubscriptions(peer).length > 0) {

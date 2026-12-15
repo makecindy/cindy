@@ -43,13 +43,15 @@ export function outboundOnSession(target: DeviceLinkClient, links: AgentNetSessi
 }
 
 export interface RouteSessionPeersOptions {
+  isHandoffBlocked?: (dst: string) => boolean;
   onSessionHandoff?: (dst: string) => void;
 }
 
 export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessionLinks,
   log?: { debug(message: string): void }, routeOptions?: RouteSessionPeersOptions): PeerLinks {
   target.onPresenceChanged((snapshot) => links.notePresence(snapshot));
-  const outboundBySession = (dst: string) => outboundOnSession(target, links, dst);
+  const outboundBySession = (dst: string) => routeOptions?.isHandoffBlocked?.(dst)
+    ? links.ownsOutbound(dst) : outboundOnSession(target, links, dst);
   const canCancelInvokeBeforeWrite = (dst: string) =>
     !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
   const routed = <R>(dst: string, choose: (useSession: boolean) => Promise<R>): Promise<R> => {
@@ -79,7 +81,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     }
   };
   const canHandoffOpenLink = (dst: string): boolean =>
-    target.getReliableSendQueueDepth(dst) === 0 && !target.hasPendingRequestsTo(dst);
+    !routeOptions?.isHandoffBlocked?.(dst) && target.getReliableSendQueueDepth(dst) === 0 && !target.hasPendingRequestsTo(dst);
   const pendingRetire = new Set<string>();
   const tryRetireSupersededTarget = (dst: string): void => {
     if (!pendingRetire.has(dst)) return;

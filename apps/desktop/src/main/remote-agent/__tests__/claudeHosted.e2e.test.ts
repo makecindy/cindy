@@ -1,4 +1,4 @@
-import { DeviceLinkClient, parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareHostPeer } from '@cindy/device-link';
+import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
 import { AsyncResource } from 'node:async_hooks';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { commitSessionPermissionModeWith, createSetSessionPlanMode } from '../../maker-ipc/sessionPermissionSettings';
@@ -592,25 +592,25 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
 });
 
 function queuedShareUpgrade(peer: string) {
-  const deviceLink = new DeviceLinkClient({
-    getWsUrl: () => 'ws://fixture.invalid',
-    getToken: async () => null,
-    getHello: () => ({ deviceName: 'fixture', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
-    createWebSocket: () => { throw new Error('The fixture has no sockets'); },
-    logger: noopLogger,
-  });
+  let switching = false;
   let time = 0;
   let onSession = false;
   const openLink = vi.fn(async () => { onSession = true; });
-  const isDrained = vi.fn(() => !deviceLink.hasPendingRequestsTo(peer));
+  const isDrained = vi.fn(() => !switching);
   const upgrade = createLinkedShareUpgradeController({
     isEligiblePeer: () => true, isOnSession: () => onSession, isSessionAvailable: () => true,
     hasOldDeviceLink: () => true, isOldDeviceLinkDrained: isDrained, getCloseEpoch: () => 0,
     prepareSession: async () => {}, openLink, now: () => time,
   });
-  const unsubscribe = deviceLink.onPeerSendProgress(dst => upgrade.notePeerDrained(dst));
   return {
-    retain: () => deviceLink.retainPendingRequestTo(peer),
+    retain() {
+      switching = true;
+      return () => {
+        switching = false;
+        upgrade.notePeerDrained(peer);
+      };
+    },
+    isSwitching: () => switching,
     async runTimerDuringRecovery() {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
@@ -623,12 +623,11 @@ function queuedShareUpgrade(peer: string) {
         vi.useRealTimers();
       }
     },
-    async expectUpgradeAfterRecovery() {
-      expect(deviceLink.hasPendingRequestsTo(peer)).toBe(false);
+    async expectUpgrade() {
+      expect(switching).toBe(false);
       await vi.waitFor(() => expect(openLink).toHaveBeenCalledExactlyOnceWith(peer));
     },
     dispose() {
-      unsubscribe();
       upgrade.dispose();
     },
   };
@@ -671,7 +670,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         reopenQuotaInput?: 'ui' | 'report' | 'report-race' | 'no-replacement' | 'paused' | 'revoked' | 'unknown-send' | 'ordinary'
           | 'daemon' | 'agent-net' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
           | 'offer-near-expiry' | 'offer-expires-after-write' | 'expired-in-flight' | 'expired-in-flight-no-account'
-          | 'upgrade-send' | 'upgrade-stop' | 'upgrade-error';
+          | 'upgrade-send' | 'upgrade-stop' | 'upgrade-error' | 'upgrade-without-result';
         relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
         relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
@@ -1036,6 +1035,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let releaseReplacementClose: (() => void) | undefined;
     const opens: Array<{ groupSwitchToken?: string; options: StartSessionOptions }> = [];
     let replacementShareRunId: string | undefined;
+    let withheldReplacementCallId: string | undefined;
+    let switchHeldAfterStop: boolean | undefined;
+    const replacementResultWithheld = vi.fn();
+    const replacementInvokeAcknowledged = vi.fn();
     let sends = 0;
     let reclaimed = false;
     const unrelatedSenderContext = new AsyncResource('independent MCP invocation');
@@ -1093,10 +1096,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               await pendingUpgrade.runTimerDuringRecovery();
               if (reopenQuotaInput === 'upgrade-error') throw new Error('fixture link failed before the first write');
             }
-            if (quotaReplacementSend && (reopenQuotaInput === 'stop-before-write' || reopenQuotaInput === 'upgrade-stop')) orcaCoordinator!.stop(task);
+            if (quotaReplacementSend && (reopenQuotaInput === 'stop-before-write' || reopenQuotaInput === 'upgrade-stop')) {
+              orcaCoordinator!.stop(task);
+              switchHeldAfterStop = pendingUpgrade?.isSwitching();
+            }
             if (quotaReplacementSend && reopenQuotaInput === 'daemon-before-write') {
               if (invokeOptions?.cancelBeforeWrite) throw new Error('fixture cannot use a guarded invoke through the independent daemon');
             } else if (request.op !== 'open') invokeOptions?.beforeDispatch?.();
+            if (quotaReplacementSend) {
+              invokeOptions?.onRequestWritten?.();
+              if (reopenQuotaInput === 'upgrade-without-result') withheldReplacementCallId = request.callId;
+            }
             if (quotaInputStage === 'upload' && request.op === 'upload' && sends === 1) {
               quotaUploadChunks++;
               deliverBeforeQuotaReply();
@@ -1135,6 +1145,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               throw new Error('fixture ACK lost after replacement accepted');
             }
             const reply = await executingHost.handle(guest, request);
+            if (request.op === 'call' && request.callId === withheldReplacementCallId) {
+              replacementInvokeAcknowledged();
+            }
             if (quotaReplacementOpen && reopenQuotaInput === 'offer-expires-after-write') {
               const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime + 1);
               try {
@@ -1143,6 +1156,20 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               } finally { clock.mockRestore(); }
             }
             if (request.op === 'poll') relayHarness?.recordGuestPoll(request.runs, reply);
+            if (request.op === 'poll' && withheldReplacementCallId) {
+              const callId = withheldReplacementCallId;
+              const polled = parseRemoteAgentPollResult(reply);
+              for (const run of polled.runs) {
+                if (!run.data) continue;
+                const lines = Buffer.from(run.data, 'base64').toString('utf8').split('\n');
+                const index = lines.findIndex(line => line.startsWith('{"t":"result",') && line.includes(callId));
+                if (index < 0) continue;
+                lines[index] = '{}'.padEnd(Buffer.byteLength(lines[index]!));
+                run.data = Buffer.from(lines.join('\n')).toString('base64');
+                replacementResultWithheld();
+              }
+              return polled;
+            }
             return JSON.parse(JSON.stringify(reply ?? null));
           },
           ...(reviewNew === 'direct-no-offer' && opens.length < 2 ? { groupAssigned: true } : {}),
@@ -2205,7 +2232,23 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
             expect(row.agentDeviceId).toBe(shareRoute);
             expect(send).toHaveBeenCalledOnce();
-            await pendingUpgrade?.expectUpgradeAfterRecovery();
+            if (reopenQuotaInput === 'upgrade-stop') expect(switchHeldAfterStop).toBe(false);
+            await pendingUpgrade?.expectUpgrade();
+            return;
+          }
+          if (reopenQuotaInput === 'upgrade-without-result') {
+            const settled = vi.fn();
+            void send.mock.results[0].value.then(settled, settled);
+            await vi.waitFor(() => {
+              expect(replacementInvokeAcknowledged).toHaveBeenCalledOnce();
+              expect(replacementResultWithheld).toHaveBeenCalled();
+            });
+            await pendingUpgrade!.expectUpgrade();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(sends).toBe(2);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(settled).not.toHaveBeenCalled();
             return;
           }
           if (reopenQuotaInput === 'replacement-unknown' || reopenQuotaInput === 'expired-in-flight'
@@ -2226,7 +2269,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             expect(sends).toBe(2);
             expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
             expect(row.agentDeviceId).toBe(shareRoute);
-            await pendingUpgrade?.expectUpgradeAfterRecovery();
+            await pendingUpgrade?.expectUpgrade();
             if (reopenQuotaInput === 'offer-expires-after-write') {
               expect(host.limitUsage().total).toBe(1);
               expect(live?.sdkSessionId).toBeTruthy();
@@ -3099,7 +3142,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   });
   it.each(['ui', 'report', 'report-race', 'no-replacement', 'paused', 'revoked', 'unknown-send', 'ordinary',
     'daemon', 'agent-net', 'daemon-before-write', 'stop-before-write', 'replacement-unknown', 'offer-near-expiry',
-    'offer-expires-after-write', 'expired-in-flight', 'expired-in-flight-no-account', 'upgrade-send', 'upgrade-stop', 'upgrade-error'] as const)(
+    'offer-expires-after-write', 'expired-in-flight', 'expired-in-flight-no-account',
+    'upgrade-send', 'upgrade-stop', 'upgrade-error', 'upgrade-without-result'] as const)(
     'settles a quota rejection while reopening an idle shared Claude run (%s)', { timeout: 90_000 },
     async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
   it.each(['new-input', 'stopped-before-open', 'model-changed'] as const)(

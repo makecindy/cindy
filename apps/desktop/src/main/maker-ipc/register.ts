@@ -14980,7 +14980,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const permissions = liveSharedNativeId(live) && (reopenQuota || !live.hasReclaimedSharedRun())
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;
-    let releasePendingRequest: (() => void) | undefined;
+    let releaseShareSwitch: (() => void) | undefined;
     let loggedRecoveryFailure: string | null = null;
     const logRecoveryFailure = (reason: string): void => {
       if (loggedRecoveryFailure === reason) return;
@@ -15002,18 +15002,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return true;
       },
-      close: async () => await withRehydrateCloseSuppressed(session.id, async () => {
+      close: async closeSignal => await withRehydrateCloseSuppressed(session.id, async () => {
         if (live.model !== model || getSessionProvider(session.id) !== provider || live.agentKind !== agent
           || live.agentDeviceId !== device || live.sdkSessionId !== nativeId) {
           return false;
         }
-        if (reopenQuota && !(releasePendingRequest ??= retainGuardedProviderShareInvoke(shareId))) {
-          logRecoveryFailure('unguarded-replacement-transport');
-          return false;
+        if (reopenQuota && !releaseShareSwitch) {
+          closeSignal?.throwIfAborted();
+          const release = retainGuardedProviderShareInvoke(shareId);
+          if (!release) {
+            logRecoveryFailure('unguarded-replacement-transport');
+            return false;
+          }
+          const releaseOnAbort = () => {
+            closeSignal?.removeEventListener('abort', releaseOnAbort);
+            releaseShareSwitch = undefined;
+            release();
+          };
+          releaseShareSwitch = releaseOnAbort;
+          closeSignal?.addEventListener('abort', releaseOnAbort, { once: true });
         }
         return (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true })) === 'closed';
       }),
       takeOffer: takeStoppedSharedReconnectOffer,
+      releaseBeforeWriteGuard: () => releaseShareSwitch?.(),
       captureOffer: (send, evidence, replacement) =>
         withSharedReconnectOfferCapture(session.id, send, evidence, replacement),
       dispose: () => {
@@ -15021,7 +15033,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           permissions?.dispose();
           recovery.dispose();
         } finally {
-          releasePendingRequest?.();
+          releaseShareSwitch?.();
         }
       },
     };

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
@@ -34,7 +34,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
-    findReceivedShare: () => null, retainGuardedCrossRegionInvoke: () => undefined,
+    findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
@@ -58,6 +58,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     openLinkInFlight: new Map(),
     invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
     linkedShareUpgrade: null,
+    pendingShareSwitches: new Map<string, Set<symbol>>(),
     transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
     ensureOnlineForRequest: async () => {},
     isScopedPeer: () => false,
@@ -185,19 +186,44 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
 const sharePeer = providerShareHostPeer('share', 'host');
 const receivedShare = { shareId: 'share', hostDeviceId: 'host', status: 'active', hostOnline: true, standbyOnline: true };
 
-it('queries write cancellation on the current share peer', () => {
+it('blocks migration for the exact share without registering a transport request', () => {
   const cancelOnPeer = vi.fn(() => true);
-  const release = vi.fn();
-  const retainPendingRequestTo = vi.fn(() => release);
+  const deviceLink = new DeviceLinkClient({
+    getWsUrl: () => 'ws://fixture.invalid',
+    getToken: async () => null,
+    getHello: () => ({ deviceName: 'fixture', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    createWebSocket: () => { throw new Error('The fixture has no sockets'); },
+  });
+  const onProgress = vi.fn();
+  const offProgress = deviceLink.onPeerSendProgress(onProgress);
+  const pendingShareSwitches = new Map<string, Set<symbol>>();
+  const notePeerDrained = vi.fn();
   const { retainGuardedProviderShareInvoke } = loadAdapters({
     findReceivedShare: () => receivedShare,
-    client: { canCancelInvokeBeforeWrite: cancelOnPeer, retainPendingRequestTo },
+    client: Object.assign(deviceLink, { canCancelInvokeBeforeWrite: cancelOnPeer }),
+    pendingShareSwitches, linkedShareUpgrade: { notePeerDrained },
   });
-  expect(retainGuardedProviderShareInvoke('share')).toBe(release);
-  expect(cancelOnPeer).toHaveBeenCalledExactlyOnceWith(sharePeer);
-  cancelOnPeer.mockReturnValue(false);
-  expect(retainGuardedProviderShareInvoke('share')).toBeUndefined();
-  expect(retainPendingRequestTo).toHaveBeenCalledExactlyOnceWith(sharePeer);
+  try {
+    const first = retainGuardedProviderShareInvoke('share');
+    expect(first).toBeTypeOf('function');
+    expect(cancelOnPeer).toHaveBeenCalledExactlyOnceWith(sharePeer);
+    const second = retainGuardedProviderShareInvoke('share');
+    expect([...pendingShareSwitches.keys()]).toEqual([sharePeer]);
+    expect(deviceLink.hasPendingRequestsTo(sharePeer)).toBe(false);
+    cancelOnPeer.mockReturnValue(false);
+    expect(retainGuardedProviderShareInvoke('share')).toBeUndefined();
+    first();
+    first();
+    expect(pendingShareSwitches.has(sharePeer)).toBe(true);
+    expect(notePeerDrained).not.toHaveBeenCalled();
+    second();
+    expect(pendingShareSwitches.has(sharePeer)).toBe(false);
+    expect(notePeerDrained).toHaveBeenCalledExactlyOnceWith(sharePeer);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(deviceLink.hasPendingRequestsTo(sharePeer)).toBe(false);
+  } finally {
+    offProgress();
+  }
 });
 
 it('accepts a shared open reply after its write deadline has passed', async () => {
