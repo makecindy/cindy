@@ -59,7 +59,10 @@ describe('Claude session sign-in refusal', () => {
     message: { content: [{ type: 'text', text }] }, ...extra,
   });
 
-  it.each([envelope(firstLine), envelope(full), envelope(withFork), envelope('private-account', native)])(
+  const streamed = (refusal: string) => ({ api_error: 'stored_login_refused', api_error_params: { refusal } });
+
+  it.each([envelope(firstLine), envelope(full), envelope(withFork), envelope('private-account', native),
+    envelope('private-account', streamed('session_owner')), envelope('private-account', streamed('session_owner_profile'))])(
     'settles the original refusal without exposing account details %#', async assistant => {
       const queue = createAsyncQueue<AgentEvent>();
       const ctx = createCtx(new UsageTracker());
@@ -77,7 +80,7 @@ describe('Claude session sign-in refusal', () => {
   );
 
   it.each([
-    envelope('messages: field required'), envelope('Quoted: ' + full), envelope(firstLine + ' Another reason.'),
+    envelope('messages: field required'), envelope('Refused', streamed('organization_policy')), envelope('Quoted: ' + full), envelope(firstLine + ' Another reason.'),
     envelope(firstLine + " ANTHROPIC_PROFILE or a workload identity sets that sign-in, so a claude.ai login won't take its place."),
     envelope(full, { apiError: 'stored_login_refused' }),
     envelope(full, { ...native, apiErrorParams: { refusal: 'session_owner_moved' } }),

@@ -325,7 +325,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
-  sidebarContentFilterCount,
+  canHideEmptyProjects,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   buildManualPinnedReorder,
@@ -338,6 +338,7 @@ import {
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -1767,12 +1768,12 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
-  const hideEmptyProjectRows = filter.groupBy === 'project' && Boolean(filter.hideEmptyProjects);
+  const { mode: taskListMode } = useTaskListMode();
+  const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
   const includeEmptyLocalProjects = !hideEmptyProjectRows;
   const includeEmptyRemoteProjects =
     !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
 
-  const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -1798,35 +1799,34 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
   );
+  const canReuseAllGroups = activityFilteredSessions === sidebarSessions &&
+    activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+    (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
+    (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0);
   const groups = useProjectGroups(
     activityFilteredSessions,
     projectAliases.aliases,
     false,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allGroups
-      : undefined,
+    canReuseAllGroups ? allGroups : undefined,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
     includeEmptyLocalProjects,
   );
+  const inboxProjectSessions = useMemo(
+    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
+  );
+  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
-    activityFilteredSessions,
+    inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
     true,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allProjectGroups
-      : undefined,
+    inboxProjectSessions ? undefined : reusableProjectGroups,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
@@ -1946,12 +1946,8 @@ function ExpandedView({
       )
         return [];
 
-      return [
-        {
-          project,
-          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
-        },
-      ];
+      const row = pinnedProjectRow(project, taskListMode, hideEmptyProjectRows);
+      return row ? [row] : [];
     });
   }, [
     allProjectGroups.projects,
@@ -1959,6 +1955,7 @@ function ExpandedView({
     projectKeyScope,
     pinnedProjectComparisonKeys,
     taskListMode,
+    hideEmptyProjectRows,
   ]);
 
   const focusableProjects = useMemo(

@@ -1,6 +1,7 @@
 export type RemoteContentRecoveryState = 'syncing' | 'ready';
 
 export function createRemoteContentRecovery(deps: {
+  canRead?(): boolean;
   subscribe(): Promise<unknown>;
   reconcile(): Promise<boolean>;
   changed(state: RemoteContentRecoveryState): void;
@@ -22,8 +23,9 @@ export function createRemoteContentRecovery(deps: {
     if (timer) clearTimeout(timer);
     timer = null;
   };
+  const readable = () => !disposed && available && deps.canRead?.() !== false;
   const request = (): void => {
-    if (disposed || !available || ready || inFlight !== null) return;
+    if (!readable() || ready || inFlight !== null) return;
     clearTimer();
     const current = generation;
     inFlight = current;
@@ -31,11 +33,11 @@ export function createRemoteContentRecovery(deps: {
       try {
         const subscribeAt = now();
         await deps.subscribe();
-        if (disposed || generation !== current || !available) return;
+        if (!readable() || generation !== current) return;
         deps.phaseCompleted?.('subscription', Math.max(0, now() - subscribeAt));
         const snapshotAt = now();
         const applied = await deps.reconcile();
-        if (disposed || generation !== current || !available || !applied) return;
+        if (!readable() || generation !== current || !applied) return;
         deps.phaseCompleted?.('snapshot', Math.max(0, now() - snapshotAt));
         ready = true;
         attempt = 0;
@@ -44,7 +46,7 @@ export function createRemoteContentRecovery(deps: {
       } catch {
       } finally {
         inFlight = null;
-        if (disposed || !available || ready) return;
+        if (!readable() || ready) return;
         if (generation !== current) {
           request();
           return;

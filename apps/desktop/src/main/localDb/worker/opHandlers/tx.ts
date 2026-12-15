@@ -13,6 +13,7 @@ import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activ
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
@@ -1013,47 +1014,40 @@ function botsRestoreRotatedCanonicalSession(
   const now = expectNumber(p.now, 'now');
 
   return db.transaction(() => {
-    const botProfileCols = sqliteTableColumnNames(db, 'bot_profiles');
-    const hasCurrentVersion = botProfileCols.has('current_version');
-    const bot = db
-      .prepare(
-        hasCurrentVersion
-          ? 'SELECT status, current_version AS currentVersion FROM bot_profiles WHERE id = ?'
-          : 'SELECT status FROM bot_profiles WHERE id = ?',
-      )
-      .get(botId) as { status: string; currentVersion?: number } | undefined;
-    if (!bot || bot.status !== 'active') {
-      return { restored: false, canonicalSessionId: null, restoredMessageCount: 0 };
-    }
+    const hasCurrentVersion = sqliteTableColumnNames(db, 'bot_profiles').has('current_version');
+    const hasProfileVersions = hasSqliteTable(db, 'bot_profile_versions');
     const canonicalLink = db
       .prepare(
-        `SELECT session_id AS sessionId, profile_version AS profileVersion FROM bot_session_links
-         WHERE bot_id = ? AND role = 'canonical'`,
+        `SELECT l.session_id AS sessionId, l.profile_version AS profileVersion, s.permission_mode AS permissionMode
+         FROM bot_session_links l
+         JOIN bot_profiles p ON p.id = l.bot_id AND p.canonical_session_id = l.session_id
+         JOIN sessions s ON s.id = l.session_id
+         ${hasProfileVersions ? 'JOIN bot_profile_versions v ON v.bot_id = l.bot_id AND v.version = l.profile_version' : ''}
+         WHERE l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
+           AND p.status = 'active' AND s.source = 'bot' AND s.status = 'active'
+           ${hasCurrentVersion ? 'AND p.current_version = l.profile_version' : ''}`,
       )
-      .get(botId) as { sessionId: string; profileVersion: number } | undefined;
-    if (!canonicalLink || canonicalLink.sessionId !== currentCanonicalSessionId) {
+      .get(botId) as { sessionId: string; profileVersion: number; permissionMode: string } | undefined;
+    if (
+      !canonicalLink
+      || canonicalLink.sessionId !== currentCanonicalSessionId
+      || !isSharedPermissionMode(canonicalLink.permissionMode)
+    ) {
       return {
         restored: false,
         canonicalSessionId: canonicalLink?.sessionId ?? null,
         restoredMessageCount: 0,
       };
     }
-    const targetLink = db
-      .prepare(
-        `SELECT session_id AS sessionId, profile_version AS profileVersion, archived_at AS archivedAt FROM bot_session_links
-         WHERE bot_id = ? AND session_id = ? AND role = 'history'`,
-      )
-      .get(botId, targetCanonicalSessionId) as
-      | { sessionId: string; profileVersion: number; archivedAt: number | null }
-      | undefined;
-    const targetSession = db
-      .prepare('SELECT source, status FROM sessions WHERE id = ?')
-      .get(targetCanonicalSessionId) as { source: string; status: string } | undefined;
+    const archivedHistory = db.prepare(
+      `SELECT l.archived_at AS archivedAt FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+       WHERE l.bot_id = ? AND l.session_id = ? AND l.role = 'history'
+         AND s.source = 'bot' AND s.status = 'archived'`,
+    );
+    const targetLink = archivedHistory.get(botId, targetCanonicalSessionId) as { archivedAt: number | null } | undefined;
     if (
       !targetLink
-      || !targetSession
-      || targetSession.source !== 'bot'
-      || targetSession.status !== 'archived'
+      || transientSessionIds.some(id => id !== currentCanonicalSessionId && !archivedHistory.get(botId, id))
     ) {
       return {
         restored: false,
@@ -1076,18 +1070,7 @@ function botsRestoreRotatedCanonicalSession(
       };
     }
 
-    let effectiveProfileVersion = canonicalLink.profileVersion;
-    if (typeof bot.currentVersion === 'number' && Number.isFinite(bot.currentVersion)) {
-      if (hasSqliteTable(db, 'bot_profile_versions')) {
-        const versionRow = db
-          .prepare('SELECT version FROM bot_profile_versions WHERE bot_id = ? AND version = ?')
-          .get(botId, bot.currentVersion) as { version: number } | undefined;
-        if (versionRow) effectiveProfileVersion = versionRow.version;
-      } else {
-        effectiveProfileVersion = bot.currentVersion;
-      }
-    }
-
+    const effectiveProfileVersion = canonicalLink.profileVersion;
     const sessionCols = sqliteTableColumnNames(db, 'sessions');
     const hasLastActivity = sessionCols.has('last_activity_at');
     const hasClearedAt = sessionCols.has('cleared_at');
@@ -1157,12 +1140,6 @@ function botsRestoreRotatedCanonicalSession(
     let retargetedDelegations = 0;
 
     for (const transientId of transientSessionIds) {
-      const transientSession = db
-        .prepare('SELECT source FROM sessions WHERE id = ?')
-        .get(transientId) as { source: string } | undefined;
-      if (!transientSession || transientSession.source !== 'bot') {
-        continue;
-      }
       const transientTimestamps = db
         .prepare(`SELECT ${timestampCols.join(', ')} FROM sessions WHERE id = ?`)
         .get(transientId) as Record<string, unknown> | undefined;

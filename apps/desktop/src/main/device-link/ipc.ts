@@ -344,7 +344,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     },
     rejoin: rejoinThisDevice,
     apiFetch: (path, opts) => deviceLinkApiFetch(path, opts),
-    openLink: (deviceId: string) => openRemoteLink(deviceId),
+    openLink: (deviceId: string) => openRemoteLink(deviceId, { explicit: true }),
     closeLink: closeRemoteLink,
     getCloseEpoch: getRemoteLinkCloseEpoch,
     replaceDeviceIdentity: () => replaceDeviceIdentityAndRestart(),

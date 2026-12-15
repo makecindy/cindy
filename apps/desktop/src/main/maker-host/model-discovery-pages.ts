@@ -44,9 +44,8 @@ export async function collectModelDiscoveryPagesWithStatus(
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
-  const openRouterIds = isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password
-    ? new Set<string>() : undefined;
-  const recordCatalogId = openRouterIds && ((id: string) => {
+  const openRouterIds = isOpenRouterModelsUrl(endpoint) ? new Set<string>() : undefined;
+  const recordId = openRouterIds && ((id: string) => {
     if (openRouterIds.size < MAX_MODELS && id.trim()) openRouterIds.add(id);
   });
   const append = (parsed: DiscoveredModel[]) => {
@@ -70,7 +69,7 @@ export async function collectModelDiscoveryPagesWithStatus(
   let current = origin;
   let complete = false;
   for (let count = 0; count < 100; count++) {
-    const parsed = parseModelsListResponse(page, endpoint, recordCatalogId);
+    const parsed = parseModelsListResponse(page, endpoint, recordId);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     append(parsed);
     const collected = openRouterIds?.size ?? models.size;
@@ -97,7 +96,7 @@ export async function collectModelDiscoveryPagesWithStatus(
     try { page = await fetchPage(next.toString()); } catch { break; }
     current = next;
   }
-  if (openRouterIds) {
+  if (isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password) {
     const speech = new URL(origin);
     speech.searchParams.set('output_modalities', 'speech');
     try {
