@@ -455,7 +455,7 @@ let displayAwake: number | null = null;
 let nativeDisplay: string | null = null;
 let windowsAvailable = false;
 let captureGrant: {
-  source: DesktopCapturerSource;
+  source: DesktopCapturerSource | null;
   lease: string;
   audio: boolean;
   remaining: number;
@@ -932,6 +932,7 @@ async function offer(
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
     let source: DesktopCapturerSource | null = null;
+    let gpuOnly = false;
     const hyprland = nativeWayland();
     if (hyprland && lease.display.id !== WAYLAND_DISPLAY_ID) await linuxMonitor(lease.display.id);
     const gnome = gnomeWayland();
@@ -963,7 +964,10 @@ async function offer(
             nativeAvailable ? 2000 : REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs,
           );
           source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
-          if (!source && process.platform === 'win32' && !nativeAvailable && offerCurrent()) {
+          gpuOnly = !source && !nativeAvailable && gpuCaptureEnabled() &&
+            available.some((item) => item.display_id === '');
+          if (gpuOnly) log.info('remote-desktop using GPU display binding without a Chromium screen ID');
+          if (!source && !gpuOnly && process.platform === 'win32' && !nativeAvailable && offerCurrent()) {
             const transient = available.some((item) => item.display_id === '');
             if (transient) {
               await new Promise((resolve) => setTimeout(resolve, 250));
@@ -1007,7 +1011,7 @@ async function offer(
         }
       }
     }
-    if (!source && !nativeAvailable) {
+    if (!source && !nativeAvailable && !gpuOnly) {
       if (process.platform === 'win32') {
         const info = await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
         log.warn('remote-desktop capture source unavailable on Windows', {
@@ -1030,7 +1034,7 @@ async function offer(
       await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
     }
     const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
-    captureGrant = source
+    captureGrant = source || (gpuOnly && settings?.audio)
       ? {
           source,
           lease: lease.lease,
@@ -1040,7 +1044,7 @@ async function offer(
         }
       : null;
     nativeDisplay = nativeAvailable ? lease.display.id : null;
-    gpuDisplay = source && !handoff && gpuCaptureEnabled() ? lease.display.id : null;
+    gpuDisplay = (source || gpuOnly) && !handoff && gpuCaptureEnabled() ? lease.display.id : null;
     nativeOverlay =
       Boolean(handoff) ||
       (cursorOverlay === true &&
@@ -2568,6 +2572,7 @@ export function registerRemoteDesktopIpc(
         request.frame !== owner.mainFrame ||
         !remoteDesktop.hasLease(grant.lease) ||
         videoLease !== grant.lease ||
+        (!grant.source && (!gpuDisplay || !grant.audio || !request.audioRequested)) ||
         ((grant.used || (pending?.op !== 'offer' && !grant.restore)) &&
           (!grant.audio || !request.audioRequested)) ||
         !request.videoRequested
@@ -2578,7 +2583,7 @@ export function registerRemoteDesktopIpc(
       grant.used = true;
       if (--grant.remaining === 0) captureGrant = null;
       callback({
-        video: grant.source,
+        video: grant.source ?? owner.mainFrame,
         ...(grant.audio && request.audioRequested ? { audio: 'loopback' as const } : {}),
       });
     });

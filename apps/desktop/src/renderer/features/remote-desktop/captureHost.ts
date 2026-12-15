@@ -453,7 +453,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       command.op !== 'offer' ||
       !command.lease ||
       !command.sdp ||
-      (!command.sourceId && !command.nativeCapture && !command.portalCapture && !command.liveScreen)
+      (!command.sourceId && !command.gpuCapture && !command.nativeCapture && !command.portalCapture && !command.liveScreen)
     )
       return;
     if (!command.portalCapture) portal.stop();
@@ -533,8 +533,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             },
           });
         let currentSourceId = command.sourceId;
-        const boundedCapture = async (sourceId = currentSourceId) => {
-          if (!sourceId) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+        const boundedCapture = async (sourceId = currentSourceId, audioOnly = false) => {
+          if (!sourceId && !(audioOnly && command.gpuCapture && command.settings?.audio)) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           let abandoned = false;
           let timeout: ReturnType<typeof setTimeout> | undefined;
           try {
@@ -623,7 +623,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         const gpuWithAudio = async () => {
           const wantsAudio = command.settings?.audio === true && !command.nativeAudio;
-          const audioSource = wantsAudio ? await boundedCapture() : null;
+          const audioSource = wantsAudio ? await boundedCapture(currentSourceId, true) : null;
           try {
             const video = await gpuStream();
             for (const track of audioSource?.getAudioTracks() ?? []) video.addTrack(track);
@@ -1479,7 +1479,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               let retained: MediaStreamTrack | undefined;
               try {
                 if (current !== generation) return;
-                replacement = await boundedCapture();
+                replacement = await boundedCapture(currentSourceId, true);
                 const track = replacement.getAudioTracks()[0];
                 if (!track || current !== generation) return;
                 await audioSender.replaceTrack(track);
