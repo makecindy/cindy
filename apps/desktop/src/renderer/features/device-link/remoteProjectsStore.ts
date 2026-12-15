@@ -1567,6 +1567,11 @@ const actions = {
     return pinnedOrigins.get(sessionId)?.deviceId === null;
   },
 
+  hasRemoteCompanionSessionOrigin(sessionId: string, deviceId: string): boolean {
+    const origin = pinnedOrigins.get(sessionId);
+    return origin?.deviceId === deviceId && origin.companion;
+  },
+
   canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string | null): boolean {
     if (!sessionId || targetDeviceId === '') return false;
     for (const [shardId, shard] of shards) {
