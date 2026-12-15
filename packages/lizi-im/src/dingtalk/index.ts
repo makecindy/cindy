@@ -14,11 +14,18 @@ import { ConnectionRetry } from "../connectionRetry.js";
 import { sendTextChunks } from "../sendTextChunks.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
 import type { ChannelIM, ImFinalOutput, RichChannelIM } from "../channelIM.js";
+import {
+  audioVideoMimeOf,
+  classifyInboundAttachment,
+  type InboundKind,
+} from "../inboundKind.js";
 import type {
+  IMAttachment,
   IMCardActionEvent,
   IMHost,
   IMMessageEvent,
   IMStatus,
+  IMUnsupportedEntry,
   InteractiveCardSpec,
   SendFileResult,
   StreamingTextHandle,
@@ -35,6 +42,7 @@ import {
   parseInboundContent,
   parseInboundEnvelope,
   type DingTalkInboundEnvelope,
+  type DingTalkInboundFile,
 } from "./inbound.js";
 import {
   collectRemoteMarkdownImages,
@@ -59,6 +67,11 @@ const CONNECTION_ERROR_CODES = [
 type MessageHandler = (event: IMMessageEvent) => void;
 type StatusHandler = (status: IMStatus) => void;
 type DingTalkConnectionErrorCode = (typeof CONNECTION_ERROR_CODES)[number];
+type DingTalkInboundKind = "image" | "av" | "file";
+type DingTalkFileResolution = {
+  attachment: IMAttachment | null;
+  unsupported?: IMUnsupportedEntry;
+};
 
 export interface DingTalkStreamClient extends DrainableClient {
   readonly connected: boolean;
@@ -127,6 +140,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private ownerUserId = "";
   private connectionVersion = 0;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * 本条连接的在途下载取消信号：连接被替换或断开时中止，避免旧连接的文件
+   * 还在后台把最多 30MiB 读完才被版本号判定丢弃。
+   */
+  private connectionAbort: AbortController | null = null;
   private readonly connectionRetry = new ConnectionRetry();
 
   constructor(
@@ -165,7 +183,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.releaseLeaseListener = undefined;
     this.connectionOwnership = undefined;
     this.connectionRetry.reset();
-    this.connectionVersion += 1;
+    this.abortInboundDownloads();
     this.stopStatusMonitor();
     if (this.client) this.drain.retire(this.client);
     this.client = null;
@@ -189,7 +207,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   presetOwnerUserId(ownerUserId: string): boolean {
     const next = ownerUserId.trim();
     if (!next) return false;
-    if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), next)) return false;
+    if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), next))
+      return false;
     this.ownerUserId = next;
     return true;
   }
@@ -200,10 +219,17 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }): Promise<DingTalkPublicState> {
     const appKey = credentials.appKey.trim();
     const appSecret = credentials.appSecret.trim();
-    if (!appKey || !appSecret || appKey.length > 256 || appSecret.length > 512) {
+    if (
+      !appKey ||
+      !appSecret ||
+      appKey.length > 256 ||
+      appSecret.length > 512
+    ) {
       throw new Error("[INVALID_PAYLOAD] appKey and appSecret required");
     }
-    return this.runInAccountScope(() => this.saveAndConnect({ appKey, appSecret }));
+    return this.runInAccountScope(() =>
+      this.saveAndConnect({ appKey, appSecret }),
+    );
   }
 
   clearCredentials(): Promise<void> {
@@ -270,7 +296,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       status: this.status,
       appKey: credentials?.appKey ?? null,
       hasSecret: Boolean(credentials),
-      ownerUserId: this.host.secrets.read(this.key(OWNER_USER_ID_SECRET))?.trim() || null,
+      ownerUserId:
+        this.host.secrets.read(this.key(OWNER_USER_ID_SECRET))?.trim() || null,
     };
   }
 
@@ -437,16 +464,21 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }, timeoutMs);
     const pending: PendingReply<T> = {
       parse,
-      resolve: (value) => { if (shared) shared.decide(value); else resolveReply(value); },
+      resolve: (value) => {
+        if (shared) shared.decide(value);
+        else resolveReply(value);
+      },
       reject: rejectReply,
       timer,
     };
     this.pendingReplies.set(userId, pending as PendingReply);
-    if (shared) void shared.result.then((value) => {
-      if (this.pendingReplies.get(userId) === pending) this.pendingReplies.delete(userId);
-      clearTimeout(timer);
-      resolveReply(value);
-    });
+    if (shared)
+      void shared.result.then((value) => {
+        if (this.pendingReplies.get(userId) === pending)
+          this.pendingReplies.delete(userId);
+        clearTimeout(timer);
+        resolveReply(value);
+      });
     try {
       await this.sendText(userId, prompt);
     } catch (error) {
@@ -548,6 +580,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.drain.assertActive();
     if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
     confirmClosed?.();
+    // 重连沿用同一条连接代次：入站下载的作用域由这条连接级信号控制，
+    // 同代重连不中止它，在途下载继续跑完；只有换连接才另起一个取消信号。
+    if (!retrying) this.connectionAbort = new AbortController();
     let rejectRevocation: ((reason: unknown) => void) | undefined;
     let didRevoke = false;
     const revoke = () => {
@@ -596,6 +631,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       credentials.appKey,
       credentials.appSecret,
       this.options.fetcher,
+      // 入站下载的作用域由连接级信号收口：换代或断开时中止，同代重连时保留。
+      this.connectionAbort?.signal,
     );
     try {
       await api.validateCredentials();
@@ -632,7 +669,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       try { lease?.assertCurrent(); } catch { return; }
       if (version !== this.connectionVersion || this.client !== client || !this.accountCurrent(accountToken)) return;
       this.ackDownstream(client, message);
-      void this.drain.track(this.acceptDownstream(message, version, accountToken));
+      // 在同步回调里绑定本条消息的 API：同一 lane 的后续 envelope 排队期间可能
+      // 跨过同代重连（this.api 短暂为 null），下载仍应使用消息被接受时的旧 API。
+      const api = this.api;
+      if (!api) return;
+      void this.drain.track(this.acceptDownstream(message, version, accountToken, api));
     });
     try {
       lease?.assertCurrent();
@@ -665,24 +706,49 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.startStatusMonitor(version, credentials, accountToken, lease);
   }
 
+  /** 账号边界关闭时立即释放在途下载，不等串行生命周期排到 dispose。 */
+  abortInboundDownloads(): void {
+    this.abortConnectionDownloads();
+    this.api?.abortActiveMediaRequests();
+    // 边界后在途产物一律视为换代：keepIfCurrent 依此回滚暂存与回调。
+    this.connectionVersion += 1;
+  }
+
   private async stopConnection(mode: "replace" | "retry" | "revoke" = "replace"): Promise<void> {
     this.releaseLeaseListener?.();
     this.releaseLeaseListener = undefined;
     this.connectionOwnership = undefined;
-    if (mode !== "retry") this.connectionRetry.reset();
+    if (mode !== "retry") {
+      this.connectionRetry.reset();
+      // 代次已换：旧连接的在途下载没有接收方了，立刻中止，别把字节读完。
+      this.abortConnectionDownloads();
+    }
     if (mode === "replace") this.connectionVersion += 1;
     this.stopStatusMonitor();
     const client = this.client;
     this.client = null;
-    this.api?.close();
+    const api = this.api;
     this.api = null;
     if (client) this.drain.retire(client);
+    if (mode !== "retry") {
+      // 换代：旧客户端连同在途下载一起收掉（连接级信号已经中止过作用域）。
+      api?.close();
+    }
+    // 同代重连：旧 API 不 close，留给已接受消息的下载跑完。入站作用域由连接级
+    // 信号控制，同代重连不中止这个信号，所以在途链仍然有效；排队中的 envelope
+    // 已在同步回调里绑定旧 API，随各自下载链结束后一起回收。
     if (mode !== "retry") {
       this.targetByUserId.clear();
       this.laneQueues.clear();
       this.seenMessageIds.clear();
       this.rejectPendingReplies("DINGTALK_CONNECTION_REPLACED");
     }
+  }
+
+  /** 中止本连接的在途下载；下次建连会另起一个信号。 */
+  private abortConnectionDownloads(): void {
+    this.connectionAbort?.abort();
+    this.connectionAbort = null;
   }
 
   private startStatusMonitor(version: number, credentials: Credentials, accountToken: unknown, lease?: DingTalkLease): void {
@@ -729,6 +795,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     message: DWClientDownStream,
     connectionVersion: number,
     accountToken: unknown,
+    api: DingTalkApiClient,
   ): Promise<void> {
     let raw: unknown;
     try {
@@ -751,7 +818,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       .catch(() => undefined)
       .then(() =>
         this.runInCapturedAccountScope(accountToken, () =>
-          this.processEnvelope(userId, envelope, connectionVersion),
+          this.processEnvelope(userId, envelope, connectionVersion, api),
         ),
       )
       .catch((error) => {
@@ -771,6 +838,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     userId: string,
     envelope: DingTalkInboundEnvelope,
     connectionVersion: number,
+    api: DingTalkApiClient,
   ): Promise<void> {
     if (connectionVersion !== this.connectionVersion) return;
     const isGroup = envelope.conversationType === "2";
@@ -792,24 +860,60 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const attachments = [];
     const unsupported = [...content.unsupported];
     for (const downloadCode of content.downloadCodes) {
+      if (!this.canStoreImage()) {
+        unsupported.push({
+          type: "picture",
+          label: "图片（当前环境不支持保存）",
+        });
+        continue;
+      }
       const attachment = await this.resolveImage(
         downloadCode,
         connectionVersion,
+        api,
       ).catch((error) => {
-        this.log.warn(
-          `dingtalk image download failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        // 连接已换：下载是被主动中止的，不是下载失败，不必报警。
+        if (connectionVersion === this.connectionVersion) {
+          this.log.warn(
+            `dingtalk image download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         return null;
       });
       if (attachment) attachments.push(attachment);
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
+    }
+    for (const file of content.files) {
+      const resolution = await this.resolveFile(
+        file,
+        connectionVersion,
+        api,
+      ).catch((error) => {
+        if (connectionVersion === this.connectionVersion) {
+          this.log.warn(
+            `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        return {
+          attachment: null,
+          unsupported: {
+            type: file.kind === "video" ? "video" : "file",
+            label: `${file.fileName}（下载失败）`,
+          },
+        } satisfies DingTalkFileResolution;
+      });
+      if (resolution.attachment) attachments.push(resolution.attachment);
+      else if (resolution.unsupported) unsupported.push(resolution.unsupported);
     }
     if (connectionVersion !== this.connectionVersion) return;
 
     const event: IMMessageEvent = {
       channelName: "dingtalk",
       interactionSource: {
-        chatName: typeof envelope.raw.conversationTitle === 'string' ? envelope.raw.conversationTitle : envelope.conversationId,
+        chatName:
+          typeof envelope.raw.conversationTitle === "string"
+            ? envelope.raw.conversationTitle
+            : envelope.conversationId,
         senderName: envelope.senderName,
       },
       senderId: userId,
@@ -838,29 +942,253 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async resolveImage(downloadCode: string, connectionVersion: number) {
+  private async resolveImage(
+    downloadCode: string,
+    connectionVersion: number,
+    api: DingTalkApiClient,
+  ) {
     if (connectionVersion !== this.connectionVersion) return null;
     const media = this.host.media;
-    if (!media) return null;
-    const cached = await media.getCachedImage("dingtalk", downloadCode);
+    if (!media?.cacheImage) return null;
+    const cacheImage = media.cacheImage;
+    const signal = this.connectionAbort?.signal;
+    const cached = await media.getCachedImage("dingtalk", downloadCode, {
+      // 命中也按 staging 复用: 只查不 pin, blob 保持可回收, 由消息落库时
+      // pin 成用户附件。若在这里就 pin, 这条投递随后被丢弃(换代／去重／账号
+      // 门)时仓里会留下没有 session owner 的孤儿 blob, 回收器永远清不掉。
+      staging: true,
+      shouldReuse: () => connectionVersion === this.connectionVersion,
+    });
     if (connectionVersion !== this.connectionVersion) return null;
     if (cached) {
       return imageAttachment(cached.absPath, cached.url, cached.mimeType);
     }
-    const downloaded = await this.requireApi().downloadImage(
+    const mediaFetcher = media.fetchRemoteImage
+      ? (url: string, maxBytes: number) =>
+          media.fetchRemoteImage!(url, maxBytes, { signal })
+      : undefined;
+    const downloaded = await api.downloadImage(
       downloadCode,
-      media.fetchRemoteImage
-        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes)
-        : undefined,
+      mediaFetcher,
     );
     if (connectionVersion !== this.connectionVersion) return null;
-    const stored = await media.cacheImage({
+    const written = await cacheImage({
       integration: "dingtalk",
       token: downloadCode,
       buffer: downloaded.buffer,
       mimeType: downloaded.mimeType,
+      staging: true,
     });
-    return imageAttachment(stored.absPath, stored.url, stored.mimeType ?? downloaded.mimeType);
+    const stored = await this.keepIfCurrent(connectionVersion, written);
+    if (!stored) return null;
+    return imageAttachment(
+      stored.absPath,
+      stored.url,
+      stored.mimeType ?? downloaded.mimeType,
+    );
+  }
+
+  private canStoreInbound(kind: DingTalkInboundKind): boolean {
+    if (kind === "image") return Boolean(this.host.media);
+    if (kind === "av") return Boolean(this.host.media?.cacheMedia);
+    return Boolean(this.host.files);
+  }
+
+  private canStoreImage(): boolean {
+    return Boolean(this.host.media?.cacheImage);
+  }
+
+  private hasAnyInboundStore(): boolean {
+    return Boolean(this.host.media || this.host.files);
+  }
+
+  private unsupportedFile(
+    file: DingTalkInboundFile,
+    kind: DingTalkInboundKind,
+  ): IMUnsupportedEntry {
+    return {
+      type: kind === "av" ? (file.kind === "video" ? "video" : "media") : kind,
+      label: `${file.fileName}（当前环境不支持保存）`,
+    };
+  }
+
+  /** 写入后连接已换代时回滚 host 侧产物, 不把无主附件留给缓存/暂存。 */
+  private async keepIfCurrent<T extends { discard?: () => Promise<void> }>(
+    connectionVersion: number,
+    written: T,
+  ): Promise<T | null> {
+    if (connectionVersion === this.connectionVersion) return written;
+    await written.discard?.().catch((error) => {
+      this.log.warn(
+        `dingtalk stale attachment discard failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+    return null;
+  }
+
+  /**
+   * 私聊里的文件 / 视频: 去处只由共用判据决定 —— 图片进媒体总仓, 音视频进媒体
+   * 总仓(总仓拒收则如实标不支持), 其余文件交 host 文件暂存。能从文件名看出
+   * 明确没有受控去处时不下载; 无扩展名的 file 消息下载后再按返回类型确认。
+   */
+  private async resolveFile(
+    file: DingTalkInboundFile,
+    connectionVersion: number,
+    api: DingTalkApiClient,
+  ): Promise<DingTalkFileResolution> {
+    if (connectionVersion !== this.connectionVersion)
+      return { attachment: null };
+    const planned =
+      file.kind === "video"
+        ? ({ kind: "av", mimeType: "video/mp4" } satisfies InboundKind)
+        : classifyInboundAttachment(undefined, file.fileName);
+    const ambiguousFile =
+      file.kind === "file" &&
+      planned.kind === "file" &&
+      !path.extname(file.fileName) &&
+      this.hasAnyInboundStore();
+    if (!this.canStoreInbound(planned.kind) && !ambiguousFile) {
+      return {
+        attachment: null,
+        unsupported: this.unsupportedFile(file, planned.kind),
+      };
+    }
+
+    const media = this.host.media;
+    const signal = this.connectionAbort?.signal;
+    const mediaFetcher = media?.fetchRemoteImage
+      ? (url: string, maxBytes: number) =>
+          media.fetchRemoteImage!(url, maxBytes, {
+            includeNonImageMime: true,
+            signal,
+          })
+      : undefined;
+    const downloaded = await api.downloadFile(
+      file.downloadCode,
+      mediaFetcher,
+    );
+    if (connectionVersion !== this.connectionVersion)
+      return { attachment: null };
+    const classified: InboundKind =
+      file.kind === "video"
+        ? {
+            kind: "av" as const,
+            mimeType:
+              audioVideoMimeOf(downloaded.mimeType, file.fileName) ??
+              "video/mp4",
+          }
+        : classifyInboundAttachment(downloaded.mimeType, file.fileName);
+    if (
+      classified.mimeType === "application/octet-stream" &&
+      file.kind !== "video"
+    ) {
+      const plannedMime = classifyInboundAttachment(undefined, file.fileName);
+      if (plannedMime.kind === classified.kind) {
+        classified.mimeType = plannedMime.mimeType;
+      }
+    }
+    if (!this.canStoreInbound(classified.kind)) {
+      return {
+        attachment: null,
+        unsupported: this.unsupportedFile(file, classified.kind),
+      };
+    }
+
+    try {
+      if (classified.kind === "image") {
+        if (!media) {
+          return {
+            attachment: null,
+            unsupported: this.unsupportedFile(file, classified.kind),
+          };
+        }
+        const written = await media.cacheImage({
+          integration: "dingtalk",
+          token: file.downloadCode,
+          buffer: downloaded.buffer,
+          mimeType: classified.mimeType,
+          staging: true,
+        });
+        const stored = await this.keepIfCurrent(connectionVersion, written);
+        if (!stored) return { attachment: null };
+        return {
+          attachment: {
+            kind: "image",
+            absPath: stored.absPath,
+            originalName: file.fileName,
+            mimeType: stored.mimeType ?? classified.mimeType,
+            url: stored.url,
+          },
+        };
+      }
+      if (classified.kind === "av") {
+        const cacheMedia = media?.cacheMedia;
+        if (!cacheMedia) {
+          return {
+            attachment: null,
+            unsupported: this.unsupportedFile(file, classified.kind),
+          };
+        }
+        const written = await cacheMedia({
+          integration: "dingtalk",
+          token: file.downloadCode,
+          buffer: downloaded.buffer,
+          mimeType: classified.mimeType,
+        });
+        const stored = await this.keepIfCurrent(connectionVersion, written);
+        if (!stored) return { attachment: null };
+        return {
+          attachment: {
+            kind: "file",
+            absPath: stored.absPath,
+            originalName: file.fileName,
+            mimeType: stored.mimeType,
+            url: stored.url,
+          },
+        };
+      }
+      const files = this.host.files;
+      if (!files) {
+        return {
+          attachment: null,
+          unsupported: this.unsupportedFile(file, classified.kind),
+        };
+      }
+      const written = await files.stage({
+        integration: "dingtalk",
+        buffer: downloaded.buffer,
+        fileName: file.fileName,
+      });
+      const stored = await this.keepIfCurrent(connectionVersion, written);
+      if (!stored) return { attachment: null };
+      return {
+        attachment: {
+          kind: "file",
+          absPath: stored.absPath,
+          originalName: file.fileName,
+          mimeType: classified.mimeType,
+        },
+      };
+    } catch (error) {
+      this.log.warn(
+        `dingtalk file store failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return {
+        attachment: null,
+        unsupported: {
+          type:
+            classified.kind === "av"
+              ? file.kind === "video"
+                ? "video"
+                : "media"
+              : classified.kind,
+          label:
+            classified.kind === "file"
+              ? `${file.fileName}（暂存失败）`
+              : `${file.fileName}（不支持的格式）`,
+        },
+      };
+    }
   }
 
   private tryResolvePendingReply(
@@ -957,8 +1285,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }
 
   private readCredentials(): Credentials | null {
-    const appKey = this.host.secrets.read(this.key(APP_KEY_SECRET))?.trim() ?? "";
-    const appSecret = this.host.secrets.read(this.key(APP_SECRET_SECRET))?.trim() ?? "";
+    const appKey =
+      this.host.secrets.read(this.key(APP_KEY_SECRET))?.trim() ?? "";
+    const appSecret =
+      this.host.secrets.read(this.key(APP_SECRET_SECRET))?.trim() ?? "";
     return appKey && appSecret ? { appKey, appSecret } : null;
   }
 

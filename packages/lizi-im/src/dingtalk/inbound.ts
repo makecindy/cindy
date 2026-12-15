@@ -15,9 +15,19 @@ export interface DingTalkInboundEnvelope {
   raw: Record<string, unknown>;
 }
 
+export interface DingTalkInboundFile {
+  /** 平台签发的下载凭据; 私聊里的 file / video 消息都带这个。 */
+  downloadCode: string;
+  /** 平台给的原始文件名(不可信, host 负责消毒)。 */
+  fileName: string;
+  kind: "file" | "video";
+}
+
 export interface DingTalkInboundContent {
   text: string;
   downloadCodes: string[];
+  /** 私聊里可下载的文件 / 视频; 群聊里平台不投递这些类型。 */
+  files: DingTalkInboundFile[];
   unsupported: IMUnsupportedEntry[];
 }
 
@@ -77,6 +87,7 @@ export function parseInboundContent(
           readNestedString(raw, "content", "downloadCode") ||
             readString(raw, "downloadCode"),
         ].filter(Boolean),
+        files: [],
         unsupported: [],
       };
     case "audio": {
@@ -88,9 +99,9 @@ export function parseInboundContent(
         : unsupported("audio", "语音（没有可用的文字识别结果）");
     }
     case "video":
-      return unsupported("video", "视频");
+      return parseFileMessage(raw, envelope, "video");
     case "file":
-      return unsupported("file", "文件");
+      return parseFileMessage(raw, envelope, "file");
     default:
       return unsupported(
         envelope.messageType,
@@ -114,11 +125,44 @@ export function imageAttachment(
 }
 
 function result(text: string): DingTalkInboundContent {
-  return { text: text.trim(), downloadCodes: [], unsupported: [] };
+  return { text: text.trim(), downloadCodes: [], files: [], unsupported: [] };
 }
 
 function unsupported(type: string, label: string): DingTalkInboundContent {
-  return { text: "", downloadCodes: [], unsupported: [{ type, label }] };
+  return { text: "", downloadCodes: [], files: [], unsupported: [{ type, label }] };
+}
+
+/**
+ * 钉钉只在「人与机器人单聊」里投递文件 / 视频(群聊里平台不投递这些类型), 所以
+ * 群聊收到的一律按不支持回执, 不让用户以为文件已经收到。回调里已经带
+ * `downloadCode`, 下载凭据齐备时按文件交给 host(图片/音视频进总仓, 其余进文件
+ * 暂存), 不再像以前那样直接丢弃。
+ */
+function parseFileMessage(
+  raw: Record<string, unknown>,
+  envelope: DingTalkInboundEnvelope,
+  kind: "file" | "video",
+): DingTalkInboundContent {
+  const label = kind === "video" ? "视频" : "文件";
+  if (envelope.conversationType === "2") {
+    return unsupported(kind, `${label}（群聊不支持）`);
+  }
+  const downloadCode =
+    readNestedString(raw, "content", "downloadCode") ||
+    readString(raw, "downloadCode");
+  if (!downloadCode) {
+    return unsupported(kind, `${label}（没有可用的下载凭据）`);
+  }
+  const fileName =
+    readNestedString(raw, "content", "fileName") ||
+    readString(raw, "fileName") ||
+    (kind === "video" ? "dingtalk-video.mp4" : "dingtalk-file");
+  return {
+    text: "",
+    downloadCodes: [],
+    files: [{ downloadCode, fileName, kind }],
+    unsupported: [],
+  };
 }
 
 function parseRichText(raw: Record<string, unknown>): DingTalkInboundContent {
@@ -133,6 +177,7 @@ function parseRichText(raw: Record<string, unknown>): DingTalkInboundContent {
       .replace(/\n{3,}/g, "\n\n")
       .trim(),
     downloadCodes: Array.from(new Set(downloadCodes)),
+    files: [],
     unsupported: [],
   };
 }
