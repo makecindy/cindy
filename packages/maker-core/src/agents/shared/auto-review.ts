@@ -5221,7 +5221,7 @@ export function isReadOnlyShellInspectionCommand(
 
     const dirChange = directoryChangeTarget(strippedTokens);
     if (dirChange.changesDirectory) {
-      const segBin = executableName(strippedTokens[0] ?? '');
+      const segBin = strippedTokens[0] ?? '';
       if (segBin !== 'cd' && segBin !== 'pushd') return false;
       if (dirChange.target && (/[$`]/.test(dirChange.target) || isSensitiveCredentialPath(dirChange.target))) {
         return false;
