@@ -1005,7 +1005,7 @@ export function useSessionListActions(options?: {
     }
     const owner = getMobileAuthOwner();
     const incomingEpochAtAction = remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0;
-    const releaseManualUnreadHold =
+    const manualUnreadHold =
       remoteSessionStore.holdManualUnreadWhileViewed?.(session.id, devices.rpcDeviceId) ?? null;
     const maker = createMobileMakerTransport({
       deviceId: devices.rpcDeviceId,
@@ -1014,11 +1014,11 @@ export function useSessionListActions(options?: {
     try {
       const result = await maker.markSessionUnread(session.id);
       if (!isMobileAuthOwnerCurrent(owner)) {
-        releaseManualUnreadHold?.();
+        manualUnreadHold?.release();
         return false;
       }
       if (!result?.marked) {
-        releaseManualUnreadHold?.();
+        manualUnreadHold?.release();
         return false;
       }
       const applied = remoteSessionStore.applyManualSessionUnread?.(
@@ -1036,13 +1036,14 @@ export function useSessionListActions(options?: {
         && liveAfter.attention === true
         && (!result.completionToken || liveAfter.completionToken === result.completionToken);
       if (applied || keptByLivePush) {
+        manualUnreadHold?.bind(result.completionToken);
         createSwipeHapticReceipt('read').fireOnce();
         return true;
       }
-      releaseManualUnreadHold?.();
+      manualUnreadHold?.release();
       return false;
     } catch (err: unknown) {
-      releaseManualUnreadHold?.();
+      manualUnreadHold?.release();
       if (!isMobileAuthOwnerCurrent(owner)) return false;
       Alert.alert(
         t('devices.list.alert.actionFailed'),

@@ -720,8 +720,48 @@ type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
 };
 const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
 let nextSessionAttentionReceiptVersion = 0;
+type ManualUnreadHold = {
+  token: symbol;
+  state: 'pending' | 'bound';
+  completionToken?: string;
+};
+export interface ManualUnreadHoldHandle {
+  bind(completionToken?: string): void;
+  release(): void;
+}
 const activeViewedSessionTokens = new Map<string, Set<{ token: symbol; deviceId?: string }>>();
-const manualUnreadHoldTokens = new Map<string, Set<symbol>>();
+const manualUnreadHolds = new Map<string, Set<ManualUnreadHold>>();
+
+function normalizeManualUnreadToken(completionToken: string | undefined): string | undefined {
+  return typeof completionToken === 'string' && completionToken.length > 0 && completionToken.length <= 128
+    ? completionToken
+    : undefined;
+}
+
+function matchesBoundManualUnreadHold(
+  hold: Pick<ManualUnreadHold, 'completionToken'>,
+  activity: RemoteSessionLiveActivity | undefined,
+): boolean {
+  if (!activity || activity.phase !== 'completed' || activity.attention !== true) return false;
+  if (hold.completionToken !== undefined) {
+    return activity.completionToken === hold.completionToken;
+  }
+  return activity.completionToken === undefined;
+}
+
+function reconcileManualUnreadHoldsForActivity(
+  sessionId: string,
+  activity: RemoteSessionLiveActivity | undefined,
+): void {
+  const holds = manualUnreadHolds.get(sessionId);
+  if (!holds || holds.size === 0) return;
+  for (const hold of holds) {
+    if (hold.state === 'bound' && !matchesBoundManualUnreadHold(hold, activity)) {
+      holds.delete(hold);
+    }
+  }
+  if (holds.size === 0) manualUnreadHolds.delete(sessionId);
+}
 
 function hasActiveViewedSession(sessionId: string, deviceId?: string): boolean {
   const entries = activeViewedSessionTokens.get(sessionId);
@@ -1228,6 +1268,7 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
 
 function deleteSessionLiveActivity(sessionId: string): boolean {
   if (errorLiveActivityExpiresAt.delete(sessionId)) scheduleErrorLiveActivityExpiryTimer();
+  reconcileManualUnreadHoldsForActivity(sessionId, undefined);
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -4467,7 +4508,7 @@ export const remoteSessionStore = {
       return { cleared: false, previous, incomingEpoch };
     }
     markSessionMakerActivity(sessionId);
-    manualUnreadHoldTokens.delete(sessionId);
+    manualUnreadHolds.delete(sessionId);
     const receiptVersion = ++nextSessionAttentionReceiptVersion;
     suppressedSessionActivity.set(sessionId, {
       ...suppression,
@@ -4540,30 +4581,52 @@ export const remoteSessionStore = {
       current.delete(entry);
       if (current.size === 0) {
         activeViewedSessionTokens.delete(sessionId);
-        manualUnreadHoldTokens.delete(sessionId);
+        if (manualUnreadHolds.delete(sessionId)) emit();
       }
     };
   },
 
-  holdManualUnreadWhileViewed(sessionId: string, deviceId?: string): (() => void) | null {
+  holdManualUnreadWhileViewed(sessionId: string, deviceId?: string): ManualUnreadHoldHandle | null {
     if (!sessionId || !hasActiveViewedSession(sessionId, deviceId)) return null;
-    const holdToken = Symbol('manual-unread-hold');
-    let holds = manualUnreadHoldTokens.get(sessionId);
+    const hold: ManualUnreadHold = { token: Symbol('manual-unread-hold'), state: 'pending' };
+    let holds = manualUnreadHolds.get(sessionId);
     if (!holds) {
       holds = new Set();
-      manualUnreadHoldTokens.set(sessionId, holds);
+      manualUnreadHolds.set(sessionId, holds);
     }
-    holds.add(holdToken);
-    return () => {
-      const current = manualUnreadHoldTokens.get(sessionId);
-      if (!current) return;
-      current.delete(holdToken);
-      if (current.size === 0) manualUnreadHoldTokens.delete(sessionId);
+    holds.add(hold);
+    const release = () => {
+      const current = manualUnreadHolds.get(sessionId);
+      if (!current || !current.delete(hold)) return;
+      if (current.size === 0) manualUnreadHolds.delete(sessionId);
+      emit();
     };
+    const bind = (completionToken?: string) => {
+      const current = manualUnreadHolds.get(sessionId);
+      if (!current || !current.has(hold)) return;
+      const normalizedToken = normalizeManualUnreadToken(completionToken);
+      const liveActivity = sessionLiveActivity.get(sessionId);
+      if (!matchesBoundManualUnreadHold({ completionToken: normalizedToken }, liveActivity)) {
+        release();
+        return;
+      }
+      hold.state = 'bound';
+      hold.completionToken = normalizedToken;
+    };
+    return { bind, release };
   },
 
   isManualUnreadHeld(sessionId: string, deviceId?: string): boolean {
-    return (manualUnreadHoldTokens.get(sessionId)?.size ?? 0) > 0 && hasActiveViewedSession(sessionId, deviceId);
+    if (!hasActiveViewedSession(sessionId, deviceId)) return false;
+    const holds = manualUnreadHolds.get(sessionId);
+    if (!holds || holds.size === 0) return false;
+    const current = this.getSessionLiveActivity(sessionId, deviceId) ?? undefined;
+    for (const hold of holds) {
+      if (hold.state === 'pending' || matchesBoundManualUnreadHold(hold, current)) {
+        return true;
+      }
+    }
+    return false;
   },
 
   applyManualSessionUnread(
@@ -4591,10 +4654,7 @@ export const remoteSessionStore = {
       return false;
     }
     if (!acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return false;
-    const normalizedToken =
-      typeof completionToken === 'string' && completionToken.length > 0 && completionToken.length <= 128
-        ? completionToken
-        : undefined;
+    const normalizedToken = normalizeManualUnreadToken(completionToken);
     suppressedSessionActivity.delete(sessionId);
     markSessionMakerActivity(sessionId);
     const changed = writeSessionLiveActivity(sessionId, {
@@ -6058,7 +6118,6 @@ export const remoteSessionStore = {
     let changed = false;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
-      manualUnreadHoldTokens.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
         ...(completionToken ? { completionToken } : {}),
         sessionId,
@@ -6597,7 +6656,7 @@ export const remoteSessionStore = {
     clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
     activeViewedSessionTokens.clear();
-    manualUnreadHoldTokens.clear();
+    manualUnreadHolds.clear();
     sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
     sessionRuntimeSources.clear();
@@ -7256,6 +7315,7 @@ function writeSessionLiveActivity(
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
+  reconcileManualUnreadHoldsForActivity(sessionId, next);
   syncLiveActivityErrorExpiry(sessionId, next);
   bumpHomeStatusVersion();
   return true;

@@ -2168,4 +2168,73 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.getSessionLiveActivity('displaced-unread', 'new-host')).toBeNull();
     expect(remoteSessionStore.getSessionLiveActivity('displaced-unread')).toBeNull();
   });
+
+  it('releases the bound manual-unread hold when reconnect snapshots replace the token without any running push', async () => {
+    mount('host');
+    const reconnectedSession = {
+      ...task,
+      id: 'unread-reconnect',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Viewed during reconnect',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [reconnectedSession]);
+    const unregisterViewed = remoteSessionStore.registerViewedSession('unread-reconnect', 'host');
+
+    mocks.invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual-tok-1' });
+    await expect(actions.markSessionUnread(reconnectedSession)).resolves.toBe(true);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(true);
+
+    // Reconnect snapshot reporting the same manual completion token preserves the hold.
+    remoteSessionStore.setActiveSessionSnapshots('host', [{
+      sessionId: 'unread-reconnect',
+      isTurnRunning: false,
+      activityPhase: 'completed',
+      activityAttention: true,
+      activityCompletionToken: 'manual-tok-1',
+    }]);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(true);
+
+    // Reconnect snapshot directly replaces the manual marker with a new turn's completion token (no running push received).
+    remoteSessionStore.setActiveSessionSnapshots('host', [{
+      sessionId: 'unread-reconnect',
+      isTurnRunning: false,
+      activityPhase: 'completed',
+      activityAttention: true,
+      activityCompletionToken: 'new-turn-tok-2',
+    }]);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-reconnect', 'host')?.completionToken).toBe('new-turn-tok-2');
+    expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(false);
+
+    // Also verify running snapshot followed by a new completion snapshot releases the hold immediately on running.
+    remoteSessionStore.setActiveSessionSnapshots('host', [{
+      sessionId: 'unread-reconnect',
+      isTurnRunning: false,
+      activityPhase: 'idle',
+      activityAttention: false,
+    }]);
+    mocks.invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual-tok-2' });
+    await expect(actions.markSessionUnread(reconnectedSession)).resolves.toBe(true);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(true);
+
+    remoteSessionStore.setActiveSessionSnapshots('host', [{
+      sessionId: 'unread-reconnect',
+      isTurnRunning: true,
+      activityPhase: 'running',
+      activityAttention: false,
+    }]);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(false);
+
+    remoteSessionStore.setActiveSessionSnapshots('host', [{
+      sessionId: 'unread-reconnect',
+      isTurnRunning: false,
+      activityPhase: 'completed',
+      activityAttention: true,
+      activityCompletionToken: 'new-turn-tok-3',
+    }]);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(false);
+    unregisterViewed();
+  });
 });
