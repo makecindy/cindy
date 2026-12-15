@@ -1288,11 +1288,11 @@
     "windowsError": "授权未竟，请于此机再试。",
     "windowsErrorDetail": "错误码 {{code}}",
     "permissionsTitle": "远程桌面权柄",
-    "permissionsIntro": "请于受控 Mac 授权。观其桌面须录屏，用键鼠须许 Cindy 控制应用。毕则自验。",
+    "permissionsIntro": "请于受控 Mac 授权。观其桌面须录屏，用键鼠须许 {{app}} 控制应用。毕则自验。",
     "permissionsReady": "系统权柄已备，可重连。",
     "screenRecording": "屏幕录制",
     "accessibility": "键鼠操控",
-    "screenRecordingHelp": "于「屏幕录制」或「录屏与系统录音」许今所用之 Cindy 录屏。若 macOS 有请，再启 Cindy。",
+    "screenRecordingHelp": "于「屏幕录制」或「录屏与系统录音」许今所用之 {{app}} 录屏。若 macOS 有请，再启 {{app}}。",
     "accessibilityHelp": "于「隐私与安全性」选系统所示之应用。若见「System & App Protection Override」，选可控之应用；旧版于「辅助功能」开启。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
@@ -1312,6 +1312,7 @@
     "permissionHint": "请于此机之系统设置中许屏幕录制与辅助功能，而后重连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持此机目前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂不可用，请重连。",
+    "backgroundService": "虽退 Cindy，远程桌面仍于后台运行。关此则止。",
     "beingControlled": "桌面方受远程控制",
     "beingViewed": "桌面方受远程查看",
     "controlledByDevice": "{{name}} 方远程控制桌面",
@@ -1541,6 +1542,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "此供方不支持 SSH 远程会话，请易来源",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "远程差事不可用 Claude 订阅，请择网关或 API Key 模型",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "目标设备暂无回应，或网络迟滞，或设备繁忙。Cindy 自当续察，待连接复通而后再试",
+    "DB_SCAN_TIMEOUT": "检库逾时，请稍后再试。",
     "INTERNAL": "操作未成，请稍后再试。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 设置已于磁盘上变更，请重载而后再试。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 设置已存，然 Cindy 重整未成。请重载 SSH 设置。",
@@ -3120,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux 装设与更新",
-        "description": "Ubuntu 用系统 .deb 安装套件。Arch Linux 与 Omarchy 用受管之用户目录安装程序，采同一份已验之 .deb 内容，无须 Debian 套件管理器。",
-        "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy：请依 docs/linux.md 中之用户目录安装指南行之。",
+        "description": "Ubuntu 用系统 .deb 安装套件。Arch Linux、Omarchy 与 Fedora 用受管之用户目录安装程序，采同一份已验之 .deb 内容，无须 Debian 套件管理器。",
+        "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy/Fedora：请依 docs/linux.md 中之用户目录安装指南行之。",
         "item2": "点击更新后，系统 .deb 安装须授权；用户目录安装无须系统密码即可易版。他套件管理器所装之版，请经对应之套件管理器更新。",
         "item3": "Linux x64 与 arm64 支持 Beta 渠道。用户目录所装者，闲时可自行安装更新；已设免密授权的系统 .deb 所装者，闲时亦可自行安装更新，其余系统 .deb 所装者，唯于君择重新启动时施更新。"
       },
@@ -3664,7 +3666,14 @@
           "recordingFailed": "未能始录快捷键：{{error}}",
           "listenerUnavailable": "未能启快捷键监听器，请重启 Cindy 后再试",
           "pendingInputMonitoring": "快捷键已存，授监听权柄后生效"
-        }
+        },
+        "waylandPortalUnavailable": "当前 Wayland 桌面未具系统全域快捷键接口（GlobalShortcuts），未能注全域语音快捷键。可于登录时易为 X11（Xorg），或改用应用内之语音输入钮。",
+        "waylandPortalAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Wayland 下，所识之文将录于剪贴板，请按 Ctrl+V 粘贴。",
+        "waylandPortalHyprlandAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Hyprland 下，所识之文将自贴于当前应用；不可用时，则录于剪贴板。",
+        "waylandPortalAppIdRequired": "系统未能识 Cindy，未能借 GlobalShortcuts 注全域语音快捷键。请自桌面应用选单启安装版 Cindy，或改用应用内之语音输入钮。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下全域语音快捷键须赖 PyGObject，今系统未备。请装毕重启 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用应用内之语音输入钮。",
+        "waylandPortalBound": "已系",
+        "waylandPortalHyprlandHint": "已于 Hyprland 登全域快捷键，请于 Hyprland 配置中系键于 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授",
@@ -4869,6 +4878,12 @@
           "noPricing": "此路由无报价数据",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
+          "reasoningToggle": "自识 · 启闭思考",
+          "reasoningManual": "自定 · {{levels}}",
+          "reasoningOmit": "不指定",
+          "reasoningUnknownHint": "未明其等。知其可用，乃可自定。",
+          "reasoningManualHint": "惟施于此模型，视服务所能而定。",
+          "reasoningOmitHint": "从服务之初设，不传思之深浅。",
           "defaultEffort": "预设思之深浅",
           "defaultEffortHint": "新差事选此模型时之初档，差事中仍可临时调之。",
           "contextLimit": "上下文上限",
@@ -6550,6 +6565,9 @@
     "collaboration": {
       "loading": "方载协同之设…",
       "title": "协同",
+      "remoteWorkerModel": "远端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此机遣 Worker 至他机，皆先用此模型与推理强度，AI 所遣亦然。供方由彼机择之。",
+      "remoteWorkerModelUnavailable": "彼机不支持此模型或推理强度，请另择。",
       "workerSoftLimit": "Worker 软限",
       "workerSoftLimitHint": "Worker 之数达此阈时，予以软提醒。",
       "workerHardLimit": "Worker 硬限",
@@ -9772,7 +9790,10 @@
       "resetAllConfirm": {
         "heading": "尽复常例捷径乎？",
         "message": "此举将还原已自定之 {{count}} 项捷径，悉复初设。"
-      }
+      },
+      "waylandPortalConfigure": "配置系统快捷键",
+      "waylandUnsupportedBadge": "暂不支持",
+      "waylandScreenshotUnavailable": "Wayland 暂不支持框选截图，可于登录时选 X11（Xorg）。"
     },
     "ghosts": {
       "title": "法器",
@@ -10406,6 +10427,7 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
           "resource": "使用{{kind}}资源「{{name}}」",
@@ -11018,9 +11040,6 @@
         "cancel": "取消",
         "action": "写评语",
         "distribution": "评分分布",
-        "open": "评法器",
-        "collapse": "收评",
-        "choosePlugin": "择所评法器",
         "loading": "正读评…",
         "loadFailed": "未能读取或存评。",
         "notInstalled": "装此法器即可评。",
@@ -14179,7 +14198,11 @@
         "removeTopicTitle": "去题名",
         "topicPostManagersOnly": "唯群长与管事可启新题，可入既有之题与议。",
         "newTopic": "新启一题",
-        "closeNewTopic": "敛此撰框"
+        "closeNewTopic": "敛此撰框",
+        "slowmodeActive": "缓发：每 {{duration}} 发一言",
+        "slowmodeTopicActive": "缓发：每 {{duration}} 启一题",
+        "slowmodeCooldown": "缓发 · 尚须 {{duration}} 方可发言",
+        "slowmodeTopicCooldown": "缓发 · 尚须 {{duration}} 方可启新题"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14221,7 +14244,14 @@
         "deleteMessage": "删去",
         "deleteMessageTitle": "删去此言？",
         "deleteMessageHint": "删后合群皆不见此言。",
-        "deleteMessageFailed": "删言未果。"
+        "deleteMessageFailed": "删言未果。",
+        "lockTopic": "封此话题",
+        "unlockTopic": "启此话题",
+        "lockTopicFailed": "封启话题未果。",
+        "chatModeSwitchedToTopic": "自此始行话题之制",
+        "chatModeSwitchedToStandard": "自此复归常言",
+        "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
+        "chatModeSwitchedToStandardBy": "{{name}} 复归常言"
       },
       "notice": {
         "memberJoined": "{{name}}入群议",
@@ -14355,7 +14385,10 @@
         "topicPostForbidden": "唯群长与管事可启新题。",
         "threadShareForbidden": "既为话题之制，不可复贴回主堂。",
         "topicRootDeleted": "原题已删，不可续言。",
-        "messageDeleteForbidden": "无权删此一言。"
+        "messageDeleteForbidden": "无权删此一言。",
+        "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
+        "topicLocked": "此话题已封，不可复答。",
+        "topicLockForbidden": "唯群主与执事可封启话题。"
       },
       "organizer": "主事",
       "plan": {
@@ -14849,7 +14882,17 @@
           "transferLeaveLabel": "将群主让渡予",
           "transferLeaveConfirm": "让渡并退出",
           "transferLeaveRowHint": "择新群主一步让渡并退出",
-          "hideQuiet": "仅自吾录隐去"
+          "hideQuiet": "仅自吾录隐去",
+          "slowmodeOff": "停用",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分",
+          "slowmodeHours": "{{count}} 时",
+          "messageSlowmode": "缓发间隔",
+          "messageSlowmodeHint": "限常员连发之最小间隔；群主、执事与同伴不在此限。",
+          "topicPostSlowmode": "启新题间隔",
+          "topicPostSlowmodeHint": "限常员立新话题之最小间隔；群主、执事与同伴不在此限。",
+          "topicReplySlowmode": "题内答复间隔",
+          "topicReplySlowmodeHint": "限常员话题内连答之最小间隔；群主、执事与同伴不在此限。"
         },
         "edit": {
           "bannerTitle": "改订此言",
@@ -14911,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "续议此题",
         "expand": "展阅",
-        "collapse": "收卷"
+        "collapse": "收卷",
+        "lockedBadge": "已封",
+        "viewTopic": "观此话题"
       }
     },
     "joined": {
@@ -15060,7 +15105,8 @@
       "useAvatar": "用此",
       "liveAvatars": "灵动之象",
       "liveBlackCat": "玄猫极简",
-      "liveBlackCatHint": "随语境实时应答"
+      "liveBlackCatHint": "随语境实时应答",
+      "remoteCreateUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能遥立同伴，请更版本后再试。"
     },
     "import": {
       "title": "纳同伴",
@@ -15286,7 +15332,16 @@
         "offline": "云端不通，请少顷再试",
         "stillClearing": "云端所存方删，删毕乃启同步",
         "failed": "未能改 {{name}} 之云端同步，请少顷再试"
-      }
+      },
+      "requestRemoteControl": "请开遥驭",
+      "requestRemoteControlPurpose": "自他机直连同伴「{{name}}」",
+      "requestRemoteControlPending": "已致请于「{{device}}」，候彼机允诺…",
+      "requestRemoteControlEnabled": "「{{device}}」已开遥驭，方复连接…",
+      "requestRemoteControlDeclined": "「{{device}}」辞遥驭之请。",
+      "requestRemoteControlExpired": "「{{device}}」久未应允，遥驭未开。",
+      "requestRemoteControlBusy": "「{{device}}」方理他请或方才受请，请少顷再试。",
+      "requestRemoteControlNoResponse": "「{{device}}」未应，或暂不可达，或版本尚旧。",
+      "requestRemoteControlUnavailable": "未能致请于「{{device}}」，请察彼机是否在网。"
     },
     "market": {
       "heading": "访同伴",
@@ -15789,6 +15844,42 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "configSync": {
+      "title": "录「{{name}}」之置",
+      "description": "唯录同伴性情、简介、自修之技与所好之能，不迁主司之机。",
+      "syncToComputer": "录置至他机…",
+      "copyToThisComputer": "录置至此机…",
+      "copyHereShort": "录置至此机",
+      "settingsLocalRow": "录配置至他机",
+      "settingsRemoteRow": "录配置至此机",
+      "targetComputer": "受录之机",
+      "noTargetComputer": "今无他机在网且开遥驭者。",
+      "modeLabel": "受录之法",
+      "modeCreate": "别立新同伴",
+      "modeUpdate": "覆新旧同伴之置",
+      "newBuddyName": "新同伴名",
+      "targetBuddy": "受覆同伴",
+      "confirmOverwrite": "确覆「{{name}}」之简介、性情、肖像、自修之技与所好之能（其谈录、记忆、案牍、模型、权制与讯道皆存如故）。",
+      "scopeIncluded": "所录：性情、简介、用者之情、肖像、自修之技与所好之能。",
+      "scopeExcluded": "不录：谈录、久忆、案牍、讯道所系、凭信与密钥；模型及权制皆循受录之机常例。",
+      "submitCreate": "录为新同伴",
+      "submitUpdate": "确覆其置",
+      "created": "已于「{{device}}」别立同伴「{{name}}」。",
+      "updated": "已更「{{device}}」上「{{name}}」之置。",
+      "openBuddy": "启同伴",
+      "missingCapabilitiesNotice": "受录之机未具所引之能 {{count}} 项（{{items}}），余置已存。",
+      "partialSkillsNotice": "有自修之技 {{count}} 项未能写入。",
+      "errors": {
+        "snapshotMissing": "云间尚无「{{name}}」之全置录影，请令主司之机在网同步或先开遥驭。",
+        "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能跨机录置，请更版本后再试。",
+        "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
+        "remoteControlOff": "「{{device}}」未开遥驭。",
+        "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
+        "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
+        "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
+        "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
+      }
     }
   },
   "common": {
@@ -18273,7 +18364,9 @@
       "inputFailed": "输入未成",
       "transcriptKept": "所识之文已存",
       "permissionRequired": "需授权",
-      "error": "声入未成"
+      "error": "声入未成",
+      "copiedToClipboard": "已录于剪贴板",
+      "clipboardUnconfirmed": "请手自录之"
     },
     "hint": "再按快捷键以输入",
     "placeholder": "洗耳恭听…",
@@ -18284,7 +18377,9 @@
       "unconfirmed": "未能确知是否已自动输入。君可录其文，再手自输入。",
       "permission": "须开辅助功能权柄，方能将声文自动输入此应用。授权后可再试。",
       "appNotAllowed": "{{app}} 未获准控制此应用，未能自动输入。可于「System & App Protection Override」为 {{app}} 添此应用，或复制文字后手动粘贴。",
-      "failed": "未能自动输入。君可录其文，再手自输入。"
+      "failed": "未能自动输入。君可录其文，再手自输入。",
+      "copiedToClipboard": "请按 Ctrl+V 粘贴于当前应用。",
+      "clipboardUnconfirmed": "未能确知系统剪贴板是否已新。请点复制钮手自录而贴之。"
     },
     "permissionPrompts": {
       "microphone": {
@@ -18392,6 +18487,7 @@
       "retryFailed": "暂不能交付，请确认生图之机在线。"
     },
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
+    "loadFollowingMessages": "续载后文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一问：{{preview}}",
     "askUserQuestion": {
@@ -18647,6 +18743,7 @@
       "sharedTurnBusy": "此信未发：行 Agent 之机尚理前信。请稍候再试。",
       "sharedTurnStopped": "此信未发：行 Agent 之机于发前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
+      "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
@@ -18674,6 +18771,8 @@
       "gatewayQuotaExhausted": "Cindy AI 余资不足，请储值后续之",
       "viewBalance": "览余资",
       "pluginEngineSignIn": "去登录",
+      "pluginLoginRequired": "{{pluginName}} 须登录。请于法器设置登录后再试。",
+      "openPluginSettings": "启法器设置",
       "viewBalanceTitle": "开「耗用与计费」，览余资并储值",
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
@@ -21554,6 +21653,14 @@
       "infoGit": "仅清已合或已推且无改动之闲置副本，不动未归档或有本地改动之差事。",
       "infoMacOsNote": "macOS APFS 共享块下所占为上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notChecked": "未查",
+      "nextBatch": "次批",
+      "cleanBatch": "清此批",
+      "retryScanLater": "此批未查，稍后再试。",
+      "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "notCounted": "未计",
+      "notMeasured": "未计",
+      "lastMeasured": "前次计于 {{time}}",
       "diskLowSummary": "磁盘余 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 处未录改易",
       "shortUnpushed": "有 {{count}} 录未传远端",
@@ -21908,6 +22015,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所选法器引擎之所在不可行此自运。宜于自运模型设定中择可用电脑之引擎。",
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
+      "sleepCatchUp": "休眠后补行（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
       "prHookStatusOnlyRecovery": "此轮仅核 PR 之态，未行前置检查脚本。遇所选之变方行；欲每轮行之，请改触发之条件为「有变」。",
       "automationHost": {
@@ -24571,7 +24679,6 @@
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
     },
-    "wakeByMessage": "此端尚不可径唤目标。发一言即可续行。",
     "wake": "唤醒目标",
     "networkResumeNotice": "网络已复，续推目标"
   },
@@ -27467,6 +27574,7 @@
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之设未明，请于差事中察所用模型。",
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "智能模型",
       "routeDefault": "路定",

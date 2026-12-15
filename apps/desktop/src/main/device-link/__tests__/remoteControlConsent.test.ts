@@ -171,6 +171,7 @@ describe('remote control consent', () => {
   });
   it('routes consent through WindowConfirmationBridge to the trusted main window and keeps answer IPC local-only', async () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER)).toBe(false);
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DEVICE_LINK_INVOKE.REQUEST_REMOTE_CONTROL_CONSENT)).toBe(false);
     const { win, contents, send } = makeWindow({ minimized: true });
     const abort = new AbortController();
     const pending = promptRemoteControlConsent(win, 'A-AAA-202603-22', 'Verify\nPR #16694', abort.signal);

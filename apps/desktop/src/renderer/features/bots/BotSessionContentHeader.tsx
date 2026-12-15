@@ -69,7 +69,7 @@ function BotSessionActions({
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
-      {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
+      {bot.canonicalChat ? <BotAddToGroupMenu botId={bot.id} deviceId={bot.deviceId} name={bot.name} /> : null}
       {bot.sessionId ? (
         <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
       ) : null}

@@ -102,6 +102,24 @@ import {
   executeLinuxX11GuardedPaste,
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
+import {
+  CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL,
+  executeLinuxHyprlandGuardedPaste,
+  isHyprlandVoiceAutoPasteEnvironment,
+  linuxHyprlandTextInsertionClient,
+} from './linuxHyprlandTextInsertion.js';
+import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
+import {
+  waylandVoiceClipboard,
+  type WaylandSystemClipboardSnapshot,
+} from './waylandClipboard.js';
+import { t } from '../i18n.desktop.js';
+import { showWaylandCopiedToClipboardHint } from './waylandCopyHint.js';
+import { resolveWaylandVoicePreferredTrigger } from '../../shared/waylandGlobalShortcuts.js';
+import {
+  isWaylandGlobalShortcutsEnvironment,
+  waylandGlobalShortcutsService,
+} from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js';
 
 const log = createLogger('voice-input-global');
 const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
@@ -188,10 +206,53 @@ const linuxX11FunctionKeyShortcutListener = new LinuxX11FunctionKeyShortcutListe
   onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
 });
 
+const WAYLAND_PORTAL_MAX_HOLD_MS = 120_000;
+const waylandPortalHoldController = new ShortcutHoldPhaseController({
+  maxHoldMs: WAYLAND_PORTAL_MAX_HOLD_MS,
+  onTrigger: (phase) => {
+    if (phase === 'end') {
+      waylandGlobalShortcutsService.clearActiveShortcuts();
+    }
+    handleNativeGlobalShortcutPhase(phase, 'shortcut');
+  },
+});
+let disposeWaylandPortalShortcut: (() => void) | null = null;
+
+let pendingHyprlandClipboardRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPendingHyprlandClipboardRestore(): void {
+  if (pendingHyprlandClipboardRestoreTimer) {
+    clearTimeout(pendingHyprlandClipboardRestoreTimer);
+    pendingHyprlandClipboardRestoreTimer = null;
+  }
+}
+
+function scheduleHyprlandClipboardRestore(
+  snapshot: WaylandSystemClipboardSnapshot,
+  expectedTemporaryText: string,
+  delayMs: number,
+): void {
+  clearPendingHyprlandClipboardRestore();
+  if (snapshot.kind === 'unsupported') return;
+  pendingHyprlandClipboardRestoreTimer = setTimeout(() => {
+    pendingHyprlandClipboardRestoreTimer = null;
+    void waylandVoiceClipboard
+      .restoreSystemSnapshot(snapshot, expectedTemporaryText)
+      .catch((error) => {
+        log.debug('Hyprland system clipboard restore failed', {
+          error: stringifyError(error),
+        });
+      });
+  }, delayMs);
+  pendingHyprlandClipboardRestoreTimer.unref?.();
+}
+
 export function releaseActiveGlobalVoiceInputShortcut(): void {
   macModifierShortcutListener.releaseActiveTrigger();
   windowsFunctionKeyShortcutListener.releaseActiveTrigger();
   linuxX11FunctionKeyShortcutListener.releaseActiveTrigger();
+  waylandGlobalShortcutsService.clearActiveShortcuts();
+  waylandPortalHoldController.releaseIfPressed();
 }
 
 export function triggerGlobalVoiceInputFromHardware(phase: GlobalVoiceInputShortcutPhase): void {
@@ -212,6 +273,8 @@ type VoiceInputGlobalErrorCode =
   | 'unconfirmed'
   | 'permission'
   | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'clipboardUnconfirmed'
   | 'failed'
   | 'superseded';
 
@@ -237,6 +300,7 @@ type MacPasteTarget = {
   pid?: number;
   hwnd?: string;
   xid?: string;
+  hyprAddress?: string;
   wmClass?: string[];
   windowsOrigin?: WindowsOverlayOrigin;
 };
@@ -842,6 +906,26 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
 
   if (DISABLE_GLOBAL_SHORTCUTS) {
     log.info('global voice input and region screenshot shortcuts skipped (XDT_DISABLE_GLOBAL_SHORTCUTS=1)');
+  } else if (isWaylandGlobalShortcutsEnvironment()) {
+    disposeWaylandPortalShortcut?.();
+    disposeWaylandPortalShortcut = waylandGlobalShortcutsService.registerShortcutHandler('voice-input', {
+      onActivated: () => {
+        if (waylandPortalHoldController.isPressed()) return;
+        waylandPortalHoldController.setPressed(true);
+      },
+      onDeactivated: () => waylandPortalHoldController.setPressed(false),
+      onInterrupted: (reason) => {
+        log.info('releasing active Wayland voice hold after portal interruption', { reason });
+        waylandPortalHoldController.releaseIfPressed();
+      },
+    });
+    void waylandGlobalShortcutsService.start({
+      id: 'voice-input',
+      description: t('settings.voiceInput.title'),
+      preferredTrigger: resolveWaylandVoicePreferredTrigger(
+        voiceInputDataStore.getSettings().shortcut,
+      ),
+    });
   }
 
   onVoiceInputReady(prewarmGlobalVoiceInputOverlayAfterReady);
@@ -980,12 +1064,26 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         hasPendingTargetCapture: Boolean(overlayPasteTargetPromise),
       });
       try {
-        await pasteTextToFocusedTarget(
+        const pasteOutcome = await pasteTextToFocusedTarget(
           text,
           rawTranscriptText,
           Boolean(event.senderFrame) && isGlobalVoiceInputOverlaySender(event.sender) &&
             event.senderFrame === event.sender.mainFrame,
         );
+        if (pasteOutcome === 'copiedToClipboard') {
+          return {
+            ok: false,
+            error: 'Copied to clipboard. Press Ctrl+V to paste.',
+            errorCode: 'copiedToClipboard',
+          };
+        }
+        if (pasteOutcome === 'clipboardUnconfirmed') {
+          return {
+            ok: false,
+            error: 'Could not confirm clipboard copy. Click Copy to copy the text manually.',
+            errorCode: 'clipboardUnconfirmed',
+          };
+        }
         return { ok: true };
       } catch (error) {
         const presentation = getPasteErrorPresentation(error);
@@ -1276,6 +1374,12 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     registeredShortcut = null;
     registeredNativeShortcutLabel = null;
     registeredNativeShortcutKey = null;
+    disposeWaylandPortalShortcut?.();
+    disposeWaylandPortalShortcut = null;
+    waylandPortalHoldController.reset();
+    waylandGlobalShortcutsService.stop();
+    clearPendingHyprlandClipboardRestore();
+    waylandVoiceClipboard.stopWriter();
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
     linuxX11FunctionKeyShortcutListener.stop();
@@ -1940,6 +2044,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
   pendingModifierOverlaySubmit = false;
   pendingModifierOverlaySuppressNextTap = false;
   pendingModifierOverlaySuppressNextRelease = false;
+  waylandPortalHoldController.reset();
   overlayDragSession = null;
   unregisterOverlayCancelShortcut();
   if (!window) return;
@@ -1960,6 +2065,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
 
 function destroyOverlayWindow(): void {
   const window = getOverlayWindow();
+  waylandPortalHoldController.reset();
   overlayWindow = null;
   overlayLoaded = false;
   overlayPresentationActive = false;
@@ -2016,6 +2122,36 @@ function cancelExternalDictionaryLearningWatch(): void {
 
 function registerOverlayCancelShortcut(): void {
   if (releaseOverlayCancel) return;
+  if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
+    const overlay = getOverlayWindow();
+    if (!overlay || overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+    const handleBeforeInputEvent = (event: Electron.Event, input: Electron.Input): void => {
+      if (
+        input.type !== 'keyDown' ||
+        input.key !== 'Escape' ||
+        input.isAutoRepeat ||
+        input.control ||
+        input.alt ||
+        input.meta ||
+        input.shift
+      ) {
+        return;
+      }
+      if (overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      event.preventDefault();
+      overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
+    };
+    overlay.webContents.on('before-input-event', handleBeforeInputEvent);
+    releaseOverlayCancel = () => {
+      if (overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      if (typeof overlay.webContents.off === 'function') {
+        overlay.webContents.off('before-input-event', handleBeforeInputEvent);
+      } else {
+        overlay.webContents.removeListener('before-input-event', handleBeforeInputEvent);
+      }
+    };
+    return;
+  }
   releaseOverlayCancel = acquireOverlayEscape(() => {
     const overlay = getOverlayWindow();
     if (!overlay) return;
@@ -2445,7 +2581,8 @@ function shouldResolveFocusedDisplay(): boolean {
   if (
     process.platform !== 'darwin' &&
     process.platform !== 'win32' &&
-    !isLinuxX11GlobalVoiceSupported(process.platform, process.env)
+    !isLinuxX11GlobalVoiceSupported(process.platform, process.env) &&
+    !isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)
   ) {
     return false;
   }
@@ -2527,11 +2664,50 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
   };
 }
 
+async function copyTextToWaylandClipboard(
+  text: string,
+): Promise<'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
+  const presentationSeq = overlayPresentationSeq;
+  const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
+  const failureMeta = writeResult.dataControlFailureReason
+    ? { dataControlFailureReason: writeResult.dataControlFailureReason }
+    : {};
+  if (!writeResult.ok) {
+    log.warn('could not confirm Wayland clipboard copy; keeping overlay for manual copy', {
+      chars: text.length,
+      reason: writeResult.reason,
+      ...failureMeta,
+    });
+    return 'clipboardUnconfirmed';
+  }
+  if (!writeResult.verified) {
+    log.info('wrote global voice input text on Wayland without system clipboard confirmation', {
+      chars: text.length,
+      backend: writeResult.backend,
+      reason: writeResult.reason,
+      ...failureMeta,
+    });
+    return 'clipboardUnconfirmed';
+  }
+  const overlayStillCurrent = overlayPresentationSeq === presentationSeq;
+  if (overlayStillCurrent) await hideOverlayWindow();
+  const hintShown = showWaylandCopiedToClipboardHint();
+  log.info('copied global voice input text to Wayland clipboard', {
+    chars: text.length,
+    backend: writeResult.backend,
+    releasedOverlayFocus: overlayStillCurrent,
+    ...(overlayStillCurrent ? {} : { overlaySuperseded: true }),
+    hintShown,
+    ...failureMeta,
+  });
+  return 'copiedToClipboardHidden';
+}
+
 async function pasteTextToFocusedTarget(
   text: string,
   rawTranscriptText: string | undefined,
   fromOverlay: boolean,
-): Promise<void> {
+): Promise<'pasted' | 'copiedToClipboard' | 'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
   const toastAnchor = captureOverlayToastAnchor();
   const pasteTarget = await resolveOverlayPasteTarget();
   log.debug(PASTE_DEBUG_TAG, 'paste start', {
@@ -2542,15 +2718,26 @@ async function pasteTextToFocusedTarget(
   if (process.platform === 'darwin') {
     await pasteTextToMacTarget(text, pasteTarget);
     scheduleExternalDictionaryLearningWatch(text, rawTranscriptText, pasteTarget, overlayPasteContext, toastAnchor);
-    return;
+    return 'pasted';
   }
   if (process.platform === 'win32') {
     await pasteTextToWindowsTarget(text, pasteTarget, fromOverlay);
-    return;
+    return 'pasted';
   }
   if (process.platform === 'linux') {
+    if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+      await pasteTextToLinuxX11Target(text, pasteTarget);
+      return 'pasted';
+    }
+    if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
+      if (isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)) {
+        const hyprlandOutcome = await pasteTextToLinuxHyprlandTarget(text, pasteTarget);
+        if (hyprlandOutcome === 'pasted') return 'pasted';
+      }
+      return copyTextToWaylandClipboard(text);
+    }
     await pasteTextToLinuxX11Target(text, pasteTarget);
-    return;
+    return 'pasted';
   }
 
   const snapshot = captureClipboardSnapshot();
@@ -2585,6 +2772,7 @@ async function pasteTextToFocusedTarget(
     elapsedMs: Date.now() - pasteStartedAt,
   });
   scheduleClipboardRestore(snapshot, text);
+  return 'pasted';
 }
 
 async function pasteTextToMacTarget(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {
@@ -2739,7 +2927,85 @@ async function captureOverlayPasteTarget(
   if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
     return captureLinuxX11PasteTarget(options);
   }
+  if (isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)) {
+    return captureLinuxHyprlandPasteTarget(options);
+  }
   return null;
+}
+
+async function captureLinuxHyprlandPasteTarget(
+  options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+): Promise<CapturedOverlayTarget | null> {
+  const onFocusedWindowFrame = options?.onFocusedWindowFrame;
+  try {
+    const captured = await linuxHyprlandTextInsertionClient.captureTarget({
+      withFocusedFrame: Boolean(onFocusedWindowFrame),
+    });
+    if (!captured) return null;
+    if (onFocusedWindowFrame) {
+      onFocusedWindowFrame(captured.frame, 'hyprland');
+    }
+    log.debug(PASTE_DEBUG_TAG, 'capture target result (linux-hyprland)', {
+      target: describePasteTarget(captured.target),
+      wmClass: captured.target.wmClass,
+      hasFocusedWindowFrame: Boolean(captured.frame),
+    });
+    return {
+      target: captured.target,
+      context: null,
+      frame: captured.frame,
+    };
+  } catch (error) {
+    log.debug(PASTE_DEBUG_TAG, 'linux hyprland capture target unavailable', {
+      error: getPasteErrorDetail(error),
+    });
+    return null;
+  }
+}
+
+async function pasteTextToLinuxHyprlandTarget(
+  text: string,
+  pasteTarget: MacPasteTarget | null,
+): Promise<'pasted' | 'fallbackToClipboard'> {
+  clearPendingHyprlandClipboardRestore();
+  const pasteStartedAt = Date.now();
+  const result = await executeLinuxHyprlandGuardedPaste({
+    text,
+    target: pasteTarget,
+    client: linuxHyprlandTextInsertionClient,
+    clipboard: waylandVoiceClipboard,
+    beforePaste: () => hideOverlayWindow({ preservePasteTarget: true }),
+    scheduleSnapshotRestore: (snapshot, expectedTemporaryText) =>
+      scheduleHyprlandClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),
+  });
+  if (result.ok) {
+    log.info('pasted global voice input text', {
+      chars: text.length,
+      platform: process.platform,
+      backend: 'hyprland-virtual-keyboard',
+      target: describePasteTarget(pasteTarget),
+      currentProcessName: result.currentProcessName,
+      shortcut: result.shortcut,
+      commandIssued: true,
+      verified: Boolean(pasteTarget?.hyprAddress),
+      elapsedMs: Date.now() - pasteStartedAt,
+    });
+    return 'pasted';
+  }
+  if (
+    result.code === 'unavailable' &&
+    (
+      result.detail === 'hyprland_target_changed' ||
+      result.detail === 'no_focused_window' ||
+      result.detail === CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL
+    )
+  ) {
+    throw new PasteCommandError(result.message, result.detail, result.code);
+  }
+  log.info('Hyprland auto-paste unavailable; falling back to Wayland clipboard', {
+    detail: result.detail,
+  });
+  return 'fallbackToClipboard';
 }
 
 async function captureLinuxX11PasteTarget(
@@ -3561,7 +3827,14 @@ function pasteContextText(context: MacPasteContext | null | undefined): Record<s
 }
 
 async function resolveOverlayPasteTarget(): Promise<MacPasteTarget | null> {
-  if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') return null;
+  if (
+    process.platform !== 'darwin' &&
+    process.platform !== 'win32' &&
+    !isLinuxX11GlobalVoiceSupported(process.platform, process.env) &&
+    !isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)
+  ) {
+    return null;
+  }
   if (overlayPasteTarget) {
     log.debug(PASTE_DEBUG_TAG, 'resolve target from cache', {
       target: describePasteTarget(overlayPasteTarget),

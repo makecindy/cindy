@@ -163,6 +163,8 @@ pub enum HostCommand {
         sdp: String,
         #[serde(rename = "iceServers", default)]
         ice_servers: Vec<IceServerConfig>,
+        #[serde(rename = "relayOnly", default)]
+        relay_only: bool,
         #[serde(default)]
         settings: VideoSettings,
         #[serde(rename = "cursorOverlay", default)]

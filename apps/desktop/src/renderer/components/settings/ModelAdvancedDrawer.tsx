@@ -7,6 +7,8 @@ import {
   BoundByokPluginSettingsButton,
   findUnavailableBoundByokEngine,
 } from '@/components/BoundByokEngineDetails';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { canSetReasoning, isReasoningOverride, reasoningCapability, supportsReasoningOverride } from '../../../shared/modelReasoningOverride';
 import { modelImageInputDefault } from '../../../shared/modelImageInputOverride';
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
@@ -215,6 +217,7 @@ export function ModelAdvancedDrawer({
   const canEnable = canEnableProp ?? selectionAvailable;
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
   const pricePendingRef = useRef(false);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
   const [protocolSaving, setProtocolSaving] = useState(false);
   const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
   useModelVisibilityVersion();
@@ -636,6 +639,28 @@ export function ModelAdvancedDrawer({
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
+  const reasoningModels = chatAgents.map(agent => row.byAgent[agent]!);
+  const showReasoning = conversational && !source && contextTarget && supportsReasoningOverride(provider) &&
+    reasoningModels.every(model => model.userModelConfig);
+  const reasoningMixed = reasoningModels.some(model => model.reasoningOverride !== primaryModel.reasoningOverride);
+  const reasoningMode = primaryModel.reasoningOverride ?? 'auto';
+  const reasoningToggle = reasoningModels.some(model => reasoningCapability(model) === 'toggle');
+  const canSpecify = reasoningModels.every(model => canSetReasoning(model, 'low-high'));
+  const canOmit = reasoningModels.every(model => canSetReasoning(model, 'omit'));
+  const saveReasoning = async (value: string) => {
+    if (!contextTarget || (value !== 'auto' && !isReasoningOverride(value))) return;
+    const owner = getDataOwnerGeneration();
+    setReasoningSaving(true);
+    try {
+      await window.electronAPI.maker.setModelReasoningOverride(contextTarget, value === 'auto' ? null : value, {
+        dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+      });
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.custom.toast.saveFailed'));
+    } finally {
+      setReasoningSaving(false);
+    }
+  };
   const recommendedAgent =
     conversational && !disabled && !paymentRequired
       ? pickRecommendedAgent(
@@ -935,7 +960,7 @@ export function ModelAdvancedDrawer({
                     </Section>
                   )}
 
-                  {conversational && shownEfforts.length > 0 && (
+                  {conversational && shownEfforts.length > 0 && !(showReasoning && reasoningToggle) && (
                     <Section
                       title={t('settings.providers.models.advanced.defaultEffort')}
                       hint={t('settings.providers.models.advanced.defaultEffortHint')}
@@ -1276,6 +1301,44 @@ export function ModelAdvancedDrawer({
                         {t('settings.providers.custom.toast.saveFailed')}
                       </p>
                     )}
+                    {showReasoning && (() => {
+                      const label = t('newChat.modelSelector.effortLabel');
+                      const field = withCurrentOption(reasoningMixed ? null : reasoningMode, [
+                        { value: 'auto', label: reasoningToggle
+                          ? t('settings.providers.models.advanced.reasoningToggle')
+                          : t('settings.providers.connection.modelTypeAutomatic') },
+                        ...(canSpecify ? ['low-medium-high', 'low-high'].map(value => ({
+                          value,
+                          label: t('settings.providers.models.advanced.reasoningManual', {
+                            levels: value.split('-').map(level => t(`effortLevels.${level}`)).join(' / '),
+                          }),
+                        })) : []),
+                        ...(canOmit ? [{ value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') }] : []),
+                      ], t('settings.providers.models.advanced.imageInputMixed'));
+                      const hint = reasoningMixed ? null : reasoningMode === 'omit'
+                        ? t('settings.providers.models.advanced.reasoningOmitHint')
+                        : reasoningMode !== 'auto' ? t('settings.providers.models.advanced.reasoningManualHint')
+                        : canSpecify
+                          ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
+                      return (
+                        <>
+                          <Row label={label}>
+                            {canOmit || reasoningMixed || reasoningMode !== 'auto' ? (
+                              <Select data-settings-search-action="Set supported reasoning levels for this custom model"
+                                label={label}
+                                size="compact"
+                                width="sm"
+                                value={field.value}
+                                options={field.options}
+                                disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
+                                onValueChange={(value) => void saveReasoning(value)}
+                              />
+                            ) : <CapabilityValue state={false} label={t('settings.providers.models.advanced.unsupported')} />}
+                          </Row>
+                          {hint && <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>}
+                        </>
+                      );
+                    })()}
                     {(planDetails || displayModalities) &&
                       (['input', 'output'] as const).map((direction) => (
                         <Row

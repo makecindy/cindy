@@ -52,21 +52,35 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     request.onWriteStarted();
   };
   const openWorker = createOrcaRemoteWorkerSessionOpener({
-    openSession: (options, commit) => openSession({
-      ...options,
-      async admitRuntime(id, selection) {
+    openSession: async (options, commit) => {
+      let body = options.body;
+      const agent = dbToMakerEngineKind(body.agentKind);
+      if (agent !== 'acp' && body.model && body.providerId == null) {
         assertWrite();
-        const { model, providerId } = selection;
-        if (!model) throwIpcError('PRECONDITION_FAILED', 'Choose an available Worker model');
-        const opts = { id, model, providerId, agentKind: dbToMakerEngineKind(selection.agentKind),
-          workingDir: selection.workingDir ?? '' };
-        ports.assertProviderExecutionSupported(id, providerId);
-        await ports.admitLocalRoute(opts);
+        const catalog = await request.readModels({ agent, snapshotOnly: true, omitLocations: true });
         assertWrite();
-        ports.assertProviderExecutionSupported(id, opts.providerId);
-        return { ...selection, providerId: opts.providerId };
-      },
-    }, commit),
+        const models = catalog[agent === 'claude-code' ? 'claude_code' : agent];
+        const providerId = models?.find(model => model.id === body.model)?.defaultProviderId;
+        if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+        body = { ...body, providerId };
+      }
+      return openSession({
+        ...options,
+        body,
+        async admitRuntime(id, selection) {
+          assertWrite();
+          const { model, providerId } = selection;
+          if (!model) throwIpcError('PRECONDITION_FAILED', 'Choose an available Worker model');
+          const opts = { id, model, providerId, agentKind: dbToMakerEngineKind(selection.agentKind),
+            workingDir: selection.workingDir ?? '' };
+          ports.assertProviderExecutionSupported(id, providerId);
+          await ports.admitLocalRoute(opts);
+          assertWrite();
+          ports.assertProviderExecutionSupported(id, opts.providerId);
+          return { ...selection, providerId: opts.providerId };
+        },
+      }, commit);
+    },
     deferGitInit: true,
     isSelfDeviceId: isLocalDevice,
     captureOwner: () => assertWrite,
