@@ -222,7 +222,6 @@ describe('mermaidWebView', () => {
     const dbRect = root.querySelector('.node.cindyDatabaseCard rect.label-container.database');
     expect(dbRect).toBeTruthy();
     expect(dbRect?.getAttribute('rx')).toBe('14');
-    // Post-layout styling must not widen rect after Mermaid computed edges/viewBox.
     expect(dbRect?.getAttribute('x')).toBe('-52');
     expect(dbRect?.getAttribute('width')).toBe('104');
     expect(root.querySelector('.node.cindyDatabaseCard .database-icon')?.getAttribute('transform')).toBe('translate(-32, -10)');
@@ -311,7 +310,6 @@ describe('mermaidWebView', () => {
       }
     }
 
-    // 1. Default LR flowchart must produce pure SVG text labels (0 foreignObject)
     const plain = await renderWithBundledMermaid('flowchart LR\nA[Client] --> B[Gateway] --> C[Service]');
     const plainSvg = new JSDOM(plain.svgHtml).window.document.querySelector('svg')!;
     expect(plainSvg.querySelectorAll('foreignObject')).toHaveLength(0);
@@ -320,7 +318,6 @@ describe('mermaidWebView', () => {
     expect(plainSvg.textContent).toContain('Gateway');
     expect(plainSvg.textContent).toContain('Service');
 
-    // 2. LR flowchart with database node: reserves width during layout so arrowhead aligns and icon never overlaps centered text
     const lrDb = await renderWithBundledMermaid('flowchart LR\nA[App] --> B[(Users)]');
     expect(lrDb.bboxRestored).toBe(true);
     const lrSvg = new JSDOM(lrDb.svgHtml).window.document.querySelector('svg')!;
@@ -334,16 +331,16 @@ describe('mermaidWebView', () => {
     const rectX = Number(dbRect.getAttribute('x'));
     const rectW = Number(dbRect.getAttribute('width'));
     expect(dbRect.getAttribute('rx')).toBe('14');
-    // "Users" = 5 * 8 = 40px, + 24px icon reserve + 40px padding = 104px
-    expect(rectW).toBe(104);
-    expect(rectX).toBe(-52);
+    const expectedUsersCardWidth = 5 * 8 + 24 + 40;
+    expect(rectW).toBe(expectedUsersCardWidth);
+    expect(rectX).toBe(-expectedUsersCardWidth / 2);
 
     const iconTransform = dbNode.querySelector('.database-icon')!.getAttribute('transform')!;
     const iconX = Number(iconTransform.match(/translate\(\s*([+-]?[\d.]+)/)![1]);
     const labelTransform = dbNode.querySelector('.label')!.getAttribute('transform')!;
     const labelTx = Number(labelTransform.match(/translate\(\s*([+-]?[\d.]+)/)![1]);
-    // Centered text "Users" (width 40) spans [labelTx - 20, labelTx + 20]; icon spans [iconX, iconX + 15]
-    const shiftedTextLeft = labelTx - 20;
+    const centeredUsersHalfWidth = (5 * 8) / 2;
+    const shiftedTextLeft = labelTx - centeredUsersHalfWidth;
     expect(iconX).toBe(-32);
     expect(labelTx).toBe(12);
     expect(shiftedTextLeft - (iconX + 15)).toBe(9);
@@ -353,7 +350,6 @@ describe('mermaidWebView', () => {
     const edgeEndX = pts[pts.length - 1].x;
     expect(Math.abs(edgeEndX - (nodeX + rectX))).toBeLessThanOrEqual(0.5);
 
-    // 3. Standalone database node must keep >= 8px viewBox margin on both sides (no PNG crop)
     const standalone = await renderWithBundledMermaid('flowchart TD\nB[(DB)]');
     expect(standalone.bboxRestored).toBe(true);
     const soloSvg = new JSDOM(standalone.svgHtml).window.document.querySelector('svg')!;
@@ -364,8 +360,9 @@ describe('mermaidWebView', () => {
     const soloRectX = Number(soloRect.getAttribute('x'));
     const soloRectW = Number(soloRect.getAttribute('width'));
     const [vbX, , vbW] = (soloSvg.getAttribute('viewBox') || '').split(/\s+/).map(Number);
-    expect(soloNodeX + soloRectX - vbX).toBeGreaterThanOrEqual(8 - 0.1);
-    expect(vbX + vbW - (soloNodeX + soloRectX + soloRectW)).toBeGreaterThanOrEqual(8 - 0.1);
+    const minViewportMarginPx = 8;
+    expect(soloNodeX + soloRectX - vbX).toBeGreaterThanOrEqual(minViewportMarginPx - 0.1);
+    expect(vbX + vbW - (soloNodeX + soloRectX + soloRectW)).toBeGreaterThanOrEqual(minViewportMarginPx - 0.1);
   });
 
   it('smooths step links on pure-rect flowcharts, falls back when database layout fails, and respects explicit themes', async () => {
