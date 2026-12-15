@@ -96,7 +96,7 @@ import {
   subscribeOfflineInboxIntents,
 } from './offlineInboxIntentsStore';
 import { replayOfflineInboxIntentsForDevice } from './offlineInboxReplay';
-import { MACHINE_ALL, useSelectedMachineId } from './selectedMachineStore';
+import { MACHINE_ALL, machineSelectionEquals, useSelectedMachineId } from './selectedMachineStore';
 import { getEffectiveSelectedMachineId } from './useMachineSwitcher';
 import { flushPendingRemoteReceiptsForDevice, isDeviceSessionViewed } from '@/lib/sessionAttentionStore';
 import { flushPendingRemoteScheduleRunReads } from '../scheduler/lib/scheduleRunReadSync';
@@ -1010,10 +1010,30 @@ export function useDeviceLinkRemoteProjects(
       { tickMs: RECONCILE_TICK_MS, needsEveryTick: (deviceId) => sessionsSubscribeRetry.has(deviceId) },
     );
     wakeRemoteReconcileRef.current = periodicReconcile.wake;
-    refreshNewlyScopedRef.current = () => {
-      const previous = periodicScope;
-      if (previous) periodicReconcile.wake((deviceId) => !previous.has(deviceId));
+    let scopedSelection = getEffectiveSelectedMachineId();
+    let scopeCheckQueued = false;
+    const refreshNewlyScoped = (): void => {
+      if (scopeCheckQueued) return;
+      scopeCheckQueued = true;
+      queueMicrotask(() => {
+        scopeCheckQueued = false;
+        if (disposed) return;
+        const next = getEffectiveSelectedMachineId();
+        if (machineSelectionEquals(scopedSelection, next)) return;
+        scopedSelection = next;
+        const previous = periodicScope;
+        if (previous) periodicReconcile.wake((deviceId) => !previous.has(deviceId));
+      });
     };
+    refreshNewlyScopedRef.current = refreshNewlyScoped;
+    let syncedDevices = remoteProjectsStore.getDeviceList();
+    const offScopeShards = remoteProjectsStore.subscribe(() => {
+      const next = remoteProjectsStore.getDeviceList();
+      if (next === syncedDevices) return;
+      syncedDevices = next;
+      refreshNewlyScoped();
+    });
+    const offScopeRevoked = revokedDevicesStore.subscribe(refreshNewlyScoped);
 
     const recoveryBackoff = createReconcileBackoff({ baseMs: RECONCILE_TICK_MS });
     const recoveryInFlight = new Set<string>();
@@ -1411,6 +1431,7 @@ export function useDeviceLinkRemoteProjects(
       evictDeviceProviders(deviceId);
       evictDeviceGitSafetySettings(deviceId);
       evictRemotePluginEngines(deviceId);
+      refreshNewlyScoped();
     });
 
     const schedulePersist = () => {
@@ -1450,6 +1471,8 @@ export function useDeviceLinkRemoteProjects(
       setRemoteSessionBootstrapRetryImpl(null);
       wakeRemoteReconcileRef.current = () => undefined;
       refreshNewlyScopedRef.current = () => undefined;
+      offScopeShards();
+      offScopeRevoked();
       periodicReconcile.stop();
       for (const t of reseedTimers.values()) clearTimeout(t);
       reseedTimers.clear();

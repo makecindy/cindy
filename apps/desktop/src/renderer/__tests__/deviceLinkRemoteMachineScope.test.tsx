@@ -55,6 +55,7 @@ vi.mock('@/lib/logger', () => ({
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
+import { removeDeviceLinkDevice } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
@@ -272,5 +273,55 @@ describe('periodic session refresh follows the sidebar effective machine selecti
       subscribe: subscribe.mock.calls.length,
       onStatusChanged: listeners.get('onStatusChanged')?.size ?? 0,
     }).toEqual(before);
+  });
+
+  it('revoking the only selected cached machine refreshes the peers the sidebar now shows right away', async () => {
+    select(['cached-off']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    await minutes(2);
+    invoke.mockClear();
+    const directoryReads = listDevices.mock.calls.length;
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => emit('onAccessRevoked', { deviceId: 'healthy' }));
+    await settle();
+    expect(result.current).toEqual(['cached-off']);
+    expect(lists('slow')).toBe(0);
+
+    act(() => emit('onAccessRevoked', { deviceId: 'cached-off' }));
+    await settle();
+    expect(result.current).toBe(MACHINE_ALL);
+    expect(lists('slow')).toBe(1);
+    expect(lists('healthy')).toBe(0);
+    expect(lists('cached-off')).toBe(0);
+    expect(listDevices.mock.calls.length).toBe(directoryReads);
+
+    invoke.mockClear();
+    await settle();
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('removing the only selected cached machine refreshes the peers the sidebar now shows right away', async () => {
+    select(['cached-off']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    await minutes(2);
+    expect(result.current).toEqual(['cached-off']);
+    invoke.mockClear();
+
+    listDevices.mockResolvedValue({ devices: directory.filter((row) => row.deviceId !== 'cached-off') });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => removeDeviceLinkDevice('cached-off'));
+    await settle();
+    expect(result.current).toBe(MACHINE_ALL);
+    expect(lists('slow')).toBe(1);
+    expect(lists('healthy')).toBe(1);
+    expect(lists('cached-off')).toBe(0);
+
+    invoke.mockClear();
+    await minutes(2);
+    expect(lists('slow')).toBeGreaterThanOrEqual(1);
+    expect(lists('slow')).toBeLessThanOrEqual(2);
   });
 });
