@@ -4,7 +4,7 @@ import type { McpProviderContext } from '../../interfaces/mcp-provider.js';
 import type { InteractionResolver } from '../../types/events.js';
 import type { AgentDeps, StartSessionOptions, TurnPermissionPolicy } from '../base-agent.js';
 
-const githubQueries = new Set([
+export const GITHUB_READ_ONLY_QUERIES: ReadonlySet<string> = new Set([
   'get_pull_request', 'list_pull_requests', 'list_pull_request_files', 'list_pull_request_commits',
   'list_pull_request_reviews', 'list_pull_request_review_comments', 'list_pull_request_review_threads',
   'list_pull_request_requested_reviewers', 'get_issue', 'list_issues', 'list_issue_comments',
@@ -19,6 +19,12 @@ const githubQueries = new Set([
   'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'list_workflow_run_jobs',
   'list_workflow_run_artifacts', 'list_check_runs_for_ref', 'list_notifications',
 ]);
+
+export function isReadOnlyGithubQueryArgs(input: unknown): boolean {
+  return queryArgs(input, githubFields);
+}
+
+const githubQueries = GITHUB_READ_ONLY_QUERIES;
 
 const githubRemoteActions = new Set([
   'add_issue_comment', 'add_issue_labels', 'remove_issue_label', 'update_issue_labels',
