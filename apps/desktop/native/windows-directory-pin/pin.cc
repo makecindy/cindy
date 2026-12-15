@@ -358,7 +358,8 @@ static Vote parse(napi_env env, napi_value value, Kind kind) {
       napi_get_named_property(env, value, "failureReason", &failure) != napi_ok ||
       napi_typeof(env, failure, &type) != napi_ok || type != napi_null ||
       napi_get_named_property(env, value, "phase", &phase) != napi_ok ||
-      napi_get_value_string_utf8(env, phase, text, sizeof(text), &size) != napi_ok) return Vote::invalid;
+      napi_get_value_string_utf8(env, phase, text, sizeof(text), &size) != napi_ok ||
+      size >= sizeof(text) - 1) return Vote::invalid;
   const std::string state(text, size);
   const bool allow = kind == Kind::confirm || (kind == Kind::query && state == "querying");
   if (!flag(env, value, "allowShutdown", allow) ||
