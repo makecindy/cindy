@@ -2388,10 +2388,9 @@ function installHostClientMode(): boolean {
           () => confirmedMigrationClient?.(), attachment);
         connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
-        const applied = applyHostAuthStateImpl(auth);
-        sidebarHostAttachment = signal;
-        await applied;
+        await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
+        sidebarHostAttachment = signal;
         finishRosterAttach(auth);
         await pinnedCardMode.replay();
         if (signal.aborted) return;
