@@ -12,7 +12,8 @@ interface ProjectOrderHold {
   scope: string;
   heldAt: number;
   heldKeys: string[];
-  targetProjectKey: string | null;
+  activeProjectKey: string | null;
+  viewedRowKey: string | undefined;
   rows: Set<string>;
 }
 
@@ -38,7 +39,7 @@ function shouldRelease(
 ) {
   if (scope !== hold.scope) return true;
   if (projectKey !== undefined) {
-    const baseline = hold.targetProjectKey;
+    const baseline = hold.activeProjectKey;
     const changed = projectKey === null || baseline === null
       ? projectKey !== baseline
       : comparisonKey(projectKey) !== comparisonKey(baseline);
@@ -64,12 +65,14 @@ export function useProjectOrderHold(
   const released = useMemo(() => {
     if (!hold) return false;
     const projectKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : undefined;
+    if (viewedRowKey && viewedRowKey !== hold.viewedRowKey && projectKey === undefined) return true;
     return shouldRelease(hold, projectKey, comparisonKey, scope, entries);
   }, [entries, sessions, hold, scope, viewedRowKey, comparisonKey]);
   if (released) setHold(null);
+  else if (hold && viewedRowKey !== hold.viewedRowKey) setHold({ ...hold, viewedRowKey });
 
   useLayoutEffect(() => subscribeProjectOrderHold({
-    archive(rowKey, targetProjectKey, holdId) {
+    archive(rowKey, holdId) {
       const target = entries.find(entry => entry.kind === 'project' && entry.project.sessions.some(row => sessionRowKey(row) === rowKey));
       if (target?.kind !== 'project') return;
       const viewedKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : undefined;
@@ -82,14 +85,15 @@ export function useProjectOrderHold(
         const initialProjectKey = draftKey !== undefined ? draftKey : target.project.projectKey;
         const activeProjectKey = viewedKey !== undefined
           ? viewedKey
-          : targetProjectKey ?? (current ? current.targetProjectKey : initialProjectKey);
+          : current ? current.activeProjectKey : initialProjectKey;
         return {
           holdId,
           rowKey,
           scope,
           heldAt,
           heldKeys: projects.map(entry => entry.project.projectKey),
-          targetProjectKey: activeProjectKey,
+          activeProjectKey,
+          viewedRowKey,
           rows,
         };
       });
@@ -100,8 +104,12 @@ export function useProjectOrderHold(
     release(rowKey) {
       setHold(current => current?.rowKey === rowKey ? null : current);
     },
-    select(projectKey) {
-      setHold(current => current && shouldRelease(current, projectKey, comparisonKey, scope, entries) ? null : current);
+    select(projectKey, explicit) {
+      setHold(current => {
+        if (!current) return null;
+        if (!explicit) return { ...current, activeProjectKey: projectKey };
+        return shouldRelease(current, projectKey, comparisonKey, scope, entries) ? null : current;
+      });
     },
   }), [entries, sessions, scope, viewedRowKey, comparisonKey]);
   return released ? undefined : hold?.heldKeys;

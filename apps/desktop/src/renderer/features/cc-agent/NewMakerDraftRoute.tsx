@@ -3771,7 +3771,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
 
   const applyDraftTarget = useCallback(
-    (req: DraftTargetRequest) => {
+    (req: DraftTargetRequest, explicit = true) => {
       const deviceChanged = !isSameNewMakerDevice(req.deviceId, {
         deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
         remoteHostId: effectiveRemoteHostId,
@@ -3782,7 +3782,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         workingDir: req.workingDir,
         deviceLinkDeviceId: req.deviceId ?? undefined,
         remoteHostId: req.remoteHostId ?? null,
-      }));
+      }), explicit);
       if (deviceChanged || workingDirChanged) stripProjectRelativeMentions(deviceChanged);
 
       if (deviceChanged) {
@@ -3978,11 +3978,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         deviceName: dialogueTargetRequest.deviceName,
         workingDir: defaultDir,
         explicitNoProject: explicitDialogue || preserveRemoteExplicitNoProject,
-      });
+      }, !isGenericPrompt);
     } else if (
       defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, currentDraft)
     ) {
-      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
     }
     navigate(`${location.pathname}${location.search}${location.hash}`, {
       replace: true,
@@ -4052,7 +4052,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (workspace) {
         modePickerSelectionSeqRef.current += 1;
         const workingDir = visibleWorkingDir(workspace.workingDir, workspace.deviceId, workspace.remoteHostId);
-        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null });
+        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null }, false);
       }
       const { restoreLastCreatedWorkspace: _consumed, ...state } = location.state;
       navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state });
@@ -4070,18 +4070,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (workspace) {
         modePickerSelectionSeqRef.current += 1;
         const workingDir = visibleWorkingDir(workspace.workingDir, workspace.deviceId, workspace.remoteHostId);
-        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null });
+        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null }, false);
         return;
       }
       const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
       if (defaultDir) {
-        applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+        applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
       }
       return;
     }
     const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
     if (defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, currentDraft)) {
-      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
     }
   }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, workspaceTargetRequest, location, navigate, visibleWorkingDir]);
 

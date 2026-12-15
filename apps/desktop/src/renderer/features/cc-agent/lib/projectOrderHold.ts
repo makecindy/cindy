@@ -22,10 +22,10 @@ export function applyProjectOrderHold(
 }
 
 type Listener = {
-  archive: (rowKey: string, targetProjectKey: string | undefined, holdId: number) => void;
+  archive: (rowKey: string, holdId: number) => void;
   rollback: (holdId: number) => void;
   release: (rowKey: string) => void;
-  select: (projectKey: string | null) => void;
+  select: (projectKey: string | null, explicit: boolean) => void;
 };
 
 const listeners = new Set<Listener>();
@@ -41,9 +41,9 @@ export function subscribeProjectOrderHold(listener: Listener) {
   return () => { listeners.delete(listener); };
 }
 
-export function holdProjectOrderForArchive(rowKey: string, targetProjectKey?: string) {
+export function holdProjectOrderForArchive(rowKey: string) {
   const holdId = ++nextHoldId;
-  for (const listener of listeners) listener.archive(rowKey, targetProjectKey, holdId);
+  for (const listener of listeners) listener.archive(rowKey, holdId);
   return () => {
     for (const listener of listeners) listener.rollback(holdId);
   };
@@ -53,7 +53,7 @@ export function releaseProjectOrderHold(rowKey: string) {
   for (const listener of listeners) listener.release(rowKey);
 }
 
-export function selectDraftProject(projectKey: string | null) {
+export function selectDraftProject(projectKey: string | null, explicit = true) {
   currentSelectedDraftProjectKey = projectKey;
-  for (const listener of listeners) listener.select(projectKey);
+  for (const listener of listeners) listener.select(projectKey, explicit);
 }

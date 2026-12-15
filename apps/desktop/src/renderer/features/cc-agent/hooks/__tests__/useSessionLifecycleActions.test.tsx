@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   getStickySessionDeviceId: vi.fn(),
   getByFilter: vi.fn(),
-  getSession: vi.fn(),
   getVisibleMergedRemoteSessions: vi.fn(),
   setStatus: vi.fn(),
   resolveStatusWriteTarget: vi.fn(),
@@ -59,7 +58,6 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({
-  get: mocks.getSession,
   setStatus: mocks.setStatus,
   resolveStatusWriteTarget: mocks.resolveStatusWriteTarget,
 }));
@@ -100,7 +98,6 @@ vi.mock('@/lib/sessionsStore', () => ({
   sessionsStore: {
     beginStatusTransition: mocks.beginStatusTransition,
     getByFilter: mocks.getByFilter,
-    findById: (id: string) => mocks.getByFilter('all').find((row: { id: string }) => row.id === id),
     beginStatusTransitionWhenReady: mocks.beginStatusTransitionWhenReady,
     completeStatusTransition: mocks.completeStatusTransition,
     rollbackStatusTransition: mocks.rollbackStatusTransition,
@@ -141,7 +138,6 @@ beforeEach(() => {
   mocks.navigate.mockReset();
   mocks.getStickySessionDeviceId.mockReset();
   mocks.getByFilter.mockReturnValue([]);
-  mocks.getSession.mockResolvedValue(null);
   mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
   window.history.replaceState(null, '', '#/cc-agent/session-1');
   mocks.getRunningSnapshot.mockReturnValue(new Map());
@@ -683,6 +679,9 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it.each(['active', 'all'] as const)(
     'restores the last created task workspace when archiving the active local task in the %s bucket',
     async (includeArchived) => {
+      mocks.getByFilter.mockReturnValue([
+        { id: 'session-1', workspaceKind: 'project', workingDir: '/workspace/proj-alpha' },
+      ]);
       setDataOwnerGeneration('owner-local');
       rememberCreatedTaskWorkspace('owner-local', {
         deviceId: null,
@@ -725,61 +724,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     });
     expect(keysAtWrite).toEqual(['a', 'b']);
     expect(result.current.keys).toEqual(success ? ['a', 'b'] : undefined);
-  });
-
-  it('restores the active files workspace when the session is outside all list caches', async () => {
-    window.history.replaceState(null, '', '#/cc-agent/files/session-1');
-    mocks.getSession.mockResolvedValueOnce({ id: 'session-1', workspaceKind: 'project', workingDir: '/old' });
-    const { result } = renderHook(() => useSessionLifecycleActions());
-    await act(async () => {
-      await result.current.runSessionAction('session-1', 'archive', {
-        activeSessionId: 'session-1', statusWriteTarget: { kind: 'local' },
-      });
-    });
-    expect(mocks.getSession).toHaveBeenCalledWith('session-1');
-    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.objectContaining({
-      state: expect.objectContaining({ workspaceTargetRequest: expect.objectContaining({ workingDir: '/old' }) }),
-    }));
-  });
-
-  it('keeps the active project root and SSH host instead of restoring the last created workspace', async () => {
-    mocks.getByFilter.mockReturnValue([{
-      id: 'session-1', workspaceKind: 'project', workingDir: '/work/tree', projectDir: '/work/root', remoteHostId: 'ssh',
-    }]);
-    const { result } = renderHook(() => useSessionLifecycleActions());
-    await act(async () => {
-      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: 'session-1' });
-    });
-    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
-      flushSync: true,
-      state: { workspacePrompt: 'project', workspaceTargetRequest: {
-        requestId: expect.any(String), workingDir: '/work/root', remoteHostId: 'ssh',
-        deviceId: null, deviceName: null, explicitNoProject: false,
-      } },
-    });
-  });
-
-  it('captures the exact device workspace before the pending archive removes the row', async () => {
-    mocks.getStickySessionDeviceId.mockReturnValue('dev');
-    mocks.getVisibleMergedRemoteSessions.mockReturnValue([
-      { id: 'session-1', deviceLinkDeviceId: 'other', workingDir: '/wrong' },
-      { id: 'session-1', deviceLinkDeviceId: 'dev', deviceLinkDeviceName: 'Laptop', workingDir: '/right' },
-    ]);
-    const { result } = renderHook(() => useSessionLifecycleActions());
-    await act(async () => {
-      await result.current.runSessionAction('session-1', 'archive', {
-        activeSessionId: 'session-1', statusWriteTarget: { kind: 'device-link', deviceId: 'dev' },
-        prepareArchive: async () => {
-          mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
-          return true;
-        },
-      });
-    });
-    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.objectContaining({
-      state: { workspacePrompt: 'project', workspaceTargetRequest: expect.objectContaining({
-        workingDir: '/right', deviceId: 'dev', deviceName: 'Laptop',
-      }) },
-    }));
   });
 
   it('does not navigate when archiving a session that is not the active one', async () => {

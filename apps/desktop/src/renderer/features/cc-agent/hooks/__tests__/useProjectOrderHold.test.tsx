@@ -74,15 +74,15 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(archived.entries);
   });
 
-  it('uses the archive target if the route changes before the hold starts', () => {
-    selectDraftProject('b');
-    const { result, rerender } = mount({ ...initialProps, viewed: 'new' });
-    act(() => { holdProjectOrderForArchive(':latest', 'a'); });
+  it('retains the order while restoring the last created workspace and releases on explicit project selection', () => {
+    const { result, rerender } = mount();
+    act(() => { holdProjectOrderForArchive(':latest'); });
     rerender(archived);
-    expect(result.current).toEqual([older, dialogue, b]);
-    act(() => selectDraftProject('a'));
+    act(() => selectDraftProject('b', false));
     expect(result.current).toEqual([older, dialogue, b]);
     act(() => selectDraftProject('b'));
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(() => selectDraftProject('a'));
     expect(result.current).toBe(archived.entries);
   });
 
@@ -167,14 +167,13 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(entries);
   });
 
-  it('waits for an unresolved device row before deciding whether navigation changed projects', () => {
+  it.each([undefined, 'remote'])('releases when navigation opens an uncached task on device %s', deviceId => {
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });
-    const pending = { ...archived, viewed: 'other', deviceId: 'remote' };
-    rerender(pending);
+    rerender({ ...archived, viewed: 'latest' });
     expect(result.current).toEqual([older, dialogue, b]);
-    const sessions = [{ id: 'other', deviceLinkDeviceId: 'remote', workingDir: '/repo' }] as Session[];
-    rerender({ ...pending, sessions });
+    rerender(archived);
+    rerender({ ...archived, viewed: 'uncached', deviceId });
     expect(result.current).toBe(archived.entries);
   });
 
@@ -189,13 +188,10 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(archived.entries);
   });
 
-  it('releases when an unresolved viewed session resolves without a project', () => {
+  it('releases when the viewed task is a known projectless task', () => {
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });
-    const pending = { ...archived, viewed: 'free' };
-    rerender(pending);
-    expect(result.current).toEqual([older, dialogue, b]);
-    rerender({ ...pending, sessions: [{ id: 'free', workingDir: null }] as Session[] });
+    rerender({ ...archived, viewed: 'free', sessions: [{ id: 'free', workingDir: null }] as Session[] });
     expect(result.current).toBe(archived.entries);
   });
 

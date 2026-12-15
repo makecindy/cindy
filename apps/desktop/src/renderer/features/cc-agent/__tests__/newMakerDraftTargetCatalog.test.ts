@@ -248,7 +248,7 @@ describe('remote project draft catalog ownership', () => {
       const h = harness({ sourceDeviceId: null });
       h.patchDraft.mockImplementation(taskDraft.patchDraft);
       h.changeDevice();
-      expect(h.selectDraftProject).toHaveBeenCalledWith(null);
+      expect(h.selectDraftProject).toHaveBeenCalledWith(null, true);
       expect(taskDraft.getDraft().deviceLinkDeviceId).toBe('target-device');
       expect(taskDraft.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
       expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
@@ -280,7 +280,7 @@ describe('remote project draft catalog ownership', () => {
     expect(h.dlSeedKeyRef.current).toBe('target-device:pi');
     expect(h.patchDraft).toHaveBeenCalledWith(expect.objectContaining({ deviceLinkDeviceId: 'target-device' }));
     expect(h.recordRecentDeviceUsage).toHaveBeenCalledWith('owner-test', 'target-device');
-    expect(h.selectDraftProject).toHaveBeenCalledWith(deviceLinkProjectKey('target-device', '/remote/project'));
+    expect(h.selectDraftProject).toHaveBeenCalledWith(deviceLinkProjectKey('target-device', '/remote/project'), true);
   });
 
   it.each([false, true])('clears effort when the target source explicitly has no efforts (same device: %s)', async (sameDevice) => {

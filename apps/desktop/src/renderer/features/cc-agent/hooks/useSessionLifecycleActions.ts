@@ -1,10 +1,7 @@
 import { useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
-import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
-import { makeProjectNewMakerRouteState } from '../lib/newMakerRouteState';
 import { holdProjectOrderForArchive, releaseProjectOrderHold } from '../lib/projectOrderHold';
-import { projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent, useCanRedirectAfterDelete } from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
@@ -49,23 +46,10 @@ const log = createLogger('useSessionLifecycleActions');
 
 const remoteStatusWrites = new Map<string, Promise<unknown>>();
 
-function archiveDraftState(session?: Session | null) {
-  const workingDir = session && sessionTaskProjectIconDirectory(session);
-  if (!session || !workingDir) return makeGenericNewMakerRouteState('/cc-agent/new');
-  return makeProjectNewMakerRouteState({
-    workingDir,
-    deviceId: session.deviceLinkDeviceId,
-    deviceName: session.deviceLinkDeviceName,
-    remoteHostId: session.remoteHostId,
-    rememberDeviceWorkspace: false,
-  });
-}
-
 function isActiveArchiveRoute(
   sessionId: string,
   activeSessionId: string | null | undefined,
   target?: sessionService.SessionStatusWriteTarget,
-  localSession?: Session | null,
 ): boolean {
   if (sessionId !== activeSessionId || !isSessionRemovalRouteCurrent(sessionId)) return false;
   if (!target) return true;
@@ -77,7 +61,7 @@ function isActiveArchiveRoute(
       sessionId,
       remoteProjectsStore.getVisibleMergedRemoteSessions(),
       explicitDevice,
-    ) ?? (explicitDevice ? null : localSession);
+    );
     return !!session && (session.deviceLinkDeviceId ?? undefined) === (target.kind === 'device-link' ? target.deviceId : undefined);
   }
   const routeDevice = explicitDevice === 'local' ? undefined : explicitDevice || getStickySessionDeviceId(sessionId);
@@ -159,23 +143,14 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const deviceId = statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined;
-      const archivedSession = action === 'archive' && sessionId === activeSessionId
-        ? deviceId
-          ? remoteProjectsStore.getVisibleMergedRemoteSessions().find(row => row.id === sessionId && row.deviceLinkDeviceId === deviceId)
-          : sessionsStore.findById(sessionId) ?? await sessionService.get(sessionId).catch(() => null)
-        : null;
       if (!isDataOwnerGenerationCurrent(owner)) return;
       let rollbackOrder: (() => void) | undefined;
-      const archiveProjectKey = archivedSession ? projectIdentityKeyForSession(archivedSession) : null;
-      const isActiveArchive = () => isActiveArchiveRoute(sessionId, activeSessionId, rowTarget, deviceId ? null : archivedSession);
       const holdOrder = () => {
-        const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
-        const targetProjectKey = archiveProjectKey && isActiveArchive() ? archiveProjectKey : undefined;
-        rollbackOrder = holdProjectOrderForArchive(rowKey, targetProjectKey);
+        rollbackOrder = holdProjectOrderForArchive(sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId }));
       };
       const leaveArchivedSession = () => {
-        if (isActiveArchive()) {
-          navigate('/cc-agent/new', { state: archiveDraftState(archivedSession), flushSync: true });
+        if (isActiveArchiveRoute(sessionId, activeSessionId, rowTarget)) {
+          navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new'), flushSync: true });
         }
       };
       if (action === 'archive' && deviceId) {
@@ -431,9 +406,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const pendingUndo = deviceId ? getPendingOfflineArchiveUndo(deviceId, session.id) : undefined;
       if (pendingUndo) await pendingUndo.catch(() => {});
       if (!isDataOwnerGenerationCurrent(owner) || archiveBlockedByRunning(session.id, deviceId)) return false;
-      const targetProjectKey = deviceId && isActiveArchiveRoute(session.id, activeSessionId, { kind: 'device-link', deviceId })
-        ? projectIdentityKeyForSession(session) : undefined;
-      const rollbackOrder = holdProjectOrderForArchive(sessionRowKey(session), targetProjectKey ?? undefined);
+      const rollbackOrder = holdProjectOrderForArchive(sessionRowKey(session));
       const result = await queueOfflineArchiveForSession(session);
       if (result === 'automation' || result === 'failed') rollbackOrder();
       if (!isDataOwnerGenerationCurrent(owner)) return false;
@@ -446,7 +419,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         return false;
       }
       if (deviceId && isActiveArchiveRoute(session.id, activeSessionId, { kind: 'device-link', deviceId })) {
-        navigate('/cc-agent/new', { state: archiveDraftState(session), flushSync: true });
+        navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new'), flushSync: true });
       }
       toast.info(t('ccAgent.sidebar.offlineArchive.queued'), {
         duration: 5000,
