@@ -78,7 +78,7 @@ vi.mock('../providerShareCrossRegion.js', () => ({
 }));
 vi.mock('../providerShareGuestPrefs.js', () => {
   return {
-    captureProviderShareGuestPrefsRemoval: vi.fn(() => vi.fn(async () => undefined)),
+    forgetProviderShareGuestPrefs: vi.fn(async () => undefined),
     isProviderShareCredentialConsentSkipped: () => state.credentialConsentSkipped,
     retryProviderShareGuestPrefsRemovals: vi.fn(),
   };
@@ -342,14 +342,13 @@ describe('provider share guest polling (characterization of the received-list po
 
     await guest.refreshReceivedShares('member-change');
     expect(guest.providerShareAccessEpoch('share-1')).toBeGreaterThan(joined);
-    expect(prefs.captureProviderShareGuestPrefsRemoval).not.toHaveBeenCalled();
+    expect(prefs.forgetProviderShareGuestPrefs).not.toHaveBeenCalled();
     expect(invalidated()).toEqual([[peer], [peer]]);
 
     state.listed = [[]];
     await guest.leaveProviderShare('m2');
     expect(api.leave).toHaveBeenCalledWith('m2');
-    expect(vi.mocked(prefs.captureProviderShareGuestPrefsRemoval).mock.calls).toEqual([['share-1']]);
-    expect(vi.mocked(prefs.captureProviderShareGuestPrefsRemoval).mock.results[0].value).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(prefs.forgetProviderShareGuestPrefs).mock.calls).toEqual([['share-1']]);
     const departed = guest.getReceivedSharesSnapshot();
     expect(departed).toMatchObject({ received: [], leftMemberIds: ['m2'], leftMemberRevision: expect.any(Number), active: true });
     expect(guest.providerShareAccessEpoch('share-1')).toBe(0);

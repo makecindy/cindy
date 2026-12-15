@@ -38,7 +38,7 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -280,18 +280,17 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
     if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');
   }
   const departedShareId = shareId;
-  const revokeTrust = captureProviderShareGuestPrefsRemoval(departedShareId);
   try {
-    await revokeTrust();
+    await forgetProviderShareGuestPrefs(departedShareId);
   } catch {
     throwIpcError('INTERNAL', 'Failed to save provider share credential consent');
   }
   if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  let finalRevocation: Promise<void> | undefined;
+  let left = false;
   const noteLeft = () => {
-    if (finalRevocation) return;
+    if (left) return;
+    left = true;
     rt.noteLeft(departedShareId, memberId);
-    finalRevocation = revokeTrust().catch(() => undefined);
   };
   const crossRegion = await crossRegionLeave(memberId, noteLeft);
   let refreshed: Promise<void> | undefined;
@@ -305,5 +304,5 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
       refreshed = refreshReceivedShares('left');
     }
   } else noteLeft();
-  await Promise.all([finalRevocation, changed, refreshed]);
+  await Promise.all([changed, refreshed]);
 }
