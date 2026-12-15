@@ -251,6 +251,7 @@ export function WorkerRoleField({
 }
 
 export interface WorkerTaskFieldProps {
+  taskPlaceholder?: string;
   companionLaunchContext: { companionName: string; messageCount: number } | null | undefined;
   companionHasContext: boolean;
   carrySourceContext: boolean;
@@ -263,7 +264,7 @@ export interface WorkerTaskFieldProps {
 }
 
 export function WorkerTaskField({
-  companionLaunchContext, companionHasContext, carrySourceContext, taskInputRef, taskVoice,
+  companionLaunchContext, companionHasContext, carrySourceContext, taskInputRef, taskVoice, taskPlaceholder,
   isSubmitting, submittingVoice, onCarrySourceContextChange, onTaskChange, permission, model, panel = false,
 }: WorkerTaskFieldProps & { permission?: WorkerPermissionFieldProps | null; model?: WorkerModelFieldProps; panel?: boolean }) {
   const { t } = useTranslation();
@@ -274,7 +275,7 @@ export function WorkerTaskField({
       ? 'orca.createWorker.companionGoalPlaceholderWithContext' : 'orca.createWorker.companionGoalPlaceholderNoContext', {
       name: companionLaunchContext.companionName,
     })
-    : t('orca.createWorker.initialTaskPlaceholder');
+    : taskPlaceholder ?? t('orca.createWorker.initialTaskPlaceholder');
   const voiceButton = <VoiceInputButton {...taskVoice.buttonProps} disabled={isSubmitting || submittingVoice} testId="collab-task-voice" />;
   return (
     <>

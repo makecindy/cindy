@@ -25,11 +25,12 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
   moreSettings: Pick<NonNullable<WorkerFormFieldsProps['moreSettings']>, 'project' | 'execution'> | null;
   feedback?: WorkerFormFieldsProps['feedback'];
   companionLaunchContext?: NonNullable<WorkerFormFieldsProps['task']>['companionLaunchContext'];
+  taskPlaceholder?: string;
   suggestedTask?: string;
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask,
+  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, taskPlaceholder, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
@@ -55,6 +56,7 @@ export function WorkerTeamMemberFields({
       <div className="min-w-0">
         <WorkerTaskField
           panel
+          taskPlaceholder={taskPlaceholder}
           companionLaunchContext={companionLaunchContext}
           companionHasContext={Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0)}
           carrySourceContext={member.values.carrySourceContext}
