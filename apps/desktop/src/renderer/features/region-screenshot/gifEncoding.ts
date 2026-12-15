@@ -50,7 +50,6 @@ export class GifEncoding {
 }
 
 function indexGifFrame(pixels: Uint8ClampedArray, palette: number[][], bins: Uint16Array): Uint8Array {
-  // Use gifenc's palette search for complex frames and keep its behavior for unusual views.
   if (palette.length > 64 || !littleEndian || pixels.byteOffset !== 0 || pixels.byteLength !== pixels.buffer.byteLength
     || pixels.byteLength % 4 !== 0) return applyPalette(pixels, palette, 'rgb444');
   const rgba = new Uint32Array(pixels.buffer);
@@ -61,13 +60,11 @@ function indexGifFrame(pixels: Uint8ClampedArray, palette: number[][], bins: Uin
     const key = ((color & 0xf0) << 4) | ((color >>> 8) & 0xf0) | ((color >>> 20) & 0xf);
     let index = bins[key];
     if (index === 0) {
-      // As in gifenc rgb444, use the first exact RGB pixel in a bin, not its center.
       const r = color & 0xff;
       const g = (color >>> 8) & 0xff;
       const b = (color >>> 16) & 0xff;
       let distance = Infinity;
       index = 1;
-      // Descending order makes equal distances favor the last palette entry.
       for (let j = palette.length - 1; j >= 0; j--) {
         const rgb = palette[j];
         const dr = rgb[0] - r, dg = rgb[1] - g, db = rgb[2] - b;
