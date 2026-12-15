@@ -42,7 +42,7 @@ export type ReviewableAction =
 export function reviewAction(
   action: ReviewableAction,
   workspaceRoots: string[],
-  opts?: { platform?: NodeJS.Platform; writableRoots?: readonly string[] },
+  opts?: { platform?: NodeJS.Platform; writableRoots?: readonly string[]; allowWorkspaceWrites?: boolean },
 ): ReviewVerdict {
   const aliasFirmlinks = (opts?.platform ?? process.platform) === 'darwin';
   switch (action.kind) {
@@ -88,6 +88,7 @@ export function reviewAction(
         writableRoots,
         aliasFirmlinks,
       );
+      const workspaceWriteVerdict = opts?.allowWorkspaceWrites === false ? 'prompt' : 'auto-approve';
       if (normalizedResolvedTarget !== undefined) {
         if (isProtectedSystemPath(canonicalPath(normalizedResolvedTarget, aliasFirmlinks))) {
           return 'prompt-each-time';
@@ -101,11 +102,11 @@ export function reviewAction(
           return 'prompt-each-time';
         }
         if (!lexicalTargetIsPrimary && !lexicalTargetIsWritable) return 'prompt';
-        return 'auto-approve';
+        return workspaceWriteVerdict;
       }
-      if (lexicalTargetIsPrimary) return 'auto-approve';
+      if (lexicalTargetIsPrimary) return workspaceWriteVerdict;
       if (isProtectedSystemPath(canonicalPath(normalizedWriteTarget, aliasFirmlinks))) return 'prompt-each-time';
-      if (lexicalTargetIsWritable) return 'auto-approve';
+      if (lexicalTargetIsWritable) return workspaceWriteVerdict;
       return 'prompt';
     }
     case 'exec': {

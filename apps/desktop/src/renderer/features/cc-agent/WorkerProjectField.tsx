@@ -47,6 +47,7 @@ export function useWorkerProjectSelection(
     draftLeadProject?: DraftWorkerLeadProject;
   } = {},
 ) {
+  const { t } = useTranslation();
   const { deviceId, active = enabled, windows = false, readBaseContext, draftLeadProject } = options;
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
@@ -168,6 +169,13 @@ export function useWorkerProjectSelection(
     sourceBranch || (snapshot?.key === key ? snapshot.preferredBranch : undefined);
   const currentBranch = context?.selected.branch ?? '';
   const branch = explicitBranch || currentBranch;
+  const detached = context?.selected.headState === 'detached';
+  const currentBranchLabel = detached
+    ? t('orca.workerProject.detachedHead', { sha: context.selected.branch?.slice(0, 8) })
+    : (context?.selected.branch ?? '—');
+  const sourceBranchLabel = detached && branch === context?.selected.branch
+    ? currentBranchLabel
+    : branch.replace(/^refs\/(?:heads|remotes)\//, '');
   const checkoutSource =
     explicitBranch || context?.selected.headState === 'branch'
       ? qualifyLocalWorkerBranch(branch)
@@ -182,10 +190,9 @@ export function useWorkerProjectSelection(
     checked,
     setChecked: (worktreeChecked: boolean) => setDraft((current) => ({ ...current, worktreeChecked })),
     branch,
+    currentBranchLabel,
+    sourceBranchLabel,
     setSourceBranch: (sourceBranch: string) => setDraft((current) => ({ ...current, sourceBranch })),
-    selectWorktreeSource: (sourceBranch: string) => setDraft((current) => ({
-      ...current, sourceBranch, worktreeChecked: true,
-    })),
     failed,
     explicitSelection,
     scope,
@@ -245,7 +252,6 @@ export function WorkerProjectField({
 }) {
   const { t } = useTranslation();
   const followLeadLabel = t('orca.teamView.followLeadProject');
-  const worktreeLabel = t('ccAgent.sidebar.taskInfo.worktree');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [branchSnapshot, setBranchSnapshot] = useState<{
@@ -255,7 +261,7 @@ export function WorkerProjectField({
     failed?: boolean;
   }>();
   const [branchLoading, setBranchLoading] = useState(false);
-  const { context, dialogueSelected, sameProject, canWorktree, checked, branch } = selection;
+  const { context, dialogueSelected, sameProject, canWorktree, checked, branch, currentBranchLabel, sourceBranchLabel } = selection;
   const base = context?.selected.baseRepo ?? '';
   const branchScope = JSON.stringify([selection.scope, remoteDevice?.deviceId, base, context?.selected.directory]);
   const branchScopeRef = useRef(branchScope);
@@ -295,21 +301,20 @@ export function WorkerProjectField({
         if (isCurrent()) setBranchLoading(false);
       });
   };
+  const detached = context?.selected.headState === 'detached';
   const selectedName = context ? workerProjectName(context) : '';
-  const projectOptions = remoteDevice
-    ? context?.projects.map(project => ({ ...project, remoteDevice }))
-    : context?.projects;
+  const currentProjectLabel = t('orca.workerProject.current');
+  const currentDialogue = sameProject && context?.dialogue;
+  const projects = context?.dialogue ? context.projects.filter(project =>
+    ![context.recordedDirectory, context.inherited.directory]
+      .some(directory => workingDirEquals(project.path, directory, { windows: true }))) : context?.projects;
+  const projectOptions = remoteDevice ? projects?.map(project => ({ ...project, remoteDevice })) : projects;
+  const currentProject = selection.followsDraftLead || sameProject;
+  const displayedProject = dialogueSelected ? t('newChat.folderPicker.dialogue')
+    : currentProject ? currentProjectLabel : selectedName;
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
     : '';
-  const detached = context?.selected.headState === 'detached';
-  const currentBranchLabel = detached
-    ? t('orca.workerProject.detachedHead', { sha: context.selected.branch?.slice(0, 8) })
-    : (context?.selected.branch ?? '—');
-  const sourceBranchLabel =
-    detached && branch === context?.selected.branch
-      ? currentBranchLabel
-      : branch.replace(panel ? /^refs\/(?:heads|remotes)\// : /^refs\/remotes\//, '');
   const pickerState = branchSnapshot?.scope === branchScope ? branchSnapshot : undefined;
   const worktreePicker = (
     <BranchWorktreeChip
@@ -327,16 +332,9 @@ export function WorkerProjectField({
       checked={false}
       branchSourceSelected
       branchInteractive={!disabled}
-      onPick={panel ? selection.selectWorktreeSource : selection.setSourceBranch}
+      onPick={selection.setSourceBranch}
       onOpenRequested={loadBranches}
       onToggle={() => {}}
-      worktreeField={panel ? {
-        label: worktreeLabel,
-        direct: !checked,
-        directLabel: t('orca.workerProject.worktreeDirect'),
-        createLabel: (ref) => t('orca.workerProject.worktreeFrom', { ref }),
-        onChooseDirect: () => selection.setChecked(false),
-      } : undefined}
     />
   );
   return (
@@ -389,13 +387,13 @@ export function WorkerProjectField({
                 panel ? 'w-full rounded-lg bg-[var(--settings-input-bg)]' : 'rounded-full')}
             >
               {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
-              <span className="min-w-0 truncate" title={panel && !dialogueSelected ? (selection.followsDraftLead ? context.selected.directory : selectedName) : undefined}>
-                {dialogueSelected ? t('newChat.folderPicker.dialogue') : selection.followsDraftLead ? followLeadLabel : sameProject && !panel ? t('orca.workerProject.current') : selectedName}
+              <span className="min-w-0 truncate" title={panel && !dialogueSelected && !currentProject ? selectedName : undefined}>
+                {displayedProject}
               </span>
               <ChevronDown size={12} className={cn('shrink-0', panel && 'ml-auto')} />
             </button>
           </FolderPickerPopover>
-          {selection.draftLeadProject && selection.explicitSelection && (
+          {(selection.draftLeadProject || context?.dialogue) && selection.explicitSelection && (
             <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{followLeadLabel}</Button>
           )}
           {remoteDevice && browseOpen ? <AddRemoteProjectDialog
@@ -415,7 +413,7 @@ export function WorkerProjectField({
           {dialogueSelected ? (
             <div>{t('orca.createWorker.remoteDirChatHint', { device: remoteDevice?.deviceName ?? t('settings.remoteControl.v2.node.thisComputer') })}</div>
           ) : <>
-          {!panel && context.selected.exists &&
+          {!currentDialogue && context.selected.exists &&
             context.selected.baseRepo &&
             context.selected.headState !== 'unborn' &&
             !checked && (
@@ -436,7 +434,7 @@ export function WorkerProjectField({
             )}
           {context.selected.exists &&
             sameProject &&
-            context.selected.directory !== context.recordedDirectory && (
+            !currentDialogue && context.selected.directory !== context.recordedDirectory && (
               <div>{t('orca.workerProject.inferred')}</div>
             )}
           {context.selected.exists && !sameProject && !checked && context.selected.dirty && (
@@ -448,48 +446,36 @@ export function WorkerProjectField({
               {remoteDevice && selection.explicitSelection && <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{t('orca.workerProject.useDefault')}</Button>}
             </div>
           ) : canWorktree ? (
-            panel ? (
-              <div className="space-y-1.5">
-                <div>{worktreeLabel}</div>
-                {worktreePicker}
-                {checked && <p className="text-11">{t('orca.workerProject.worktreeFromHint')}</p>}
-              </div>
-            ) : (
-              <>
-                <label className="flex min-h-8 cursor-pointer items-center gap-2">
-                  <Checkbox
-                    checked={checked}
-                    disabled={disabled}
-                    onChange={(event) => selection.setChecked(event.target.checked)}
-                  />
-                  {t('orca.workerProject.newWorktree')}
-                </label>
-                {checked && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span>{t('orca.workerProject.from')}</span>
-                      {worktreePicker}
-                      <span>{t('orca.workerProject.fromSuffix')}</span>
+            <>
+              <label className="flex min-h-8 cursor-pointer items-center gap-2">
+                <Checkbox
+                  checked={checked}
+                  disabled={disabled}
+                  onChange={(event) => selection.setChecked(event.target.checked)}
+                />
+                {t('orca.workerProject.newWorktree')}
+              </label>
+              {checked && (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>{t('orca.workerProject.from')}</span>
+                    {worktreePicker}
+                    <span>{t('orca.workerProject.fromSuffix')}</span>
+                  </div>
+                  {sameProject && (
+                    <div className="leading-relaxed">
+                      {t('orca.workerProject.splitWarning', { branch: sourceBranchLabel })}
                     </div>
-                    {sameProject && (
-                      <div className="leading-relaxed">
-                        {t('orca.workerProject.splitWarning', { branch: sourceBranchLabel })}
-                      </div>
-                    )}
-                  </>
-                )}
-              </>
-            )
+                  )}
+                </>
+              )}
+            </>
           ) : (
             <div className="break-words">
-              {t(
-                sameProject && context.dialogue
-                  ? 'orca.workerProject.dialogue'
-                  : context.selected.headState === 'unborn'
-                    ? 'orca.workerProject.emptyRepo'
-                    : 'orca.workerProject.notGit',
-                { directory: context.selected.directory },
-              )}
+              {currentDialogue ? t('orca.workerProject.dialogue')
+                : t(context.selected.headState === 'unborn' ? 'orca.workerProject.emptyRepo' : 'orca.workerProject.notGit', {
+                  directory: context.selected.directory,
+                })}
             </div>
           )}
           </>}

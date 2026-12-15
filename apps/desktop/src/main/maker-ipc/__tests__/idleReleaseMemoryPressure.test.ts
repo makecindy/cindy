@@ -8,7 +8,7 @@ const recovered = { ...low, availableBytes: 4 * 2 ** 30 };
 beforeEach(() => { vi.useFakeTimers({ now: 0 }); });
 afterEach(() => { vi.useRealTimers(); });
 
-function fixture(read: HostMemoryReader, kind: 'acp' | 'codex' = 'codex', pressure = createIdleReleaseMemoryPressure(read)) {
+function fixture(read: HostMemoryReader, kind: 'claude-code' | 'acp' | 'codex' = 'codex', pressure = createIdleReleaseMemoryPressure(read)) {
   let generation = 0;
   let activity = () => {};
   const session: IdleClaudeSession = {
@@ -162,4 +162,50 @@ it('keeps the non-waiting sampler throttled and rejects expired cached samples',
   expect(sampler.sample(60_001)).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
   sampler.dispose();
+});
+
+it.each(['claude-code', 'codex', 'acp'] as const)('reclaims idle %s runtimes on V8 heap pressure even on a high-RAM host and recovers below exit ratio', async kind => {
+  const highRam = { totalBytes: 256 * 2 ** 30, availableBytes: 243 * 2 ** 30 };
+  const heapLimit = 4 * 2 ** 30;
+  let sample: HostMemorySnapshot = { ...highRam, v8HeapUsedBytes: Math.round(heapLimit * 0.60), v8HeapLimitBytes: heapLimit };
+  const read = vi.fn<HostMemoryReader>(async () => sample);
+  const pressure = createIdleReleaseMemoryPressure(read, Date.now, kind === 'claude-code' ? { v8HeapOnly: true } : undefined);
+  const f = fixture(read, kind, pressure);
+  f.live.push({ ...f.session, id: 'second' }, { ...f.session, id: 'third' });
+  await f.watcher.scanNow();
+  vi.setSystemTime(300_100);
+  await f.watcher.scanNow();
+  expect(f.closes).toEqual([300_100, 300_100]);
+  expect(f.live).toHaveLength(1);
+
+  sample = { ...highRam, v8HeapUsedBytes: Math.round(heapLimit * 0.48), v8HeapLimitBytes: heapLimit };
+  vi.setSystemTime(360_200);
+  await f.watcher.scanNow();
+  expect(f.closes).toEqual([300_100, 300_100, 360_200]);
+
+  f.live.push({ ...f.session, id: 'fourth' });
+  sample = { ...highRam, v8HeapUsedBytes: Math.round(heapLimit * 0.35), v8HeapLimitBytes: heapLimit };
+  await f.watcher.scanNow();
+  vi.setSystemTime(660_300);
+  await f.watcher.scanNow();
+  expect(f.live).toHaveLength(1);
+  f.watcher.stop();
+});
+
+it('keeps v8HeapOnly pressure inactive when only OS compressed memory is elevated', async () => {
+  const compressedOnly: HostMemorySnapshot = {
+    totalBytes: 64 * 2 ** 30,
+    availableBytes: 30 * 2 ** 30,
+    compressedBytes: 22 * 2 ** 30,
+    pressureLevel: 'normal',
+    v8HeapUsedBytes: 200 * 2 ** 20,
+    v8HeapLimitBytes: 4 * 2 ** 30,
+  };
+  const read = vi.fn<HostMemoryReader>(async () => compressedOnly);
+  const f = fixture(read, 'claude-code', createIdleReleaseMemoryPressure(read, Date.now, { v8HeapOnly: true }));
+  await f.watcher.scanNow();
+  vi.setSystemTime(600_000);
+  await f.watcher.scanNow();
+  expect(f.closes).toEqual([]);
+  f.watcher.stop();
 });

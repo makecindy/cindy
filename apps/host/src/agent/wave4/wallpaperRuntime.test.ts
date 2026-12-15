@@ -119,7 +119,7 @@ test('all five setting operations share physical settings, preserve references a
   assert.deepEqual(await call.companion('remove-wallpaper', 'buddy'), {});
   assert.ok(call.references().includes(url));
   await f.commit();
-  assert.equal(await call.companion('delete-entry', 'buddy'), undefined);
+  assert.deepEqual(await call.companion('delete-entry', 'buddy'), {});
   assert.equal(existsSync(f.file), false);
   assert.equal((await call.remove()).wallpaperId, 'none');
   assert.equal(existsSync(f.globalFile), false);

@@ -1072,6 +1072,37 @@ describe('ModelSelector trigger variants', () => {
     expect(requestProviderModelsAutoRefresh).not.toHaveBeenCalled();
   });
 
+  it('refreshes a local BYOK plugin task in the background when its selector opens', async () => {
+    const pending = Promise.withResolvers<{ ok: true }>();
+    requestProviderModelsAutoRefresh.mockReturnValueOnce(pending.promise);
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat',
+      remoteAgent: undefined,
+      modelId: 'fixture/model',
+      effort: 'high',
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      vendorKey: 'cc',
+      pluginEngineSession: {
+        providerId: 'acp-plugin:fixture:droid@byok-fixture',
+        engine: null,
+        engineName: 'Droid',
+        modelId: 'fixture/model',
+        onSelectModel: vi.fn(),
+      },
+    }));
+
+    const trigger = screen.getByRole('button', { name: /Current: Droid/ });
+    try {
+      await act(async () => { fireEvent.click(trigger); });
+      expect(requestProviderModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(document.querySelector('[data-plugin-engine-missing]')).toBeTruthy();
+    } finally {
+      pending.resolve({ ok: true });
+    }
+  });
+
   it('keeps short model discovery out of the morph opening geometry', async () => {
     vi.useFakeTimers();
     let resolveRefresh!: (value: { ok: true }) => void;

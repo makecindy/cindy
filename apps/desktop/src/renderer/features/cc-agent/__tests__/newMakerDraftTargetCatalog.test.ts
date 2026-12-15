@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
+import { deviceLinkProjectKey, projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -176,6 +177,8 @@ function harness(options: {
     effectiveAgentDeviceId: options.separateAgent ? 'agent-device' : undefined,
     dataOwnerId: 'owner-test',
     rememberDeviceTaskWorkspace: vi.fn(),
+    projectIdentityKeyForSession,
+    selectDraftProject: vi.fn(),
     capabilityAgentKind: 'pi',
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
@@ -209,6 +212,7 @@ function harness(options: {
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
   return {
     invoke, patchDraft, setRemoteDraftState, recordRecentDeviceUsage, defaults, dlSeedKeyRef,
+    selectDraftProject: bindings.selectDraftProject,
     evictDeviceCapabilities: bindings.evictDeviceCapabilities,
     evictDeviceProviders: bindings.evictDeviceProviders,
     setRemoteDraftPermission: bindings.setRemoteDraftPermission,
@@ -244,6 +248,7 @@ describe('remote project draft catalog ownership', () => {
       const h = harness({ sourceDeviceId: null });
       h.patchDraft.mockImplementation(taskDraft.patchDraft);
       h.changeDevice();
+      expect(h.selectDraftProject).toHaveBeenCalledWith(null, true);
       expect(taskDraft.getDraft().deviceLinkDeviceId).toBe('target-device');
       expect(taskDraft.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
       expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
@@ -275,6 +280,7 @@ describe('remote project draft catalog ownership', () => {
     expect(h.dlSeedKeyRef.current).toBe('target-device:pi');
     expect(h.patchDraft).toHaveBeenCalledWith(expect.objectContaining({ deviceLinkDeviceId: 'target-device' }));
     expect(h.recordRecentDeviceUsage).toHaveBeenCalledWith('owner-test', 'target-device');
+    expect(h.selectDraftProject).toHaveBeenCalledWith(deviceLinkProjectKey('target-device', '/remote/project'), true);
   });
 
   it.each([false, true])('clears effort when the target source explicitly has no efforts (same device: %s)', async (sameDevice) => {
