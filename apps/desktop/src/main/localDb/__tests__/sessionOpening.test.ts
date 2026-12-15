@@ -358,6 +358,40 @@ describe('visible provider defaults for new remote Workers', () => {
     expect(fixture.storedRow()?.providerId).toBe('qa-b');
   });
 
+  it.each([null, 'qa-a'])('inherits options for the requested model with draft provider %s', async providerId => {
+    const fixture = setupRoutes();
+    fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, providerId });
+    await fixture.createHost().open(implicitRequest);
+    const selected = { model: workerModel, providerId: 'qa-b', effort: 'high', fastMode: true };
+    expect(fixture.storedRow()).toMatchObject(selected);
+    expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+    expect(fixture.readVisibleLocalModels).toHaveBeenCalledExactlyOnceWith(workerAgent);
+  });
+
+  it.each([
+    { options: { effort: 'low' }, expected: { effort: 'low', fastMode: true } },
+    { options: { fastMode: false }, expected: { effort: 'high', fastMode: false } },
+  ] as const)('keeps requested options $options while inheriting the omitted option', async ({ options, expected }) => {
+    const fixture = setupRoutes();
+    fixture.readLocalDraftDefault.mockReturnValue(localDraft);
+    await fixture.createHost().open({ ...implicitRequest, ...options });
+    const selected = { model: workerModel, providerId: 'qa-b', ...expected };
+    expect(fixture.storedRow()).toMatchObject(selected);
+    expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+  });
+
+  it.each([
+    { model: 'another-model' },
+    { agentKind: 'codex' },
+  ] as const)('uses model defaults for a nonmatching draft (%j)', async draft => {
+    const fixture = setupRoutes();
+    fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, ...draft });
+    await fixture.createHost().open(implicitRequest);
+    const selected = { model: workerModel, providerId: 'qa-b', effort: 'low', fastMode: false };
+    expect(fixture.storedRow()).toMatchObject(selected);
+    expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+  });
+
   it('uses the visible source when the running computer remembers a model but no provider', async () => {
     const fixture = setupRoutes();
     fixture.readLocalDraftDefault.mockReturnValue(localDraft);
@@ -432,8 +466,9 @@ describe('visible provider defaults for new remote Workers', () => {
     expect(fixture.readVisibleLocalModels).not.toHaveBeenCalled();
   });
 
-  it('rejects a fully hidden model before opening or inserting a session', async () => {
+  it.each([undefined, { ...localDraft, providerId: 'qa-a' }])('rejects a fully hidden requested model before opening (draft=%j)', async draft => {
     const fixture = setupRoutes(['qa-a', 'qa-b']);
+    fixture.readLocalDraftDefault.mockReturnValue(draft);
     await expect(fixture.createHost().open(implicitRequest)).rejects.toMatchObject({
       code: 'PROVIDER_ROUTE_UNAVAILABLE', message: '[PROVIDER_ROUTE_UNAVAILABLE] Choose a visible Worker model',
     });

@@ -150,19 +150,24 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     } else if (deps.readVisibleLocalModels && !modelGroup && request.agentDeviceId == null
       && request.providerId == null) {
       assertOwner();
-      const draft = request.model || companion ? undefined : deps.readLocalDraftDefault?.();
+      const draft = companion ? undefined : deps.readLocalDraftDefault?.();
       const model = request.model ?? draft?.model;
       if (model) {
-        const matchingDraft = draft?.agentKind === request.agentKind ? draft : undefined;
-        let providerId = matchingDraft?.providerId;
+        const matchingDraft = draft?.agentKind === request.agentKind && draft.model === model ? draft : undefined;
+        let providerId = request.model === undefined ? matchingDraft?.providerId : undefined;
         if (!providerId) {
           const models = await deps.readVisibleLocalModels(request.agentKind);
           assertOwner();
           providerId = models.find(entry => entry.id === model)?.defaultProviderId;
           if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
         }
-        request = { ...request, model, providerId, effort: request.effort ?? matchingDraft?.effort,
-          fastMode: request.fastMode ?? matchingDraft?.fastMode };
+        request = {
+          ...request,
+          model,
+          providerId,
+          effort: request.effort ?? matchingDraft?.effort,
+          fastMode: request.fastMode ?? matchingDraft?.fastMode,
+        };
       }
     }
     const { row } = await deps.openSession({
