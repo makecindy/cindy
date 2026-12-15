@@ -13,7 +13,6 @@ export function projectScheduleSidebarIndex(
   for (const run of runs) {
     if (!run.sessionId) continue;
     const existing = next.get(run.sessionId);
-    // The index is local until returned; no prior consumer can observe these accumulators.
     const unreadRunIds = existing?.unreadRunIds ?? [];
     const unreadFailedRunIds = existing?.unreadFailedRunIds ?? [];
     const isUnreadFailure = activeFailures.has(run.runId) && isUnreadFailedScheduleRun(run);
