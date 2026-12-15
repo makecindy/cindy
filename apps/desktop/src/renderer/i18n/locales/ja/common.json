@@ -1445,7 +1445,8 @@
     "privacyScreen": "接続中にプライバシースクリーンを表示",
     "privacyScreenHint": "リモート操作中、このパソコンの画面を覆います。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
     "privacyActive": "プライバシースクリーンがオンです。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
-    "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。接続先が Mac の場合は、その Mac で実行中の Cindy に制御の権限があるか確認してください。",
+    "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。",
+    "privacyPermissionRequired": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。接続先が Mac の場合は、その Mac で実行中の Cindy に制御の権限があるか確認してください。",
     "hostMute": "操作先をミュート",
     "hostMuteHint": "接続中は操作先の音声をミュートします",
     "hostMuteFailed": "操作先のミュート状態を変更できません",
@@ -18883,6 +18884,13 @@
       "providerSafetyRefusal": "モデルプロバイダーの安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "switchModelAndRetry": "モデルを切り替えて再試行",
       "switchModelAndRetryTitle": "別のモデルを選んでこのターンを再試行",
+      "claudeSessionOwnerSwitchBack": "{{computer}} に戻して続ける",
+      "claudeSessionOwnerSwitchBackLocal": "このコンピューターに戻して続ける",
+      "claudeSessionOwnerSwitchBackFailed": "元のコンピューターに戻せませんでした。オンラインであることを確認してから再試行してください。",
+      "claudeSessionOwnerContinueInCopy": "現在のアカウントでコピーを作って続ける",
+      "claudeSessionOwnerCopyConfirmTitle": "現在の Claude アカウントでコピーを作って続けますか？",
+      "claudeSessionOwnerCopyConfirmDescription": "コピーでは、ここまでの会話が現在サインインしている Claude アカウントで Claude に送信されます。元のタスクは残ります。未送信のメッセージはコピーの入力欄に入るので、確認してから送信してください。",
+      "claudeSessionOwnerCopyConfirm": "コピーを作成",
       "silentStopContinue": "続行",
       "silentStopContinueTitle": "現在のタスクを続行",
       "piTransportClosed": "リモート Pi の接続が切断されました（SSH チャンネルが閉じました）。リモートのタスクは実行中のままです。再接続すると続行できます。",
@@ -24344,6 +24352,7 @@
       "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
+      "unassignedByLead": "タスクが未入力のメンバーには Lead が作業を割り当てます",
       "anotherComputerHint": "コンピューターを選びメンバーを追加",
       "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
@@ -24467,15 +24476,18 @@
       "templateLabel": "Worker に任せること",
       "templates": {
         "developer": {
-          "name": "開発"
+          "name": "開発",
+          "example": "例：ログイン機能を実装する"
         },
         "reviewer": {
           "name": "レビュー",
-          "task": "Lead の作業を確認して、いくつか提案してください。"
+          "task": "Lead の作業を確認して、いくつか提案してください。",
+          "example": "例：今回の変更に漏れがないか確認する"
         },
         "tester": {
           "name": "テスト",
-          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。"
+          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。",
+          "example": "例：新機能のテストを追加する"
         }
       },
       "removePreset": "{{role}} を削除",

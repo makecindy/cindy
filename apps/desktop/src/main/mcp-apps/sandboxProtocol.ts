@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
@@ -327,9 +328,9 @@ export function registerMcpAppProtocol(): void {
         if (entry.display?.carrier?.contents === contents) loseMcpAppDisplay(id, entry);
       }
     };
-    contents.on('destroyed', releaseContents);
-    contents.on('render-process-gone', releaseContents);
-    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+    onWebContentsEvent(contents, 'destroyed', releaseContents);
+    onWebContentsEvent(contents, 'render-process-gone', releaseContents);
+    onWebContentsEvent(contents, 'did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
       if (isMainFrame) releaseCaller();
       try {
         const frame = webFrameMain.fromId(processId, routingId);

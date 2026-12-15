@@ -1445,7 +1445,8 @@
     "privacyScreen": "連時啟隱私畫面",
     "privacyScreenHint": "遠端控制時覆此機之屏。有人於機前點按或按鍵，先問斷連與否。",
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
-    "privacyFailed": "未能啟隱私畫面，機屏或仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
+    "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",
+    "privacyPermissionRequired": "未能啟隱私畫面，機屏或仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
     "hostMute": "受控者噤聲",
     "hostMuteHint": "連線之間令被控之機靜音",
     "hostMuteFailed": "不能改被控端之靜音",
@@ -18874,6 +18875,13 @@
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所請，或易他模型復試",
       "switchModelAndRetry": "易模型復試",
       "switchModelAndRetryTitle": "擇他模型復試此輪",
+      "claudeSessionOwnerSwitchBack": "歸 {{computer}} 以續",
+      "claudeSessionOwnerSwitchBackLocal": "歸此機以續",
+      "claudeSessionOwnerSwitchBackFailed": "未能歸原機。請察其在線，而後再試。",
+      "claudeSessionOwnerContinueInCopy": "以今帳號續於副本",
+      "claudeSessionOwnerCopyConfirmTitle": "以今之 Claude 帳號續於副本乎？",
+      "claudeSessionOwnerCopyConfirmDescription": "新副本將以今所登之 Claude 帳號，傳此前之言談於 Claude。原差事仍存。未發之信置於副本之輸入框，俟君審而後發。",
+      "claudeSessionOwnerCopyConfirm": "立副本",
       "silentStopContinue": "續",
       "silentStopContinueTitle": "續此差事",
       "piTransportClosed": "遠端 Pi 連線已斷（SSH 通道已闔）。遠端差事仍在行，重連後可續。",
@@ -24344,6 +24352,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本機 · 此機",
       "leadAssignsWork": "皆由 Lead 分事",
+      "unassignedByLead": "未書首事者，由 Lead 分事",
       "anotherComputerHint": "擇機增員",
       "onlyThisComputer": "今惟一機可用，諸員皆運行於其上",
       "emptyTeam": "尚無成員",
@@ -24467,15 +24476,18 @@
       "templateLabel": "Worker 所司何事",
       "templates": {
         "developer": {
-          "name": "開發"
+          "name": "開發",
+          "example": "如：設登入之法"
         },
         "reviewer": {
           "name": "審查",
-          "task": "覽 Lead 之所為，略陳建言。"
+          "task": "覽 Lead 之所為，略陳建言。",
+          "example": "如：察此次所改有無疏漏"
         },
         "tester": {
           "name": "測試",
-          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。"
+          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。",
+          "example": "如：為新功能補試"
         }
       },
       "removePreset": "除 {{role}}",

@@ -44,6 +44,7 @@ import {
   localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
   isRemoteAgentResumeRejectedError,
+  isClaudeSessionOwnerRefusedError,
 } from '@cindy/maker-shared/error-redaction';
 import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
 import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, Timer, Wallet } from 'lucide-react';
@@ -127,6 +128,7 @@ interface ErrorBannerProps {
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
+  onContinueInCopy?: () => Promise<void>;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   isRecoverable?: boolean;
   sessionSource?: string | null;
@@ -183,6 +185,7 @@ export function ErrorBanner({
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
   forkStripEncryptedRunning = false,
+  onContinueInCopy,
   onDiagnose,
   isRecoverable = false,
   sessionSource,
@@ -466,7 +469,9 @@ export function ErrorBanner({
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
-  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch;
+  const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch
+    || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
@@ -531,6 +536,13 @@ export function ErrorBanner({
     if (switched && !providerGroupSwitch) {
       await executeRetry(switchRetryText, switchRetryAction, capturedRecoveryClientId);
     }
+  };
+  const [copying, setCopying] = useState(false);
+  const handleContinueInCopy = async () => {
+    if (!onContinueInCopy || copying) return;
+    setCopying(true);
+    await onContinueInCopy().catch(() => undefined);
+    setCopying(false);
   };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
@@ -1147,13 +1159,13 @@ export function ErrorBanner({
               {t('chat.errorBanner.usageLimitAutoContinueCancel')}
             </Button>
           )}
-          {recoverySwitch && (providerGroupSwitch || switchRetryAction) && (
+          {recoverySwitch && (providerGroupSwitch || switchRetryAction || isSessionOwnerRefused) && (
             <Button
               size="sm"
               compact
               type="button"
               className="min-w-0 max-w-full shrink"
-              disabled={forkStripEncryptedRunning || retrying}
+              disabled={forkStripEncryptedRunning || retrying || copying}
               loading={switchingRecoverySource}
               onClick={() => void handleRecoverySwitch()}
               title={recoverySwitch.label}
@@ -1186,6 +1198,23 @@ export function ErrorBanner({
             >
               {isReconnectStalled ? <Play size={12} /> : <RotateCcw size={12} />}
               {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retry')}
+            </Button>
+          )}
+          {isSessionOwnerRefused && onContinueInCopy && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              variant="secondary"
+              className="min-w-0 max-w-full shrink"
+              data-split-pane-route-action=""
+              disabled={retrying || switchingRecoverySource}
+              loading={copying}
+              onClick={() => void handleContinueInCopy()}
+              title={t('chat.errorBanner.claudeSessionOwnerContinueInCopy')}
+            >
+              <Split size={14} strokeWidth={2} className="shrink-0" />
+              <span className="min-w-0 truncate">{t('chat.errorBanner.claudeSessionOwnerContinueInCopy')}</span>
             </Button>
           )}
           {(showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted && (

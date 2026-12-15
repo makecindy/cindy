@@ -1475,7 +1475,8 @@
     "privacyScreen": "Ecrã de privacidade durante a ligação",
     "privacyScreenHint": "Cobre o ecrã deste computador durante o controlo remoto. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
-    "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível. Se o computador remoto for um Mac, verifique nesse Mac a permissão de controlo da cópia da Cindy em execução.",
+    "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
+    "privacyPermissionRequired": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível. Se o computador remoto for um Mac, verifique nesse Mac a permissão de controlo da cópia da Cindy em execução.",
     "hostMute": "Silenciar computador controlado",
     "hostMuteHint": "Silenciar o computador controlado durante a ligação",
     "hostMuteFailed": "Não foi possível alterar o estado de silêncio do computador controlado",
@@ -19135,6 +19136,13 @@
       "providerSafetyRefusal": "A política de segurança do fornecedor de modelos bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
       "switchModelAndRetry": "Mudar de modelo e tentar novamente",
       "switchModelAndRetryTitle": "Escolher outro modelo e repetir este turno",
+      "claudeSessionOwnerSwitchBack": "Voltar a {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Voltar a este computador",
+      "claudeSessionOwnerSwitchBackFailed": "Não foi possível voltar ao computador original. Confirma que está online e tenta novamente.",
+      "claudeSessionOwnerContinueInCopy": "Continuar numa cópia com esta conta",
+      "claudeSessionOwnerCopyConfirmTitle": "Continuar numa cópia com a conta atual do Claude?",
+      "claudeSessionOwnerCopyConfirmDescription": "A cópia envia ao Claude a conversa até este ponto com a conta atual. A tarefa original é mantida. As mensagens não enviadas ficam na caixa de entrada da cópia para as reveres e enviares.",
+      "claudeSessionOwnerCopyConfirm": "Criar cópia",
       "silentStopContinue": "Continuar",
       "silentStopContinueTitle": "Continuar a tarefa atual",
       "piTransportClosed": "Ligação ao Pi remoto interrompida (canal SSH fechado). A tarefa remota continua em execução — restabeleça a ligação para continuar.",
@@ -24765,6 +24773,7 @@
       "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
+      "unassignedByLead": "Lead atribui trabalho aos membros sem tarefa",
       "anotherComputerHint": "Escolhe onde adicionar um membro",
       "onlyThisComputer": "Só há um computador disponível. Todos os membros são executados nele.",
       "emptyTeam": "Ainda não há membros",
@@ -24891,15 +24900,18 @@
       "templateLabel": "O que o Worker faz",
       "templates": {
         "developer": {
-          "name": "Desenvolver"
+          "name": "Desenvolver",
+          "example": "Por exemplo, implementar o início de sessão"
         },
         "reviewer": {
           "name": "Rever",
-          "task": "Dê uma vista de olhos ao trabalho do Lead e faça algumas sugestões."
+          "task": "Dê uma vista de olhos ao trabalho do Lead e faça algumas sugestões.",
+          "example": "Por exemplo, verificar se falta algo nestas alterações"
         },
         "tester": {
           "name": "Testar",
-          "task": "Teste o trabalho do Lead até agora e comunique as falhas com os passos para as reproduzir."
+          "task": "Teste o trabalho do Lead até agora e comunique as falhas com os passos para as reproduzir.",
+          "example": "Por exemplo, adicionar testes à nova funcionalidade"
         }
       },
       "removePreset": "Remover {{role}}",

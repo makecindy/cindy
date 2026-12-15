@@ -6,11 +6,15 @@ import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../re
 import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
 
 const hooks = vi.hoisted(() => ({
-  attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
+  taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
   uninstallPlatformService: hooks.uninstall,
+}));
+vi.mock('../../../../../remote-daemon/src/service/windowsStandby.js', () => ({
+  windowsStandbyRemoved: hooks.taskRemoved,
+  rememberWindowsStandby: vi.fn(),
 }));
 vi.mock('../index.desktop.js', () => {
   const client = { isDesktopStandby: true, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
@@ -104,6 +108,53 @@ it('only provisions for an authorized desktop, invalidates before account change
     expect(hooks.send).toHaveBeenCalledTimes(4);
   } finally {
     stop();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('respects a removed standby task across retries and restarts until desktop sharing is re-enabled', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-removed-'));
+  const root = path.join(profile, 'remote-desktop-service');
+  const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+  let change = () => {};
+  vi.clearAllMocks();
+  hooks.attached = false;
+  hooks.attach.mockImplementation(async () => { hooks.attached = true; return true; });
+  const options: Parameters<typeof startDesktopStandby>[0] = {
+    profile, installDir: profile, serviceName: 'cindycn', scope: () => 'owner', settings: () => settings,
+    config: async () => null, loadIce: async () => ({ kind: 'stun' }), onActivity: vi.fn(),
+    onChange: listener => { change = listener; return () => {}; },
+  };
+  vi.useFakeTimers();
+  let stop = startDesktopStandby(options);
+  try {
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(hooks.attach).toHaveBeenCalledOnce();
+    expect(hooks.taskRemoved).not.toHaveBeenCalled();
+    const grant = readGrant(root);
+    hooks.attached = false;
+    hooks.taskRemoved.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(true);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(readGrant(root)).toEqual(grant);
+    expect(hooks.attach).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(readGrant(root)).toBeNull();
+    expect(hooks.taskRemoved).toHaveBeenCalledTimes(2);
+    stop();
+    stop = startDesktopStandby(options);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(hooks.attach).toHaveBeenCalledOnce();
+    settings.remoteDesktopEnabled = false;
+    change();
+    settings.remoteDesktopEnabled = true;
+    change();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hooks.attach).toHaveBeenCalledTimes(2);
+    expect(readGrant(root)?.id).not.toBe(grant?.id);
+  } finally {
+    stop();
+    hooks.attached = false;
+    vi.useRealTimers();
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });

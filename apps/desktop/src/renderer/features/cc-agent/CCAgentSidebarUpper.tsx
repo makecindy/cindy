@@ -73,7 +73,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useLocalRunningActivityAtMap, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -232,7 +232,7 @@ import {
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { buildRunningActivityAtByRow, sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteSidebarWaitingRows, useSidebarRunningActivity } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -263,7 +263,6 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
-  useRemoteRunningActivityAtByRow,
   useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -325,7 +324,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
-  sidebarContentFilterCount,
+  canHideEmptyProjects,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   buildManualPinnedReorder,
@@ -338,6 +337,7 @@ import {
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -1767,12 +1767,12 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
-  const hideEmptyProjectRows = filter.groupBy === 'project' && Boolean(filter.hideEmptyProjects);
+  const { mode: taskListMode } = useTaskListMode();
+  const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
   const includeEmptyLocalProjects = !hideEmptyProjectRows;
   const includeEmptyRemoteProjects =
     !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
 
-  const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -1798,35 +1798,34 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
   );
+  const canReuseAllGroups = activityFilteredSessions === sidebarSessions &&
+    activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+    (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
+    (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0);
   const groups = useProjectGroups(
     activityFilteredSessions,
     projectAliases.aliases,
     false,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allGroups
-      : undefined,
+    canReuseAllGroups ? allGroups : undefined,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
     includeEmptyLocalProjects,
   );
+  const inboxProjectSessions = useMemo(
+    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
+  );
+  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
-    activityFilteredSessions,
+    inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
     true,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allProjectGroups
-      : undefined,
+    inboxProjectSessions ? undefined : reusableProjectGroups,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
@@ -1946,12 +1945,8 @@ function ExpandedView({
       )
         return [];
 
-      return [
-        {
-          project,
-          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
-        },
-      ];
+      const row = pinnedProjectRow(project, taskListMode, hideEmptyProjectRows);
+      return row ? [row] : [];
     });
   }, [
     allProjectGroups.projects,
@@ -1959,6 +1954,7 @@ function ExpandedView({
     projectKeyScope,
     pinnedProjectComparisonKeys,
     taskListMode,
+    hideEmptyProjectRows,
   ]);
 
   const focusableProjects = useMemo(
@@ -2092,12 +2088,7 @@ function ExpandedView({
     filter.sortBy !== 'created' ||
     taskListMode === 'inbox' ||
     (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
-  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
-  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
-  const runningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
-    [localRunningActivityAt, remoteRunningActivityAtByRow],
-  );
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
 
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
@@ -2964,6 +2955,10 @@ function ExpandedView({
       const ownerKeyAtStart = remoteImportsOwnerKey;
       void refreshProjectImports(deviceId).then((loaded) => {
         if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
+      }).catch(() => {
+        if (hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
           hydratedRemoteImportsRef.current.delete(deviceId);
         }
       });
@@ -4647,12 +4642,7 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
-  const railLocalRunningActivityAt = useLocalRunningActivityAtMap(sortBy !== 'created');
-  const railRemoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(sortBy !== 'created');
-  const railRunningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(railLocalRunningActivityAt, railRemoteRunningActivityAtByRow),
-    [railLocalRunningActivityAt, railRemoteRunningActivityAtByRow],
-  );
+  const railRunningActivityAtByRow = useSidebarRunningActivity(sortBy !== 'created');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const remoteRunningRows = new Set<string>();
