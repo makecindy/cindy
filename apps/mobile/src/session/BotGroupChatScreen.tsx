@@ -571,12 +571,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const shareScope = `bot-group:${viewportOwner}`;
   const imageSelectionActive = useShareSelectionActive(shareScope);
   useShareSelectionRevision();
-  const selectedImages = imageSelectionActive ? shareSelectionStore.getSelectedIds() : undefined;
   const shareableMessages = group?.messages.filter(message => message.kind === 'message' && !message.deleted
     && (!message.threadShare || message.threadShare.status === 'available')
     && (threadRootId ? message.id === threadRootId || message.threadRootId === threadRootId : !message.threadRootId)) ?? [];
   const shareDeliveries = threadRootId ? chat.pending.filter(row => row.chat?.messageId && row.chat.shareToMain && row.chat.shareToMain.state !== 'sent') : [];
-  const selectedMessages = shareableMessages.filter(message => selectedImages?.includes(message.id));
+  const selectedMessages = imageSelectionActive
+    ? shareableMessages.filter(message => shareSelectionStore.isSelected(message.id))
+    : [];
   const shareableIds = shareableMessages.map(message => message.id);
   useEffect(() => () => {
     if (shareSelectionStore.isActive(shareScope)) shareSelectionStore.exit();
@@ -1748,7 +1749,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onDeleteMessage: chat.server && !group.archived && !group.dissolvedAt ? deleteMessage : undefined,
       onReact: !deviceId && chat.server && !direct ? react : undefined,
       onLoadReactors: chat.reactors,
-      selectedImages,
+      imageSelectionActive,
       imageShareBusy,
       onShareImage: !deviceId && chat.server ? shareImage : undefined,
       sharedReplies: chat.threadMeta?.shares,
@@ -1955,7 +1956,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             />
           ) : null}
         </View>
-        : <View style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
+        : <View style={imageSelectionActive ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
         <BotGroupComposer ref={composerRef} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
         slowmodeSeconds={composerSlowmodeSeconds}
@@ -2327,7 +2328,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
   onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
-  onOpenTopic, onRevealShare, onShare, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
+  onOpenTopic, onRevealShare, onShare, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, imageSelectionActive, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
@@ -2366,7 +2367,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onReact?: (messageId: string, emoji: string, present: boolean) => void;
   onLoadReactors?: (messageId: string, emoji: string, signal?: AbortSignal) => Promise<BotGroupReactor[]>;
   onRetrySource?: () => void;
-  selectedImages?: string[]; imageShareBusy?: boolean; onShareImage?: (messageId: string) => void;
+  imageSelectionActive: boolean; imageShareBusy?: boolean; onShareImage?: (messageId: string) => void;
   sharedReplies?: Record<string, { messageId: string; bySelf: boolean }>;
   readBefore?: string;
   unreadBoundary?: BotGroupUnreadBoundary | null;
@@ -2591,7 +2592,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         && !previous.maskAttribution && !message.maskAttribution && !message.threadShare
         && timeline[timelineIndex - 1]?.kind === 'message' && previous.id !== threadRootId
         && Math.floor(previous.createdAt / 60_000) === Math.floor(message.createdAt / 60_000);
-      const canActionMessage = !selectedImages && !queued && message.kind === 'message' && !message.deleted;
+      const canActionMessage = !imageSelectionActive && !queued && message.kind === 'message' && !message.deleted;
       const quotable = canActionMessage && !readOnlyGroup && !!onReply && isMobileGroupMessageQuotable(message, threadRootId);
       const canReact = canActionMessage && !readOnlyGroup && !!onReact && online;
       const openMessageMenu = (anchorRect?: BotGroupMessageAnchorRect) => {
@@ -2621,7 +2622,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         ? () => onOpenTopic(message.threadShare!.threadRootId, message.threadShare!.messageId)
         : undefined;
       const key = rowKey(message.id);
-      const selectable = selectedImages && !queued && message.kind === 'message' && !message.deleted
+      const selectable = imageSelectionActive && !queued && message.kind === 'message' && !message.deleted
         && (!message.threadShare || message.threadShare.status === 'available');
       const fallbackEntryMode: BotGroupChatMode = group.chatMode === 'topic' ? 'topic' : 'standard';
       const messageEntryMode = !threadRootId && group.conversationKind !== 'direct'
@@ -2677,11 +2678,11 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           highlighted={message.id === highlightId}
           highlightNonce={message.id === highlightId ? highlightNonce : 0}
           topicCardMode={topicCardMode}
-          onOpenTopicCard={topicCardMode && !selectedImages && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
+          onOpenTopicCard={topicCardMode && !imageSelectionActive && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
           footer={messageFooter}
           shareThreadHeader={shareThreadHeaderNode}
           onLongPressMessage={canActionMessage ? openMessageMenu : undefined}
-          topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!selectedImages && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={topicCardMode ? false : continued} inlineDate={inlineDate} repeatsOwnMinute={repeatsOwnMinute} timelineDay={timelineDay} dateLabels={dateLabels} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
+          topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!imageSelectionActive && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={topicCardMode ? false : continued} inlineDate={inlineDate} repeatsOwnMinute={repeatsOwnMinute} timelineDay={timelineDay} dateLabels={dateLabels} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
           onMentionMember={onMentionMember} assistantEnabled={group.assistantEnabled}
           quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quotableMessages, message.threadRootId) : undefined}
           onLocateQuote={message.quote && onLocateMessage ? () => onLocateMessage(message.quote!.messageId) : undefined}
