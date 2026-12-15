@@ -340,6 +340,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
           chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
     },
+    resolveTeammateMentions: async (roomId, speakerId, text) => {
+      if (!ports.supportsTeammateMentions || !text.includes('@')) return [];
+      const members = await api<Member[]>(`/conversations/${roomId}/members`);
+      const mentionable = mentionableTeammatesFromMembers(members, speakerId);
+      if (!mentionable?.length) return [];
+      return resolveBotGroupMentions(text, { members: mentionable, allLabels: [] })
+        .botIds.filter(target => target !== speakerId);
+    },
     edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
     readMessage: (roomId, messageId) => readMessage(roomId, messageId),
     refusal: error => error instanceof ChatResponseError
@@ -652,8 +660,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (original) others.lines.unshift(quotedLine(original));
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
     const speaker = s.members.find(m => m.id === source.authorId);
-    const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
-    Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
+    const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId, mentionable: run.mentionable };
+    Object.assign(run, {
+      sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch),
+      mentionable: mentionableTeammates(s, execution.bot_id),
+    });
     const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
@@ -762,12 +773,16 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...omitted, ...recentLines],
     };
   }
-  function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
+  function mentionableTeammatesFromMembers(members: readonly Member[], speakerId: string) {
     if (!ports.supportsTeammateMentions) return undefined;
-    const bots = snapshot.members.filter(member => member.kind === 'bot' && member.state === 'joined');
+    const bots = members.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
-    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
-      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
+    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, members),
+      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, members)] }));
+  }
+
+  function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
+    return mentionableTeammatesFromMembers(snapshot.members, speakerId);
   }
 
   function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId) {

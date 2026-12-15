@@ -63,7 +63,7 @@ it('reads task cards as the file now is, through the cache of its last read', ()
     { op: 'old', kind: 'result' as const, text: 'Old answer' },
     { op: 'new', kind: 'result' as const, text: '@Owner', deduplicateRequester: true as const },
     { op: 'prepared', kind: 'result' as const, text: '@Owner Smith done', deduplicateRequester: true as const, postText: '@Owner @Owner Smith done' },
-    { op: 'already-prepared', kind: 'result' as const, text: '@Owner done', postText: '@Owner done' },
+    { op: 'already-prepared', kind: 'result' as const, text: '@Owner done', postText: '@Owner done', resolveMentions: true as const, postMentions: ['10000000-0000-4000-8000-000000000005'] },
   ] };
   store.save({ b: pending });
   chatServerTaskCards('https://chat.example.test', 'bob', () => true).read();
@@ -84,7 +84,7 @@ it('restores private group task returns only for the original account, device an
   let current = true;
   const create = (actor = 'alice', deviceId = 'desktop', server = endpoint) => createGroupTaskCards({
     current: () => current, store: () => chatServerTaskCards(server, actor, () => current), deviceId: () => deviceId,
-    post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
+    post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], resolveTeammateMentions: async () => [], refusal: () => ({ final: true, gone: false }),
     storedReply: async () => null, inputSender: async () => null,
     labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
     changed() {},
@@ -117,7 +117,7 @@ it('moves a restarted public task and its queued turn from pending storage to th
   const view = { taskId: 'child', deviceId: 'desktop', title: 'Draft', requesterName: 'Alice', botName: 'Bot', state: 'running' as const };
   const create = (actor = 'alice') => createGroupTaskCards({
     current: () => true, store: () => chatServerTaskCards(endpoint, actor, () => true), deviceId: () => 'desktop',
-    post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
+    post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], resolveTeammateMentions: async () => [], refusal: () => ({ final: true, gone: false }),
     storedReply: async () => null, inputSender: async () => null,
     labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
     changed() {},
@@ -167,9 +167,10 @@ it.each([
     return { id: 'posted' };
   });
   const competingMentionLabels = vi.fn(async () => []);
+  const resolveTeammateMentions = vi.fn(async () => ['10000000-0000-4000-8000-000000000099']);
   const warn = vi.fn();
   const cards = createGroupTaskCards({
-    current: () => true, store, deviceId: () => 'desktop', post, competingMentionLabels,
+    current: () => true, store, deviceId: () => 'desktop', post, competingMentionLabels, resolveTeammateMentions,
     edit: async () => ({ revision: 2 }), refusal: () => ({ final: true, gone: false }),
     readTask: async () => ({ title: 'Review', state: 'idle' }),
     inputSender: async () => null, storedReply: async () => null,
@@ -179,6 +180,7 @@ it.each([
   await cards.sync();
   expect(post).toHaveBeenCalledExactlyOnceWith(roomId, botId, expected);
   expect(competingMentionLabels).not.toHaveBeenCalled();
+  expect(resolveTeammateMentions).not.toHaveBeenCalled();
   expect(warn).not.toHaveBeenCalled();
   expect(store().read().card.outbox).toEqual([]);
 });

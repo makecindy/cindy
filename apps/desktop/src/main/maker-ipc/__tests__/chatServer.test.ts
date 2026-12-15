@@ -2639,6 +2639,112 @@ describe('Chat Server result delivery and refresh', () => {
     await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
   });
 
+  it.each([true, false] as const)('resolves teammate @mentions on embedded task replies and results across resumed rounds (supported=%s)', async supported => {
+    const cardId = '70000000-0000-4000-8000-000000000001';
+    const topicId = '70000000-0000-4000-8000-000000000009';
+    const lunaId = '20000000-0000-4000-8000-000000000002';
+    let savedContent: unknown[] = [];
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', accessRevision: 1 },
+      { id: lunaId, kind: 'bot', name: 'Luna', displayName: 'Luna', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', displayName: 'Owner', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner' },
+    ];
+    const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    deps.readInputSenderTask = vi.fn(async (sessionId: string, clientId: string) =>
+      sessionId === 'task-1' && clientId.startsWith('delegated-') ? 'lane'
+        : sessionId === 'lane' && clientId === 'return-input' ? 'task-1' : null);
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: supported ? { groupTeammateMentions: 1 } : {} } };
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
+        id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+        origin: 'user', deleted: false, threadRootId: topicId, content: [{ type: 'text', text: request.excerpt }],
+      } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route.endsWith(`/executions/${execution.id}`) && method === 'POST' && body?.action === 'complete') {
+        savedContent = body.content;
+        return { body: { outputMessageId: cardId } };
+      }
+      if (route.endsWith(`/messages/${cardId}`) && method === 'GET') {
+        return { body: { id: cardId, authorId: botId, content: savedContent, threadRootId: topicId, revision: 1 } };
+      }
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+        posts.push(body);
+        return { body: { id: `70000000-0000-4000-8000-00000000001${posts.length}`, revision: 1 } };
+      }
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
+    await service.settleLaneTurn({ ...terminal, resultText: 'Working' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'delegated-1', resultMessageClientId: 'child-r1', resultText: '@Luna @Bot @所有人 Round 1 fixed' });
+    await vi.advanceTimersByTimeAsync(0);
+    await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'delegated-2', resultMessageClientId: 'child-r2', resultText: '@Luna Round 2 fixed' });
+    await vi.advanceTimersByTimeAsync(0);
+    await service.settleLaneTurn({ ...terminal, sessionId: 'lane', activeInputClientId: 'return-input', resultMessageClientId: 'opener-r1', resultText: '@Luna Summary ready' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(posts).toEqual([
+      expect.objectContaining({
+        operationId: expect.stringMatching(/^task-reply:/),
+        threadRootId: topicId,
+        mentions: supported ? [selfId, lunaId] : [selfId],
+        content: [{ type: 'text', text: '@Luna @Bot @所有人 Round 1 fixed' }],
+      }),
+      expect.objectContaining({
+        operationId: expect.stringMatching(/^task-reply:/),
+        threadRootId: topicId,
+        mentions: supported ? [lunaId] : [],
+        content: [{ type: 'text', text: '@Luna Round 2 fixed' }],
+      }),
+      expect.objectContaining({
+        operationId: expect.stringMatching(/^task-result:/),
+        threadRootId: topicId,
+        mentions: supported ? [lunaId] : [],
+        content: [
+          expect.objectContaining({ namespace: 'cindy.quote' }),
+          { type: 'text', text: '@Luna Summary ready' },
+        ],
+      }),
+    ]);
+  });
+
+  it('resolves teammate @mentions when answering from a thread routed into a card task', async () => {
+    const rootId = '70000000-0000-4000-8000-000000000001';
+    const lunaId = '20000000-0000-4000-8000-000000000002';
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', accessRevision: 1 },
+      { id: lunaId, kind: 'bot', name: 'Luna', displayName: 'Luna', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', displayName: 'Owner', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner' },
+    ];
+    taskCardStore.value = { [rootId]: {
+      roomId, botId, threadRootId: null, taskId: 'task-1', openerTaskId: 'lane', deviceId: null, title: 'Fix login',
+      requesterName: 'Owner', botName: 'Bot', state: 'idle', revision: 1, createdAt: Date.now(), requesterId: selfId,
+    } };
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupTeammateMentions: 1 } } };
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
+        id: execution.source_message_id, seq: '2', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+        origin: 'user', deleted: false, threadRootId: rootId, content: [{ type: 'text', text: 'Continue and notify Luna' }],
+      } };
+      if (route.includes(`threadRootId=${rootId}`)) return { body: [] };
+      return response(route);
+    });
+    await start();
+    const dispatched = vi.mocked(deps.dispatch).mock.calls[0]?.[0];
+    expect(dispatched?.targetSessionId).toBe('task-1');
+    await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: dispatched!.clientId, resultText: '@Luna please review' });
+    expect(deliveries()[0]?.[2]).toMatchObject({ mentions: [lunaId] });
+  });
+
   it('attaches a task entry to the group reply and keeps it in step with the task without overwriting text', async () => {
     const replyId = '70000000-0000-4000-8000-000000000001';
     const box: { message: { id: string; seq: string; authorId: string; author: { kind: string; name: string }; createdAt: string; deleted: boolean; threadRootId: null; revision: number; content: unknown[] } | null } = { message: null };

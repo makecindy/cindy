@@ -16,6 +16,7 @@ export interface GroupTaskCardsDeps {
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;
   competingMentionLabels: (roomId: string, requesterId: string) => Promise<readonly string[]>;
+  resolveTeammateMentions: (roomId: string, speakerId: string, text: string) => Promise<readonly string[]>;
   edit: (roomId: string, messageId: string, actorId: string, body: { operationId: string; expectedRevision: number; content: unknown[] }) =>
     Promise<{ revision?: number } | undefined>;
   readMessage?: (roomId: string, messageId: string) => Promise<{ content: unknown[]; revision?: number; deleted?: boolean; authorId?: string; threadRootId?: string | null } | undefined>;
@@ -200,7 +201,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         const op = opOf('task-reply', key, turn);
         if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
-        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text }];
+        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text, resolveMentions: true }];
       }
       return next;
     });
@@ -230,7 +231,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,
           answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
-          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
+          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true, resolveMentions: true }] };
     });
   }
 
@@ -282,7 +283,27 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         }
       }
       try {
-        if ((names || result) && card.embedded && deps.readMessage) {
+        let mentions = item.postMentions;
+        if (mentions === undefined) {
+          const needsResolve = item.resolveMentions === true && item.text.includes('@');
+          const teammateMentions = needsResolve
+            ? (await deps.resolveTeammateMentions(card.roomId, card.botId, item.text))
+              .filter(target => target !== card.botId)
+            : [];
+          const freshCard = needsResolve ? deps.store().read()[key] : card;
+          if (needsResolve && (!deps.current() || freshCard?.outbox?.[0]?.op !== item.op)) return;
+          const activeCard = freshCard ?? card;
+          const activeNames = !!activeCard.requesterId
+            && (activeCard.resultMentionOp ? item.op === activeCard.resultMentionOp : result);
+          mentions = [...new Set([
+            ...(activeNames && activeCard.requesterId ? [activeCard.requesterId] : []),
+            ...teammateMentions,
+          ])];
+          if (needsResolve) {
+            update(key, fresh => ({ ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postMentions: mentions } : other) }));
+          }
+        }
+        if ((names || result || mentions.length > 0) && card.embedded && deps.readMessage) {
           const live = await deps.readMessage(card.roomId, messageId);
           if (!deps.current() || deps.store().read()[key]?.outbox?.[0]?.op !== item.op) return;
           if (!live || live.deleted || live.authorId !== card.botId
@@ -293,7 +314,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
           threadRootId = result ? live.threadRootId ?? null : live.threadRootId ?? messageId;
         }
         await deps.post(card.roomId, card.botId, {
-          operationId: item.op, mentions: names ? [card.requesterId!] : [],
+          operationId: item.op, mentions,
           ...(threadRootId ? { threadRootId } : {}),
           content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
             { type: 'text', text }],
