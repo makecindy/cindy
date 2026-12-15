@@ -4,14 +4,14 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ComposerDraftAttachment } from '@cindy/device-link';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { buildMobileUploadedAttachment } from '@/session/attachments';
+import { mergeMessageEditDraft } from '@/session/messageEdit';
 import { hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest } from '@/session/syncedComposerDraftStore';
-import {
-  resetUseSyncedComposerDraftForTest, useRemoteDraftImagePreviews, useSyncedComposerDraft, type UseSyncedComposerDraftResult,
-} from '@/session/useSyncedComposerDraft';
+import * as syncedDraft from '@/session/useSyncedComposerDraft';
 import {
   composerDocumentFromSerializedMessage, composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual,
   emptyComposerDocument, normalizeComposerDocument, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument,
@@ -27,6 +27,7 @@ import * as rewind from '@/session/rewindPreview';
 import * as rewindSource from '@/session/rewindAttachmentSource';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
+const { resetUseSyncedComposerDraftForTest, useRemoteDraftImagePreviews, useSyncedComposerDraft } = syncedDraft;
 const disk = vi.hoisted(() => new Map<string, string>());
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -43,9 +44,11 @@ function callbacks(path: string, names: string[]) {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const compiled = new Map<string, string>();
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.includes(node.name.text)
-      && node.initializer && ts.isCallExpression(node.initializer)) {
-      const body = node.initializer.arguments[0].getText(source);
+    if ((ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)) && node.name
+      && ts.isIdentifier(node.name) && names.includes(node.name.text)) {
+      const body = ts.isFunctionDeclaration(node) ? node.getText(source)
+        : node.initializer && ts.isCallExpression(node.initializer) && node.initializer.arguments[0].getText(source);
+      if (!body) throw new Error('Missing callback body ' + node.name.text);
       compiled.set(node.name.text, ts.transpileModule('return (' + body + ');', {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
       }).outputText);
@@ -64,6 +67,7 @@ const bubble = callbacks('src/session/MessageRenderer.tsx', ['selectControlActio
 const page = callbacks('app/sessions/[sessionId].tsx', [
   'previewRewindAtMessage', 'confirmRewind', 'cancelRewind', 'applyComposerDocument',
   'composerAttachmentPreviews', 'composerGalleryImages', 'restoreMessageEditStash', 'exitQueueEdit', 'syncedComposerDraft',
+  'persistMessageEditDraft',
 ]);
 const createdAt = '2026-01-01T00:00:00Z';
 const session: RemoteSession = {
@@ -112,7 +116,7 @@ function fixture() {
     pendingSkillSelectionRef: { current: null }, voiceDictationMarks: { clear: vi.fn(), noteDraft: vi.fn() },
     voiceDictationScope: () => session.id, saveComposerDocumentDraft: vi.fn(), saveComposerDraft: vi.fn(),
     clearQuotes: vi.fn(), sendInFlightRef: { current: false },
-    syncedComposerDraftRef: { current: null as UseSyncedComposerDraftResult | null },
+    syncedComposerDraftRef: { current: null as syncedDraft.UseSyncedComposerDraftResult | null },
     composerDocumentProjectedText, resolveComposerDraftSyncAction,
     attachmentsRef: { current: [] as RemoteSerializedAttachment[] }, setAttachments: vi.fn(), setAttachmentError: vi.fn(),
   };
@@ -171,9 +175,10 @@ describe('reopening a rewound draft', () => {
     leave();
     vi.useRealTimers();
   });
-  async function open(deviceId = 'host', sessionKey = 's1', connected = false, busy?: string) {
+  async function open(deviceId = 'host', sessionKey = 's1', connected = false, busy?: string, initialText = '') {
     const h = fixture();
     const { b } = h;
+    if (initialText) h.applyComposerDocument(textComposerDocument(initialText), { persist: false });
     if (busy === 'uploading') b.hasAttachmentInput.mockReturnValue(true);
     if (busy === 'picked') b.attachmentsRef.current = [picked];
     if (busy === 'typing') b.draftRef.current = 'mine';
@@ -370,15 +375,19 @@ describe('reopening a rewound draft', () => {
     return uploadImage(h);
   }
 
-  async function uploadImage(h: Awaited<ReturnType<typeof open>>) {
+  async function uploadImage(h: Awaited<ReturnType<typeof open>>, previous: ComposerDraftAttachment[] = [], leaveBeforeReceipt = false) {
+    const name = previous.length ? 'replacement.png' : 'new.png';
     const upload = buildMobileUploadedAttachment({
-      ossKey: 'uploads/new.png', name: 'new.png', size: 123, sha256: 'a'.repeat(64),
+      ossKey: 'uploads/' + name, name, size: 123, sha256: (previous.length ? 'b' : 'a').repeat(64),
     })!;
-    const { id, name, mimeType, size, ext } = upload;
+    const { id, mimeType, size, ext } = upload;
     const mediaUrl = 'cindy-media://blobs/' + upload.sha256 + '.png';
     const attachment = { id, name, mimeType, size, ext, category: 'image' as const, mediaUrl, addedAt: 2 };
-    const draft = { sessionKey: 's1', text: '', attachments: [attachment], revision: 5, updatedAt: 2 };
-    invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft, attachment });
+    const draft = { sessionKey: 's1', text: '', attachments: [...previous, attachment], revision: 5 + previous.length, updatedAt: 2 };
+    invoke.mockImplementationOnce(async () => {
+      if (leaveBeforeReceipt) unmount();
+      return { applied: true, revision: draft.revision, draft, attachment };
+    });
     h.b.attachmentsRef.current = [...h.b.attachmentsRef.current, upload];
     await act(async () => {
       h.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
@@ -389,6 +398,80 @@ describe('reopening a rewound draft', () => {
     ]);
     return { h, draft, attachment };
   }
+
+  it.each(['upload', 'late upload', 'text', 'late text'] as const)('excludes skipped host files from replacement receipts and pushes (%s)', async mode => {
+    const { draft: previous } = await rewindThenUpload();
+    leave();
+    invoke.mockResolvedValueOnce({ ...previous, draft: previous });
+    const uploading = mode === 'upload' || mode === 'late upload';
+    const next = await open('host', 's1', true, uploading ? 'uploading' : 'typing');
+    next.b.hasAttachmentInput.mockReturnValue(false);
+    const draft = uploading ? (await uploadImage(next, previous.attachments, mode === 'late upload')).draft
+      : { ...previous, revision: 6, updatedAt: 3, text: 'replacement' };
+    const expected = draft.attachments.slice(1).map(({ id }) => ({ id }));
+    if (!uploading) {
+      invoke.mockResolvedValueOnce({ applied: true, revision: 6, draft });
+      next.applyComposerDocument(textComposerDocument(draft.text));
+      if (mode === 'late text') unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
+        expect.objectContaining({ op: 'setText', text: draft.text }),
+      ]);
+    }
+    if (mode === 'upload' || mode === 'text') {
+      const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+      act(() => push('host', { ...draft, op: mode === 'upload' ? 'addAttachment' : 'setText', draft }));
+      expect((await next.resend()).files ?? []).toMatchObject(expected);
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    const saved = await reopenAndResend();
+    expect(saved.files ?? []).toMatchObject(mode === 'late upload' ? [] : expected);
+    expect(saved.text).toBe(draft.text);
+    leave();
+    invoke.mockResolvedValueOnce({ ...draft, draft });
+    const reconnected = await open('host', 's1', true);
+    expect((await reconnected.resend()).files ?? []).toMatchObject(expected);
+    expect(invoke).toHaveBeenCalledTimes(5);
+    if (mode === 'text') {
+      const empty = { ...draft, revision: 7, text: '' };
+      invoke.mockResolvedValueOnce({ applied: true, revision: 7, draft: empty });
+      reconnected.applyComposerDocument(emptyComposerDocument());
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      leave();
+      expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
+      invoke.mockResolvedValueOnce({ ...empty, draft: empty });
+      const reopened = await open('host', 's1', true);
+      expect((await reopened.resend()).files ?? []).toEqual([]);
+      const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+      act(() => push('host', { sessionKey: 's1', op: 'clear', draft: null, revision: 8, updatedAt: 8, clearedAt: 8 }));
+      act(() => push('host', { ...empty, op: 'addAttachment', revision: 9, draft: { ...empty, revision: 9 } }));
+      expect((await reopened.resend()).files).toMatchObject([{ id: previous.attachments[0].id }]);
+    }
+  });
+
+  it.each(['pending', 'sent'] as const)('keeps the matching rewind stash when editing finishes offscreen (%s)', async mode => {
+    const { h, attachment } = await rewindThenUpload();
+    const stash = textComposerDocument('stashed');
+    h.applyComposerDocument(stash);
+    await h.render({ connected: false, paused: true });
+    unmount();
+    const replacement = mode === 'sent' ? null : textComposerDocument('edited');
+    const saved = vi.fn();
+    page('persistMessageEditDraft', {
+      ...h.b, ...syncedDraft, mergeMessageEditDraft, readComposerDocumentDraftSync: () => stash,
+      saveComposerDraft: saved, stashedAttachments: h.b.attachmentsRef.current,
+    })('s1', { stash, replacement });
+    const text = replacement ? 'edited\n\nstashed' : 'stashed';
+    expect(saved).toHaveBeenCalledWith('s1', text);
+    await vi.advanceTimersByTimeAsync(500);
+    leave();
+    const next = await open('host', 's1', false, undefined, text);
+    next.applyComposerDocument(textComposerDocument(text + '!'));
+    await vi.advanceTimersByTimeAsync(500);
+    const sent = await reopenAndResend();
+    expect(sent.text).toBe(text + '!');
+    expect(sent.files).toMatchObject([{ url: image.url }, inline, file, { id: attachment.id }]);
+  });
 
   it('preserves a skipped draft across host echoes without copying hidden uploads into new text', async () => {
     const { draft } = await rewindThenUpload();

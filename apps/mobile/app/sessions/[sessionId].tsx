@@ -110,6 +110,7 @@ import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cance
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import {
+  updateStashedRewindText,
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
@@ -9070,21 +9071,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (hasBlockingPendingQueue) cancelMessageEdit();
   }, [cancelMessageEdit, hasBlockingPendingQueue, messageEditing]);
 
-  function persistMessageEditDraft(draftSessionId: string, input: { stash: ComposerDocument; replacement: ComposerDocument | null }) {
-    const merged = mergeMessageEditDraft({
-      stored: readComposerDocumentDraftSync(draftSessionId),
-      ...input,
-    });
-    saveComposerDraft(draftSessionId, composerDocumentProjectedText(merged));
-    saveComposerDocumentDraft(draftSessionId, merged);
-  }
-
   async function submitMessageEdit(documentOverride?: ComposerDocument) {
     const editing = messageEditingRef.current;
     if (!editing || messageEditSubmittingRef.current || sendInFlightRef.current) return;
     if (!deviceId || !canUseComposer) return;
+    const owner = getMobileAuthOwner();
+    const { stashedAttachments } = editing;
     const seq = messageEditSeqRef.current;
-    const stillCurrent = () => messageEditSeqRef.current === seq && outboxSessionAliveRef.current === sessionId;
+    const currentSession = () => outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
+    const stillCurrent = () => messageEditSeqRef.current === seq && currentSession() && isMobileAuthOwnerCurrent(owner);
+    function persistMessageEditDraft(draftSessionId: string, input: { stash: ComposerDocument; replacement: ComposerDocument | null }) {
+      const stored = readComposerDocumentDraftSync(draftSessionId);
+      const merged = mergeMessageEditDraft({ stored, ...input });
+      const text = composerDocumentProjectedText(merged);
+      if (deviceId && (!stored || composerDocumentsEqual(stored, input.stash))) {
+        updateStashedRewindText(deviceId, draftSessionId, composerDocumentProjectedText(input.stash), stashedAttachments, text);
+      }
+      saveComposerDraft(draftSessionId, text);
+      saveComposerDocumentDraft(draftSessionId, merged);
+    }
     let document = documentOverride ?? composerDocumentRef.current;
     const inputAtSend = composerInputRef.current;
     if (!documentOverride && inputAtSend?.flushDocument) {
@@ -9127,6 +9132,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : {}),
           stillCurrent,
         });
+        if (!isMobileAuthOwnerCurrent(owner)) return;
       } catch (err) {
         if (stillCurrent()) setError(messageEditErrorText(err) ?? humanizeRemoteError(err));
         return;
@@ -9155,8 +9161,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         messageEditResend: true,
         voiceDictation: editVoiceDictation,
       });
+      if (!isMobileAuthOwnerCurrent(owner)) return;
       await requestSync({ reason: 'rewind-commit', replaceMessages: true }).catch(() => undefined);
-      if (outboxSessionAliveRef.current !== sessionId) {
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!currentSession()) {
         persistMessageEditDraft(sessionId, {
           stash: editing.stashedDocument,
           replacement: accepted === true ? null : resendDocument,

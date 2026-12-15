@@ -21,6 +21,7 @@ export interface SyncedComposerDraftCacheEntry {
   text: string;
   attachments: ComposerDraftAttachment[];
   rewindAttachments?: RemoteSerializedAttachment[];
+  skippedHostAttachmentIds?: string[];
   hostClearedAt?: number;
   revision: number;
   updatedAt: number;
@@ -119,6 +120,7 @@ function hasRetainedEntryState(entry: SyncedComposerDraftCacheEntry | undefined)
     hasVisibleDraftContent(entry) ||
     Boolean(entry.pendingClear) ||
     entry.dirtyText === true ||
+    (entry.skippedHostAttachmentIds?.length ?? 0) > 0 ||
     (entry.pendingRemovedAttachmentIds?.length ?? 0) > 0
   );
 }
@@ -144,6 +146,17 @@ function updatePresenceIndex(
   }
 }
 
+function readAttachmentIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+}
+
+function visibleDraftEntry(entry: SyncedComposerDraftCacheEntry) {
+  const skipped = entry.skippedHostAttachmentIds;
+  if (!skipped?.length) return entry;
+  return { ...entry, attachments: entry.attachments.filter(item => !skipped.includes(item.id)) };
+}
+
 function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | null {
   if (!raw) return null;
   try {
@@ -157,21 +170,15 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
     ) {
       return null;
     }
-    const pendingRemovedAttachmentIds = Array.isArray(parsed.pendingRemovedAttachmentIds)
-      ? [
-          ...new Set(
-            parsed.pendingRemovedAttachmentIds.filter(
-              (item): item is string => typeof item === 'string' && item.length > 0,
-            ),
-          ),
-        ]
-      : undefined;
+    const pendingRemovedAttachmentIds = readAttachmentIds(parsed.pendingRemovedAttachmentIds);
+    const skippedHostAttachmentIds = readAttachmentIds(parsed.skippedHostAttachmentIds);
     const rewindAttachments = readCachedRewindAttachments(parsed.rewindAttachments, parsed.sessionKey);
-    return {
+    return visibleDraftEntry({
       deviceId: parsed.deviceId,
       sessionKey: parsed.sessionKey,
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+      ...(skippedHostAttachmentIds?.length ? { skippedHostAttachmentIds } : {}),
       ...(rewindAttachments.length ? { rewindAttachments } : {}),
       ...(rewindAttachments.length && Number.isFinite(parsed.hostClearedAt) ? { hostClearedAt: parsed.hostClearedAt } : {}),
       revision:
@@ -200,7 +207,7 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
       ...(pendingRemovedAttachmentIds && pendingRemovedAttachmentIds.length > 0
         ? { pendingRemovedAttachmentIds }
         : {}),
-    };
+    });
   } catch {
     return null;
   }
@@ -316,6 +323,7 @@ export function writeSyncedComposerDraft(
 ): void {
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
+  if (entry) entry = visibleDraftEntry(entry);
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
   entryMutationEpochs.delete(cKey);
   entryMutationEpochs.set(cKey, ++mutationCounter);
