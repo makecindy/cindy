@@ -14,6 +14,23 @@ export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
   return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
 }
 
+export function buildRunningActivityAtByRow(
+  localRunningActivityAt: ReadonlyMap<string, number>,
+  remoteRunningActivityAtByRow: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> | undefined {
+  if (localRunningActivityAt.size === 0 && remoteRunningActivityAtByRow.size === 0) {
+    return undefined;
+  }
+  const combined = new Map<string, number>();
+  for (const [sessionId, ts] of localRunningActivityAt) {
+    if (Number.isFinite(ts) && ts > 0) combined.set(`:${sessionId}`, ts);
+  }
+  for (const [rowKey, ts] of remoteRunningActivityAtByRow) {
+    if (Number.isFinite(ts) && ts > 0) combined.set(rowKey, ts);
+  }
+  return combined.size > 0 ? combined : undefined;
+}
+
 export function isRemoteTaskRunning(phase: RemoteSessionActivityPhase | undefined, starting: boolean): boolean {
   return phase === 'running' || (!phase && starting);
 }

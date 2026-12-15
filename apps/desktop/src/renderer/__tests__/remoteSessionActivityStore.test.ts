@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
   dropStaleRemoteTerminalActivity,
   getRemoteLiveGeneration,
+  getRemoteRunningActivityAtByRow,
   getRemoteSessionActivity,
   isRemoteSessionActivityActive,
   removeRemoteSessionActivityEntry,
@@ -292,5 +293,68 @@ describe('remoteSessionActivityStore', () => {
     expect(getRemoteSessionActivity('same', 'b')).toBeUndefined();
     clearRemoteSessionActivity();
     expect(getRemoteSessionActivity('same', 'a')).toBeUndefined();
+  });
+
+  it('tracks remote running progress timestamps without bumping stalled duplicates and clears on stop or disconnect', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      applyRemoteSessionActivity('dev-a', {
+        sessionId: 'same',
+        phase: 'running',
+        workingPhase: 'thinking',
+        compactDetail: 'Step 1',
+      });
+      const initialMap = getRemoteRunningActivityAtByRow();
+      expect(initialMap.get('dev-a:same')).toBe(10_000);
+
+      // Identical replay snapshot for a stalled task must not bump the timestamp.
+      vi.setSystemTime(15_000);
+      applyRemoteSessionActivity('dev-a', {
+        sessionId: 'same',
+        phase: 'running',
+        workingPhase: 'thinking',
+        compactDetail: 'Step 1',
+      });
+      expect(getRemoteRunningActivityAtByRow()).toBe(initialMap);
+      expect(getRemoteRunningActivityAtByRow().get('dev-a:same')).toBe(10_000);
+
+      // Distinct running progress advances the timestamp.
+      vi.setSystemTime(20_000);
+      applyRemoteSessionActivity('dev-a', {
+        sessionId: 'same',
+        phase: 'running',
+        workingPhase: 'tool',
+        compactDetail: 'Step 2',
+      });
+      expect(getRemoteRunningActivityAtByRow().get('dev-a:same')).toBe(20_000);
+
+      // Another device with the same session ID is isolated by device row key.
+      vi.setSystemTime(25_000);
+      applyRemoteSessionActivity('dev-b', {
+        sessionId: 'same',
+        phase: 'running',
+        workingPhase: 'thinking',
+        compactDetail: 'Other',
+      });
+      expect(getRemoteRunningActivityAtByRow().get('dev-a:same')).toBe(20_000);
+      expect(getRemoteRunningActivityAtByRow().get('dev-b:same')).toBe(25_000);
+
+      // Transitioning to terminal/interaction clears dev-a without touching dev-b.
+      applyRemoteSessionActivity('dev-a', {
+        sessionId: 'same',
+        phase: 'completed',
+        attention: true,
+        compactDetail: 'Done',
+      });
+      expect(getRemoteRunningActivityAtByRow().has('dev-a:same')).toBe(false);
+      expect(getRemoteRunningActivityAtByRow().get('dev-b:same')).toBe(25_000);
+
+      // Disconnecting dev-b clears its entries.
+      removeRemoteSessionActivityForDevice('dev-b');
+      expect(getRemoteRunningActivityAtByRow().size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

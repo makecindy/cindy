@@ -4,12 +4,21 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
 import {
   compareSessionGroupsByPriority,
+  sessionRecencyMs,
   sortSessionsForMainList,
   type MainListPriorityContext,
 } from './mainListModel';
 import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore';
-import { sessionCreatedMs } from './dateSessionGrouping';
+import { sessionActivityMs, sessionCreatedMs } from './dateSessionGrouping';
 import { projectKeyComparisonKey, withProjectSessions, type ProjectNode } from './projectGrouping';
+
+function hasRunningRecencyBoost(
+  sessions: readonly Session[],
+  priorityContext: MainListPriorityContext | undefined,
+): boolean {
+  if (!priorityContext?.runningActivityAtByRow?.size) return false;
+  return sessions.some((session) => sessionRecencyMs(session, priorityContext) > sessionActivityMs(session));
+}
 
 export function sortSessionsForSidebar(
   sessions: readonly Session[],
@@ -17,7 +26,11 @@ export function sortSessionsForSidebar(
   priorityContext?: MainListPriorityContext,
 ): Session[] {
   if (sessions.length < 2) return sessions.slice();
-  if (sortBy === 'created' || (sortBy === 'priority' && priorityContext)) {
+  if (
+    sortBy === 'created' ||
+    (sortBy === 'priority' && priorityContext) ||
+    (sortBy === 'recency' && hasRunningRecencyBoost(sessions, priorityContext))
+  ) {
     return sortSessionsForMainList(sessions, sortBy, priorityContext);
   }
   return sessions.slice();
@@ -75,6 +88,24 @@ export function sortProjectsForSidebar(
     return withSortedSessions.sort((a, b) =>
       compareSessionGroupsByPriority(a.sessions, b.sessions, priorityContext),
     );
+  }
+
+  if (
+    sortBy === 'recency' &&
+    priorityContext &&
+    withSortedSessions.some((project) => hasRunningRecencyBoost(project.sessions, priorityContext))
+  ) {
+    return withSortedSessions
+      .map((project, index) => ({
+        project,
+        index,
+        recencyMs: project.sessions.reduce(
+          (max, session) => Math.max(max, sessionRecencyMs(session, priorityContext)),
+          0,
+        ),
+      }))
+      .sort((a, b) => b.recencyMs - a.recencyMs || a.index - b.index)
+      .map(({ project }) => project);
   }
 
   return withSortedSessions;

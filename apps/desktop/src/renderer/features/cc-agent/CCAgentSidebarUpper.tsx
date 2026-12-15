@@ -73,7 +73,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useLocalRunningActivityAtMap, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -232,7 +232,7 @@ import {
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
+import { buildRunningActivityAtByRow, sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -263,6 +263,7 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
+  useRemoteRunningActivityAtByRow,
   useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -2079,6 +2080,14 @@ function ExpandedView({
     selectedMachineId,
   ]);
 
+  const trackRunningRecency = filter.sortBy !== 'created' || taskListMode === 'inbox';
+  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
+  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
+  const runningActivityAtByRow = useMemo(
+    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
+    [localRunningActivityAt, remoteRunningActivityAtByRow],
+  );
+
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -2086,6 +2095,7 @@ function ExpandedView({
     }
     const base = {
       runningSessionIds: displayRunningSessionIds,
+      runningActivityAtByRow,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
       remoteUnreadScheduleRows,
@@ -2123,6 +2133,7 @@ function ExpandedView({
     activeSessionId,
     attentionKinds,
     displayRunningSessionIds,
+    runningActivityAtByRow,
     remoteActivityRevision,
     remoteUnreadScheduleRows,
     remoteWaitingRows,
@@ -2134,7 +2145,11 @@ function ExpandedView({
     visibleUnclassified,
   ]);
   const projectPriorityContext = projectPriorityProjection.context;
-  const pinnedSortContext = filter.sortBy === 'priority' ? projectPriorityContext : undefined;
+  const pinnedSortContext =
+    filter.sortBy === 'priority' ||
+    (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
+      ? projectPriorityContext
+      : undefined;
   const sortedPinnedEntries = useMemo(
     () => sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) =>
       entry.kind === 'project'
@@ -4606,6 +4621,12 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const railLocalRunningActivityAt = useLocalRunningActivityAtMap(sortBy !== 'created');
+  const railRemoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(sortBy !== 'created');
+  const railRunningActivityAtByRow = useMemo(
+    () => buildRunningActivityAtByRow(railLocalRunningActivityAt, railRemoteRunningActivityAtByRow),
+    [railLocalRunningActivityAt, railRemoteRunningActivityAtByRow],
+  );
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const attention = new Set(notifications);
@@ -4618,10 +4639,11 @@ function RailPanels({
     }
     return sortSessionsForMainList(cindyMake, sortBy, {
       runningSessionIds: running,
+      runningActivityAtByRow: railRunningActivityAtByRow,
       attentionSessionIds: attention,
       waitingSessionIds: waiting,
     });
-  }, [cindyMake, sortBy, runningSessionIds, notifications, urgentSet, remoteActivityRevision]);
+  }, [cindyMake, sortBy, runningSessionIds, railRunningActivityAtByRow, notifications, urgentSet, remoteActivityRevision]);
 
   const visibilityActiveId = activeSessionId ?? viewedSessionId;
 

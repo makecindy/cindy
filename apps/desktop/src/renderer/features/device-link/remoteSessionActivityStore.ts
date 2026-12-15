@@ -39,11 +39,15 @@ export function isRemoteSessionActivityActive(
 
 const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
 const actionableListeners = new Set<() => void>();
+const runningActivityListeners = new Set<() => void>();
 const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
 const liveGenerations = new Map<string, number>();
 let liveGenerationSequence = 0;
 const EMPTY_ACTIONABLE_REMOTE_ACTIVITIES: ReadonlyMap<string, RemoteSessionActivity> = new Map();
 let actionableRemoteActivities: ReadonlyMap<string, RemoteSessionActivity> = EMPTY_ACTIONABLE_REMOTE_ACTIVITIES;
+const EMPTY_REMOTE_RUNNING_ACTIVITY_AT: ReadonlyMap<string, number> = new Map();
+const runningActivityByRow = new Map<string, number>();
+let remoteRunningActivityAt: ReadonlyMap<string, number> = EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
 type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
 const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
 const remoteErrorExpiresAt = new Map<string, { deviceId: string; sessionId: string; expiresAt: number }>();
@@ -143,6 +147,45 @@ function syncActionableRemoteActivities(): boolean {
   }
   actionableRemoteActivities = next.size === 0 ? EMPTY_ACTIONABLE_REMOTE_ACTIVITIES : next;
   return true;
+}
+
+function remoteRunningActivityRowKey(deviceId: string, sessionId: string): string {
+  return `${deviceId}:${sessionId}`;
+}
+
+function syncRemoteRunningActivityAtSnapshot(): void {
+  remoteRunningActivityAt = runningActivityByRow.size === 0
+    ? EMPTY_REMOTE_RUNNING_ACTIVITY_AT
+    : new Map(runningActivityByRow);
+  for (const l of runningActivityListeners) l();
+}
+
+function recordRemoteRunningActivity(deviceId: string, sessionId: string, nowMs: number = Date.now()): void {
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return;
+  const key = remoteRunningActivityRowKey(deviceId, sessionId);
+  const prev = runningActivityByRow.get(key);
+  const next = prev === undefined ? nowMs : Math.max(prev, nowMs);
+  if (prev === next) return;
+  runningActivityByRow.set(key, next);
+  syncRemoteRunningActivityAtSnapshot();
+}
+
+function deleteRemoteRunningActivityForSession(deviceId: string, sessionId: string): void {
+  if (runningActivityByRow.delete(remoteRunningActivityRowKey(deviceId, sessionId))) {
+    syncRemoteRunningActivityAtSnapshot();
+  }
+}
+
+function deleteRemoteRunningActivityForDevice(deviceId: string): void {
+  const prefix = `${deviceId}:`;
+  let removed = false;
+  for (const key of runningActivityByRow.keys()) {
+    if (key.startsWith(prefix)) {
+      runningActivityByRow.delete(key);
+      removed = true;
+    }
+  }
+  if (removed) syncRemoteRunningActivityAtSnapshot();
 }
 
 function clearSuppressionEntry(deviceId: string, sessionId: string): void {
@@ -355,6 +398,29 @@ export function useActionableRemoteSessionActivities(
   );
 }
 
+function subscribeRemoteRunningActivityAt(listener: () => void): () => void {
+  runningActivityListeners.add(listener);
+  return () => {
+    runningActivityListeners.delete(listener);
+  };
+}
+
+function getEmptyRemoteRunningActivityAt(): ReadonlyMap<string, number> {
+  return EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
+}
+
+export function getRemoteRunningActivityAtByRow(): ReadonlyMap<string, number> {
+  return remoteRunningActivityAt;
+}
+
+export function useRemoteRunningActivityAtByRow(enabled = true): ReadonlyMap<string, number> {
+  return useSyncExternalStore(
+    enabled ? subscribeRemoteRunningActivityAt : subscribeNever,
+    enabled ? getRemoteRunningActivityAtByRow : getEmptyRemoteRunningActivityAt,
+    enabled ? getRemoteRunningActivityAtByRow : getEmptyRemoteRunningActivityAt,
+  );
+}
+
 export function useRemoteSessionActivityRevision(scope: 'all' | 'phase' = 'all'): number {
   const snapshot = scope === 'phase' ? getRemoteSessionPhaseRevision : getRemoteSessionActivityRevision;
   return useSyncExternalStore(subscribeRemoteSessionActivity, snapshot, snapshot);
@@ -415,6 +481,17 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
   if (current && sameActivity(current, next)) return;
   activityMap.set(sessionId, next);
   syncRemoteErrorExpiry(deviceId, sessionId, next);
+  if (next.phase === 'running') {
+    if (
+      current?.phase !== 'running' ||
+      current.workingPhase !== next.workingPhase ||
+      current.compactDetail !== next.compactDetail
+    ) {
+      recordRemoteRunningActivity(deviceId, sessionId);
+    }
+  } else {
+    deleteRemoteRunningActivityForSession(deviceId, sessionId);
+  }
   emit(deviceId, sessionId, current?.phase !== next.phase || !isRemoteSessionActivityActive(next));
 }
 
@@ -471,6 +548,7 @@ export function removeRemoteSessionActivityEntry(
   if (!deviceId) return;
   clearSuppressionEntry(deviceId, sessionId);
   syncRemoteErrorExpiry(deviceId, sessionId, undefined);
+  deleteRemoteRunningActivityForSession(deviceId, sessionId);
   const activityMap = activityByDevice.get(deviceId);
   if (!activityMap?.delete(sessionId)) return;
   if (activityMap.size === 0) activityByDevice.delete(deviceId);
@@ -481,11 +559,18 @@ export function removeRemoteSessionActivityForDevice(deviceId: string): void {
   suppressedByDevice.delete(deviceId);
   liveGenerations.delete(deviceId);
   dropRemoteErrorExpiriesForDevice(deviceId);
+  deleteRemoteRunningActivityForDevice(deviceId);
   if (activityByDevice.delete(deviceId)) emit(deviceId);
 }
 
 export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {
-  if (activityByDevice.size === 0 && suppressedByDevice.size === 0 && liveGenerations.size === 0 && remoteErrorExpiresAt.size === 0) return;
+  if (
+    activityByDevice.size === 0 &&
+    suppressedByDevice.size === 0 &&
+    liveGenerations.size === 0 &&
+    remoteErrorExpiresAt.size === 0 &&
+    runningActivityByRow.size === 0
+  ) return;
   if (matchesDevice) {
     for (const deviceId of new Set([
       ...activityByDevice.keys(),
@@ -501,6 +586,10 @@ export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) =>
   remoteErrorExpiresAt.clear();
   clearRemoteErrorExpiryTimer();
   activityByDevice.clear();
+  if (runningActivityByRow.size > 0) {
+    runningActivityByRow.clear();
+    syncRemoteRunningActivityAtSnapshot();
+  }
   emit();
 }
 
