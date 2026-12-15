@@ -37,23 +37,30 @@ export function UsageWidgetBridge() {
     const generation = accountGeneration;
     let active = true;
     let pending = false;
+    let queuedResume = false;
     let timer: ReturnType<typeof setInterval> | undefined;
     const refresh = async () => {
       if (pending || AppState.currentState !== 'active') return;
       pending = true;
+      const id = ++refreshId.current;
       try {
-        const id = ++refreshId.current;
         await refreshUsageWidgets(latest, generation, () => active && id === refreshId.current);
       } catch {
       } finally {
         pending = false;
+        if (queuedResume) {
+          queuedResume = false;
+          if (active && id === refreshId.current) void refresh();
+        }
       }
     };
     const resume = () => {
+      const returning = timer === undefined;
       clearInterval(timer);
       timer = undefined;
       if (AppState.currentState !== 'active') return;
-      void refresh();
+      if (returning && pending) queuedResume = true;
+      else void refresh();
       timer = setInterval(() => void refresh(), REFRESH_MS);
     };
     resume();
