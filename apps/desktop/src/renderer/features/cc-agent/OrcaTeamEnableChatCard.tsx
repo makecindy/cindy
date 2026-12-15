@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import { Bot, Check, Clock3, SquareTerminal, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { workerDeviceName } from './workerArchive';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -85,8 +86,8 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const canRetry = viewId !== null && retryableFailures(run).length > 0;
   const leadComputer = run.canvas?.lead.computer;
   const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
-  const defaultDevice = leadComputerName || t(run.leadDeviceId || leadComputer?.isCurrent === false
-    ? 'orca.teamChatCard.taskComputer' : 'orca.createWorker.thisComputer');
+  const leadRunsHere = leadComputer?.isCurrent ?? !run.leadDeviceId;
+  const defaultDevice = workerDeviceName(t, leadRunsHere ? undefined : { deviceName: leadComputerName }, 'orca.teamChatCard.taskComputer');
 
   return (
     <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
@@ -108,7 +109,9 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
           const { name, model } = display.members[index];
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
-          const device = form.executionDeviceName ?? defaultDevice;
+          const device = form.executionDeviceId
+            ? workerDeviceName(t, { deviceName: form.executionDeviceName })
+            : defaultDevice;
           const followsCompanion = !!form.botId && !form.model;
           const customConnection = !!form.modelGroup && !form.providerId;
           const Icon = form.botId ? Bot : SquareTerminal;

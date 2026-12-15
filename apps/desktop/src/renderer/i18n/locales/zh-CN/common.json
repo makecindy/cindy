@@ -24342,6 +24342,7 @@
         },
         "blank": "空白团队",
         "modified": "修改未保存",
+        "adjustedForThisRun": "仅本次调整",
         "restore": "还原为已保存的团队",
         "removeConfirmTitle": "移除常用团队？",
         "removeConfirmBody": "「{{name}}」将从常用团队中移除。已经创建的团队和成员不受影响。",
@@ -27688,6 +27689,7 @@
       "allowCredits": "配额用完后用 credits 继续",
       "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
+      "sourceOffAlignmentHint": "关闭后，新任务不再用它。正在用它的任务保持不变，直到应用对齐；来源不可用时仍会自动换走。",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {

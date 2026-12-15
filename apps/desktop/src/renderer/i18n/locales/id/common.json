@@ -24439,6 +24439,7 @@
         },
         "blank": "Tim kosong",
         "modified": "Belum disimpan",
+        "adjustedForThisRun": "Hanya kali ini",
         "restore": "Pulihkan tim tersimpan",
         "removeConfirmTitle": "Hapus tim tersimpan?",
         "removeConfirmBody": "“{{name}}” akan dihapus dari daftar tim tersimpan. Tim dan anggota yang sudah dibuat tidak akan terpengaruh.",
@@ -27805,6 +27806,7 @@
       "allowCredits": "Lanjutkan dengan credits saat kuota habis",
       "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
       "useSource": "Biarkan mode ini memakai {{name}}",
+      "sourceOffAlignmentHint": "Tugas baru melewati sumber ini. Tugas yang sudah ada tetap menggunakannya sampai penyelarasan diterapkan, kecuali jika sumber tidak tersedia.",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
       "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {

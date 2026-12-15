@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "telegramBot:set-online",
+  "row": "| `telegramBot:set-online` | invoke | contract | — | 0 | `packages/lizi-im/src/telegram/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

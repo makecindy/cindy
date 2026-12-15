@@ -1401,7 +1401,9 @@ export class DeviceLinkClient {
   private moveRelayPendingToDirect(deviceId: string): number {
     const peer = this.peerTransport.get(deviceId);
     if (!peer?.reliable || !this.isPeerSendReady(peer)) return 0;
-    const moving = [...peer.pending.values()].filter(pending => pending.sent && pending.path === 'relay');
+    const moving = [...peer.pending.values()].filter(
+      pending => pending.sent && pending.path === 'relay' && !pending.sendGuard,
+    );
     if (moving.length === 0) return 0;
     this.stallDiagnostics.record('send', { outcome: 'moved-to-direct', dst: diagnosticRef(deviceId),
       moved: moving.length, transport: this.transportDiagnostic(deviceId) });
@@ -7027,6 +7029,7 @@ export class DeviceLinkClient {
     const budget = this.recoveryPassBudget();
     let framesSpent = 0;
     const head = peer.pending.values().next().value;
+    const guardedRelayHeadPending = head?.sent && head.path === 'relay' && head.sendGuard !== undefined;
     const headCoolingOnOrderedRelay = Boolean(
       !opts.ignoreInterval
       && head?.sent
@@ -7058,6 +7061,7 @@ export class DeviceLinkClient {
         continue;
       }
       if (pending.path === 'direct' && pending.sent && !opts.ignoreInterval) {
+        if (guardedRelayHeadPending) continue;
         this.detachDirectPath(dst, 'ack-timeout');
         return;
       }
