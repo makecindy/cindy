@@ -27549,6 +27549,7 @@
       "pendingList": "切り替え待ちのタスク",
       "waiting": "次のメッセージを待機中",
       "taskCount_other": "{{count}} 件",
+      "unchangedSources_other": "ほかの {{count}} 件のソースは変更なし",
       "unchanged": "移動しない {{count}} 件（{{reasons}}）",
       "older_other": "古いタスク {{count}} 件は今回は移動しません。",
       "sourceUnknown": "ソースを利用できません",

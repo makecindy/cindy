@@ -31,6 +31,8 @@ export default {
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
     'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
     'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
+    'alignment-many-sources': { about: 'Six of ten sources change, with the unchanged sources collapsed', data: { mode: 'alignment', alignmentState: 'many-sources' } },
+    'alignment-short-window': { about: 'The same ten sources in a short window with tasks visible', viewport: { width: 760, height: 440 }, data: { mode: 'alignment', alignmentState: 'many-sources' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
@@ -43,7 +45,8 @@ export default {
     }
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
-      const count = ui.case === 'alignment-retiring' ? 2 : 3;
+      const manySources = ui.data.alignmentState === 'many-sources';
+      const count = manySources ? 5 : ui.case === 'alignment-retiring' ? 2 : 3;
       if (['alignment-blocked', 'alignment-all-closed'].includes(ui.case)) {
         await page.waitForFunction(() => window.alignmentFixtureReady);
         await entry.waitFor();
@@ -121,7 +124,54 @@ export default {
       assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
       assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (manySources) {
+        const changes = dialog.locator('[data-alignment-source-changes="list"]');
+        const unchanged = dialog.locator('[data-alignment-unchanged-sources]');
+        const unchangedList = dialog.locator(`[id="${await unchanged.getAttribute('aria-controls')}"]`);
+        const body = dialog.locator('[data-provider-task-list-scroll]');
+        const heading = dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) });
+        const apply = dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') });
+        assert.equal(await changes.getByRole('listitem').count(), 6);
+        assert.match((await changes.getByRole('listitem').first().innerText()).replace(/\s+/g, ' '), /6\s*→\s*3/);
+        assert.equal((await unchanged.innerText()).trim(), await ui.t('modelGroups.alignment.unchangedSources', { count: 4 }));
+        assert.equal(await unchangedList.isVisible(), false);
+        const measureArea = () => dialog.evaluate(element => {
+          const panel = element.getBoundingClientRect();
+          const scroll = element.querySelector('[data-provider-task-list-scroll]').getBoundingClientRect();
+          const rows = [...element.querySelectorAll('.provider-task-row')].filter(row => row.querySelector('[data-provider-task-planned-target]'));
+          return {
+            height: panel.height, windowHeight: window.innerHeight,
+            visibleRows: rows.filter(row => {
+              const bounds = row.getBoundingClientRect();
+              return bounds.top >= scroll.top && bounds.bottom <= scroll.bottom + 1;
+            }).length,
+          };
+        });
+        const area = await measureArea();
+        assert.ok(area.visibleRows >= 2, `only ${area.visibleRows} complete task rows are visible`);
+        if (ui.case === 'alignment-short-window') assert.ok(area.height <= area.windowHeight - 23);
+        else assert.ok(area.height > 640 && area.height <= area.windowHeight * 0.85 + 1);
+        await ui.capture('alignment-dialog');
+        if (ui.case === 'alignment-short-window') {
+          await changes.press('End');
+          await page.waitForFunction(() => document.querySelector('[data-alignment-source-changes="list"]').scrollTop > 0);
+          await changes.press('Home');
+        } else assert.ok(await changes.evaluate(element => element.scrollHeight <= element.clientHeight + 1));
+        await unchanged.click();
+        assert.equal(await unchangedList.getByRole('listitem').count(), 4);
+        if (ui.case === 'alignment-short-window') assert.ok((await measureArea()).visibleRows >= 2);
+        await unchanged.click();
+        if (ui.case === 'alignment-short-window') {
+          const before = await Promise.all([heading.boundingBox(), apply.boundingBox()]);
+          await body.evaluate(element => { element.scrollTop = element.scrollHeight; });
+          assert.ok(await body.evaluate(element => element.scrollTop > 0));
+          assert.deepEqual(await Promise.all([heading.boundingBox(), apply.boundingBox()]), before);
+        }
+        return;
+      }
       if (ui.case === 'alignment-running') {
+        assert.equal(await dialog.locator('[data-alignment-source-changes="cards"] li').count(), 3);
+        assert.equal(await dialog.locator('[data-alignment-unchanged-sources]').count(), 0);
         const targets = await planned.allTextContents();
         assert.equal(targets.filter(text => text.includes('演示电脑')).length, 1);
         assert.equal(targets.filter(text => text.includes('Alex')).length, 2);

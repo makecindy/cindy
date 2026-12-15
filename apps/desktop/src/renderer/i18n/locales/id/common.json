@@ -27666,6 +27666,7 @@
       "pendingList": "Tugas yang menunggu perpindahan",
       "waiting": "Menunggu pesan berikutnya",
       "taskCount_other": "{{count}} tugas",
+      "unchangedSources_other": "{{count}} sumber lainnya tetap sama",
       "unchanged": "Tetap di sumber awal: {{count}} ({{reasons}})",
       "older_other": "Tugas lama yang tidak disesuaikan: {{count}}.",
       "sourceUnknown": "Sumber tidak tersedia",

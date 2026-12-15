@@ -41,6 +41,18 @@ const localProviders = [
 ];
 
 const alignmentDevice = { deviceId: 'alignment-fixture-device', name: '演示电脑' };
+const additionalAlignmentDevices = ['构建机', '测试机', '演示笔记本', '办公室电脑', '备用电脑', '共享工作站', '设计工作站']
+  .map((name, index) => ({ deviceId: `alignment-fixture-extra-${index}`, name }));
+const manyAlignmentSources = [
+  { providerId: 'openai', accountId: 'default', actual: 6, projected: 3 },
+  { providerId: 'openai', agentDeviceId: alignmentDevice.deviceId, actual: 2, projected: 3 },
+  { providerId: 'openai', agentDeviceId: 'share:alex', actual: 1, projected: 3 },
+  ...additionalAlignmentDevices.map(({ deviceId }, index) => ({
+    providerId: 'openai', agentDeviceId: deviceId,
+    actual: [8, 1, 4, 2, 2, 1, 3][index]!,
+    projected: [6, 2, 5, 2, 2, 1, 3][index]!,
+  })),
+];
 const alignmentTasks = [
   { title: '整理发布记录', agentDeviceId: alignmentDevice.deviceId },
   { title: '核对订单摘要', agentDeviceId: 'share:alex' },
@@ -298,8 +310,9 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, alignmentDevices, retiring, allClosed, coverage, disabledShare }: {
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, alignmentDevices, manySources, retiring, allClosed, coverage, disabledShare }: {
   weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; alignmentDevices: boolean; retiring: boolean; allClosed: boolean; coverage: boolean; disabledShare: boolean;
+  manySources: boolean;
 }) {
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare));
   const { options, localProvidersLoaded } = useSourceOptions();
@@ -310,7 +323,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   }, [creditsDemo]);
   const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
   const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
-    ...route, sources: [
+    ...route, sources: manySources ? manyAlignmentSources.map(({ actual, projected, ...source }) => ({ ...source, weight: projected })) : [
       { providerId: 'openai', accountId: 'default', weight: 1, ...(retiring || allClosed ? { off: true } : {}) },
       ...(alignmentDevices ? [
         { providerId: 'openai', agentDeviceId: alignmentDevice.deviceId, weight: 1 },
@@ -384,10 +397,14 @@ void mountPage({
       });
     }
     const alignmentDevices = ctx.data.alignmentState === 'remote-running';
-    if (alignmentDevices) Object.assign(sourceDetailFixture, {
-      remote: new Map([...sourceDetailFixture.remote, [alignmentDevice.deviceId, catalog(shareProviders)]]),
-      modelRouteDevices: { devices: [...sourceDetailFixture.modelRouteDevices.devices, alignmentDevice], leadAgentDeviceId: null },
-    });
+    const manySources = ctx.data.alignmentState === 'many-sources';
+    if (alignmentDevices || manySources) {
+      const devices = manySources ? [alignmentDevice, ...additionalAlignmentDevices] : [alignmentDevice];
+      Object.assign(sourceDetailFixture, {
+        remote: new Map([...sourceDetailFixture.remote, ...devices.map(device => [device.deviceId, catalog(shareProviders)] as const)]),
+        modelRouteDevices: { devices: [...sourceDetailFixture.modelRouteDevices.devices, ...devices], leadAgentDeviceId: null },
+      });
+    }
     const disabledShare = ctx.data.mode === 'next-turn-source-changes';
     const shareTask = fixtureSessions[1]!;
     const localTask = fixtureSessions[0]!;
@@ -477,6 +494,33 @@ void mountPage({
         sessionId: `fixture-align-${i}`, title, model, providerId: 'openai', agentKind: 'codex',
         activeAt: Date.now() - (i + 1) * 10 * 60_000, running: false,
       });
+      const planId = 'fixture-plan';
+      requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(window, { alignmentFixtureReady: true })));
+      if (manySources) {
+        const destinations = [1, 2, 2, 4, 5];
+        const titles = ['整理发布记录', '核对订单摘要', '补全测试说明', '汇总评审反馈', '核对迁移进度'];
+        const sources = manyAlignmentSources.map(source => ({
+          key: modelGroupSourceKey(source), actual: source.actual, projected: source.projected, target: source.projected,
+        }));
+        const proposed = destinations.map((destination, index): ModelGroupAlignmentTaskView => {
+          const { providerId, agentDeviceId } = manyAlignmentSources[destination]!;
+          return {
+            ...view(titles[index]!, index), running: index === 4, reasons: ['shorter'],
+            destination: { providerId, agentDeviceId, model, source: sources[destination]!.key },
+          };
+        });
+        const moves = proposed.map((task, index) => ({
+          sessionId: task.sessionId, title: task.title, from: sources[index < 3 ? 0 : 3]!.key, to: task.destination!.source,
+          targetKey: modelGroupCandidateKey({ providerId: task.destination!.providerId!, agentDeviceId: task.destination!.agentDeviceId,
+            agentKind: 'codex', model }),
+        }));
+        return { planId, total: 30, unassigned: 0, sources, aligned: false, moves, blocked: [], details: {
+          older: 4, otherComputers: 2, sources, actualRatio: sources.map(source => source.actual),
+          targetRatio: sources.map(source => source.projected), pending: [], proposed,
+          unchanged: Array.from({ length: 25 }, (_, i) => ({ ...view(`演示任务 ${i + 1}`, i + 5), stayReason: 'at-target' })),
+          unchangedCounts: [{ reason: 'at-target', count: 25 }],
+        } };
+      }
       const proposed: ModelGroupAlignmentTaskView[] = blocked || balanced ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明', '汇总评审反馈', '核对迁移进度'].slice(0, retiring ? 2 : 3 + extra).map((title, i) => ({
         ...view(title, i),
         running: alignmentDevices && i === 2,
@@ -492,7 +536,6 @@ void mountPage({
       if (blocked) unchanged.push(...['整理发布记录', '核对订单摘要', '补全测试说明'].map((title, i) => ({
         ...view(title, i), stayReason: 'context' as const,
       })));
-      const planId = 'fixture-plan';
       const sources = alignmentDevices ? [
         { key: first, actual: 6, projected: 3, target: 3 },
         { key: second, actual: 2, projected: 3, target: 3 },
@@ -513,7 +556,6 @@ void mountPage({
           agentDeviceId: task.destination!.source === shared ? 'share:alex' : alignmentDevice.deviceId,
         }) : targetKey,
       }));
-      requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(window, { alignmentFixtureReady: true })));
       return { planId, total: alignmentDevices ? 9 : balanced ? 3 : 8 + extra, unassigned: 0, sources, aligned: applied || balanced, moves: applied ? [] : moves,
         blocked: blocked ? [ctx.data.alignmentState === 'all-closed' ? 'unavailable' : 'context'] : [], details: {
           older: 4, otherComputers: 2,
@@ -567,7 +609,7 @@ void mountPage({
         reason: '按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅',
       }} />
     </main>
-  ) : <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} alignmentDevices={ctx.data.alignmentState === 'remote-running'} retiring={ctx.data.alignmentState === 'retiring'} allClosed={ctx.data.alignmentState === 'all-closed'} mixedTier={ctx.data.mode === 'mixed-tier'}
+  ) : <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} alignmentDevices={ctx.data.alignmentState === 'remote-running'} manySources={ctx.data.alignmentState === 'many-sources'} retiring={ctx.data.alignmentState === 'retiring'} allClosed={ctx.data.alignmentState === 'all-closed'} mixedTier={ctx.data.mode === 'mixed-tier'}
     showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || ctx.data.mode === 'next-turn-source-changes'}
     creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} disabledShare={ctx.data.mode === 'next-turn-source-changes'} />,
 });

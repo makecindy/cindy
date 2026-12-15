@@ -27552,6 +27552,7 @@
       "pendingList": "待换的任务",
       "waiting": "等待下一条消息",
       "taskCount_other": "{{count}} 个",
+      "unchangedSources_other": "其余 {{count}} 个来源不变",
       "unchanged": "不动的 {{count}} 个（{{reasons}}）",
       "older_other": "更早的 {{count}} 个任务这次不调整。",
       "sourceUnknown": "来源已不可用",

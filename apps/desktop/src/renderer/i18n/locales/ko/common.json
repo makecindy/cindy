@@ -27549,6 +27549,7 @@
       "pendingList": "전환 대기 중인 작업",
       "waiting": "다음 메시지를 기다리는 중",
       "taskCount_other": "{{count}}개",
+      "unchangedSources_other": "나머지 소스 {{count}}개는 변경 없음",
       "unchanged": "유지 {{count}}개({{reasons}})",
       "older_other": "이전 작업 {{count}}개는 이번에 조정하지 않습니다.",
       "sourceUnknown": "사용할 수 없는 소스",

@@ -27713,6 +27713,8 @@
       "waiting": "Waiting for the next message",
       "taskCount_one": "{{count}} session",
       "taskCount_other": "{{count}} sessions",
+      "unchangedSources_one": "{{count}} other source unchanged",
+      "unchangedSources_other": "{{count}} other sources unchanged",
       "unchanged": "Keep {{count}} in place ({{reasons}})",
       "older_one": "Older sessions staying in place: {{count}}.",
       "older_other": "Older sessions staying in place: {{count}}.",

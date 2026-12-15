@@ -27549,6 +27549,7 @@
       "pendingList": "待换之事",
       "waiting": "候次讯",
       "taskCount_other": "{{count}} 事",
+      "unchangedSources_other": "其余 {{count}} 源不改",
       "unchanged": "不移 {{count}} 事（{{reasons}}）",
       "older_other": "较早的 {{count}} 事此次不调。",
       "sourceUnknown": "此源不可用",

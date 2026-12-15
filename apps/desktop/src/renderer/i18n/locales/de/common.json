@@ -27715,6 +27715,8 @@
       "waiting": "Wartet auf die nächste Nachricht",
       "taskCount_one": "{{count}} Aufgabe",
       "taskCount_other": "{{count}} Aufgaben",
+      "unchangedSources_one": "{{count}} weitere Quelle bleibt unverändert",
+      "unchangedSources_other": "Die übrigen {{count}} Quellen bleiben unverändert",
       "unchanged": "Unverändert: {{count}} ({{reasons}})",
       "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}.",
       "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}.",
