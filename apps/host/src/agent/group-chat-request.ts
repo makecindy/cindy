@@ -3,6 +3,9 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
 
+export const INVITE_PREVIEW_REFUSALS: readonly string[] = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'];
+const INVITE_PREVIEW_ROUTES = new Set(['/invite-links/preview', '/public-addresses/preview']);
+
 export function createHostGroupChatRequest(ports: {
   endpoint(): string | null | undefined;
   serverApi<T>(route: string, options: ApiFetchOptions & { authAdmission?: () => boolean }): Promise<T>;
@@ -26,7 +29,8 @@ export function createHostGroupChatRequest(ports: {
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
           'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
-          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
+          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
+          ...(INVITE_PREVIEW_ROUTES.has(route) ? INVITE_PREVIEW_REFUSALS : [])],
         prepareHop,
         authAdmission() {
           try {

@@ -202,6 +202,44 @@ test('previewInvite answers unusable invitations with the native refusal codes a
   assert.equal(retired.body.result, undefined);
 });
 
+test('previewInvite refusals cross the redacting HTTP client while unknown codes and other routes stay redacted', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  await a.start();
+  const preview = prefix + 'previewInvite';
+  const token = 'T'.repeat(43);
+  const detail = 'internal invitation detail';
+  const reply = (status: number, code: string) => new Response(JSON.stringify({ error: { code, message: detail + ' ' + token } }),
+    { status, headers: { 'content-type': 'application/json' } });
+  const refusals = [
+    ['INVITATION_NOT_FOUND', 404, token, '/invite-links/preview'],
+    ['INVITATION_UNAVAILABLE', 410, token, '/invite-links/preview'],
+    ['ADDRESS_NOT_FOUND', 404, 'cindy://public-group/open-room', '/public-addresses/preview'],
+    ['ADDRESS_UNAVAILABLE', 410, 'cindy://public-group/open-room', '/public-addresses/preview'],
+  ] as const;
+  for (const [code, status, link, route] of refusals) {
+    f.hooks.http = reached => reached === route ? reply(status, code) : undefined;
+    const refused = await a.room(preview, { link });
+    assert.equal(refused.status, 200, code + JSON.stringify(refused.body));
+    assert.deepEqual(refused.body.result, { ok: false, errorCode: code });
+    assert.ok(f.calls.includes(route));
+  }
+  f.hooks.http = reached => reached === '/invite-links/preview' ? reply(409, 'INVITE_STORE_CORRUPT') : undefined;
+  const unknown = await a.room(preview, { link: token });
+  assert.notEqual(unknown.status, 200);
+  assert.equal(unknown.body.result, undefined);
+  assert.doesNotMatch(JSON.stringify(unknown.body), /INVITE_STORE_CORRUPT|HTTP_409|internal invitation detail|T{43}/);
+  const threads = '/conversations/' + f.groupId + '/threads?';
+  f.hooks.http = reached => reached.startsWith(threads) ? reply(404, 'INVITATION_NOT_FOUND') : undefined;
+  const other = await a.room(prefix + 'listThreads', { groupId: f.groupId });
+  assert.ok(f.calls.some(route => route.startsWith(threads)));
+  assert.notEqual(other.body.result?.ok, true);
+  assert.doesNotMatch(JSON.stringify(other.body), /INVITATION_NOT_FOUND|internal invitation detail/);
+  assert.ok(f.httpLogs.some(line => line.includes('code=HTTP_404')));
+  assert.ok(f.httpLogs.some(line => line.includes('code=HTTP_409')));
+  for (const line of f.httpLogs) assert.doesNotMatch(line, /internal invitation detail|T{43}|INVITE_STORE_CORRUPT/);
+});
+
 test('lost cursor and reply responses cannot trigger a second dispatch', async t => {
   const f = await fixture(t);
   const a = await f.window('main');

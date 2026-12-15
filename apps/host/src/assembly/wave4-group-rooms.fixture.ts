@@ -12,7 +12,7 @@ import { startHostEventStream, type HostWallpaperStream } from '@cindy/maker-sha
 import { HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
+import { createServerApiClient, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -117,7 +117,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
   const hooks: { retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
-    invite?(route: string): void } = {};
+    invite?(route: string): void; http?(route: string): Response | undefined } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
     calls.push(route);
     if (route === '/invite-links/preview' || route === '/public-addresses/preview') hooks.invite?.(route);
@@ -158,7 +158,24 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     throw Error('Unexpected route ' + route);
   };
   type ServerApi = Parameters<typeof createHostGroupChatRequest>[0]['serverApi'];
+  const httpLogs: string[] = [];
+  const record = (...fields: unknown[]) => { httpLogs.push(fields.map(String).join(' ')); };
+  const http = createServerApiClient({
+    async fetch(url, init) {
+      (init as RequestInit & { beforeDispatch?: () => void }).beforeDispatch?.();
+      const { pathname, search } = new URL(String(url));
+      assert.ok(pathname.startsWith('/v1/'));
+      const route = pathname.slice(3) + search;
+      const synthetic = hooks.http?.(route);
+      if (synthetic) { calls.push(route); return synthetic; }
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      return new Response(JSON.stringify(dispatch(route, body)), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    auth: { getAccessToken: () => 'fixture', refresh: async () => false, invalidateSession: async () => {} },
+    locale: () => 'en', log: { debug: record, warn: record, error: record },
+  });
   const serverApi: ServerApi = async <T>(url: string, options: Parameters<ServerApi>[1]) => {
+    if (hooks.http) return http<T>(url, options);
     await options.prepareHop?.();
     assert.equal(typeof options.baseUrl, 'string');
     options.beforeHop?.(String(options.baseUrl));
@@ -306,7 +323,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, httpLogs, profile, self, releaseLease: occupancy.release,
     stop: () => entry.stopExecution(),
     hold() { state.held = true; state.generation++; entry.stopExecution(); },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',

@@ -11,6 +11,7 @@ import {
 import {
   createInvitePreview, createMessageReaders, createReactorReads, createThreadList, threadInput, threadReadAdvance,
 } from '../../../../desktop/src/main/maker-ipc/chatServerReadsCore.js';
+import { INVITE_PREVIEW_REFUSALS } from '../group-chat-request.js';
 import type { HostGroupEntryPorts } from '../group-entry.js';
 
 type Check = () => void;
@@ -54,11 +55,9 @@ export class ChatReadDeferred extends Error {
   constructor(readonly retryAt: number) { super('RATE_LIMITED'); }
 }
 
-const INVITE_REFUSALS = new Set(['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE']);
-
 export function inviteRefusal(error: unknown): string | undefined {
   if (error instanceof ZodError) return 'INVALID_INPUT';
-  if (error instanceof ChatResponseError && INVITE_REFUSALS.has(error.message)) return error.message;
+  if (error instanceof ChatResponseError && INVITE_PREVIEW_REFUSALS.includes(error.message)) return error.message;
   return undefined;
 }
 
