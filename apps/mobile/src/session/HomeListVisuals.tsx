@@ -70,7 +70,7 @@ function PluginSessionMark({ item, color }: { item: RemoteSessionListItem; color
 }
 export const HOME_SESSION_ROW_HEIGHT = 70;
 export const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;
-export const SESSION_ROW_LONG_PRESS_MS = 400;
+export { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
 export function SessionStatusMark({
   identityIcon,
   identityIconKind,

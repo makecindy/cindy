@@ -134,6 +134,7 @@ import {
   getDeviceLinkPeerLinks,
   captureRemoteControlTargetAccess,
   readDesktopWolPeerLinkIdentity,
+  requestRemoteControlConsent,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -2806,4 +2807,21 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const p = (payload ?? {}) as { deviceId?: unknown; trusted?: unknown };
     return handleSetWolTrustedProxy(p.deviceId, p.trusted);
   });
+  ipcMain.handle(
+    DEVICE_LINK_INVOKE.REQUEST_REMOTE_CONTROL_CONSENT,
+    async (e, deviceId: unknown, purpose: unknown) => {
+      assertTrustedAppRendererEvent(e);
+      requireDeviceLinkCapability();
+      const targetDeviceId = requireString(deviceId, 'deviceId').trim();
+      const reason = requireString(purpose, 'purpose').trim();
+      if (!targetDeviceId || targetDeviceId.length > 200) {
+        throwIpcError('INVALID_PARAMS', 'deviceId is invalid');
+      }
+      if (!reason || reason.length > 500) {
+        throwIpcError('INVALID_PARAMS', 'purpose is invalid');
+      }
+      if (isAppSessionBoundaryPending()) return 'unavailable' as const;
+      return requestRemoteControlConsent(targetDeviceId, reason);
+    },
+  );
 }

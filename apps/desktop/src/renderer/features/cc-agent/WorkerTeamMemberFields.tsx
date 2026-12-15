@@ -27,7 +27,7 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, singleDevice, suggestedTask,
+  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
@@ -89,12 +89,7 @@ export function WorkerTeamMemberFields({
       {permission && <WorkerPermissionField {...permission} panel />}
       {feedback}
       {moreSettings?.project && <WorkerProjectField {...moreSettings.project} panel />}
-      {singleDevice ? (
-        <dl data-testid="worker-execution-device">
-          <dt className="mb-1 text-12 text-[var(--text-secondary)]">{t('orca.createWorker.executionDeviceLabel')}</dt>
-          <dd className="text-13">{t('orca.createWorker.thisComputer')}</dd>
-        </dl>
-      ) : moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
+      {moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
     </div>
   );
 }

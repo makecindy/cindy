@@ -1175,6 +1175,7 @@ describe("cindy_helper MCP server", () => {
         title: undefined,
         useWorktree: undefined,
         workingDir: undefined,
+        signal: expect.any(AbortSignal),
       });
       restricted = true;
       const restrictedEntries = await client.listTools();
@@ -2651,6 +2652,7 @@ describe('cindy_helper groups progressive tools', () => {
           message_id: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          as_teammate: true,
         }),
       ).toMatchObject({
         ok: true,
@@ -2659,6 +2661,7 @@ describe('cindy_helper groups progressive tools', () => {
           messageId: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          asTeammate: true,
         },
       });
 

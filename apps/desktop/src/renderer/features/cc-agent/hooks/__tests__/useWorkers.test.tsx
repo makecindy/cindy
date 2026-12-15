@@ -164,6 +164,24 @@ describe('useWorkers / worker projection store', () => {
     expect(hook.result.current.workers[1]).not.toHaveProperty('executionDevice');
   });
 
+  it('projects missing route models without changing the fallback for legacy workers', async () => {
+    const { session, ...worker } = workerRecord('worker-a', 'session-a');
+    const sessionWithoutModel = { ...session, model: undefined };
+    mocks.listWorkersByLeads.mockResolvedValue({
+      'lead-1': [
+        { ...worker, session: { ...sessionWithoutModel, modelGroupRouteName: 'OpenAI' } },
+        { ...worker, id: 'worker-b', modelIdentity: { ...session, model: '', modelGroupRouteName: 'Expert' } },
+        { ...worker, id: 'worker-c', session: sessionWithoutModel },
+      ],
+    });
+    const hook = renderHook(() => useWorkers('lead-1'));
+    await waitFor(() => expect(hook.result.current.workers.map(({ model, modelGroupRouteName }) => [model, modelGroupRouteName])).toEqual([
+      [undefined, 'OpenAI'],
+      [undefined, 'Expert'],
+      ['claude-sonnet-4-6', undefined],
+    ]));
+  });
+
   it('hydrates local N lead projections through one batch IPC', async () => {
     const sessions = [leadSession('lead-1'), leadSession('lead-2')];
     const hook = renderHook(() => useOrcaLeadWorkerMap(sessions));

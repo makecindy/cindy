@@ -6,6 +6,7 @@ import { assertHostSessionRegion } from '../../auth/region-policy.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { createDeletionReceiptSource } from '../m4/deletionReceiptSource.js';
 import { createAccountMarketOwnerBridge, type AccountMarketOwnerPorts } from './accountMarketOwnerBridge.js';
+import { beginDeletionWrite } from './accountDeletionFlightCore.js';
 
 type Account = Parameters<AccountMarketOwnerPorts['accessToken']>[0];
 type ReceiptPorts = Parameters<typeof createDeletionReceiptSource>[0];
@@ -113,8 +114,11 @@ export function createAccountRuntime(ports: AccountRuntimePorts) {
     ...bridge,
     invoke(channel: Parameters<Bridge['invokeLifecycle']>[0] | keyof typeof receipts,
       args: readonly unknown[], ctx: HostIpcHandlerContext) {
-      if (channel === 'auth:account-deletion:get-status' || channel === 'auth:account-deletion:clear-receipt')
-        return receipts[channel](ctx);
+      if (channel === 'auth:account-deletion:get-status') return receipts[channel](ctx);
+      if (channel === 'auth:account-deletion:clear-receipt') {
+        const release = beginDeletionWrite(profileDir);
+        return receipts[channel](ctx).finally(release);
+      }
       return bridge.invokeLifecycle(channel, args, ctx);
     },
     close() { retired.abort(); bridge.close(); },

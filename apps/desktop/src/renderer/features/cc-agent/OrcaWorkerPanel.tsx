@@ -17,6 +17,7 @@ import { CreateWorkerPopover, type WorkerLeadModelDefault } from './CreateWorker
 import { EditWorkerPopover } from './EditWorkerPopover';
 import { RemoteWorkerSessionPane } from './RemoteWorkerSessionPane';
 import { WorkerListToolbar } from './RolePillDropdown';
+import { workerDeviceName } from './workerArchive';
 import { useOrcaWorkerSelection } from './hooks/useOrcaWorkerSelection';
 import { useWorkerAgentDevices } from './hooks/useWorkerAgentDevices';
 import { getLeadWorkerCreationDialog, useOrcaWorkerCreationDialog } from './useOrcaWorkerCreationDialog';
@@ -318,7 +319,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {shownWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, shownWorker.executionDevice)}
                   </span>
                 ) : null}
               </div>
@@ -349,7 +350,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {shownWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, shownWorker.executionDevice)}
                   </span>
                 ) : null}
               </div>
@@ -389,7 +390,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{secondaryWorker.bot?.name ?? secondaryWorker.role}</span>
                 {secondaryWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {secondaryWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, secondaryWorker.executionDevice)}
                   </span>
                 ) : null}
               </span>
