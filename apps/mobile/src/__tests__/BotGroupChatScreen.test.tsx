@@ -5023,6 +5023,41 @@ it('restarts the locate highlight animation when locating the same message twice
   timing.mockRestore();
 });
 
+it('keeps selected Android group rows mounted through tablet resizes without freezing checkbox changes', async () => {
+  h.platform.OS = 'android';
+  h.chat.server = true;
+  const first = message('first', 1, { content: 'First' });
+  const second = message('second', 2, { content: 'Second' });
+  const update = (messages: BotGroupRemoteChatData['messages']) => {
+    h.chat = { ...h.chat, state: { kind: 'ready', group: group({ messages, serverBacked: true, openPlan: null }) } };
+  };
+  const draw = (width: number, height: number) => act(async () => root.render(el(GeometryContext.Provider, { value: {
+    width, height, insets: h.insets, regularWidth: width >= 600, regularHeight: height >= 600,
+    barEdge: 'none', regions: [], reservedRegionsSupported: false,
+  } }, el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' }))));
+  update([first, second]);
+  await draw(1280, 900);
+  await openTopicMenu('second');
+  await click('botGroup.thread.context.second.action.image');
+  expect(shareSelectionStore.getSelectedIds()).toEqual(['second']);
+  const renders = h.textRender.mock.calls.length;
+  expect(renders).toBeGreaterThan(0);
+  await draw(960, 720);
+  await draw(640, 520);
+  expect(h.textRender.mock.calls.length).toBe(renders);
+  await act(async () => shareSelectionStore.setSelection(['first']));
+  expect(byId('session.shareImage.checkbox.first')?.getAttribute('aria-checked')).toBe('true');
+  expect(byId('session.shareImage.checkbox.second')?.getAttribute('aria-checked')).toBe('false');
+  await click('session.shareImage.checkbox.second');
+  expect(shareSelectionStore.getSelectedIds()).toEqual(['first', 'second']);
+  expect(h.textRender.mock.calls.length).toBe(renders);
+  update([{ ...first, content: 'Edited' }, { ...second, deleted: true }]);
+  await draw(1280, 900);
+  expect(shareSelectionStore.getSelectedIds()).toEqual(['first']);
+  await click('session.shareImage.share');
+  expect(h.exported.at(-1)).toMatchObject([{ clientId: 'first', body: 'Edited' }]);
+});
+
 it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
   const timeline = await import('@cindy/maker-shared/botTimeline');
   const grouping = vi.spyOn(timeline, 'collectBotGroupTimelineMarks');
