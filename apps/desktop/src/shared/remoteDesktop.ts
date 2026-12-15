@@ -132,6 +132,7 @@ export interface DesktopCaptureApi {
   nativeAudio?(lease: string): Promise<Uint8Array>;
   liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
   gpuCapture?(lease: string): Promise<boolean>;
+  gpuFallback?(lease: string): Promise<string | null>;
   input(lease: string, sequence: number, events: DesktopInput[], unordered?: boolean): Promise<void>;
   request?(lease: string, request: unknown): Promise<DesktopChannelResult>;
 }

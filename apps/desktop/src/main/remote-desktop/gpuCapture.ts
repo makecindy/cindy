@@ -12,7 +12,8 @@ const FRAME_WAIT_MS = 100;
 export const GPU_CAPTURE_FLAG = 'XDT_REMOTE_DESKTOP_GPU_CAPTURE';
 
 export function gpuCaptureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return process.platform === 'win32' && env[GPU_CAPTURE_FLAG] === '1';
+  return process.platform === 'win32' && env[GPU_CAPTURE_FLAG] !== '0' &&
+    env.XDT_DISABLE_HARDWARE_ACCELERATION !== '1';
 }
 
 type GpuCaptureRun = {

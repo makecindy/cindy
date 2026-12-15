@@ -35,6 +35,7 @@ const api: DesktopCaptureApi = {
   liveScreenFrames: (lease, keyframe) =>
     ipcRenderer.invoke(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES, lease, keyframe),
   gpuCapture: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease),
+  gpuFallback: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease, true),
 };
 function receiveGpuCaptureFrames(): void {
   let context: CanvasRenderingContext2D | null = null;
@@ -54,7 +55,8 @@ function receiveGpuCaptureFrames(): void {
         target = canvas;
         context = canvas.getContext('2d', { alpha: false, desynchronized: true });
       }
-      context?.drawImage(frame, 0, 0);
+      if (!context) return;
+      context.drawImage(frame, 0, 0);
       canvas.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
     } finally {
       frame?.close();

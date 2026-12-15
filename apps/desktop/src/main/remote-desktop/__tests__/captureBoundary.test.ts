@@ -3342,6 +3342,35 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   expect(h.lockState).toHaveBeenCalledTimes(1);
 });
 
+it('defaults to GPU and refreshes only the leased display for fallback', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: true }, false, 'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  expect(cmd.gpuCapture).toBe(true);
+  const fallback = h.handlers.get(DESKTOP_LOCAL.GPU_CAPTURE);
+  await expect(fallback(event(), 'wrong-lease', true)).rejects.toThrow();
+  h.source = Promise.resolve([
+    { id: 'screen:other', display_id: '2' },
+    { id: 'screen:replacement', display_id: '1' },
+  ]);
+  await expect(fallback(event(), h.lease, true)).resolves.toBe('screen:replacement');
+  const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const respond = vi.fn();
+  grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+  expect(respond).toHaveBeenCalledWith({
+    video: { id: 'screen:replacement', display_id: '1' }, audio: 'loopback',
+  });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
+});
+
 it('binds GPU video by display and grants only host-frame loopback for a missing Windows ID', async () => {
   vi.stubGlobal('process', {
     ...process, platform: 'win32', env: { ...process.env, XDT_REMOTE_DESKTOP_GPU_CAPTURE: '1' },

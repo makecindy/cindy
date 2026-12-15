@@ -86,3 +86,17 @@ it('rejects a stream whose session ended while starting', async () => {
   ).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
   expect(canvas()).toBeNull();
 });
+
+it('bounds native startup even if the first frame arrives before the IPC reply', async () => {
+  vi.useFakeTimers();
+  stubCanvasCapture();
+  const result = gpuCaptureStream(() => {
+    canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    return new Promise<boolean>(() => {});
+  }, () => true, 50);
+  const outcome = expect(result).rejects.toThrow('DESKTOP_VIDEO_TIMEOUT');
+  await vi.advanceTimersByTimeAsync(51);
+  await outcome;
+  expect(canvas()).toBeNull();
+  expect(track.stop).toHaveBeenCalledOnce();
+});

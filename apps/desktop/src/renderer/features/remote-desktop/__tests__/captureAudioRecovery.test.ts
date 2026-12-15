@@ -2,8 +2,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { DESKTOP_AUDIO_RETRY_MS } from '../../../../shared/remoteDesktop';
 import { startDesktopCaptureHost } from '../captureHost';
+import { gpuCaptureStream } from '../gpuCaptureStream';
 import { nativeCaptureStream } from '../nativeCaptureStream';
 
+vi.mock('../gpuCaptureStream', () => ({ gpuCaptureStream: vi.fn() }));
 vi.mock('../nativeCaptureStream', () => ({ nativeCaptureStream: vi.fn() }));
 const disposers: Array<() => void> = [];
 afterEach(() => {
@@ -1439,4 +1441,30 @@ it('releases the Windows drag ceiling on input overload and ignores late moves',
   send(12, motion);
   await flush();
   expect(ceiling()).toBe(20_000_000);
+});
+
+it.each(['startup', 'runtime'])('revalidates the display on GPU %s failure', async (phase) => {
+  const h = setup();
+  const fallback = vi.fn(async () => 'screen:1');
+  Object.assign(h.api, { gpuCapture: vi.fn(), gpuFallback: fallback });
+  const gpu = { stream: media(false), stop: vi.fn() };
+  if (phase === 'startup') vi.mocked(gpuCaptureStream).mockRejectedValueOnce(new Error('unsupported'));
+  else vi.mocked(gpuCaptureStream).mockResolvedValueOnce(gpu as any);
+  const replacement = media(false);
+  h.capture.mockResolvedValueOnce(replacement);
+  h.command({
+    id: 'offer', op: 'offer', lease: 'lease', sdp: 'offer', attemptId: 'attempt',
+    gpuCapture: true, settings: { audio: false, fps: 30, quality: 'auto' },
+  });
+  await flush();
+  if (phase === 'runtime') {
+    expect(fallback).not.toHaveBeenCalled();
+    h.command({ op: 'capture-reset', lease: 'lease', gpuFallback: true });
+    await flush();
+    expect(h.peers[0].video.replaceTrack).toHaveBeenCalledWith(replacement.video);
+    expect(gpu.stop).toHaveBeenCalledOnce();
+  }
+  expect(fallback).toHaveBeenCalledWith('lease');
+  expect(h.capture).toHaveBeenCalledOnce();
+  expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
 });

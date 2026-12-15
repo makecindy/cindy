@@ -932,6 +932,8 @@ async function offer(
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
     let source: DesktopCapturerSource | null = null;
+    const useGpu = gpuCaptureEnabled() && !handoff && !!settings &&
+      app.isHardwareAccelerationEnabled?.() !== false;
     let gpuOnly = false;
     const hyprland = nativeWayland();
     if (hyprland && lease.display.id !== WAYLAND_DISPLAY_ID) await linuxMonitor(lease.display.id);
@@ -964,7 +966,7 @@ async function offer(
             nativeAvailable ? 2000 : REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs,
           );
           source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
-          gpuOnly = !source && !nativeAvailable && gpuCaptureEnabled() &&
+          gpuOnly = !source && !nativeAvailable && useGpu &&
             available.some((item) => item.display_id === '');
           if (gpuOnly) log.info('remote-desktop using GPU display binding without a Chromium screen ID');
           if (!source && !gpuOnly && process.platform === 'win32' && !nativeAvailable && offerCurrent()) {
@@ -1044,7 +1046,7 @@ async function offer(
         }
       : null;
     nativeDisplay = nativeAvailable ? lease.display.id : null;
-    gpuDisplay = (source || gpuOnly) && !handoff && gpuCaptureEnabled() ? lease.display.id : null;
+    gpuDisplay = (source || gpuOnly) && useGpu ? lease.display.id : null;
     nativeOverlay =
       Boolean(handoff) ||
       (cursorOverlay === true &&
@@ -2291,7 +2293,7 @@ export function registerRemoteDesktopIpc(
     return jpeg;
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
-  ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown) => {
+  ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, fallback?: unknown) => {
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -2303,6 +2305,22 @@ export function registerRemoteDesktopIpc(
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
     const target = host;
     const generation = offerGeneration;
+    if (fallback === true) {
+      const id = gpuDisplay;
+      gpuDisplay = null;
+      gpuCapture.stop();
+      const available = await sources(false, 1500);
+      if (generation !== offerGeneration || host !== target || lease !== videoLease ||
+        !remoteDesktop.hasLease(lease)) return null;
+      const source = desktopCaptureSource(available, id, screen.getAllDisplays());
+      if (!source) return null;
+      const audio = nativeSettings?.audio === true;
+      captureGrant = {
+        source, lease, audio, used: false, restore: true,
+        remaining: audio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
+      };
+      return source.id;
+    }
     const display = screen.getAllDisplays().find((item) => String(item.id) === gpuDisplay);
     if (!display) return false;
     const center = screen.dipToScreenPoint({

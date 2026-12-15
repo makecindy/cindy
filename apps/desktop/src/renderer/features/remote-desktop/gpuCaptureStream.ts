@@ -30,14 +30,17 @@ export async function gpuCaptureStream(
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const drawn = new Promise<void>((resolve, reject) => {
+    const drawn = new Promise<void>((resolve) => {
       canvas.addEventListener(DESKTOP_GPU_CAPTURE_FRAME, () => resolve(), { once: true });
+    });
+    const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('DESKTOP_VIDEO_TIMEOUT')), firstFrameMs);
     });
-    drawn.catch(() => {});
-    if (!(await start())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
-    if (!alive()) throw new Error('DESKTOP_VIDEO_STOPPED');
-    await drawn;
+    const started = start().then((ok) => {
+      if (!ok) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+      if (!alive()) throw new Error('DESKTOP_VIDEO_STOPPED');
+    });
+    await Promise.race([Promise.all([started, drawn]), deadline]);
     if (!alive()) throw new Error('DESKTOP_VIDEO_STOPPED');
   } catch (error) {
     stop();

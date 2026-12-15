@@ -621,6 +621,16 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           gpu = result;
           return result.stream;
         };
+        const fallbackStream = async () => {
+          if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
+          if (api.gpuFallback) {
+            const id = await api.gpuFallback(lease);
+            if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
+            if (!id) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+            currentSourceId = id;
+          }
+          return boundedCapture(currentSourceId);
+        };
         const gpuWithAudio = async () => {
           const wantsAudio = command.settings?.audio === true && !command.nativeAudio;
           const audioSource = wantsAudio ? await boundedCapture(currentSourceId, true) : null;
@@ -671,10 +681,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           try {
             captured =
               command.gpuCapture && api.gpuCapture
-                ? await gpuWithAudio().catch((error: unknown) => {
-                    if (current !== generation) throw error;
-                    return boundedCapture();
-                  })
+                ? await gpuWithAudio().catch(fallbackStream)
                 : await boundedCapture();
           } catch (error) {
             if (!command.nativeCapture || current !== generation) throw error;
@@ -1032,7 +1039,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           restoringDisplay = true;
           void (async () => {
             try {
-              const replacement = await boundedCapture(currentSourceId);
+              const replacement = await fallbackStream();
               replacement.getAudioTracks().forEach((track) => track.stop());
               const video = replacement.getVideoTracks()[0];
               const videoSender = rtc.getSenders().find((item) => item.track?.kind === 'video');
@@ -1057,6 +1064,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               if (viewerHidden) void applyViewerHidden();
               void applyEncoder?.();
             } catch {
+              if (current === generation) {
+                if (command.nativeCapture) recoverAfterGpu = true;
+                else stop();
+              }
             } finally {
               if (current === generation) {
                 restoringDisplay = false;

@@ -29,11 +29,13 @@ function session(frames: Array<ReturnType<typeof frame> | Error | null>) {
 const target = (destroyed = false) => ({ isDestroyed: () => destroyed }) as any;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-it('is enabled only on Windows with the explicit flag', () => {
+it('defaults to Windows GPU capture unless explicitly disabled', () => {
   const platform = vi.spyOn(process, 'platform', 'get');
   platform.mockReturnValue('win32');
   expect(gpuCaptureEnabled({ [GPU_CAPTURE_FLAG]: '1' })).toBe(true);
-  expect(gpuCaptureEnabled({})).toBe(false);
+  expect(gpuCaptureEnabled({})).toBe(true);
+  expect(gpuCaptureEnabled({ [GPU_CAPTURE_FLAG]: '0' })).toBe(false);
+  expect(gpuCaptureEnabled({ XDT_DISABLE_HARDWARE_ACCELERATION: '1' })).toBe(false);
   platform.mockReturnValue('darwin');
   expect(gpuCaptureEnabled({ [GPU_CAPTURE_FLAG]: '1' })).toBe(false);
 });

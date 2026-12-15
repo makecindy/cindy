@@ -74,7 +74,7 @@ DXGI Desktop Duplication（D3D11，事件驱动）
 | 受保护内容显示为黑 | 与现状一致 |
 | 多显示器、旋转、DPI 变化 | 复用现有显示器 id 与 `display-metrics-changed` 重建逻辑 |
 | 安全桌面（锁屏/UAC） | 不进入 GPU 路径，继续 `windows-host` |
-| 存量用户升级 | 默认关闭（首版仅 `XDT_REMOTE_DESKTOP_GPU_CAPTURE=1` 开启，远程灰度开关后续加）；无数据迁移；协议不变，旧观看端无感 |
+| 存量用户升级 | Windows 硬件加速可用时默认尝试 GPU 采集，设置 `XDT_REMOTE_DESKTOP_GPU_CAPTURE=0` 可关闭，失败时重新核验原显示器并回退；无数据迁移；协议不变，旧观看端无感 |
 | 锁屏后解锁 | 首版回到 Chromium 采集，不重新进入 GPU 路径；后续补 |
 
 ## 5. 验证
