@@ -1351,4 +1351,43 @@ describe('[6] 帧数削减度量', () => {
     expect(batches[1]!.events).toHaveLength(36);
     expect(batches.reduce((n, b) => n + b.events.length, 0)).toBe(100);
   });
+
+  it('coalesces streaming text deltas including surrogate-pair boundaries and detaches expired offline controllers', () => {
+    const h = mkClient();
+    __testing.setActiveClient(h.client as never);
+    subscribeBatchController('ctrl-stream', ['session:s1']);
+
+    __testing.forwardPush('maker:event', {
+      sessionId: 's1',
+      persistId: 'p1',
+      event: { type: 'text', data: { text: '你好\ud83d', isFinal: false } },
+    });
+    __testing.forwardPush('maker:event', {
+      sessionId: 's1',
+      persistId: 'p1',
+      event: { type: 'text', data: { text: '\ude00"world\n', isFinal: false } },
+    });
+    __testing.forwardPush('maker:event', {
+      sessionId: 's1',
+      persistId: 'p1',
+      event: { type: 'text', data: { text: '尾段', isFinal: false } },
+    });
+    vi.advanceTimersByTime(WINDOW_MS);
+
+    const batches = batchesIn(h.sent);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.events).toEqual([
+      {
+        sessionId: 's1',
+        persistId: 'p1',
+        event: { type: 'text', data: { text: '你好😀"world\n尾段', isFinal: false } },
+      },
+    ]);
+
+    handleControllerOffline('ctrl-stream');
+    expect(subscriptions.hasRememberedTopics()).toBe(true);
+    vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 10);
+    expect(subscriptions.hasRememberedTopics()).toBe(false);
+    expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual([]);
+  });
 });

@@ -3,6 +3,15 @@ import { describe, it, expect } from 'vitest';
 import { classifyError } from '../worktree/errorClassifier';
 
 describe('classifyError', () => {
+  it.each([
+    { code: 'EEXIST', syscall: 'mkdir', path: '/repo/.cindy-worktrees' },
+    { code: 'ENOTDIR', syscall: 'realpath', path: '/repo/.cindy-worktrees/first' },
+  ])('describes an occupied managed directory on $syscall without exposing filesystem details', (cause) => {
+    expect(classifyError({ cause })).toEqual({
+      kind: 'unknown', message: '项目中的 .cindy-worktrees 已被占用，无法创建工作树目录',
+    });
+  });
+
   it('classifies git-not-installed via spawn ENOENT', () => {
     const err = classifyError({
       cause: { code: 'ENOENT', syscall: 'spawn git' },

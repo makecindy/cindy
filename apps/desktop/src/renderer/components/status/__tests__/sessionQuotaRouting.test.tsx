@@ -321,6 +321,24 @@ describe('sessionQuotaRouting projections', () => {
     }
   });
 
+  it.each(['shared', 'replacement'])('keeps quota attribution for a provider-aware dispatch to %s', toModel => {
+    const from = { agentKind: 'pi', providerId: 'openai', model: 'shared', agentDeviceId: null };
+    const to = { ...from, providerId: 'deepseek', model: toModel };
+    const route = { at: '2026-12-06T03:00:00Z', by: 'fallback' as const, reason: 'quota', from, to };
+    const endpoints = { fromModel: from.model, toModel, fromProviderId: from.providerId, toProviderId: to.providerId };
+    const marker: ChatMessage = {
+      clientId: 'model-change:input', role: 'assistant', content: '', systemCardType: 'agent-switch',
+      createdAt: '2026-12-06T03:01:00Z', systemCardData: { ...endpoints, modelOnly: true, dispatchModelBoundary: true },
+    };
+    const saved: ChatMessage = { ...marker, clientId: 'route', createdAt: route.at,
+      systemCardData: { ...endpoints, attribution: { by: route.by, reason: route.reason, at: route.at } } };
+    const expected = { kind: 'fallback', summary: '配额受限，已从 OpenAI 回退至 DeepSeek' };
+    expect(buildQuotaSwitchNotice({ lastRouteChange: route, messages: [marker], t: mockT })).toMatchObject(expected);
+    expect(buildQuotaSwitchNotice({ messages: [saved, marker], t: mockT })).toMatchObject(expected);
+    expect(buildQuotaSwitchNotice({ lastRouteChange: route, messages: [{ ...marker, clientId: 'manual', systemCardData: { ...endpoints, modelOnly: true } }], t: mockT }))
+      .toMatchObject({ kind: 'manual' });
+  });
+
   it('names a runtime-only device switch with exact device evidence', () => {
     const from = { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null };
     const to = { ...from, agentDeviceId: 'destination' };
@@ -1208,6 +1226,36 @@ describe('sessionQuotaRouting projections', () => {
       { role: 'current', costText: '$1.00' },
       { role: 'previous', costText: '$1.00' },
       { role: 'earlier', costText: '$14.00', foldedCount: 2 },
+    ]);
+  });
+
+  it('shows child usage under its model without an unrecorded remainder', () => {
+    const providerId = 'byok-openai-codex';
+    const message = {
+      clientId: 'parent-with-child', role: 'assistant', content: '', turnMoney: usd(3),
+      turnUsageDetails: {
+        providerId, billingSource: 'provider', model: 'served-main',
+        inputTokens: 400, outputTokens: 60, cacheReadTokens: 60, cacheCreateTokens: 0,
+        totalTokens: 520, cacheHitRate: 60 / 460,
+        perModelTokens: [
+          { providerId, billingSource: 'provider', model: 'served-main', inputTokens: 100,
+            outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 },
+          { providerId, billingSource: 'provider', model: 'served-child', inputTokens: 300,
+            outputTokens: 40, cacheReadTokens: 50, cacheCreateTokens: 0 },
+        ],
+        perModelCost: [
+          { providerId, billingSource: 'provider', model: 'served-main', money: usd(1) },
+          { providerId, billingSource: 'provider', model: 'served-child', money: usd(2) },
+        ],
+      },
+    } as ChatMessage;
+    const summary = buildProviderConsumptionSummary({ messages: [message],
+      sessionUsage: taskOverview(usd(3)), sessionTokens: 520, currentProviderId: providerId,
+      currentModelId: 'served-child', t: mockT });
+    expect(summary?.segments.map(({ label }) => label)).not.toContain(mockT('usageCost.unknownModel'));
+    expect(summary?.segments).toMatchObject([
+      { role: 'current', costText: '$2.00', tokensText: '390' },
+      { role: 'previous', costText: '$1.00', tokensText: '130' },
     ]);
   });
 

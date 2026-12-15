@@ -148,6 +148,94 @@ describe('mobile native app config', () => {
     );
   });
 
+  it('registers regional Universal Links and Android App Links for /app/login in cn and global', () => {
+    const appJson = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+
+    const cn = buildConfig({
+      config: {
+        ...appJson.expo,
+        ios: {
+          ...appJson.expo.ios,
+          associatedDomains: ['applinks:cindy.cn', 'applinks:existing.example.com'],
+        },
+        android: {
+          ...appJson.expo.android,
+          intentFilters: [{ action: 'VIEW', data: [{ scheme: 'cindycn' }], category: ['DEFAULT'] }],
+        },
+      },
+    });
+    expect(cn.ios.associatedDomains).toEqual([
+      'applinks:cindy.cn',
+      'applinks:existing.example.com',
+    ]);
+    expect(cn.ios.associatedDomains).not.toContain('applinks:cindy.app');
+    expect(cn.android.intentFilters).toContainEqual({
+      action: 'VIEW',
+      data: [{ scheme: 'cindycn' }],
+      category: ['DEFAULT'],
+    });
+    expect(cn.android.intentFilters).toContainEqual(expect.objectContaining({
+      action: 'VIEW',
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.cn', pathPrefix: '/app/login' }],
+      category: ['BROWSABLE', 'DEFAULT'],
+    }));
+
+    process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = 'global';
+    const global = buildConfig({ config: appJson.expo });
+    expect(global.ios.associatedDomains).toContain('applinks:cindy.app');
+    expect(global.ios.associatedDomains).not.toContain('applinks:cindy.cn');
+    expect(global.android.intentFilters).toContainEqual(expect.objectContaining({
+      action: 'VIEW',
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.app', pathPrefix: '/app/login' }],
+      category: ['BROWSABLE', 'DEFAULT'],
+    }));
+  });
+
+  it.each([
+    { iosBundleId: 'com.local.cindycn', androidPackage: 'com.xd.cindycn', iosLink: false, androidLink: true },
+    { iosBundleId: 'com.xd.cindycn', androidPackage: 'com.local.cindycn', iosLink: true, androidLink: false },
+    { iosBundleId: 'com.local.cindycn', androidPackage: 'com.local.cindycn', iosLink: false, androidLink: false },
+  ])('only adds official login links for matching self-host platform identities ($iosBundleId / $androidPackage)', ({ iosBundleId, androidPackage, iosLink, androidLink }) => {
+    const appJson = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const configDir = mkdtempSync(join(tmpdir(), 'cindy-selfhost-login-links-'));
+    temporaryDirs.push(configDir);
+    const regionsPath = join(configDir, 'regions.json');
+    writeFileSync(regionsPath, JSON.stringify({
+      cn: { iosBundleId, androidPackage, tapdb: { clientId: 'json-id', clientToken: 'json-token' } },
+    }));
+    process.env.CINDY_SELF_HOST_REGIONS_FILE = regionsPath;
+    process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
+    const existingIntent = { action: 'VIEW', data: [{ scheme: 'cindycn' }], category: ['DEFAULT'] };
+
+    const config = buildConfig({
+      config: {
+        ...appJson.expo,
+        ios: { ...appJson.expo.ios, associatedDomains: ['applinks:existing.example.com'] },
+        android: { ...appJson.expo.android, intentFilters: [existingIntent] },
+      },
+    });
+
+    expect(config.ios.associatedDomains).toEqual([
+      'applinks:existing.example.com',
+      ...(iosLink ? ['applinks:cindy.cn'] : []),
+    ]);
+    expect(config.android.intentFilters).toEqual([
+      existingIntent,
+      ...(androidLink ? [expect.objectContaining({
+        autoVerify: true,
+        data: [{ scheme: 'https', host: 'cindy.cn', pathPrefix: '/app/login' }],
+      })] : []),
+    ]);
+  });
+
   it('injects the peer manifest URL into Metro without adding it to the Expo fingerprint', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
@@ -286,6 +374,11 @@ describe('mobile native app config', () => {
     const selfHostedGlobal = buildConfig({ config: appJson.expo });
     expect(selfHostedGlobal.ios.bundleIdentifier).toBe('com.xd.cindy');
     expect(selfHostedGlobal.android.package).toBe('com.xd.cindy');
+    expect(selfHostedGlobal.ios.associatedDomains).toContain('applinks:cindy.app');
+    expect(selfHostedGlobal.android.intentFilters).toContainEqual(expect.objectContaining({
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.app', pathPrefix: '/app/login' }],
+    }));
     expect(selfHostedGlobal.android.permissions).toContain('android.permission.REQUEST_INSTALL_PACKAGES');
     expect(selfHostedGlobal.extra.cindy.tapdb.region).toBe('global');
     expect(selfHostedGlobal.extra.cindy.google).toEqual({
@@ -382,6 +475,8 @@ describe('mobile native app config', () => {
 
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.local.cindycn');
+    expect(cn.ios).not.toHaveProperty('associatedDomains');
+    expect(cn.android).not.toHaveProperty('intentFilters');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy.tapdb.clientId).toBe('cn-json-id');
     expect(cn.extra.cindy).not.toHaveProperty('google');
@@ -479,6 +574,8 @@ describe('mobile native app config', () => {
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.xd.cindycn');
     expect(cn.android.package).toBe('com.xd.cindycn');
+    expect(cn.ios).not.toHaveProperty('associatedDomains');
+    expect(cn.android).not.toHaveProperty('intentFilters');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy).not.toHaveProperty('tapdb');
     expect(cn.extra.cindy).not.toHaveProperty('google');
@@ -716,7 +813,6 @@ end
     const shortcutsPlugin = require(
       resolve(process.cwd(), 'plugins/with-shortcuts.js'),
     ) as {
-      patchSceneDelegate(source: string): string;
       mergeStringsContent(existing: string, incoming: string): string;
       buildAndroidShortcutsXml(androidPackage: string): string;
       attachAndroidShortcutsMetaData(manifest: unknown): {
@@ -735,8 +831,38 @@ end
     const carplayPlugin = require(
       resolve(process.cwd(), 'plugins/with-carplay.js'),
     ) as {
+      patchAppDelegate(source: string, enabled?: boolean): string;
       patchSceneDelegate(source: string, enabled?: boolean): string;
     };
+
+    const baseAppDelegate = `internal import Expo
+import React
+
+@main
+class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
+  public override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    reactNativeFactory = factory
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+}
+`;
+    const patchedAppDelegate = carplayPlugin.patchAppDelegate(baseAppDelegate, true);
+    expect(patchedAppDelegate).toContain('internal import CindyCarPlay');
+    expect(patchedAppDelegate).toContain('CindyCarPlayBootstrap.start =');
+    expect(patchedAppDelegate).toContain('configurationForConnecting connectingSceneSession: UISceneSession');
+    expect(patchedAppDelegate).toContain('CindyCarPlayBootstrap.sceneConfiguration(for: connectingSceneSession)');
+    expect(carplayPlugin.patchAppDelegate(patchedAppDelegate, true)).toBe(patchedAppDelegate);
+    expect(carplayPlugin.patchAppDelegate(patchedAppDelegate, false)).toBe(baseAppDelegate);
+
+    const easJson = JSON.parse(readFileSync(resolve(process.cwd(), 'eas.json'), 'utf8')) as {
+      build: Record<string, { env?: Record<string, string> }>;
+    };
+    expect(easJson.build['store-cn-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build['store-global-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build.adhoc.env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
 
     const baseScene = `import Expo
 import UIKit
@@ -745,19 +871,39 @@ class SceneDelegate: ExpoAppSceneDelegate {
   // Extension point for config plugins.
 }
 `;
-    const patchedDefault = shortcutsPlugin.patchSceneDelegate(baseScene);
-    expect(patchedDefault).toContain('internal import CindyShortcuts');
-    expect(patchedDefault).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
-    expect(patchedDefault.match(/override func scene\(/g)).toHaveLength(1);
-    expect(shortcutsPlugin.patchSceneDelegate(patchedDefault)).toBe(patchedDefault);
-    expect(carplayPlugin.patchSceneDelegate(patchedDefault, false)).toBe(patchedDefault);
+    const legacyShortcutsScene = `internal import CindyShortcuts
+import Expo
+import UIKit
+
+class SceneDelegate: ExpoAppSceneDelegate {
+  // Cindy Shortcuts: adopt a headless React Native root booted by a background App Intent.
+  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                      options connectionOptions: UIScene.ConnectionOptions) {
+    if let windowScene = scene as? UIWindowScene,
+       let adopted = CindyShortcutsBootstrap.adoptIfNeeded(into: windowScene) {
+      window = adopted
+      super.scene(scene, openURLContexts: connectionOptions.urlContexts)
+      for activity in connectionOptions.userActivities { super.scene(scene, continue: activity) }
+      if let shortcut = connectionOptions.shortcutItem {
+        super.windowScene(windowScene, performActionFor: shortcut) { _ in }
+      }
+      return
+    }
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+  }
+}
+`;
+    expect(carplayPlugin.patchSceneDelegate(legacyShortcutsScene, false)).toBe(legacyShortcutsScene);
 
     const patchedCarPlay = carplayPlugin.patchSceneDelegate(baseScene, true);
     expect(patchedCarPlay).toContain('internal import CindyCarPlay');
     expect(patchedCarPlay).toContain('internal import CindyShortcuts');
+    expect(patchedCarPlay.match(/^import UIKit$/gm)).toHaveLength(1);
     expect(patchedCarPlay).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
     expect(patchedCarPlay.match(/override func scene\(/g)).toHaveLength(1);
-    expect(shortcutsPlugin.patchSceneDelegate(patchedCarPlay)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(legacyShortcutsScene, true)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(patchedCarPlay, true)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(patchedCarPlay, false)).toBe(baseScene);
 
     const merged = shortcutsPlugin.mergeStringsContent(
       '"Existing" = "Keep";\n"Computer" = "Custom";\n',

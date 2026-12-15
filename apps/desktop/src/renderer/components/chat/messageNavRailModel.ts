@@ -1,6 +1,7 @@
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
-import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
+import { answeredQuestionPreview, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-shared/message-search';
 
 export interface NavRailEntry {
@@ -10,7 +11,8 @@ export interface NavRailEntry {
   >;
   orcaSource?: 'lead' | 'worker';
   isOwn: boolean;
-  isAutomation?: boolean;
+  isAnswer?: boolean;
+  responderName?: string;
   preview: string;
   attachmentsOnly?: number;
   answerExcerpt?: string;
@@ -47,8 +49,47 @@ export const NAV_RAIL_MAX_TICKS = 50;
 
 export const NAV_RAIL_MIN_AVAIL_HEIGHT_PX = NAV_RAIL_MIN_ENTRIES * NAV_RAIL_TICK_PITCH_PX;
 
+export function isCollapsedAutomationUserMessage(
+  message: Pick<ChatMessage, 'automationOrigin' | 'hookSource' | 'content'>,
+  orca?: ReturnType<typeof parseOrcaCommunicationContent>,
+): boolean {
+  if (!isRealAutomationOrigin(message.automationOrigin) || message.hookSource) return false;
+  const parsed = orca === undefined ? parseOrcaCommunicationContent(message.content) : orca;
+  return !parsed;
+}
+
+export function collectPrevUserMessageTargets(
+  items: readonly { type: string; message?: ChatMessage }[],
+): { userMessageIds: string[]; previewById: Map<string, string> } {
+  const userMessageIds: string[] = [];
+  const previewById = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'message' || !item.message || item.message.role !== 'user') continue;
+    if (item.message.isSyntheticTrigger || isCollapsedAutomationUserMessage(item.message)) continue;
+    userMessageIds.push(item.message.clientId);
+    previewById.set(item.message.clientId, resolveUserDisplayText(item.message));
+  }
+  return { userMessageIds, previewById };
+}
+
 export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailEntry[] {
+  const visibleReplies = new Map<string, string>();
+  for (const message of messages) {
+    if (
+      message.role !== 'user' ||
+      message.delivery === 'steer' ||
+      message.isSyntheticTrigger ||
+      message.systemCardType ||
+      isCollapsedAutomationUserMessage(message)
+    ) {
+      continue;
+    }
+    const requestId = queuedAsyncQuestionReplyRequestId(message.clientId);
+    if (requestId && !visibleReplies.has(requestId)) visibleReplies.set(requestId, message.clientId);
+  }
+
   const entries: NavRailEntry[] = [];
+  const addedCards = new Set<string>();
   let lastOwnsAnswers = false;
   let lastExcerptSealed = false;
   let pendingAnswers: ChatMessage[] = [];
@@ -86,6 +127,26 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
   };
 
   for (const m of messages) {
+    if (m.role === 'ask_user' && m.askUserStatus === 'answered') {
+      const requestId = m.askUserRequestId;
+      if (requestId && (visibleReplies.has(requestId) || addedCards.has(requestId))) continue;
+      const answer = answeredQuestionPreview(classifyAskUserCard({
+        status: m.askUserStatus,
+        questions: m.askUserQuestions,
+        legacyQuestion: m.content,
+        legacyReply: m.askUserReply,
+        answers: m.askUserAnswers,
+        skippedKeys: m.askUserSkippedKeys,
+        withdrawalReason: m.askUserWithdrawalReason,
+        answeredBy: m.askUserAnsweredBy,
+      }), m.askUserImages?.length ?? 0);
+      if (!answer) continue;
+      closeAnswerTurn();
+      entries.push({ id: m.clientId, sender: m, isAnswer: true, ...answer });
+      if (requestId) addedCards.add(requestId);
+      lastOwnsAnswers = true;
+      continue;
+    }
     if (m.role === 'user') {
       if (m.delivery === 'steer') continue;
       if (m.isSyntheticTrigger || m.systemCardType) {
@@ -93,6 +154,10 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
         continue;
       }
       const orca = parseOrcaCommunicationContent(m.content);
+      if (isCollapsedAutomationUserMessage(m, orca)) {
+        closeAnswerTurn();
+        continue;
+      }
       const isOwn = isOwnQuestion(m, orca);
       let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
       const attachmentNames = [
@@ -105,6 +170,8 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
       if (isOwn) preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
       const attachmentCount = (m.images?.length ?? 0) + (m.files?.length ?? 0);
       closeAnswerTurn();
+      const requestId = queuedAsyncQuestionReplyRequestId(m.clientId);
+      if (requestId && visibleReplies.get(requestId) !== m.clientId) continue;
       if (preview || attachmentCount > 0) {
         entries.push({
           id: m.clientId,
@@ -113,7 +180,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
           sender: m,
           orcaSource: orca?.orcaSource,
           isOwn,
-          isAutomation: isRealAutomationOrigin(m.automationOrigin),
+          ...(requestId && { isAnswer: true }),
         });
         lastOwnsAnswers = true;
       }
@@ -142,18 +209,67 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
   );
 }
 
+const HTML_COMMENT_STRIP_MAX_PASSES = 8;
 
-export function normalizeExcerpt(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, '')
+function stripHtmlComments(raw: string): string {
+  if (!raw.includes('<!--')) return raw;
+  let stripped = raw;
+  let previous: string;
+  let passes = 0;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<!--[\s\S]*?-->/g, '');
+    passes += 1;
+  } while (stripped !== previous && passes < HTML_COMMENT_STRIP_MAX_PASSES);
+  return stripped;
+}
+
+function normalizeExcerptText(text: string): string {
+  return text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')
     .replace(/^[-+]\s+/gm, '')
     .replace(/[*`]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+    .trim();
+}
+
+const EXCERPT_PREFIX_FAST_THRESHOLD = 1024;
+
+function hasUnclosedLinkBeforeCut(raw: string, cut: number): boolean {
+  const lastIndex = cut - 1;
+  const openBracket = raw.lastIndexOf('[', lastIndex);
+  if (openBracket !== -1 && openBracket > raw.lastIndexOf(']', lastIndex)) {
+    return true;
+  }
+  const linkUrlOpen = raw.lastIndexOf('](', lastIndex);
+  return linkUrlOpen !== -1 && linkUrlOpen > raw.lastIndexOf(')', lastIndex);
+}
+
+function excerptPrefix(raw: string): string | null {
+  const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
+  if (cut < 0) {
+    const prefix = raw.slice(0, EXCERPT_PREFIX_FAST_THRESHOLD);
+    return prefix.includes('[') || /[<\r\u2028\u2029]/.test(prefix) ? null : prefix;
+  }
+  if (cut < NAV_RAIL_EXCERPT_MAX_CHARS || raw.includes('<!--') || hasUnclosedLinkBeforeCut(raw, cut)) {
+    return null;
+  }
+  return raw.slice(0, cut + 1);
+}
+
+export function normalizeExcerpt(raw: string): string {
+  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD) {
+    const prefix = excerptPrefix(raw);
+    if (prefix) {
+      const normalizedPrefix = normalizeExcerptText(prefix);
+      if (normalizedPrefix.length >= NAV_RAIL_EXCERPT_MAX_CHARS) {
+        return normalizedPrefix.slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+      }
+    }
+  }
+  return normalizeExcerptText(stripHtmlComments(raw)).slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
 export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {
@@ -335,7 +451,6 @@ export function planNavRailTickWidth(input: {
   distance: number | null;
   isActive: boolean;
   inView: boolean;
-  isAutomation?: boolean;
 }): string {
   void input;
   return 'w-[26px]';

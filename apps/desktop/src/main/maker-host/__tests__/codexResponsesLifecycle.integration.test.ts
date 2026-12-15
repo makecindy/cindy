@@ -23,17 +23,18 @@ const binary = process.env.CINDY_TEST_CODEX_BINARY;
 
 it.skipIf(!binary).each([
   { routeKind: 'ordinary', truncationOnly: false },
+  { routeKind: 'ordinary', truncationOnly: false, failures: true },
   { routeKind: 'namespaced', truncationOnly: false },
   { routeKind: 'hosted', truncationOnly: false },
   { routeKind: 'namespaced', truncationOnly: true },
-])('diagnoses Responses lifecycle on $routeKind (output-limit=$truncationOnly)', async ({ routeKind, truncationOnly }) => {
+])('diagnoses Responses lifecycle on $routeKind (output-limit=$truncationOnly, failures=$failures)', async ({ routeKind, truncationOnly, failures }) => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4509-'));
   const home = path.join(fixture.root, 'home');
   const codex = path.join(fixture.root, 'codex');
   const work = path.join(fixture.root, 'work');
   for (const dir of [home, codex, work]) fs.mkdirSync(dir);
   const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
-  const cases = truncationOnly ? ['incomplete', 'incomplete-partial', 'incomplete-reasoning'] : routeKind === 'hosted'
+  const cases = failures ? ['server-error', 'retry-success', 'early-close', 'unknown-code'] : truncationOnly ? ['incomplete', 'incomplete-partial', 'incomplete-reasoning'] : routeKind === 'hosted'
     ? ['orphan']
     : ['orphan', 'valid', 'done-only', 'missing-done', 'empty', 'incomplete'];
   let testCase = '';
@@ -68,7 +69,14 @@ it.skipIf(!binary).each([
       events.push({ type: 'response.output_item.done', output_index: 0,
         item: { ...item, status: 'completed', content: [{ type: 'output_text', text: 'HELLO WORLD' }] } });
     }
-    events.push(testCase.startsWith('incomplete')
+    if (failures) {
+      const shouldFail = testCase === 'server-error' || testCase === 'unknown-code'
+        || (testCase === 'retry-success' && requests.filter(name => name === testCase).length === 1);
+      if (shouldFail) events.push({ type: 'response.failed', response: { ...response, status: 'failed',
+        error: { code: testCase === 'unknown-code' ? 'other' : 'server_error', message: 'The response stream failed before completion.' },
+      } });
+      else if (testCase !== 'early-close') events.push({ type: 'response.completed', response: { ...response, status: 'completed', output: [] } });
+    } else events.push(testCase.startsWith('incomplete')
       ? { type: 'response.incomplete', response: { ...response, status: 'incomplete',
           incomplete_details: { reason: 'max_output_tokens' } } }
       : { type: 'response.completed', output: [], response: { ...response, status: 'completed',
@@ -128,6 +136,7 @@ it.skipIf(!binary).each([
           '-c', `model_providers.${modelProviderId}.request_max_retries=0`,
           '-c', `model_providers.${modelProviderId}.stream_max_retries=1`],
       }),
+      hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
       registerCodexSystemPromptForThread: ({ sessionId, threadId, text, ...options }) => proxy.registerComposed(sessionId, threadId, text, options),
     });
     const handle = await agent.startSession({ sessionId, providerId, model: 'probe-model', workingDir: work, makerMemoryEnabled: false });
@@ -137,7 +146,7 @@ it.skipIf(!binary).each([
           const events = [];
           for await (const event of handle.events()) {
             events.push(event);
-            if (event.type === 'done' || event.type === 'error') break;
+            if (event.type === 'done' || (event.type === 'error' && (!failures || (event.data as { isTerminal?: boolean }).isTerminal === true))) break;
           }
           return events;
         })();
@@ -145,6 +154,16 @@ it.skipIf(!binary).each([
         const events = await collect;
         const terminal = events.at(-1);
         const text = events.filter(event => event.type === 'text');
+        if (failures) {
+          if (testCase === 'retry-success') expect(terminal?.type).toBe('done');
+          else {
+            expect(terminal).toMatchObject({ type: 'error', data: { isTerminal: true } });
+            if (testCase === 'server-error') expect(terminal?.data).toMatchObject({ reason: 'upstream-server-error' });
+            else expect(terminal?.data).not.toHaveProperty('reason', 'upstream-server-error');
+          }
+          await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+          continue;
+        }
         if (routeKind === 'hosted') {
           expect(text).toHaveLength(0);
           expect(terminal).toMatchObject({ type: 'done', data: { result: '' } });
@@ -171,7 +190,7 @@ it.skipIf(!binary).each([
         }
         if (truncationOnly) await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
       }
-      expect(requests).toEqual(cases);
+      expect(requests).toEqual(failures ? cases.flatMap(name => [name, name]) : cases);
     } finally { await handle.close(); }
   } finally {
     await agent?.dispose();

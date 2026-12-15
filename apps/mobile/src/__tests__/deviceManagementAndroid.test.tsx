@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceView } from "@cindy/device-link";
@@ -12,8 +12,12 @@ const captured = vi.hoisted(() => ({
   mode: "light" as ThemeMode,
   header: null as Captured | null,
   icons: [] as { name: string; props: Captured }[],
+  layouts: [] as ((event: { nativeEvent: { layout: { width: number } } }) => void)[],
   listItems: [] as Captured[],
   pressables: [] as Captured[],
+  swipeActionGroups: [] as Captured[],
+  swipeables: [] as { close: ReturnType<typeof vi.fn>; props: Captured }[],
+  swipeTranslation: 0,
   texts: [] as { children: unknown; style: Captured }[],
   official: undefined as Record<string, unknown> | undefined,
   readDeviceSettings: vi.fn(),
@@ -49,7 +53,13 @@ vi.mock("react-native", () => ({
   RefreshControl: () => null,
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  View: ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) => {
+  View: ({ children, onLayout, style, testID }: {
+    children?: ReactNode;
+    onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+    style?: unknown;
+    testID?: string;
+  }) => {
+    if (onLayout) captured.layouts.push(onLayout);
     if (testID) captured.listItems.push({ testID, children });
     const backgroundColor = flatten(style).backgroundColor as string | undefined;
     return createElement("div", { "data-testid": testID, style: { backgroundColor } }, children);
@@ -103,6 +113,7 @@ vi.mock("lucide-react-native", () => {
     Terminal: icon("Terminal"),
     Trash2: icon("Trash2"),
     Wrench: icon("Wrench"),
+    X: icon("X"),
   };
 });
 vi.mock("react-native-svg", () => ({
@@ -145,15 +156,23 @@ vi.mock("@/session/FormSheet", () => ({
   FormSheet: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => (visible ? createElement("div", null, children) : null),
 }));
 vi.mock("@/platform/gestureHandler", () => ({
-  ClassicSwipeable: ({
-    children,
-    renderLeftActions,
-    renderRightActions,
-  }: {
+  ClassicSwipeable: forwardRef((props: Captured & {
     children?: ReactNode;
-    renderLeftActions(): ReactNode;
-    renderRightActions(): ReactNode;
-  }) => createElement("div", null, renderLeftActions(), children, renderRightActions()),
+    renderLeftActions?: (progress: unknown, translation: { __getValue(): number }) => ReactNode;
+    renderRightActions?: (progress: unknown, translation: { __getValue(): number }) => ReactNode;
+  }, ref) => {
+    const closeRef = useRef(vi.fn());
+    useImperativeHandle(ref, () => ({ close: closeRef.current }), []);
+    captured.swipeables.push({ close: closeRef.current, props });
+    const translation = { __getValue: () => captured.swipeTranslation };
+    return createElement(
+      "div",
+      null,
+      props.renderLeftActions?.({}, translation),
+      props.children,
+      props.renderRightActions?.({}, translation),
+    );
+  }),
 }));
 vi.mock("@expo/ui", () => ({
   ListItem: (props: Captured) => {
@@ -166,7 +185,12 @@ vi.mock("@expo/ui", () => ({
 }));
 vi.mock("@expo/ui/swift-ui", () => {
   const container = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
-  const SwipeActions = Object.assign(container, { Actions: container });
+  const SwipeActions = Object.assign(container, {
+    Actions: (props: Captured & { children?: ReactNode }) => {
+      captured.swipeActionGroups.push(props);
+      return createElement("div", null, props.children);
+    },
+  });
   const Button = (props: Captured & { children?: ReactNode }) => {
     if (props.testID) captured.listItems.push(props);
     return createElement("div", null, props.label as ReactNode, props.children);
@@ -249,6 +273,12 @@ vi.mock("@/device-link/useDeviceManagement", () => ({
   useDeviceManagement: () => ({ devices: captured.devices }),
 }));
 vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => captured.revoked }));
+vi.mock("@/device-link/agentNetRuntime", () => ({
+  isMobileAgentNetActive: () => false,
+  isMobileAgentNetDirectoryPending: () => false,
+  mobileAgentNetShouldUseLegacyPeer: () => false,
+  subscribeMobileAgentNetDirectory: () => () => {},
+}));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {
     captured.readDeviceSettings(...args);
@@ -278,6 +308,7 @@ import { DeviceInformationNativeList as IOSDeviceInformationNativeList } from "@
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
+import { fullSwipeDistance } from "@/session/useTaskRowSwipeWidth";
 import i18n from "@/i18n";
 import DeviceManagementScreen from "../../app/devices/manage";
 import DeviceInformationScreen from "../../app/devices/manage/[deviceId]";
@@ -300,8 +331,12 @@ describe("Android device management follows iOS interactions", () => {
     captured.mode = "light";
     captured.header = null;
     captured.icons = [];
+    captured.layouts = [];
     captured.listItems = [];
     captured.pressables = [];
+    captured.swipeActionGroups = [];
+    captured.swipeables = [];
+    captured.swipeTranslation = 0;
     captured.texts = [];
   });
 
@@ -375,6 +410,126 @@ describe("Android device management follows iOS interactions", () => {
     expect(onDelete).toHaveBeenCalledWith(target);
   });
 
+  it("enables iOS full-swipe on rename and delete while keeping tap actions and disabling full-swipe when busy", () => {
+    const onRename = vi.fn();
+    const onDelete = vi.fn();
+    const target = device("a", true);
+    renderToStaticMarkup(
+      createElement(IOSDeviceManagementList, {
+        busy: false,
+        onDelete,
+        onOpen: vi.fn(),
+        onRename,
+        onRefresh: vi.fn(async () => undefined),
+        rows: [row(target, "Online", "just now")],
+      }),
+    );
+    expect(captured.swipeActionGroups).toEqual([
+      expect.objectContaining({ edge: "leading", allowsFullSwipe: true }),
+      expect.objectContaining({ edge: "trailing", allowsFullSwipe: true }),
+    ]);
+    const rename = captured.listItems.find((item) => item.testID === "deviceManagement.rename.a");
+    const remove = captured.listItems.find((item) => item.testID === "deviceManagement.delete.a");
+    (rename?.onPress as () => void)();
+    (remove?.onPress as () => void)();
+    expect(onRename).toHaveBeenCalledExactlyOnceWith(target);
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(target);
+
+    captured.swipeActionGroups = [];
+    renderToStaticMarkup(
+      createElement(IOSDeviceManagementList, {
+        busy: true,
+        onDelete,
+        onOpen: vi.fn(),
+        onRename,
+        onRefresh: vi.fn(async () => undefined),
+        rows: [row(target, "Online", "just now")],
+      }),
+    );
+    expect(captured.swipeActionGroups).toEqual([
+      expect.objectContaining({ edge: "leading", allowsFullSwipe: false }),
+      expect.objectContaining({ edge: "trailing", allowsFullSwipe: false }),
+    ]);
+  });
+
+  it("triggers Android full-swipe rename/delete past threshold while preserving short-swipe tap and busy guard", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const onRename = vi.fn();
+    const onDelete = vi.fn();
+    const target = device("a", true);
+    const renderList = (busy: boolean) =>
+      createElement(DeviceManagementList, {
+        busy,
+        onDelete,
+        onOpen: vi.fn(),
+        onRename,
+        onRefresh: vi.fn(async () => undefined),
+        rows: [row(target, "Online", "just now")],
+      });
+
+    try {
+      await act(async () => root.render(renderList(false)));
+      let swipeable = captured.swipeables.at(-1)!;
+      expect(swipeable.props).toMatchObject({ overshootLeft: true, overshootRight: true });
+
+      captured.swipeTranslation = 240;
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("left"));
+      expect(onRename).not.toHaveBeenCalled();
+
+      const threshold = fullSwipeDistance(360);
+      const onRowLayout = captured.layouts.at(-1)!;
+      await act(async () => onRowLayout({ nativeEvent: { layout: { width: 360 } } }));
+      swipeable = captured.swipeables.at(-1)!;
+
+      captured.swipeTranslation = threshold - 1;
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("left"));
+      expect(onRename).not.toHaveBeenCalled();
+      expect(swipeable.close).not.toHaveBeenCalled();
+      const renameButton = captured.pressables.filter((p) => p.testID === "deviceManagement.rename.a").at(-1);
+      (renameButton?.onPress as () => void)();
+      expect(swipeable.close).toHaveBeenCalledTimes(1);
+      expect(onRename).toHaveBeenCalledExactlyOnceWith(target);
+
+      onRename.mockClear();
+      swipeable.close.mockClear();
+      captured.swipeTranslation = threshold;
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("left"));
+      expect(swipeable.close).toHaveBeenCalledTimes(1);
+      expect(onRename).toHaveBeenCalledExactlyOnceWith(target);
+
+      captured.swipeTranslation = -(threshold - 1);
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("right"));
+      expect(onDelete).not.toHaveBeenCalled();
+      const deleteButton = captured.pressables.filter((p) => p.testID === "deviceManagement.delete.a").at(-1);
+      (deleteButton?.onPress as () => void)();
+      expect(onDelete).toHaveBeenCalledExactlyOnceWith(target);
+
+      onDelete.mockClear();
+      swipeable.close.mockClear();
+      captured.swipeTranslation = -threshold;
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("right"));
+      expect(swipeable.close).toHaveBeenCalledTimes(1);
+      expect(onDelete).toHaveBeenCalledExactlyOnceWith(target);
+
+      onRename.mockClear();
+      onDelete.mockClear();
+      await act(async () => root.render(renderList(true)));
+      swipeable = captured.swipeables.at(-1)!;
+      expect(swipeable.props).toMatchObject({ overshootLeft: false, overshootRight: false });
+      captured.swipeTranslation = 240;
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("left"));
+      captured.swipeTranslation = -240;
+      act(() => (swipeable.props.onSwipeableWillOpen as (dir: "left" | "right") => void)("right"));
+      expect(onRename).not.toHaveBeenCalled();
+      expect(onDelete).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps status · detail for online rows and only the time inside the offline group", () => {
     renderToStaticMarkup(
       createElement(DeviceManagementList, {
@@ -431,17 +586,18 @@ describe("Android device management follows iOS interactions", () => {
     expect(label(cloud)).toContain('connection.relay, devices.management.transport.turn, 221 ms, devices.management.signal.slow');
     expect(label('pending')).toContain('connection.pending, devices.management.signal.unavailable');
     expect(label('off')).toContain('connection.offline, devices.management.signal.unavailable');
-    expect(html).toContain('221 ms');
-    expect(html).toContain('devices.management.signal.rttUnavailable');
-    if (List === IOSDeviceManagementList) {
+    if (List === DeviceManagementList) {
+      expect(html).toContain('221 ms');
+      expect(html).toContain('devices.management.signal.rttUnavailable');
+    } else {
       const page = new DOMParser().parseFromString(html, 'text/html');
       const nativeText = Array.from(page.querySelectorAll('[data-swiftui-text]'), element => element.textContent);
       expect(nativeText).toContain('Mac mac');
       expect(nativeText).toContain('devices.management.platform.macos · Online · now');
-      expect(nativeText).toContain('devices.management.connection.relay');
-      expect(nativeText).toContain('devices.management.transport.turn');
-      expect(nativeText).toContain('221 ms');
-      expect(nativeText).toContain('devices.management.signal.slow');
+      expect(nativeText).not.toContain('devices.management.connection.relay');
+      expect(nativeText).not.toContain('devices.management.transport.turn');
+      expect(nativeText).not.toContain('221 ms');
+      expect(nativeText).not.toContain('devices.management.signal.slow');
       expect(Array.from(page.querySelectorAll('[data-rn-host]'), host => host.textContent)).not.toContainEqual(expect.stringMatching(/Online|221 ms/));
     }
   });
@@ -502,6 +658,45 @@ describe("Android device management follows iOS interactions", () => {
     );
     const row = captured.listItems.find(item => item.testID === 'deviceInformation.field.officialTelegram');
     expect(row).toBeDefined();
+  });
+
+  it('keeps connection diagnostics visible in device details when online and hides them when offline', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousDevices = captured.devices;
+    try {
+      captured.readConnections.mockReturnValue(new Map([
+        ['target', { path: 'direct', transport: 'udp', rttMs: 18 }],
+      ]));
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(createElement(DeviceInformationScreen));
+        });
+        const connectionRow = container.querySelector('[data-testid="deviceInformation.field.connection"]');
+        expect(connectionRow?.textContent).toContain(
+          'devices.management.connection.direct · devices.management.transport.udp · 18 ms · devices.management.signal.excellent',
+        );
+      } finally {
+        act(() => root.unmount());
+      }
+
+      captured.devices = previousDevices.map((item) => ({ ...item, online: false }));
+      const offlineContainer = document.createElement('div');
+      const offlineRoot = createRoot(offlineContainer);
+      try {
+        await act(async () => {
+          offlineRoot.render(createElement(DeviceInformationScreen));
+        });
+        expect(offlineContainer.querySelector('[data-testid="deviceInformation.field.connection"]')).toBeNull();
+      } finally {
+        act(() => offlineRoot.unmount());
+      }
+    } finally {
+      captured.devices = previousDevices;
+      captured.readConnections.mockReturnValue(new Map());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('links a computer that can be opened to the providers it shares', () => {
@@ -594,9 +789,15 @@ describe("Android device management follows iOS interactions", () => {
     expect(html).not.toContain('35%');
     expect(html).not.toContain('20 GB');
     expect(html).not.toContain('200 GB');
-    expect(html).toContain('devices.management.liveStatus.cpuLabel 92%');
-    expect(html).toContain('18 ms');
-    expect(html).toContain('156 ms');
+    if (List === DeviceManagementList) {
+      expect(html).toContain('devices.management.liveStatus.cpuLabel 92%');
+      expect(html).toContain('18 ms');
+      expect(html).toContain('156 ms');
+    } else {
+      expect(html).not.toContain('devices.management.liveStatus.cpuLabel 92%');
+      expect(html).not.toContain('18 ms');
+      expect(html).not.toContain('156 ms');
+    }
     const buttons = List === DeviceManagementList ? captured.pressables : captured.listItems;
     const badge = buttons.find((p) => p.testID === 'deviceManagement.updateBadge.mac');
     expect(badge).toBeDefined();

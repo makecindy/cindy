@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { open, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { FILE_INLINE_MAX_BYTES } from '@cindy/device-link';
+import { FILE_INLINE_MAX_BYTES, FILE_PEER_MAX_BYTES, isScopedPeer, validFileVersion, type DeviceFileResult, type MediaFileExportRequest } from '@cindy/device-link';
 
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as videoCacheStore from '../videoCacheStore.js';
@@ -9,14 +9,18 @@ import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
-import { mimeOf, uploadLocalFile } from './mediaTransfer.desktop.js';
+import { mimeOf, removeRemote, uploadLocalFile } from './mediaTransfer.desktop.js';
 import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
 import { readFileVersion } from './fileVersion.js';
+import { resolveCompatMp4ForFile } from './videoCompatCacheCore.js';
+import { createSingleFlightMap } from '../file-browser/exportUploadCacheCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { agentNetMediaCacheScope } from './agentNetMediaRouting.js';
+import { mediaFileExport, startMediaFileExport } from './mediaFileExportCore.js';
+import { onRemoteControlAccessChanged, deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed } from './remoteControlAccess.js';
+import { agentNetMediaCacheScope, agentNetMediaDestination, captureAgentNetMediaGuard } from './agentNetMediaRouting.js';
 import {
   THUMB_INPUT_MAX_BYTES,
   THUMB_RENDER_TIMEOUT_MS,
@@ -43,14 +47,11 @@ interface UploadCacheEntry {
 }
 
 const uploadCache = new Map<string, UploadCacheEntry>();
+const inFlightUploads = createSingleFlightMap<{ key: string; size: number; contentType: string }>();
 
-export interface MediaFetchResult {
-  ossKey: string;
-  mimeType: string;
-  size: number;
-  inlineBase64?: string;
-  transferRequired?: boolean;
-  version?: string;
+export interface MediaFetchResult extends DeviceFileResult {
+  transferId?: string;
+  uploaded?: number;
 }
 
 const THUMB_INLINE_MAX_BYTES = 700 * 1024;
@@ -308,15 +309,74 @@ export function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
 async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void): Promise<MediaFetchResult> {
   const record =
     arg && typeof arg === 'object'
-      ? (arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown; prepareOnly?: unknown; metadataOnly?: unknown })
+      ? (arg as {
+          url?: unknown;
+          skipCache?: unknown;
+          thumbnail?: unknown;
+          prepareOnly?: unknown;
+          metadataOnly?: unknown;
+          videoCompat?: unknown;
+          reusable?: unknown;
+          fileExport?: MediaFileExportRequest;
+        })
       : {};
-  const { absPath, mimeType, uploadExtHint, maxBytes, sourceVersion } = await resolveAuthorizedMedia(arg);
+  const request = record.fileExport;
+  const peer = agentNetMediaDestination();
+  const canExport = peer && !isScopedPeer(peer) && !getDeviceLinkInvokeContext()?.sharedTask && !sharedTaskMediaId();
+  if (request !== undefined) {
+    if (!canExport || !request || typeof request !== 'object') throw new Error('FILE_EXPORT_UNAVAILABLE');
+    if (request.action !== 'start') {
+      const job = mediaFileExport(peer, request.transferId);
+      const empty = { ossKey: '', size: 0, mimeType: '' };
+      if (request.action === 'status') return { ...empty, ...await job.poll() };
+      if (request.action === 'accept') await job.accept();
+      else if (request.action === 'cancel') job.cancel();
+      else throw new Error('FILE_EXPORT_UNAVAILABLE');
+      return empty;
+    }
+    if (!validFileVersion(request.version) || record.thumbnail || record.prepareOnly || record.videoCompat)
+      throw new Error('FILE_EXPORT_UNAVAILABLE');
+  }
+  const localFile = canExport && typeof record.url === 'string' && /^xdt-file:\/\/open\?path=[^&#]+$/.test(record.url);
+  if (request && !localFile) throw new Error('FILE_EXPORT_UNAVAILABLE');
+  const generation = request && peer
+    ? { global: remoteControlAccessGeneration(), device: deviceAccessGeneration(peer) }
+    : null;
+  const authorized = await resolveAuthorizedMedia(arg);
   assertCurrent();
+  let { absPath, mimeType, uploadExtHint, sourceVersion, maxBytes } = authorized;
   const url = record.url as string;
+  const videoCompat = record.videoCompat === 'mp4' ? 'mp4' : undefined;
+  let compatVersion: string | undefined;
+  if (videoCompat === 'mp4') {
+    const resolvedMime =
+      mimeType ?? mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase());
+    const compat = await resolveCompatMp4ForFile(absPath, resolvedMime, sourceVersion).catch(() => null);
+    assertCurrent();
+    if (compat && compat.size <= FILE_PEER_MAX_BYTES) {
+      absPath = compat.absPath;
+      mimeType = compat.mimeType;
+      uploadExtHint = '.mp4';
+      sourceVersion = compat.sourceVersion;
+      compatVersion = compat.version;
+      if (maxBytes !== null) {
+        maxBytes = Math.min(FILE_PEER_MAX_BYTES, Math.max(maxBytes, compat.size));
+      }
+    }
+  }
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
   const transportScope = agentNetMediaCacheScope();
-  const cacheKey = (transportScope ? transportScope + '\0' : '') + (mediaScope ? `${mediaScope}:${url}` : url);
+  const streamReusable = record.reusable === true && url.startsWith('xdt-file://');
+  const ownerPrefix = streamReusable ? `${activeOwnerScopeKey()}\0` : '';
+  const compatSuffix = compatVersion ? `:${compatVersion}` : videoCompat ? ':mp4' : '';
+  const reusableSuffix = streamReusable ? ':reusable' : '';
+  const cacheKey =
+    ownerPrefix +
+    (transportScope ? transportScope + '\0' : '') +
+    (mediaScope ? `${mediaScope}:${url}` : url) +
+    compatSuffix +
+    reusableSuffix;
   const skipCache = record.skipCache === true;
   const prepareLocalFile = async (): Promise<MediaFetchResult> => {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -328,14 +388,14 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       const result = {
         ossKey: '',
         size: before.size,
-        version: identity.version,
+        version: compatVersion ?? identity.version,
         mimeType:
           mimeType ??
           mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
       };
       if (record.metadataOnly === true || before.size > FILE_INLINE_MAX_BYTES) {
         log.debug(`media:fetch prepare → transfer size=${before.size} mime=${result.mimeType}`);
-        return { ...result, transferRequired: true };
+        return { ...result, transferRequired: true, ...(localFile && !videoCompat && before.size > FILE_INLINE_MAX_BYTES ? { supportsFileExport: true } : {}) };
       }
       const bytes = identity.bytes ?? Buffer.alloc(before.size);
       let offset = identity.bytes ? bytes.length : 0;
@@ -345,7 +405,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
         offset += read.bytesRead;
       }
       const after = await file.stat();
-      if ((await readFileVersion(file, absPath, after, sourceVersion)).version !== result.version)
+      if (!compatVersion && (await readFileVersion(file, absPath, after, sourceVersion)).version !== result.version)
         throw new Error('REMOTE_FILE_CHANGED');
       log.debug(`media:fetch prepare → inline size=${before.size} mime=${result.mimeType}`);
       return { ...result, inlineBase64: bytes.toString('base64') };
@@ -353,6 +413,31 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       await file.close();
     }
   };
+  if (request && peer && generation) {
+    const owner = captureAgentNetMediaGuard(assertCurrent);
+    const check = () => {
+      owner();
+      if (generation.global !== remoteControlAccessGeneration() || generation.device !== deviceAccessGeneration(peer)
+        || !isControllerAccessAllowed(peer) || transportScope !== agentNetMediaCacheScope()) throw new Error('ACCESS_REVOKED');
+    };
+    const metadata = await prepareLocalFile();
+    if (!metadata.supportsFileExport || metadata.version !== request.version) throw new Error('FILE_PEER_CHANGED');
+    return { ...metadata, ...startMediaFileExport({
+      peer, metadata, assertCurrent: check,
+      onRevoke: cancel => onRemoteControlAccessChanged(scope => {
+        if (scope === 'all' || scope.deviceId === peer) cancel();
+      }),
+      upload: (signal, onProgress) => uploadLocalFile(absPath, {
+        assertCurrent: owner, signal, onProgress, maxBytes: metadata.size, extHint: uploadExtHint,
+      }),
+      verify: async () => {
+        const current = await resolveAuthorizedMedia({ url });
+        if (absPath !== current.absPath || (await prepareLocalFile()).version !== metadata.version)
+          throw new Error('FILE_PEER_CHANGED');
+      },
+      discard: key => { void removeRemote(key, owner); },
+    }) };
+  }
   if (record.prepareOnly === true && record.thumbnail !== true) {
     return prepareLocalFile();
   }
@@ -396,7 +481,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
     return prepareLocalFile();
   }
 
-  const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://');
+  const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://') || streamReusable;
   const versioned = !cacheable && !/^(audio|video)\//.test(
     mimeType ?? mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
   );
@@ -412,9 +497,12 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   };
   const beforeUpload = versioned ? await readIdentity() : null;
   const st = beforeUpload?.stat ?? (cacheable ? await stat(absPath) : null);
+  const cacheMtimeMs = compatVersion ? 0 : (st?.mtimeMs ?? 0);
   if (cacheable && st) {
-    if (!skipCache) {
-      const hit = lookupUploadCache(cacheKey, st.size, st.mtimeMs, Date.now());
+    if (skipCache) {
+      uploadCache.delete(cacheKey);
+    } else {
+      const hit = lookupUploadCache(cacheKey, st.size, cacheMtimeMs, Date.now());
       if (hit) {
         log.debug(`media:fetch cache hit ${url.slice(0, 40)} → ossKey=${hit.ossKey}`);
         return { ossKey: hit.ossKey, mimeType: hit.mimeType, size: hit.size };
@@ -424,19 +512,24 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
 
   if (sharedTask && !sharedTask.isCurrent()) throw new Error('[PERMISSION_DENIED] Shared task access revoked');
   assertCurrent();
-  const uploaded = await withSharedTaskMedia(sharedTask?.author.sharedTaskId, () => uploadLocalFile(absPath, {
-    assertCurrent,
-    ...(maxBytes !== null ? { maxBytes } : {}),
-    ...(mimeType ? { contentType: mimeType } : {}),
-    ...(uploadExtHint ? { extHint: uploadExtHint } : {}),
-  }));
+  const runUpload = () =>
+    withSharedTaskMedia(sharedTask?.author.sharedTaskId, () => uploadLocalFile(absPath, {
+      assertCurrent,
+      ...(maxBytes !== null ? { maxBytes } : {}),
+      ...(mimeType ? { contentType: mimeType } : {}),
+      ...(uploadExtHint ? { extHint: uploadExtHint } : {}),
+    }));
+  const uploaded =
+    cacheable && st && !skipCache
+      ? await inFlightUploads.run(`${activeOwnerScopeKey()}\0${cacheKey}\0${st.size}\0${cacheMtimeMs}`, runUpload)
+      : await runUpload();
   if (cacheable && st) {
     rememberUpload(cacheKey, {
       ossKey: uploaded.key,
       mimeType: uploaded.contentType,
       size: uploaded.size,
       statSize: st.size,
-      statMtimeMs: st.mtimeMs,
+      statMtimeMs: cacheMtimeMs,
       uploadedAt: Date.now(),
     });
   }

@@ -1,11 +1,10 @@
 import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
-  isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
-import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
+import { mobileTaskInboxContextSignals } from './teammateWorkspaceTasks';
 import type { HomePinnedSort } from './homeDisplaySettings';
 import { i18n } from '@/i18n';
 import {
@@ -692,16 +691,13 @@ export function buildInboxHomeSections(
       if (row.kind !== 'session') continue;
       for (const item of row.item.automationGroup?.items ?? [row.item]) {
         const task = item.session;
-        const canonicalDeviceId = (task as RemoteSession).canonicalDeviceId;
         const group = taskInboxSection(task, {
           ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
-          following: item.scheduleInfo?.hasActiveFollowUp === true
-            || extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, task.deviceLinkDeviceId)) === true
-            || (!!canonicalDeviceId
-              && extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, canonicalDeviceId)) === true),
+          ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
+            projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
+          }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
           turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
-          projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;

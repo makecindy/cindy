@@ -1,4 +1,4 @@
-import type { RateLimitSnapshot } from '../usageBroadcaster.js';
+import type { CodexAccountUsagePayload, RateLimitSnapshot } from '../usageBroadcaster.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
@@ -16,8 +16,9 @@ interface CodexWebUsageRefreshDeps {
     accountId: string | null;
   }): Promise<RateLimitSnapshot | null>;
   recordSnapshot(snapshot: RateLimitSnapshot): Promise<void>;
-  clearSnapshot(): Promise<void>;
-  readCachedSnapshot(): Promise<RateLimitSnapshot | null>;
+  clearSnapshot(options?: { preserveCapacity: boolean }): Promise<void>;
+  reconcileCapacityAccount?(accountId: string | null, cachedAccountId: string | null): boolean;
+  readCachedSnapshot(): Promise<CodexAccountUsagePayload | null>;
   now(): number;
   isUnauthorizedError?(err: unknown): boolean;
   onRefreshError(err: unknown): void;
@@ -115,12 +116,12 @@ export function createCodexAccountUsageSnapshotReader(
     return created;
   }
 
-  async function clearCachedSnapshot(): Promise<void> {
+  async function clearCachedSnapshot(preserveCapacity = false): Promise<void> {
     stateByKey.clear();
     refreshInFlightByKey.clear();
     lastUnknownAccountSnapshotAccessToken = null;
     try {
-      await deps.clearSnapshot();
+      await deps.clearSnapshot({ preserveCapacity });
     } catch (err) {
       deps.onRefreshError(err);
     }
@@ -233,10 +234,13 @@ export function createCodexAccountUsageSnapshotReader(
     const { accessToken, accountId } = credentials;
     const cachedSnapshot = await deps.readCachedSnapshot();
     if (!await isRefreshStillCurrent(accessToken, accountId, true)) return null;
-    const cachedAccountId = cachedSnapshot?.accountId ?? null;
+    const cachedIds = [cachedSnapshot?.accountId, cachedSnapshot?.webSnapshot?.accountId,
+      ...Object.values(cachedSnapshot?.appServerBuckets ?? {}).map(bucket => bucket?.accountId)];
+    const cachedAccountId = cachedIds.find(id => id && id !== accountId) ?? cachedSnapshot?.accountId ?? null;
+    const reconciled = deps.reconcileCapacityAccount?.(accountId, cachedAccountId) ?? false;
     if (cachedSnapshot && (cachedAccountId !== accountId
       || (accountId === null && lastUnknownAccountSnapshotAccessToken !== accessToken))) {
-      await clearCachedSnapshot();
+      await clearCachedSnapshot(reconciled);
       if (!readOptions?.fresh) {
         if (await isRefreshStillCurrent(accessToken, accountId)) {
           void triggerRefresh(accessToken, accountId, { activity: readOptions?.activity, manual: readOptions?.manual });

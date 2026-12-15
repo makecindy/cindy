@@ -128,6 +128,35 @@ async function expandTaskList() {
 }
 
 describe('BotChannelsPage', () => {
+  it.each([false, true])('coalesces Feishu status changes for the owning companion only (owner=%s)', async ownsFeishu => {
+    const api = installApi({ connections: [] });
+    const getPersonalChannel = vi.fn(async ({ channel }: { channel: string }) => ({
+      channel, companionBotId: channel === 'feishu' && ownsFeishu ? mia.id : null,
+    }));
+    Object.assign(api, { getPersonalChannel });
+    const getHook = vi.fn(async () => ({ hook: {} }));
+    const getState = vi.fn(async () => ({ hasSecret: true, service: 'lark', appId: 'cli_0123456789abcdef' }));
+    const listeners = new Set<() => void>();
+    const onStatusChange = (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    Object.assign(window.electronAPI, { hookControl: { get: getHook }, feishuBot: { getState, onStatusChange } });
+    const emit = () => { for (const listener of listeners) listener(); };
+    const page = render(<BotChannelsPage bot={mia} />);
+    await act(async () => {});
+    expect(getPersonalChannel).toHaveBeenCalledTimes(5);
+    expect(getHook).toHaveBeenCalledTimes(1);
+    expect(getState).toHaveBeenCalledTimes(ownsFeishu ? 1 : 0);
+
+    await act(async () => { emit(); emit(); emit(); });
+    expect(getPersonalChannel).toHaveBeenCalledTimes(5);
+    expect(getHook).toHaveBeenCalledTimes(1);
+    expect(getState).toHaveBeenCalledTimes(ownsFeishu ? 2 : 0);
+    page.unmount();
+    expect(listeners.size).toBe(0);
+  });
+
   it('starts collapsed, expands and restores only this connection task list without changing sessions', async () => {
     lanesApi = {
       listLanes: vi.fn(async () => ({ connectionId: 'a1b2c3d4e5f6', lanes: [
@@ -487,6 +516,25 @@ describe('BotChannelsPage', () => {
       'CONNECT_FAILED: invalid app secret',
     );
     expect(screen.getByRole('dialog')).toBe(dialog);
+  });
+
+  it('reserves bleed padding and suppresses horizontal overflow in the Feishu dialog scroller', async () => {
+    installApi({ connections: [] });
+    render(<BotChannelsPage bot={mia} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: /bots\.channels\.platform\.feishu/ }));
+
+    const beginButton = within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' });
+    const scroller = beginButton.closest('.overflow-y-auto');
+    expect(scroller).toBeTruthy();
+    expect(scroller?.classList.contains('overflow-x-hidden')).toBe(true);
+    expect(scroller?.classList.contains('px-1')).toBe(true);
+    expect(scroller?.classList.contains('pb-1')).toBe(true);
+    expect(scroller?.classList.contains('pt-1')).toBe(true);
+    expect(scroller?.classList.contains('-mx-1')).toBe(true);
+    expect(scroller?.classList.contains('-mb-1')).toBe(true);
   });
 
   it('keeps a timed-out Telegram bot in the form and connects on the next try without re-entering it', async () => {

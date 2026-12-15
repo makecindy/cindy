@@ -141,6 +141,7 @@ describe('Usage history selection behavior', () => {
     expect(view.container.querySelector('[aria-pressed="true"]')).toBeNull();
     const date = view.getByLabelText('usageHistory.range.date') as HTMLInputElement;
     expect(date.type).toBe('date');
+    expect(view.queryByText('usageHistory.range.date')).toBeNull();
     expect(date.max).toBe(state.history.todayKey);
     const dayTargets = () => view.getAllByRole('button', { name: /Aug 21, 2026/ });
     expect(dayTargets()).toHaveLength(2);

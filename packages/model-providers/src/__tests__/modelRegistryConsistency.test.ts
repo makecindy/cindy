@@ -47,7 +47,18 @@ function bandGroups(
 }
 
 describe("model registry data consistency", () => {
-  it("keeps the XD GLM middle-effort intent separate from public native tiers", () => {
+  it("keeps the Hy4 family on its only supported thinking effort", () => {
+    for (const id of ["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview"]) {
+      expect(resolveModelMetadata(rawRegistry, "xd", id), id).toMatchObject({
+        efforts: ["high"], defaultEffort: "high",
+      });
+    }
+    expect(resolveModelMetadata(rawRegistry, "new-supplier", "tencent/hy4")).toMatchObject({
+      efforts: ["high"], defaultEffort: "high",
+    });
+  });
+
+  it("uses high for both the XD GLM route and public native tiers", () => {
     expect(
       resolveModelMetadata(rawRegistry, "new-supplier", "glm-5.3-flash"),
     ).toMatchObject({ efforts: ["low", "high", "max"], defaultEffort: "high" });
@@ -55,7 +66,7 @@ describe("model registry data consistency", () => {
       resolveModelMetadata(rawRegistry, "xd", "z-ai/glm-5.3-flash", {
         efforts: ["low", "medium", "high", "max"],
       }),
-    ).toMatchObject({ defaultEffort: "medium" });
+    ).toMatchObject({ defaultEffort: "high" });
     expect(
       resolveModelMetadata(rawRegistry, "xd", "z-ai/glm-5.3-flash", {
         efforts: [],
@@ -126,6 +137,7 @@ describe("model registry data consistency", () => {
 
   it("tier boundaries fit declared windows except documented API reference bands", () => {
     const subscriptionApiReferences = new Set([
+      "openai/gpt-6.3-astra",
       "openai/gpt-6.2-sol",
       "openai/gpt-6.2-astra",
       "openai/gpt-6.1-sol",

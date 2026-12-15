@@ -2,6 +2,7 @@ import type { CreationPreview } from '@/features/device-link/remoteProjectsStore
 import { isOrdinaryTaskListSession } from '../../shared/sessionSource';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
+import { clearWorkerTeamDraftMemory, workerTeamDraftScope } from '@/features/cc-agent/workerTeamDraftMemory';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { reconcileSessionListIdentity } from './reconcileSessionIdentity';
 import {
@@ -32,6 +33,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 
 const DEFAULT_LIMIT = 1000;
+const log = createLogger('sessionsStore');
 const startupPerfLog = createLogger('perf/startup');
 const initialFetchLogged = new Set<ListStatusFilter>();
 
@@ -538,8 +540,23 @@ async function fetchFilter(
   return result;
 }
 
+function logBackgroundRefreshFailure(
+  context: string,
+  error: unknown,
+  filter?: ListStatusFilter,
+  isCurrent?: () => boolean,
+): void {
+  if (isCurrent && !isCurrent()) return;
+  log.error(
+    'background session list refresh failed',
+    filter ? { filter, context } : { context },
+    error,
+  );
+}
+
 function runFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
-  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch(() => {
+  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch((error: unknown) => {
+    logBackgroundRefreshFailure('backfill', error, filter, isCurrent);
   });
 }
 
@@ -773,6 +790,19 @@ export const sessionsStore = {
     return cache.get(filter) ?? [];
   },
 
+  refreshInBackground(
+    filter: ListStatusFilter,
+    context: string,
+    isCurrent?: () => boolean,
+  ): void {
+    const owner = getDataOwnerGeneration();
+    const keepCurrent = () =>
+      isDataOwnerIdCurrent(owner) && (!isCurrent || isCurrent());
+    void this.forceRefresh(filter, keepCurrent).catch((error: unknown) => {
+      logBackgroundRefreshFailure(context, error, filter, keepCurrent);
+    });
+  },
+
   async forceRefreshAll(
     isCurrent?: () => boolean,
     options?: { exclude?: readonly ListStatusFilter[] },
@@ -798,7 +828,8 @@ export const sessionsStore = {
         markTrailingFilterRefresh(filter, isCurrent);
         continue;
       }
-      void this.forceRefresh(filter, isCurrent).catch(() => {
+      void this.forceRefresh(filter, isCurrent).catch((error: unknown) => {
+        logBackgroundRefreshFailure('change-notification', error, filter, isCurrent);
       });
     }
   },
@@ -994,7 +1025,13 @@ export const sessionsStore = {
       }
       if (removed) notify();
       patchSubs.forEach((fn) => fn(id, patch, row ? mergeSession(row, patch) : null));
-      if (removed) void this.forceRefreshAll().catch(() => undefined);
+      if (removed) {
+        const owner = getDataOwnerGeneration();
+        const keepCurrent = () => isDataOwnerIdCurrent(owner);
+        void this.forceRefreshAll(keepCurrent).catch((error: unknown) => {
+          logBackgroundRefreshFailure('hide-session', error, undefined, keepCurrent);
+        });
+      }
       return;
     }
     if (patch.hiddenAt === null) hiddenSessionIds.delete(id);
@@ -1167,7 +1204,9 @@ function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilte
 
 function supersedeAfterDirectoryChange(): void {
   const owner = getDataOwnerGeneration();
-  void sessionsStore.forceRefreshAll(() => isDataOwnerIdCurrent(owner)).catch(() => {
+  const isCurrent = () => isDataOwnerIdCurrent(owner);
+  void sessionsStore.forceRefreshAll(isCurrent).catch((error: unknown) => {
+    logBackgroundRefreshFailure('task-tags-changed', error, undefined, isCurrent);
   });
 }
 
@@ -1231,6 +1270,7 @@ if (typeof window !== 'undefined') {
       if (multiboxWarnings?.length) toast.warning(multiboxWarnings.join('\n'));
       if (patch.status === 'archived' || patch.status === 'deleted') {
         clearSilentTurnArchivePending(sessionId);
+        clearWorkerTeamDraftMemory(workerTeamDraftScope(getDataOwnerGeneration(), sessionId));
       }
       applySessionRebalancePreferencePatch(sessionId, patch);
       sessionsStore.patchLocal(sessionId, patch);

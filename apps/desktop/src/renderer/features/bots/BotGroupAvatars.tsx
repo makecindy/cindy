@@ -6,6 +6,7 @@ import type { BotGroupMemberView } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
 
 type AvatarMember = Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarColor'>;
+type GroupPicture = { name: string; avatarUrl?: string | null };
 
 function AvatarCutout({ id, holes }: { id: string; holes: readonly { x: number; y: number; radius: number }[] }) {
   return <svg aria-hidden width="0" height="0" className="absolute pointer-events-none">
@@ -20,14 +21,17 @@ function AvatarCutout({ id, holes }: { id: string; holes: readonly { x: number; 
 
 export function BotGroupSidebarAvatar({
   members,
+  group,
   compact = false,
 }: {
   members: readonly AvatarMember[];
+  group?: GroupPicture;
   compact?: boolean;
 }) {
   const maskId = useId();
   const frameClass = compact ? 'h-9 w-9' : 'h-11 w-11';
   const [first, second] = members;
+  if (group?.avatarUrl) return <BotAvatar bot={group} size={compact ? 'strip' : 'row'} />;
   if (!first) {
     return (
       <span
@@ -63,7 +67,7 @@ export function BotGroupSidebarAvatar({
           return (
             <span
               key={member.botId}
-              className="absolute flex rounded-full p-0.5"
+              className={cn('absolute flex rounded-full', compact && visible.length === 5 ? 'p-px' : 'p-0.5')}
               style={{
                 width: `${diameter}%`,
                 height: `${diameter}%`,
@@ -108,15 +112,18 @@ export function BotGroupSidebarAvatar({
 
 export function BotGroupAvatarStack({
   members,
+  group,
   size = 'xs',
   max = 3,
   className,
 }: {
   members: readonly AvatarMember[];
+  group?: GroupPicture;
   size?: 'xs' | 'md';
   max?: number;
   className?: string;
 }) {
+  if (group?.avatarUrl) return <span aria-hidden className={cn('flex shrink-0 items-center', className)}><BotAvatar bot={group} size={size} /></span>;
   const visible = members.slice(0, max);
   return (
     <span aria-hidden className={cn('flex shrink-0 items-center', className)}>

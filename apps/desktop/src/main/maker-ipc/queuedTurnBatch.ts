@@ -19,6 +19,7 @@ const workerHeader = (count: number) => `[Auto-bridged batch: ${count} worker re
 export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | null {
   if (item.origin?.kind !== 'orca' && item.origin?.kind !== 'session') return null;
   if (item.sourcePlugin || item.botTaskCoordination || item.sharedTaskAuthor ||
+      item.feishuGuestScope || item.channelGuestInput ||
       (item.origin.kind !== 'session' && (item.taskActionRequiresAuthorization || Object.hasOwn(item, TASK_ACTION_INPUT_GUARD))) ||
       queuedAppMessageGuard(item) || item.directSessionRecovery || item.waitingForRemoteAccount ||
       item.autoResume || item.autoResumeInfo || item.recoveryCheckpoint || item.retrySourceClientId ||

@@ -1,8 +1,7 @@
-import { defaultWireProtocol } from './user-provider.js';
+import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import type { ModelRegistry } from './modelAccessBean.js';
 import { isModelSelectableForNewRoute } from './classification.js';
 import { findBaseModel } from './modelMetadataLayers.js';
-import { providerWireProtocolForApi } from './providerInterfaceRoutes.js';
 import type { AgentKind, CatalogModel, Provider, ProviderWireProtocol } from './types.js';
 
 export interface SelectionAliasEvidence {
@@ -51,7 +50,7 @@ const DEEPSEEK_FLASH_IDS = new Set(['deepseek-flash', 'deepseek-v4-flash']);
 function hasExplicitMetadata(model: CatalogModel): boolean {
   const raw = model.userModelConfig;
   return model.contextWindowExplicit === true || model.nameExplicit === true || !!raw &&
-    ['contextWindow', 'maxOutputTokens', 'mode', 'modalities', 'supportsImageInput', 'reasoning',
+    ['contextWindow', 'maxOutputTokens', 'mode', 'modalities', 'supportsImageInput', 'supportsAudioInput', 'reasoning',
       'reasoningDefaultEffort', 'route', 'api', 'piApi'].some((key) =>
       raw[key as keyof typeof raw] !== undefined);
 }

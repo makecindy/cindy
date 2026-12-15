@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -202,39 +203,50 @@ export function PluginEngineUsageChip({
     [modelId, modelName],
   );
 
-  const chipWindows = useMemo<PluginChipWindowSegment[]>(() => {
-    if (!usage?.windows?.length) return [];
+  const quotaProviderId = pluginEngineProviderId(engineKey);
+  const knownMultiPool = isAntigravityProviderId(providerId ?? quotaProviderId, name);
+  const hasConcreteModel = Boolean(modelRef?.id && modelRef.id.trim() !== 'default');
+
+  const { chipWindows, hasSelectedWindows } = useMemo<{
+    chipWindows: PluginChipWindowSegment[];
+    hasSelectedWindows: boolean;
+  }>(() => {
+    if (!usage?.windows?.length) return { chipWindows: [], hasSelectedWindows: false };
     const selected = selectPluginWindowsForModel(usage.windows, modelRef, now, {
-      strictModelMatch: false,
+      strictModelMatch: knownMultiPool && hasConcreteModel,
       includeExpired: true,
+      ...(knownMultiPool ? { knownMultiPool: true } : {}),
     });
     const activeOrPending = selected.windows.filter((row) => {
       if (row.resetsAt === undefined || !Number.isFinite(row.resetsAt)) return true;
       return row.resetsAt > now || isResetPending(row.resetsAt, now);
     });
-    return activeOrPending.slice(0, 3).map((row) => {
-      const minutes = effectivePluginWindowMinutes(row);
-      const resetsAtMs =
-        typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0
-          ? row.resetsAt
-          : null;
-      const countdown = formatCompactTimeUntilReset(
-        resetsAtMs !== null ? resetsAtMs / 1000 : null,
-        now,
-        t,
-        minutes,
-      );
-      const remainingPercent = clampPluginQuotaPercent(row.remainingPercent);
-      return {
-        key: JSON.stringify([engineKey, row.label, minutes ?? 'na']),
-        label: countdown ?? formatPluginWindowFallbackLabel(row, t),
-        remainingPercent,
-        resetsAtMs,
-        resetPending: isResetPending(resetsAtMs, now),
-        level: quotaLevelFromRemaining(remainingPercent),
-      };
-    });
-  }, [usage, modelRef, now, engineKey, t]);
+    return {
+      hasSelectedWindows: selected.windows.length > 0,
+      chipWindows: activeOrPending.slice(0, 3).map((row) => {
+        const minutes = effectivePluginWindowMinutes(row);
+        const resetsAtMs =
+          typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0
+            ? row.resetsAt
+            : null;
+        const countdown = formatCompactTimeUntilReset(
+          resetsAtMs !== null ? resetsAtMs / 1000 : null,
+          now,
+          t,
+          minutes,
+        );
+        const remainingPercent = clampPluginQuotaPercent(row.remainingPercent);
+        return {
+          key: JSON.stringify([engineKey, row.label, minutes ?? 'na']),
+          label: countdown ?? formatPluginWindowFallbackLabel(row, t),
+          remainingPercent,
+          resetsAtMs,
+          resetPending: isResetPending(resetsAtMs, now),
+          level: quotaLevelFromRemaining(remainingPercent),
+        };
+      }),
+    };
+  }, [usage, modelRef, now, engineKey, knownMultiPool, hasConcreteModel, t]);
 
   const windowSlotA = chipWindows[0] ?? null;
   const windowSlotB = chipWindows[1] ?? null;
@@ -383,7 +395,6 @@ export function PluginEngineUsageChip({
     refresh.current();
   }, [hasPendingResetWindow, now]);
 
-  const quotaProviderId = pluginEngineProviderId(engineKey);
   const capacityEstimates = useSubscriptionCapacity({
     providerId: quotaProviderId,
     sessionId,
@@ -515,6 +526,8 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
+  if (!mixed && !hasSelectedWindows && balanceSegments.length === 0) return null;
+
   const chipSegments = mixed
     ? mixedBalanceSegments(mixed, t, now)
     : windowSegments.length > 0

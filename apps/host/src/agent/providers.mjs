@@ -8,7 +8,7 @@ const HELD_MODELS = Object.freeze({
 });
 
 /** Refresh account facts only. The shared catalog owns provider projection.
- * @param {{ readProviders: (connected: boolean) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined, options?: { persist?: boolean }) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => string[], readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean>, readDisabledProviders?: () => Record<string, boolean>, readHiddenProviders?: () => Record<string, boolean> }} deps
+ * @param {{ readProviders: (connected: boolean, onByokUnavailable: () => void) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}, signal?: AbortSignal) => Promise<any[] | {models: any[], exchangeRate: unknown}>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined, options?: { persist?: boolean }) => void, readHoldGeneration?: () => number, applyExchangeRate?: (rate: unknown) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => string[], readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean>, readDisabledProviders?: () => Record<string, boolean>, readHiddenProviders?: () => Record<string, boolean> }} deps
  *
  * `applyPricedModels` receives the XD price projection's input where the desktop's applyGatewayModels
  * replaces it (model-access/index.ts): a successful /models round and an account boundary (an empty
@@ -23,7 +23,7 @@ const HELD_MODELS = Object.freeze({
  * the Host model access as the desktop's credential sync feeds model-access/index.ts onStatusChange);
  * while it holds them, reads apply its empty list instead of the cached one and start no round.
  */
-export function createProviderCatalog({ readProviders, fetchModels, applyModels, readModels, markModelsUnknown, readOwner, applyPricedModels, trackModelsSync, isProfileHeld, readProviderOrder, readModelVisibilityOverrides, readDisabledProviders, readHiddenProviders }) {
+export function createProviderCatalog({ readProviders, fetchModels, applyModels, readModels, markModelsUnknown, readOwner, applyPricedModels, trackModelsSync, isProfileHeld, readHoldGeneration, applyExchangeRate, readProviderOrder, readModelVisibilityOverrides, readDisabledProviders, readHiddenProviders }) {
   let cached = null;
   let flight = null;
   let activeIdentity = null;
@@ -34,12 +34,19 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     const owner = { dataOwnerId: options.ownerId ?? null, ownerGeneration: initial?.generation ?? options.ownerGeneration ?? 0 };
     const identity = JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, options.gateway?.endpoint]);
     const key = JSON.stringify([identity, options.gateway?.credential]);
+    const generation = readHoldGeneration?.();
     const checkOwner = () => {
+      options.signal?.throwIfAborted();
       const current = readOwner?.();
       if (current && (current.pending || current.dataOwnerId !== owner.dataOwnerId || current.generation !== owner.ownerGeneration))
         throw new Error('PROVIDER_OWNER_CHANGED');
     };
-    checkOwner();
+    const assertBeforeCommit = () => {
+      checkOwner();
+      if (readHoldGeneration?.() !== generation) throw new Error('PROVIDER_HOLD_CHANGED');
+      options.assertBeforeCommit?.();
+    };
+    assertBeforeCommit();
     if (activeIdentity !== identity) {
       if (activeIdentity !== null) {
         cached = null;
@@ -60,41 +67,58 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
       checkOwner();
       if (activeKey !== key) throw new Error('PROVIDER_CONNECTION_CHANGED');
     };
+    let published = false;
     let error;
     if (options.gateway && !credentialHold && !isProfileHeld?.()
       && (!cached || Date.now() - cached.at >= CACHE_MS || options.force)) {
-      if (flight?.key !== key) {
+      if (flight?.key !== key || flight.generation !== generation || flight.scope !== options.assertBeforeCommit || flight.signal !== options.signal) {
         markModelsUnknown?.();
-        const pending = { key, promise: null };
-        pending.promise = Promise.resolve().then(() => fetchModels(options.gateway)).then(models => {
+        const pending = { key, generation, scope: options.assertBeforeCommit, signal: options.signal, promise: null };
+        pending.promise = Promise.resolve().then(() => {
           check();
+          assertBeforeCommit();
+          return options.signal ? fetchModels(options.gateway, options.signal) : fetchModels(options.gateway);
+        }).then(result => {
+          check();
+          assertBeforeCommit();
           if (credentialHold) return;
           if (isProfileHeld?.()) {
             if (cached) cached = { ...cached, at: -Infinity };
             return;
           }
+          const models = Array.isArray(result) ? result : result.models;
+          if (!Array.isArray(result)) applyExchangeRate?.(result.exchangeRate);
           cached = { at: Date.now(), models };
           applyPricedModels?.(models, owner.dataOwnerId ?? undefined);
+          if (options.assertBeforeCommit) {
+            applyModels(models, { authoritative: true, suppressEmbeddingFallback: false });
+            return true;
+          }
         }).finally(() => { if (flight === pending) flight = null; });
         flight = pending;
         trackModelsSync?.(pending.promise);
       }
-      try { await flight.promise; }
+      try { published = await flight.promise === true; }
       catch {
         check();
+        assertBeforeCommit();
         if (cached) cached = { ...cached, at: -Infinity };
         error = 'Model access could not be refreshed. Try again.';
       }
     }
     check();
-    if (credentialHold) {
-      applyModels([], HELD_MODELS[credentialHold]);
-    } else if (error) {
-      applyModels(modelsWithoutStalePaymentUpsell(readModels()), { authoritative: false, preservePaymentRequiredRoutes: true });
-    } else {
-      applyModels(cached?.models ?? [], { authoritative: Boolean(cached), suppressEmbeddingFallback: !cached });
+    if (!published) {
+      assertBeforeCommit();
+      if (credentialHold) {
+        applyModels([], HELD_MODELS[credentialHold]);
+      } else if (error) {
+        applyModels(modelsWithoutStalePaymentUpsell(readModels()), { authoritative: false, preservePaymentRequiredRoutes: true });
+      } else {
+        applyModels(cached?.models ?? [], { authoritative: Boolean(cached), suppressEmbeddingFallback: !cached });
+      }
     }
-    const providers = await readProviders(Boolean(options.gateway));
+    let byokReadUnavailable = false;
+    const providers = await readProviders(Boolean(options.gateway), () => { byokReadUnavailable = true; });
     check();
     const providerOrder = readProviderOrder ? readProviderOrder() : providers.map(provider => provider.id);
     const modelVisibilityOverrides = readModelVisibilityOverrides ? readModelVisibilityOverrides(providers) : undefined;
@@ -102,6 +126,7 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     const hiddenProviders = readHiddenProviders ? readHiddenProviders() : undefined;
     return {
       ...owner,
+      ...(byokReadUnavailable ? { byokReadUnavailable } : {}),
       providers,
       providerOrder,
       ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),

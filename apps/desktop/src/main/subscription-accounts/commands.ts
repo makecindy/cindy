@@ -96,6 +96,11 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return { action: 'read', providerId, taskId: value.taskId };
   }
   if (value.action === 'read') {
+    if (value.refreshUsageAccountId !== undefined) {
+      if (!localSettings || !isPluginEngineProviderIdShape(providerId) || !accountIdValid(value.refreshUsageAccountId))
+        throwIpcError('INVALID_PARAMS', 'Invalid account usage refresh');
+      return { action: 'read', providerId, refreshUsageAccountId: value.refreshUsageAccountId };
+    }
     if (localSettings && isPluginEngineProviderIdShape(providerId)
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };

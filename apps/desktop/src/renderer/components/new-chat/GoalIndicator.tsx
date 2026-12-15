@@ -269,10 +269,62 @@ function GoalEditor({
   );
 }
 
+type IndicatorActionChannel = Extract<GoalActionChannel, 'maker:goal:pause' | 'maker:goal:resume' | 'maker:goal:clear'>;
+
+function createGoalActionErrorReporter(
+  sessionId: string,
+  channel: IndicatorActionChannel,
+  t: TFunction,
+  exists: (key: string) => boolean,
+) {
+  const remote = !!getStickySessionDeviceId(sessionId);
+  return (error: unknown) => {
+    log.warn(`[goal indicator] ${channel} failed`, error);
+    toast.error(resolveGoalIpcErrorMessage(error, { channel, fallbackKey: 'ipcError.INTERNAL', remote, t, exists }));
+  };
+}
+
+function ResumeGoalButton({ sessionId, waiting }: { sessionId: string; waiting: boolean }) {
+  const { t, i18n } = useTranslation();
+  const [pending, setPending] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const label = t(waiting ? 'goal.wake' : 'goal.resume');
+
+  async function resume() {
+    if (pending) return;
+    const reportError = createGoalActionErrorReporter(sessionId, 'maker:goal:resume', t, (key) => i18n.exists(key));
+    setPending(true);
+    try {
+      const result = await goalApiFor(sessionId).resumeGoal(sessionId);
+      if (button.current && !result?.ok) toast.error(t('ipcError.INTERNAL'));
+    } catch (error) {
+      if (button.current) reportError(error);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={pending}
+      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80 disabled:opacity-50"
+      style={{ color: 'var(--accent-cta-bg)' }}
+      onClick={resume}
+    >
+      <Play size={12} strokeWidth={2.5} />
+    </button>
+  );
+}
+
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
   const { t, i18n } = useTranslation();
   const goal = useGoalStatus(sessionId);
-  const active = goal?.status === 'active';
+  const waiting = goal?.status === 'active' && goal?.waitingSince != null;
+  const active = goal?.status === 'active' && !waiting;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -282,35 +334,27 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
 
   if (!goal || !sessionId) return null;
 
-  const runGoalAction = (
-    channel: Extract<GoalActionChannel, 'maker:goal:pause' | 'maker:goal:resume' | 'maker:goal:clear'>,
-    action: () => Promise<unknown>,
-  ) => {
-    const remote = !!getStickySessionDeviceId(sessionId);
-    void action().catch((err) => {
-      log.warn(`[goal indicator] ${channel} failed`, err);
-      toast.error(
-        resolveGoalIpcErrorMessage(err, {
-          channel,
-          fallbackKey: 'ipcError.INTERNAL',
-          remote,
-          t,
-          exists: (key) => i18n.exists(key),
-        }),
-      );
-    });
+  const runGoalAction = (channel: IndicatorActionChannel, action: () => Promise<unknown>) => {
+    const reportError = createGoalActionErrorReporter(sessionId, channel, t, (key) => i18n.exists(key));
+    void action().catch(reportError);
   };
 
   const attention = isAttentionStatus(goal.status);
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
   const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
-  const statusLabel = isCapacityBackoff
-    ? t('goal.status.capacityLimited')
-    : isNetworkWaiting
-      ? t('goal.status.networkWaiting')
-      : t(`goal.status.${goal.status}`);
+  const statusLabel = waiting
+    ? t('goal.status.waiting')
+    : isCapacityBackoff
+      ? t('goal.status.capacityLimited')
+      : isNetworkWaiting
+        ? t('goal.status.networkWaiting')
+        : t(`goal.status.${goal.status}`);
   const resetTimeText = formatResetTime(goal.usageResetAt);
-  const elapsedMs = active ? Math.max(0, nowMs - goal.startedAt) : 0;
+  const elapsedMs = waiting
+    ? Math.max(0, (goal.waitingSince ?? goal.startedAt) - goal.startedAt)
+    : active
+      ? Math.max(0, nowMs - goal.startedAt)
+      : 0;
   const reason = goal.lastReason?.trim();
   const unknownReason =
     !reason ||
@@ -377,7 +421,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             ? t('goal.turns', { used: goal.turnsUsed })
             : t('goal.turnsWithMax', { used: goal.turnsUsed, max: goal.maxTurns })}
         </span>
-        {active && (
+        {(active || waiting) && (
           <span
             className="shrink-0 tabular-nums"
             style={{ color: 'var(--text-tertiary)' }}
@@ -403,19 +447,13 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         )}
         {(goal.status === 'paused' ||
           goal.status === 'blocked' ||
-          goal.status === 'usageLimited') && (
-          <button
-            type="button"
-            aria-label={t('goal.resume')}
-            title={t('goal.resume')}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
-            style={{ color: 'var(--accent-cta-bg)' }}
-            onClick={() => {
-              runGoalAction('maker:goal:resume', () => goalApiFor(sessionId).resumeGoal(sessionId));
-            }}
-          >
-            <Play size={12} strokeWidth={2.5} />
-          </button>
+          goal.status === 'usageLimited' ||
+          waiting) && (
+          <ResumeGoalButton
+            key={JSON.stringify([sessionId, goal.status, goal.waitingSince])}
+            sessionId={sessionId}
+            waiting={waiting}
+          />
         )}
         <button
           type="button"

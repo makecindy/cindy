@@ -1,3 +1,4 @@
+import { captureMemberWrite } from './memberWriteFence.js';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import { prepareShareAvailability } from './providerShareAvailability.js';
@@ -8,10 +9,12 @@ import { requestFilePeer, stopFilePeers } from './filePeer';
 import { requestTaskMigration } from '../task-migration/service';
 import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
-import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { cancelPendingRemoteDesktopStart, remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
-import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed, noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import { dispatchLocalInvoke } from './invoke-registry';
 import {
@@ -40,7 +43,7 @@ import {
   remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
-import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { currentSshAccessTarget, currentSshTunnelTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
@@ -121,6 +124,22 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  captureMemberNotification() {
+    const db = getCurrentDbClientSnapshot();
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    return { scope, current: () => !!db && db === getCurrentDbClientSnapshot() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope) };
+  },
+  captureMemberAccess(peer, write) {
+    const owner = getCurrentDbClientSnapshot();
+    const globalGeneration = remoteControlAccessGeneration();
+    const deviceGeneration = deviceAccessGeneration(peer);
+    const check = () => {
+      if (!owner || owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() ||
+        globalGeneration !== remoteControlAccessGeneration() || deviceGeneration !== deviceAccessGeneration(peer) ||
+        !isControllerAccessAllowed(peer)) throw new Error('[PERMISSION_DENIED] Member authority changed');
+    };
+    return write ? captureMemberWrite(peer, check, readDeviceLinkSettings) : check;
+  },
   readUsageWidgetSnapshot: () => {
     if (!usageWidgetReader) throw new Error('Usage overview is not initialized');
     return usageWidgetReader();
@@ -142,8 +161,14 @@ export const {
   invalidateProviderShareDelegation,
   app,
   remoteDesktop: {
-    stop: (...args) => remoteDesktop.stop(...args),
-    signalingLost: (...args) => remoteDesktop.signalingLost(...args),
+    stop: (...args) => {
+      cancelPendingRemoteDesktopStart(args[0]);
+      return remoteDesktop.stop(...args);
+    },
+    signalingLost: (...args) => {
+      cancelPendingRemoteDesktopStart(args[0]);
+      return remoteDesktop.signalingLost(...args);
+    },
   },
   requestRemoteDesktop: (...args) => requestRemoteDesktop(...args),
   remoteCredentialHost: {
@@ -187,6 +212,7 @@ export const {
   projectInteractionRequestForRemote: (...args) => projectInteractionRequestForRemote(...args),
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
   sshAccessTarget: () => currentSshAccessTarget(),
+  sshTunnel: () => currentSshTunnelTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

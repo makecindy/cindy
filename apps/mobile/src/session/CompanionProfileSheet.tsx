@@ -12,8 +12,8 @@ import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
-import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { invokeRemoteResourceAction, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { CompanionSettingsRow as ContextSheetRow } from './CompanionSettingsRow';
@@ -81,7 +81,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       : null;
   const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
   const clearCompanionWallpaper = useClearCompanionWallpaper();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -196,13 +196,20 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     let deletionAccepted = false;
     const releaseDeletion = target.id === 'delete' ? props.beginDeletion?.() : undefined;
     try {
-      const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
-        collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: target.action.id,
-        input: Object.fromEntries((target.action.fields ?? [])
-          .filter(field => target.id === 'delete' ||
+      const deleteInput = target.id === 'delete'
+        ? target.action.fields?.some(field => field.id === 'keepLocalProject')
+          ? { keepLocalProject: values.keepLocalProject === true }
+          : target.action.fields?.some(field => field.id === 'confirmName')
+            ? { confirmName: name }
+            : {}
+        : Object.fromEntries((target.action.fields ?? [])
+          .filter(field =>
             (target.id === 'models' && modelSelection && ['modelChain', 'followsDefault'].includes(field.id)) ||
             (values[field.id] ?? '') !== (draftBase.current[field.id] ?? ''))
-          .map(field => [field.id, (editing ? values[field.id] : target.values[field.id]) ?? ''])),
+          .map(field => [field.id, (editing ? values[field.id] : target.values[field.id]) ?? '']));
+      const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
+        collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: target.action.id,
+        input: deleteInput,
       }, i18n.language);
       if (current.current !== started) return false;
       const toast = response.effects.find(effect => effect.kind === 'toast');
@@ -432,7 +439,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     name={name} page={page} deviceId={deviceId} deviceName={deviceName} resource={resource} data={data} editor={editor} panel={panel}
     values={editing ? values : panel?.values ?? values} busy={busy || memory.busy} online={online} dirty={dirty || memory.dirty} loading={editorLoading}
     error={error} errorLabel={nameTakenOnSave ? t('devices.companionProfile.nameTaken') : undefined} conflict={conflict?.page === page} receipt={receipt && !confirmation ? label(receipt) : null} confirmation={confirmation} deleted={deleted}
-    channels={resource ? <CompanionChannelTasks deviceId={deviceId} botId={resource.ref.id} online={online} onOpenTask={openArtifactTask} /> : null}
+    channels={resource ? <CompanionChannelTasks deviceId={deviceId} deviceName={deviceName} botId={resource.ref.id} online={online} onOpenTask={openArtifactTask} /> : null}
     artifacts={sessionId && resource ? <CompanionProfileArtifacts deviceId={deviceId} botId={resource.ref.id} sessionId={sessionId} online={online} onOpenTask={openArtifactTask} /> : note('artifactsRecovery')}
     memoryPage={memoryPage} hasMemoryEntries={!!memoryList} automations={automations}
     onClose={dismiss} onClosed={afterClosed} onBack={page !== 'home' || confirmation ? () => void leave(false) : undefined}
@@ -526,9 +533,18 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       {conflict?.page === page ? <View accessibilityRole="alert">{note('changed')}<MainWindowActionButton action={{ label: t('devices.companionProfile.discardAndReload'), tone: 'danger', disabled: busy, onPress: () => discardDraft(true) }} /></View> : null}
       {receipt && !confirmation ? <Text accessibilityLiveRegion="polite" style={styles.note}>{label(receipt)}</Text> : null}
       {deleted ? <MainWindowActionButton action={{ label: t('shared.closePanel'), onPress: onClose }} /> : confirmation?.action?.confirmation ? <>
-        <Text selectable style={styles.body}>{label(confirmation.action.confirmation.body ?? confirmation.action.label)}</Text>
-        {confirmation.action.fields?.length ? <CompanionProfileForm panel={confirmation} values={values} onChange={changeValues} disabled={busy || !online} /> : null}
-        <MainWindowActionButton action={{ label: label(confirmation.action.confirmation.confirmLabel ?? confirmation.action.label), busy, disabled: !online || confirmation.id === 'delete' && values.confirmName !== name, tone: confirmation.action.tone === 'destructive' ? 'danger' : 'primary', onPress: () => void submit(confirmation, true) }} />
+        <Text selectable style={styles.body}>
+          {confirmation.id === 'delete'
+            ? t(
+                values.keepLocalProject === true && confirmation.action.fields?.some(field => field.id === 'keepLocalProject')
+                  ? 'devices.companionProfile.deleteDescriptionKeepProject'
+                  : 'devices.companionProfile.deleteDescriptionPurge',
+                { name },
+              )
+            : label(confirmation.action.confirmation.body ?? confirmation.action.label)}
+        </Text>
+        {confirmation.action.fields?.some(field => field.id !== 'confirmName') ? <CompanionProfileForm panel={confirmation} values={values} onChange={changeValues} disabled={busy || !online} /> : null}
+        <MainWindowActionButton action={{ label: label(confirmation.action.confirmation.confirmLabel ?? confirmation.action.label), busy, disabled: !online, tone: confirmation.action.tone === 'destructive' ? 'danger' : 'primary', onPress: () => void submit(confirmation, true) }} />
         <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: () => confirm(null) }} />
       </> : page === 'home' ? home : editorLoading ? spinner : page === 'editor' ? editorView
         : page === 'models' ? panel?.action ? models : noteText(panel?.text || t('devices.companionProfile.hostUpgrade', { deviceName }))
@@ -537,7 +553,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
           {skills?.entries?.length ? <View style={styles.group}>{row('personalSkills', Settings2)}</View> : noteText(skills?.text || t('devices.companionProfile.skillsEmpty'))}
           {!connections ? null : connections.entries?.length ? <View style={styles.group}>{row('connections', Link2)}</View> : noteText(connections.text || t('devices.companionProfile.emptyEditor'))}
         </>
-        : page === 'channels' ? resource ? <CompanionChannelTasks deviceId={deviceId} botId={resource.ref.id} online={online} onOpenTask={openArtifactTask} /> : null
+        : page === 'channels' ? resource ? <CompanionChannelTasks deviceId={deviceId} deviceName={deviceName} botId={resource.ref.id} online={online} onOpenTask={openArtifactTask} /> : null
         : page === 'artifacts' ? sessionId && resource ? <CompanionProfileArtifacts deviceId={deviceId} botId={resource.ref.id} sessionId={sessionId} online={online} onOpenTask={openArtifactTask} /> : note('artifactsRecovery')
         : page === 'memoryEntries' ? memoryPage : <>
           {page === 'profile' && actionPanel('avatar')?.entries?.length ? <View style={styles.group}>{row('avatar', Camera)}</View> : null}
@@ -549,12 +565,12 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   </CompanionSheet></>;
 }
 
-export function CompanionCreateSheet(props: { visible: boolean; onClose: () => void; onClosed?: () => void; deviceId: string; deviceName: string; collectionId: string; online: boolean; onCreated: (ref: RemoteResourceRef) => void }) {
+export function CompanionCreateSheet(props: { visible: boolean; onClose: () => void; onClosed?: () => void; deviceId: string; deviceName: string; deviceOptions?: readonly RemoteResourceHostTarget[]; onDeviceChange?(deviceId: string): void; collectionId: string; online: boolean; onCreated: (ref: RemoteResourceRef) => void }) {
   const { accountGeneration } = useAuth();
-  return <CompanionCreateSheetContent key={`${accountGeneration}:${props.deviceId}:${props.collectionId}`} {...props} />;
+  return <CompanionCreateSheetContent key={String(accountGeneration) + ':' + props.collectionId} {...props} />;
 }
-function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, deviceName, collectionId, online, onCreated }: Parameters<typeof CompanionCreateSheet>[0]) {
-  const { invoke, openLink } = useDeviceLink();
+function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, deviceName, deviceOptions = [], onDeviceChange, collectionId, online, onCreated }: Parameters<typeof CompanionCreateSheet>[0]) {
+  const { invoke, openLink } = useDeviceLinkActions();
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -569,6 +585,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const [values, setValues] = useState<ProfileValues>({ name: '', avatarImageBase64: '' });
   const [loading, setLoading] = useState(false);
   const [portraitChanged, setPortraitChanged] = useState(false);
+  const [devicePickerRevision, setDevicePickerRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [nameTaken, setNameTaken] = useState(false);
@@ -610,6 +627,23 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const modelMissing = supportsModel && !modelChain.length;
   const dirty = !!String(values.name ?? '').trim() || portraitChanged || modelValues.followsDefault !== true;
   const change = (next: ProfileValues) => { if (unconfirmed) return; if (next.avatarImageBase64 !== values.avatarImageBase64) setPortraitChanged(true); setValues(next); };
+  const changeDevice = (nextDeviceId: string) => {
+    if (inFlight.current || nextDeviceId === deviceId || !onDeviceChange) return;
+    const apply = () => {
+      if (inFlight.current) return;
+      setModelStage('form'); setModelValues({ followsDefault: true, modelChain: '[]' }); setImporting(false); setOpeningImport(false);
+      requestId.current = null; setPortraitChanged(false); setNameTaken(false); setUnconfirmed(false);
+      setValues({ name: '', avatarImageBase64: randomCompanionPortrait() }); onDeviceChange(nextDeviceId);
+    };
+    if (!dirty) { apply(); return; }
+    Alert.alert(t('devices.companions.automation.unsavedTitle'), t('devices.companions.automation.unsavedBody'), [
+      {
+        text: t('devices.common.cancel'), style: 'cancel',
+        onPress: Platform.OS === 'ios' ? () => setDevicePickerRevision(previous => previous + 1) : undefined,
+      },
+      { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: apply },
+    ]);
+  };
   const close = () => {
     if (inFlight.current) return;
     if (!dirty) { onClose(); return; }
@@ -668,12 +702,15 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     : !panel?.action || panel.action.disabled ? t('devices.companionProfile.createHostUnsupported')
     : typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 ? t('devices.companionProfile.createNeedsDetails')
     : null;
-  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceName={deviceName} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
+  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={changeDevice} devicePickerRevision={devicePickerRevision} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
   const blocked = busy || !online || !panel?.action || !!panel.action.disabled || typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 || duplicate || modelMissing;
   return <>{modelPicker}<CompanionSheet visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} preventDismiss={dirty || busy} title={t('devices.companionProfile.create')}>
     <View style={styles.content}>
       {notice ? <Text accessibilityRole={online ? 'alert' : undefined} style={styles.note}>{notice}</Text> : null}
       {createHint ? <Text style={styles.note} testID="companionCreate.hint">{createHint}</Text> : null}
+      {deviceOptions.length > 1 ? <CompanionChoice label={t('session.new.selectDevice')} value={deviceId}
+        options={deviceOptions.map(option => ({ value: option.deviceId, label: option.deviceName }))}
+        onChange={changeDevice} disabled={busy || unconfirmed} testID="companionCreate.device" /> : null}
       {loading ? <ActivityIndicator accessibilityLabel={t('devices.resources.loading')} color={colors.textSecondary} style={styles.spinner} /> : null}
       {panel ? <CompanionProfileForm panel={panel} values={values} onChange={change} disabled={busy || !online || unconfirmed} /> : null}
       {models}
@@ -689,7 +726,7 @@ function CompanionProfileForm({ panel, values, onChange, disabled }: { panel: Pr
   const { i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  return <>{panel.action?.fields?.map(field => {
+  return <>{panel.action?.fields?.filter(field => field.id !== 'confirmName').map(field => {
     const label = resolveRemoteText(field.label, i18n.language);
     const tuningSlot = panel.id === 'models' ? /^(?:effort|fast)([0-4])$/.exec(field.id)?.[1] : undefined;
     const fieldDisabled = disabled || (panel.id === 'models' && field.id !== 'followsDefault' && values.followsDefault === true)

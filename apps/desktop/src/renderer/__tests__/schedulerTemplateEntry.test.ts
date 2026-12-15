@@ -208,7 +208,8 @@ vi.mock('@/features/scheduler/components/ScheduleChips', async () => {
           type: 'button', 'aria-label': 'Toggle Fast',
           onClick: () => onChangeFast?.(!fastMode),
         })),
-    ProjectChip: () => React.createElement('div'),
+    ProjectChip: ({ value }: { value: string }) =>
+      React.createElement('div', { 'data-testid': 'schedule-working-dir' }, value),
     ScheduleChip: ({ cronExpr }: { cronExpr: string }) =>
       React.createElement('div', { 'data-testid': 'cron-expr' }, cronExpr),
     ScheduleSettingsButton: () => React.createElement('button', { type: 'button' }),
@@ -267,6 +268,20 @@ afterEach(() => {
 });
 
 describe('Scheduler template entry', () => {
+  it.each([
+    ['blank form', 'scheduler.button.newAutomation'],
+    ['template', /Review Template/],
+  ] as const)('preserves the workspace from the automation page link for %s', async (_entry, name) => {
+    const workingDir = '/projects/partner workspace';
+    routerMocks.location.search = `?workingDir=${encodeURIComponent(workingDir)}`;
+    render(createElement(SchedulerPage));
+
+    fireEvent.click((await screen.findAllByRole('button', { name }))[0]!);
+
+    await waitFor(() => expect(screen.getByTestId('schedule-working-dir').textContent).toBe(workingDir));
+    expect(createSchedule).not.toHaveBeenCalled();
+  });
+
   it('opens a recommended template as a prefilled create form', async () => {
     render(createElement(SchedulerPage));
 

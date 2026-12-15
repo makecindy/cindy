@@ -143,6 +143,15 @@ it.each([
     'logic.errors.remoteCapabilityUnavailable',
   ],
   [
+    'remote wake not allowed',
+    'active' as const,
+    'goal.wake',
+    'resumeGoal' as const,
+    'remote-device',
+    createIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', "channel 'maker:goal:resume' not allowed remotely"),
+    'logic.errors.remoteCapabilityUnavailable',
+  ],
+  [
     'clear in client mode',
     'active' as const,
     'goal.clear',
@@ -187,7 +196,10 @@ it.each([
   error,
   expectedToast,
 ) => {
-  vi.mocked(useGoalStatus).mockReturnValue(sampleGoal(status));
+  const goal = sampleGoal(status);
+  vi.mocked(useGoalStatus).mockReturnValue(
+    buttonLabel === 'goal.wake' ? { ...goal, waitingSince: goal.startedAt + 1000 } : goal,
+  );
   vi.mocked(getStickySessionDeviceId).mockReturnValue(remoteDevice);
   const action = vi.fn().mockRejectedValue(error);
   mockGoalApi({ [method]: action });

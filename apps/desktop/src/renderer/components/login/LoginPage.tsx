@@ -111,12 +111,14 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     retryAt,
     loginState,
     credentialStoreUnavailable = false,
+    recoveringSession = false,
     hostUnavailableReason = null,
     hasAccountDeletionReceipt = false,
     getAccountDeletionStatus,
     clearAccountDeletionReceipt,
     dispatch,
     dispatchWithResult,
+    openManualLogin,
     clearError,
     enterLocalMode,
   } = login;
@@ -144,8 +146,14 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       (loginState?.step === 'error' && loginState.code === 'SUBAGENT_BOUNDARY_BLOCKED'));
   const handoff = useLoginHandoff();
   const isAddAccount = intent !== 'sign-in';
+  const showRecoveringPanel =
+    recoveringSession &&
+    !isAddAccount &&
+    !credentialStoreFailed &&
+    !hostNotStarted &&
+    !subagentBoundaryBlocked;
   const canLeaveProviderLoad =
-    !loginState || loginState.step === 'error' || loginState.step === 'entry';
+    !loginState || loginState.step === 'error' || loginState.step === 'entry' || showRecoveringPanel;
   const accountListRef = useRef<HTMLDivElement>(null);
   const accountCount = loginState?.step === 'account-selection' ? loginState.accounts.length : 0;
 
@@ -1185,6 +1193,44 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
                 {t('login.signIn')}
               </LoginPrimaryButton>
             )}
+          </LoginPanel>
+        ),
+      };
+    }
+    if (showRecoveringPanel) {
+      const switchToManualLogin = () => {
+        if (localModePendingRef.current) return;
+        clearError();
+        if (openManualLogin) {
+          void openManualLogin();
+        } else {
+          void dispatch({ type: 'back' });
+        }
+      };
+      return {
+        ssoOrgGroupY: false,
+        node: (
+          <LoginPanel testId="login-panel-recovering">
+            <LoginTitleBlock
+              title={t('login.recoveringTitle')}
+              subtitle={t('login.recoveringSubtitle')}
+            />
+            <LoginLoadingRing y={LOADING_RING.yBrowser} label={t('login.working')} />
+            <LoginPrimaryButton
+              disabled={isLoading || localModePending}
+              onClick={reset}
+              testId="login-recovering-retry"
+            >
+              {t(isLoading ? 'login.working' : 'login.retry')}
+            </LoginPrimaryButton>
+            <LoginTextLink
+              top={ERROR_TEXT.y}
+              disabled={localModePending}
+              onClick={switchToManualLogin}
+              testId="login-recovering-manual"
+            >
+              {t('login.signInAnotherWay')}
+            </LoginTextLink>
           </LoginPanel>
         ),
       };

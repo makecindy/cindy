@@ -2,6 +2,7 @@ import type { RecoveryRule } from './types.js';
 
 const missingReasoningItem = /item with id '(rs_[a-z0-9_-]+)' not found\.\s+items are not persisted when `store` is set to false\./i;
 const unverifiableReasoningItem = /encrypted content for item (rs_[a-z0-9_-]+) could not be verified\.\s+reason: encrypted content could not be decrypted or parsed\./i;
+const reasoningItemId = /^rs_[a-z0-9_-]+$/i;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -45,6 +46,33 @@ function unverifiableReasoningId(text?: string): string | undefined {
 const hasCiphertext = (item: Record<string, unknown>): boolean =>
   typeof item.encrypted_content === 'string' && item.encrypted_content.length > 0;
 
+const isFullReplay = (request: StatelessReplay): boolean =>
+  request.previous_response_id == null && request.conversation == null;
+
+const isSealedReasoning = (item: Record<string, unknown>): boolean =>
+  item.type === 'reasoning' && hasCiphertext(item);
+
+function withoutUnverifiableReasoning(body: Buffer, id: string | undefined): Buffer | null {
+  if (!id) return null;
+  const request = readStatelessReplay(body);
+  if (!request || !request.input.some((item) => isRecord(item) && item.id === id && isSealedReasoning(item))) return null;
+
+  if (!isFullReplay(request)) {
+    return withoutItems(request, (item) => item.id === id && isSealedReasoning(item));
+  }
+
+  const removedIds = new Set<string>();
+  for (const item of request.input) {
+    if (isRecord(item) && isSealedReasoning(item) && typeof item.id === 'string' && reasoningItemId.test(item.id)) {
+      removedIds.add(item.id);
+    }
+  }
+  return withoutItems(request, (item) =>
+    typeof item.id === 'string' && removedIds.has(item.id) &&
+    (isSealedReasoning(item) || item.type === 'item_reference'),
+  );
+}
+
 function withoutMissingReasoning(body: Buffer, id: string | undefined): Buffer | null {
   if (!id) return null;
   const request = readStatelessReplay(body);
@@ -54,10 +82,10 @@ function withoutMissingReasoning(body: Buffer, id: string | undefined): Buffer |
   if (!request.input.some((item) => isRecord(item) && item.id === id && isUnsealedReasoning(item))) return null;
 
   const ids = new Set([id]);
-  if (request.previous_response_id == null && request.conversation == null) {
+  if (isFullReplay(request)) {
     for (const item of request.input) {
       if (isRecord(item) && item.type === 'reasoning' && typeof item.id === 'string' &&
-        /^rs_[a-z0-9_-]+$/i.test(item.id) && isUnsealedReasoning(item)) {
+        reasoningItemId.test(item.id) && isUnsealedReasoning(item)) {
         ids.add(item.id);
       }
     }
@@ -84,13 +112,7 @@ export function createMissingReasoningItemRecoveryRule(isEncryptedRetryEnabled: 
       matches: (text) => unverifiableReasoningId(text) !== undefined,
       allowExtraRules: false,
       applyOnUnmatchedRetry: false,
-      strip: (body, errorText) => {
-        const id = unverifiableReasoningId(errorText);
-        const request = id && readStatelessReplay(body);
-        return request ? withoutItems(request, (item) =>
-          item.id === id && item.type === 'reasoning' && hasCiphertext(item),
-        ) : null;
-      },
+      strip: (body, errorText) => withoutUnverifiableReasoning(body, unverifiableReasoningId(errorText)),
     },
   };
 }

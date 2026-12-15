@@ -328,15 +328,15 @@ describe('XD 网关权威模型清单重建', () => {
   });
 
   it.each([
-    ['moonshotai/kimi-k3', 'max'],
-    ['bytedance-seed/seed-2.1-pro', 'minimal'],
-    ['qwen/qwen3.8-max', 'xhigh'],
-    ['z-ai/glm-5.3-flash', 'max'],
-    ['deepseek/deepseek-v4-flash-vision-exp', 'high'],
-    ['tencent/hy4-preview', 'high'],
+    ['moonshotai/kimi-k3', 'max', 'high'],
+    ['bytedance-seed/seed-2.1-pro', 'minimal', 'high'],
+    ['qwen/qwen3.8-max', 'xhigh', 'high'],
+    ['z-ai/glm-5.3-flash', 'max', 'high'],
+    ['deepseek/deepseek-v4-flash-vision-exp', 'high', 'medium'],
+    ['tencent/hy4-preview', 'medium', 'high'],
   ] as const)(
     '常用模型 %s 的三个 Harness 继承公共默认，保留 Gateway 窗口和能力',
-    (id, oldDefault) => {
+    (id, oldDefault, catalogDefault) => {
       setActiveCatalog(BUNDLED_CATALOG);
       setXdGatewayModels([
         {
@@ -351,7 +351,7 @@ describe('XD 网关权威模型清单重建', () => {
       ]);
       for (const agent of ['claude-code', 'codex', 'pi'] as const) {
         expect(xdModels(agent)[0]).toMatchObject({
-          defaultEffort: 'medium',
+          defaultEffort: catalogDefault,
           efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
           contextWindow: 987654,
         });
@@ -589,7 +589,7 @@ describe('XD 网关权威模型清单重建', () => {
         contextWindow: 272_000,
         contextWindowMax: 372_000,
         efforts: ['low', 'medium', 'high', 'xhigh'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       });
     }
     expect('codexCompatibilityWireProtocol' in xdModels('codex')[0]).toBe(false);
@@ -814,7 +814,7 @@ describe('XD 网关权威模型清单重建', () => {
         contextWindow: 1_048_576,
         supportsImageInput: true,
         efforts,
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       });
       expect(model?.defaultEnabled).not.toBe(false);
     }
@@ -839,7 +839,7 @@ describe('XD 网关权威模型清单重建', () => {
           contextWindow: 1_048_576,
           supportsImageInput: true,
           efforts: ['low', 'medium', 'high'],
-          defaultEffort: 'medium',
+          defaultEffort: 'high',
         });
         expect(model?.defaultEnabled).not.toBe(false);
       }

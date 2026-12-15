@@ -603,17 +603,21 @@ export function SchedulerPage() {
     : null;
 
   const handleCreate = useCallback(() => {
-    openForm({ targetDeviceId: defaultCreateTargetDeviceId });
-  }, [defaultCreateTargetDeviceId, openForm]);
+    openForm({
+      targetDeviceId: defaultCreateTargetDeviceId,
+      prefillWorkingDir: filterWorkingDir || null,
+    });
+  }, [defaultCreateTargetDeviceId, filterWorkingDir, openForm]);
 
   const handleCreateFromTemplate = useCallback(
     (template: ScheduleTemplate) => {
       openForm({
         targetDeviceId: defaultCreateTargetDeviceId,
         initialTemplate: template,
+        prefillWorkingDir: filterWorkingDir || null,
       });
     },
-    [defaultCreateTargetDeviceId, openForm],
+    [defaultCreateTargetDeviceId, filterWorkingDir, openForm],
   );
 
   const handleDuplicate = useCallback(
@@ -719,6 +723,7 @@ export function SchedulerPage() {
       } catch (e) {
         if (isUnknownRunNowOutcome(e)) {
           toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          void refreshDevice(item.deviceId);
         } else {
           toast.error(
             t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
@@ -728,7 +733,7 @@ export function SchedulerPage() {
         releaseRunNowBusy(item.key);
       }
     },
-    [t, beginRunNowBusy, releaseRunNowBusy],
+    [t, beginRunNowBusy, refreshDevice, releaseRunNowBusy],
   );
 
   const handleTogglePause = useCallback(

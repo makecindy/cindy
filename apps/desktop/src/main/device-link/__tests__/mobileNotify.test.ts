@@ -155,6 +155,18 @@ describe('MobileNotifyDeduper', () => {
     expect(deduper.shouldSend('session', 'done', 1_001)).toBe(false);
     expect(deduper.shouldSend('session', 'done', 6_000)).toBe(true);
   });
+
+  it('bounds tracked event and anonymous dedup entries to avoid unbounded growth', () => {
+    const deduper = new MobileNotifyDeduper(5_000);
+    for (let i = 0; i < 2100; i += 1) {
+      deduper.recordSent(`s-${i}`, 'done', i * 10, `evt-${i}`);
+      deduper.recordSent(`anon-${i}`, 'done', i * 10);
+    }
+    expect(deduper.shouldSend('s-2099', 'done', 30_000, 'evt-2099')).toBe(false);
+    expect(deduper.shouldSend('s-0', 'done', 30_000, 'evt-0')).toBe(true);
+    expect(deduper.shouldSend('anon-2099', 'done', 20_995, 'turn:100:200')).toBe(false);
+    expect(deduper.shouldSend('anon-0', 'done', 30_000, 'turn:0:0')).toBe(true);
+  });
 });
 
 it('uses final-message identity for completed replies, allowing distinct replies within five seconds', () => {
@@ -180,6 +192,7 @@ describe('buildBotGroupNotifyPayload', () => {
       title: '官网介绍页',
       body: '咪咪做完了「策划」，等你继续',
       selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
     });
     expect(payload).toMatchObject({
       category: 'session-needs-reply',
@@ -188,9 +201,52 @@ describe('buildBotGroupNotifyPayload', () => {
       deepLink: '/companions/groups/g%201?deviceId=desk-1',
     });
     expect(payload.collapseId).toBe(createHash('sha256').update('desk-1:bot-group:g 1').digest('hex').slice(0, 32));
-    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd' }).title).toBe('g');
-    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd' }).title)
+    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd', eventId: 'step-1' }).title).toBe('g');
+    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd', eventId: 'step-1' }).title)
       .toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
+  });
+
+  it('gives each step event its own notification tag while keeping group collapse and sender stable', () => {
+    const opts = {
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满完成了本轮任务',
+      selfDeviceId: 'desk-1',
+      teammateBotId: 'xiaoman',
+      eventId: 'plan-1:0:failed:1000',
+    };
+    const failed = buildBotGroupNotifyPayload(opts);
+    const retried = buildBotGroupNotifyPayload({ ...opts, eventId: 'plan-1:0:done:2000' });
+    const nextStep = buildBotGroupNotifyPayload({ ...opts, eventId: 'plan-1:1:done:3000' });
+    const ids = [failed.notificationId, retried.notificationId, nextStep.notificationId];
+    for (const id of ids) expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(new Set(ids).size).toBe(3);
+    expect(buildBotGroupNotifyPayload(opts).notificationId).toBe(failed.notificationId);
+    expect(retried).toMatchObject({ collapseId: failed.collapseId, deepLink: failed.deepLink, sender: failed.sender });
+    expect(nextStep).toMatchObject({ collapseId: failed.collapseId, deepLink: failed.deepLink, sender: failed.sender });
+  });
+
+  it('attaches sender identity and avatar when acting companion is provided', () => {
+    const payload = buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满做完了「设计」，等你继续',
+      selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
+      teammateBotId: 'xiaoman',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(payload.sender).toEqual({
+      id: createHash('sha256').update('desk-1:bot:xiaoman').digest('hex'),
+      avatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '完成',
+      selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
+    }).sender).toBeUndefined();
   });
 });
 

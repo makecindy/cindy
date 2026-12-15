@@ -1,4 +1,4 @@
-import { getImMaker as getMaker, readImRuntimePorts } from './runtimePorts.js';
+import { getImMaker as getMaker, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import type { DesktopCcPrefs } from '../index.js';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
 import { imText } from './imText';
@@ -90,6 +90,7 @@ export function createCardActionHandler(
   adapter: ImChannelAdapter,
   cards: ImCardBuilders,
   turnRunner: ImTurnRunner,
+  inbound?: ImRuntimePorts['runInbound'],
 ): (im: ChannelIM) => () => void {
   const runtime = readImRuntimePorts();
   const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViews } = runtime;
@@ -905,7 +906,8 @@ export function createCardActionHandler(
     );
 
     const newTaskDefault = await runtime.resolveNewTaskDefaultModelRoute('claude-code').catch(() => null);
-    const desktopPrefs: DesktopCcPrefs = getDesktopCcPrefs() ?? {
+    const checks: Array<() => void> = [];
+    const desktopPrefs: DesktopCcPrefs = await getDesktopCcPrefs(check => checks.push(check)) ?? {
       ...DESKTOP_CC_DEFAULTS,
       model: newTaskDefault?.model ?? '',
       providerId: newTaskDefault?.providerId ?? null,
@@ -944,6 +946,7 @@ export function createCardActionHandler(
       );
     }
     const requireRouteModel = (): string => {
+      for (const check of checks) check();
       if (!route.model) {
         throw new Error('control:new has no enabled chat model (all models disabled in settings)');
       }
@@ -1402,7 +1405,7 @@ export function createCardActionHandler(
   ]);
 
   return function attachCardActionHandler(im: ChannelIM): () => void {
-    return im.onCardAction(async (event: IMCardActionEvent) => {
+    const handle = async (event: IMCardActionEvent) => {
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop card action after account boundary closed channel=${channel}`);
@@ -1542,6 +1545,10 @@ export function createCardActionHandler(
         }
         throw err;
       }
-    });
+    };
+    const runInbound = inbound ?? runtime.runInbound;
+    return im.onCardAction(event => runInbound
+      ? runInbound(channel, () => handle(event))
+      : handle(event));
   };
 }

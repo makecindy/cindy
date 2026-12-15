@@ -5,7 +5,9 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../localDb/client/DbClient';
+import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT } from '../localDb/client/DbTransport.js';
 import { messages, sessions } from '../localDb/schema';
 import type { createMediaIngest } from './ingestCore.js';
 import { hasRef, removeRefById, withSessionMediaRefLock } from './ledger';
@@ -137,13 +139,15 @@ export function createTaskImageDelivery({
   async function captureTaskImages(
     sessionId: string,
     client?: DbClient,
-    options: { anyLocalPath?: boolean } = {},
+    options: { anyLocalPath?: boolean; requireWorkingDir?: boolean; guard?: () => void } = {},
   ) {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot || (client && client !== snapshot.client)) return null;
-    const db = snapshot.client.drizzle;
+    options.guard?.();
+    const db = drizzleForWrite(snapshot.client, options.guard);
     const journal = captureMediaRefCompensationScope();
     const assertStillValid = () => {
+      options.guard?.();
       journal.assertStillValid();
       if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('task-image: owner changed');
     };
@@ -161,7 +165,7 @@ export function createTaskImageDelivery({
       .where(eq(sessions.id, sessionId))
       .limit(1);
     assertStillValid();
-    if (!session || session.remoteHostId || session.status === 'deleted') return null;
+    if (!session || session.remoteHostId || session.status === 'deleted' || (options.requireWorkingDir && !session.workingDir)) return null;
     const roots = options.anyLocalPath ? null : await taskImageRoots(session);
     assertStillValid();
     const newRefs: string[] = [];
@@ -171,7 +175,7 @@ export function createTaskImageDelivery({
       assertStillValid,
       rollback: async () => {
         if (!newRefs.length) return;
-        const remove = (id: string) => removeRefById(id, db);
+        const remove = (id: string) => removeRefById(id, snapshot.client.drizzle);
         await withMediaRefCompensation({
           scope: { ...journal, assertStillValid: () => {} },
           refIds: newRefs,
@@ -226,12 +230,13 @@ export function createTaskImageDelivery({
     sessionId: string,
     text: string,
     log?: { warn(msg: string): void },
+    options: { requireWorkingDir?: boolean } = {},
   ) {
     const client = getCurrentDbClientSnapshot()?.client;
     const unchanged = { text, replacements: new Map<string, string>(), failures: [] as string[] };
     if (!client || !hasLocalTaskImages(text)) return unchanged;
     return withSessionMediaRefLock(client.drizzle, sessionId, () =>
-      materializeTaskImageTextUnlocked(client, sessionId, unchanged, log),
+      materializeTaskImageTextUnlocked(client, sessionId, unchanged, log, options),
     );
   }
 
@@ -243,10 +248,11 @@ export function createTaskImageDelivery({
     sessionId: string,
     unchanged: Awaited<ReturnType<typeof materializeTaskImageMarkdown>>,
     log?: { warn(msg: string): void },
+    options: { requireWorkingDir?: boolean } = {},
   ) {
     let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
     try {
-      scope = await captureTaskImages(sessionId, client, { anyLocalPath: true });
+      scope = await captureTaskImages(sessionId, client, { anyLocalPath: true, ...options });
       if (!scope) {
         log?.warn('task image import skipped: task is unavailable on this host');
         return unchanged;
@@ -287,6 +293,7 @@ export function createTaskImageDelivery({
   async function restoreTaskImageRows<T extends ImageMessage>(
     client: DbClient,
     rows: T[],
+    guard?: () => void,
   ): Promise<T[]> {
     const output: T[] = [];
     for (const row of rows) {
@@ -296,7 +303,7 @@ export function createTaskImageDelivery({
       }
       output.push(
         ...(await withSessionMediaRefLock(client.drizzle, row.sessionId, () =>
-          restoreTaskImageRowsUnlocked(client, [row]),
+          restoreTaskImageRowsUnlocked(client, [row], guard),
         )),
       );
     }
@@ -306,6 +313,7 @@ export function createTaskImageDelivery({
   async function restoreTaskImageRowsUnlocked<T extends ImageMessage>(
     client: DbClient,
     rows: T[],
+    guard?: () => void,
   ): Promise<T[]> {
     const output: T[] = [];
     for (const row of rows) {
@@ -316,9 +324,11 @@ export function createTaskImageDelivery({
         continue;
       }
       let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
+      let dispatchedUpdate = false;
       let publicationMayHaveCommitted = false;
       try {
-        scope = await captureTaskImages(row.sessionId, client);
+        guard?.();
+        scope = await captureTaskImages(row.sessionId, client, { guard });
         if (
           !scope ||
           (scope.session.clearedAt !== null && row.createdAt <= scope.session.clearedAt)
@@ -333,8 +343,7 @@ export function createTaskImageDelivery({
           continue;
         }
         const content = parsed.serialize(result.text);
-        publicationMayHaveCommitted = true;
-        const updated = await scope.db
+        const update = scope.db
           .update(messages)
           .set({ content })
           .where(
@@ -352,14 +361,34 @@ export function createTaskImageDelivery({
             ),
           )
           .returning({ id: messages.id });
-        if (!updated.length) {
-          publicationMayHaveCommitted = false;
+        let changed: number;
+        if (guard) {
+          const { sql, params } = update.toSQL();
+          const saved = await client.exec(sql, params, () => {
+            guard();
+            dispatchedUpdate = true;
+          });
+          changed = saved.changes;
+        } else {
+          dispatchedUpdate = true;
+          changed = (await update).length;
+        }
+        if (!changed) {
+          dispatchedUpdate = false;
           throw new Error('task-image: message changed');
         }
+        publicationMayHaveCommitted = true;
         scope.assertStillValid();
         output.push({ ...row, content });
-      } catch {
-        if (!publicationMayHaveCommitted) await scope?.rollback().catch(() => {});
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+        const definitelyNotCommitted =
+          code === DB_TRANSPORT_NOT_SENT ||
+          code === DB_RPC_CANCELLED ||
+          (typeof code === 'string' && code.startsWith('SQLITE_'));
+        const keepRefs = publicationMayHaveCommitted || (dispatchedUpdate && !definitelyNotCommitted);
+        if (!keepRefs) await scope?.rollback().catch(() => {});
+        guard?.();
         output.push(row);
       }
     }

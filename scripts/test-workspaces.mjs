@@ -10,8 +10,14 @@ import {
 	findElectronBinaryIssue,
 } from "./ensure-deps.mjs";
 import { resolvePnpmInvocation } from "./shared/pnpm-invocation.mjs";
-import { extractFlakyRetriedLines } from "./shared/vitest-flaky-reporter.mjs";
-import { isVitestCiEnvironment } from "./shared/vitest-local-workers.mjs";
+import { extractFlakyRetriedLines, stripAnsi } from "./shared/vitest-flaky-reporter.mjs";
+import {
+	DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+	isVitestCiEnvironment,
+	resolveLocalVitestWorkerBudget,
+	resolveWorkspaceVitestWorkerCap,
+	VITEST_MAX_WORKERS_ENV,
+} from "./shared/vitest-local-workers.mjs";
 import {
 	acquireTestGateLock,
 	shouldUseTestGateLock,
@@ -484,12 +490,32 @@ function describeTierStatus(manifestWorkspaces, tier) {
 	return entries.length ? entries.join(" ") : "Tier is not declared in manifest.";
 }
 
+function hasOnlyVitestTimeouts(output) {
+	if (!/Test timed out in \d+ms\./.test(output)) return false;
+	if (/^\.\.\. \d+ output characters omitted \.\.\.$/m.test(output)) return false;
+	let awaitingError = false;
+	let foundTimeout = false;
+	for (const line of stripAnsi(output).split(/\r?\n/)) {
+		if (/^\s*FAIL\s+/.test(line)) {
+			awaitingError = true;
+		} else if (awaitingError) {
+			if (!/^Error: Test timed out in \d+ms\.$/.test(line)) return false;
+			awaitingError = false;
+			foundTimeout = true;
+		} else if (/^(?:Caused by: |⎯+ Unhandled |\w*Error(?: \[\w+\])?:)/.test(line)) {
+			return false;
+		}
+	}
+	return foundTimeout && !awaitingError;
+}
+
 export function classifyFailure({ stage, exitCode, output }) {
 	if (stage === "preflight") return "PREFLIGHT_FAILED";
 	if (exitCode === 0) return null;
 	if (/No test files found/i.test(output)) return "NO_TESTS_REQUIRED";
 	if (/Failed Suites|Cannot find module|Error: Failed to load/i.test(output))
 		return "TEST_COLLECT_FAILED";
+	if (hasOnlyVitestTimeouts(output)) return "TEST_TIMEOUT";
 	if (/FAIL|AssertionError|expected /i.test(output))
 		return "TEST_ASSERTION_FAILED";
 	if (/Test timed out/i.test(output)) return "TEST_TIMEOUT";
@@ -585,6 +611,49 @@ export function vitestRetryArgs({
 	return args;
 }
 
+function resolveEffectiveVitestWorkers(configured, workerCap, execution) {
+	if (configured > workerCap) return workerCap;
+	if (
+		execution === "exclusive" &&
+		configured === DEFAULT_LOCAL_VITEST_MAX_WORKERS &&
+		workerCap > configured
+	) {
+		return workerCap;
+	}
+	return configured;
+}
+
+export function applyVitestWorkerCapArgs(
+	args,
+	{ workerCap, execution = "normal" } = {},
+) {
+	if (!Number.isSafeInteger(workerCap) || workerCap < 1) return [...args];
+	const updated = [...args];
+	for (let index = 0; index < updated.length; index += 1) {
+		const arg = updated[index];
+		if (arg.startsWith("--maxWorkers=")) {
+			const raw = arg.slice("--maxWorkers=".length);
+			if (/^[1-9]\d*$/.test(raw)) {
+				const configured = Number(raw);
+				updated[index] =
+					`--maxWorkers=${resolveEffectiveVitestWorkers(configured, workerCap, execution)}`;
+			}
+			continue;
+		}
+		if (arg === "--maxWorkers" && index + 1 < updated.length) {
+			const raw = updated[index + 1];
+			if (/^[1-9]\d*$/.test(raw)) {
+				const configured = Number(raw);
+				updated[index + 1] = String(
+					resolveEffectiveVitestWorkers(configured, workerCap, execution),
+				);
+			}
+			index += 1;
+		}
+	}
+	return updated;
+}
+
 export function buildPnpmArgs(
 	root,
 	workspace,
@@ -605,9 +674,16 @@ export function buildPnpmArgs(
 			: tierConfig.include?.length
 				? selectedFiles.map((file) => toWorkspaceRelativeFile(workspace, file))
 				: [];
-		const binArgs = useRelated
+		const rawBinArgs = useRelated
 			? vitestRelatedArgs(commandSpec)
 			: (commandSpec.args ?? []);
+		const binArgs =
+			commandSpec.bin === "vitest"
+				? applyVitestWorkerCapArgs(rawBinArgs, {
+						workerCap: options.workerCap,
+						execution: options.execution ?? tierConfig.execution ?? "normal",
+					})
+				: rawBinArgs;
 		const retryArgs = vitestRetryArgs({
 			root,
 			workspace,
@@ -807,8 +883,14 @@ export async function runWithExclusiveBarriers(
 	let normalSegment = [];
 	const flushNormalSegment = async () => {
 		if (normalSegment.length === 0) return;
+		const activeWorkspaces = Math.min(
+			parseWorkspaceConcurrency(concurrency),
+			normalSegment.length,
+		);
 		results.push(
-			...(await mapWithConcurrency(normalSegment, concurrency, runItem)),
+			...(await mapWithConcurrency(normalSegment, concurrency, (run, index) =>
+				runItem(run, { execution: "normal", activeWorkspaces, index }),
+			)),
 		);
 		normalSegment = [];
 	};
@@ -818,7 +900,9 @@ export async function runWithExclusiveBarriers(
 			continue;
 		}
 		await flushNormalSegment();
-		results.push(await runItem(run));
+		results.push(
+			await runItem(run, { execution: "exclusive", activeWorkspaces: 1, index: 0 }),
+		);
 	}
 	await flushNormalSegment();
 	return results;
@@ -915,6 +999,8 @@ export async function runPlannedTests({
 	relatedFilesByWorkspace,
 	reporter,
 	env = process.env,
+	availableParallelism = os.availableParallelism(),
+	totalMemBytes = os.totalmem(),
 	now = Date.now,
 }) {
 	const manifestWorkspaces = manifest.workspaces;
@@ -938,7 +1024,12 @@ export async function runPlannedTests({
 	const tiers = all ? listConfiguredTiers(manifestWorkspaces) : [tier];
 	const results = [];
 	const concurrency =
-		workspaceConcurrency ?? defaultWorkspaceConcurrency();
+		workspaceConcurrency ?? defaultWorkspaceConcurrency(availableParallelism);
+	const totalWorkerBudget = resolveLocalVitestWorkerBudget({
+		env,
+		availableParallelism,
+		totalMemBytes,
+	});
 	for (const currentTier of tiers) {
 		const runs = filterRunsByWorkspace(
 			planRuns(manifestWorkspaces, {
@@ -955,7 +1046,7 @@ export async function runPlannedTests({
 		const tierResults = await runWithExclusiveBarriers(
 			runs,
 			concurrency,
-			async (run) => {
+			async (run, schedule) => {
 			const startedAt = now();
 			reporter?.onRunStart?.(run);
 			const fileCheck = checkTestFiles(
@@ -1011,6 +1102,13 @@ export async function runPlannedTests({
 					return result;
 				}
 			}
+			const execution = schedule?.execution ?? run.tierConfig.execution ?? "normal";
+			const activeWorkspaces = schedule?.activeWorkspaces ?? 1;
+			const workerCap = resolveWorkspaceVitestWorkerCap({
+				totalBudget: totalWorkerBudget,
+				activeWorkspaces,
+				execution,
+			});
 			const relatedFiles =
 				relatedFilesByWorkspace?.[normalizeRelPath(run.workspace.cwd)];
 			const pnpmArgs = buildPnpmArgs(
@@ -1020,15 +1118,24 @@ export async function runPlannedTests({
 				run.tierConfig,
 				fileCheck.selected,
 				Array.isArray(relatedFiles) ? relatedFiles : undefined,
-				{ tier: currentTier, env },
+				{ tier: currentTier, env, workerCap, execution },
 			);
-			const invocation = resolveTestInvocation(pnpmArgs, { env });
+			const testEnv = createChildTestEnv(undefined, env, {
+				vitestMaxWorkers: workerCap,
+			});
+			if (pnpmArgs[2] === "exec" && pnpmArgs[3] === "vitest" && !isVitestCiEnvironment(testEnv)
+				&& !pnpmArgs.some(arg => arg === "-c" || arg === "--config" || arg.startsWith("--config="))
+				&& fs.existsSync(path.join(root, "scripts/shared/vitest-work-budget.mjs"))
+				&& !fs.readdirSync(cwd).some(file => /^(?:vitest|vite)\.config\.[cm]?[jt]s$/.test(file))) {
+				pnpmArgs.push("--config", path.join(root, "scripts/shared/vitest-work-budget.mjs"));
+			}
+			const invocation = resolveTestInvocation(pnpmArgs, { env: testEnv });
 			const commandResult = await runCommandImpl(
 				invocation.command,
 				invocation.args,
 				{
 					cwd,
-					env: createChildTestEnv(invocation.env, env),
+					env: createChildTestEnv(invocation.env, testEnv),
 					shell: invocation.shell,
 					windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 					stdout: reporter ? null : undefined,
@@ -1101,10 +1208,20 @@ export function createRepoGitRunner(root = ROOT) {
 		});
 }
 
-export function createChildTestEnv(extraEnv, baseEnv = process.env) {
+export function createChildTestEnv(
+	extraEnv,
+	baseEnv = process.env,
+	{ vitestMaxWorkers } = {},
+) {
 	const env = { ...baseEnv, ...extraEnv };
 	for (const key of Object.keys(env)) {
 		if (key.toUpperCase() === TEST_GATE_LOCK_ENV) delete env[key];
+	}
+	if (Number.isSafeInteger(vitestMaxWorkers) && vitestMaxWorkers >= 1) {
+		for (const key of Object.keys(env)) {
+			if (key.toUpperCase() === VITEST_MAX_WORKERS_ENV) delete env[key];
+		}
+		env[VITEST_MAX_WORKERS_ENV] = String(vitestMaxWorkers);
 	}
 	return env;
 }

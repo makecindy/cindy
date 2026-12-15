@@ -5,27 +5,40 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock';
 
 export interface PrecreatedCancellationPorts {
   app: { getPath(name: 'userData'): string };
+  readOwnerId?: () => string | null;
 }
 
 export function createPrecreatedCancellation(ports: PrecreatedCancellationPorts) {
 const { app } = ports;
 
-function marker(sessionId: string): string {
+function marker(sessionId: string, ownerId?: string | null): string {
   return path.join(app.getPath('userData'), 'worktree-cancelled-creations',
-    createHash('sha256').update(sessionId).digest('hex'));
+    createHash('sha256').update(ownerId ? JSON.stringify([ownerId, sessionId]) : sessionId).digest('hex'));
 }
 
-async function withPrecreatedSessionOperationLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+async function withPrecreatedSessionOperationLock<T>(
+  sessionId: string,
+  task: () => Promise<T>,
+  assertWriteAllowed?: () => void,
+): Promise<T> {
   const lockPath = `${marker(sessionId)}.lock`;
+  assertWriteAllowed?.();
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  return withCrossProcessLock(lockPath, { label: 'precreated-worktree', waitMs: 10_000 }, async (status) => {
+  return withCrossProcessLock(lockPath, {
+    label: 'precreated-worktree', waitMs: 10_000, beforeAttempt: assertWriteAllowed,
+  }, async (status) => {
     if (!status.held) throw new Error('PRECONDITION_FAILED: Worktree creation or cancellation is still in progress');
     return task();
   });
 }
 
 function assertPrecreatedSessionNotCancelled(sessionId: string): void {
-  const file = marker(sessionId);
+  const ownerId = ports.readOwnerId?.();
+  const files = ownerId ? [marker(sessionId, ownerId), marker(sessionId)] : [marker(sessionId)];
+  for (const file of files) assertNotCancelled(file);
+}
+
+function assertNotCancelled(file: string): void {
   try {
     const root = fs.lstatSync(path.dirname(file));
     if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('Invalid worktree cancellation store');
@@ -37,8 +50,8 @@ function assertPrecreatedSessionNotCancelled(sessionId: string): void {
   throw new Error('PRECONDITION_FAILED: Worktree creation was cancelled; create a new task');
 }
 
-function sealPrecreatedSessionCancellation(sessionId: string): void {
-  const file = marker(sessionId);
+function sealPrecreatedSessionCancellation(sessionId: string, ownerId?: string): void {
+  const file = marker(sessionId, ownerId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     const fd = fs.openSync(file, 'wx', 0o600);

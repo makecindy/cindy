@@ -97,6 +97,20 @@ describe('MarkdownRenderer rich local media', () => {
     const view = render(<MarkdownRenderer workingDir="/workspace" content={richMedia('audio', '/music/a.mp3')} renderRichAnswers allowPrivilegedLinks={false} />);
     expect(view.container.querySelector('audio')).toBeNull();
   });
+
+  it('only renders public URLs resolved from rich media bindings in group replies', () => {
+    const src = 'https://example.com/chart.png';
+    const content = '```cindy-ui\n' + [
+      { version: 1, seq: 1, op: 'create', id: 'items', kind: 'repeat', props: {
+        as: 'item', items: [{ image: src, label: 'Web chart' }, { image: 'file:///private/chart.png', label: 'Private chart' }],
+      } },
+      { seq: 2, op: 'create', id: 'image', parent: 'items', kind: 'image', props: {
+        src: { ref: 'item.image' }, alt: 'Chart',
+      } },
+    ].map(event => JSON.stringify(event)).join('\n') + '\n```';
+    const view = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers allowPrivilegedLinks={false} />);
+    expect([...view.container.querySelectorAll('img')].map(image => image.getAttribute('src'))).toEqual([src]);
+  });
 });
 
 describe('MarkdownRenderer managed video targets', () => {

@@ -21,11 +21,14 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
         agentKind: sessions.agentKind,
         model: sessions.model,
         providerId: sessions.providerId,
+        effort: sessions.effort,
         status: sessions.status,
         remoteHostId: sessions.remoteHostId,
         orcaRole: sessions.orcaRole,
         orcaRemoteLead: sessions.orcaRemoteLead,
         sdkSessionId: sessions.sdkSessionId,
+        contextTokens: sessions.contextTokens,
+        planModeEnabled: sessions.planModeEnabled,
         workingDir: sessions.workingDir,
         source: sessions.source,
         agentDeviceId: sessions.agentDeviceId,
@@ -39,10 +42,15 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
 };
 
 export function createAgentSwitchDbApply(
-  applyAgentSwitchToSessionRow: (sessionId: string, patch: Parameters<SwitchDeps['applyAgentSwitchToDb']>[1] & { contextWindow?: number | null }, commit?: Parameters<SwitchDeps['applyAgentSwitchToDb']>[2]) => Promise<void>,
+  applyAgentSwitchToSessionRow: (
+    sessionId: string,
+    patch: Parameters<SwitchDeps['applyAgentSwitchToDb']>[1] & { contextWindow?: number | null },
+    commit?: Parameters<SwitchDeps['applyAgentSwitchToDb']>[2],
+    admission?: Parameters<SwitchDeps['applyAgentSwitchToDb']>[3],
+  ) => Promise<void>,
   resolveConfiguredContextWindow: ResolveConfiguredContextWindow,
 ): SwitchDeps['applyAgentSwitchToDb'] {
-  return async (sessionId, patch, modelChoiceCommit) => {
+  return async (sessionId, patch, modelChoiceCommit, admission) => {
       const movingToOtherDevice = typeof patch.agentDeviceId === 'string';
       const verifiedWindow = movingToOtherDevice || isPluginEngineKind(patch.agentKind) ? undefined : lookupVerifiedContextWindow(
         (agentKind, modelId, pid) =>
@@ -56,20 +64,32 @@ export function createAgentSwitchDbApply(
         patch.providerId ?? null,
         dbToMakerAgentKind(patch.agentKind),
       );
-      await applyAgentSwitchToSessionRow(sessionId, {
+      const nextPatch = {
         ...patch,
         ...(verifiedWindow ? { contextWindow: verifiedWindow } : {}),
-      }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
+      };
+      if (admission) await applyAgentSwitchToSessionRow(sessionId, nextPatch, modelChoiceCommit, admission);
+      else if (modelChoiceCommit) await applyAgentSwitchToSessionRow(sessionId, nextPatch, modelChoiceCommit);
+      else await applyAgentSwitchToSessionRow(sessionId, nextPatch);
   };
 }
 
 export function createAgentSwitchBoundaryInsert(
-  createDbMessage: (sessionId: string, body: { clientId: string; role: 'agent_switch'; content: Parameters<SwitchDeps['insertBoundaryMessage']>[1] }) => Promise<unknown>,
+  createDbMessage: (
+    sessionId: string,
+    body: { clientId: string; role: 'agent_switch'; content: Parameters<SwitchDeps['insertBoundaryMessage']>[1] },
+    publication?: Parameters<SwitchDeps['insertBoundaryMessage']>[2],
+    admission?: Parameters<SwitchDeps['insertBoundaryMessage']>[3],
+  ) => Promise<unknown>,
 ): SwitchDeps['insertBoundaryMessage'] {
-  return async (sessionId, content) => {
-      const clientId = `agent-switch:${createId()}`;
-      await createDbMessage(sessionId, { clientId, role: 'agent_switch', content });
-      return clientId;
+  return async (sessionId, content, publication, admission) => {
+    admission?.assertCurrent?.();
+    const clientId = `agent-switch:${createId()}`;
+    const body = { clientId, role: 'agent_switch' as const, content };
+    if (admission) await createDbMessage(sessionId, body, publication, admission);
+    else if (publication) await createDbMessage(sessionId, body, publication);
+    else await createDbMessage(sessionId, body);
+    return clientId;
   };
 }
 
@@ -95,10 +115,13 @@ export function createSwitchedSessionBootstrap({
   return async (sessionId, opts) => {
       const ownerGeneration = getActiveAppSession().generation;
       const assertOwner = () => {
+        opts?.assertCurrent?.();
         if (getActiveAppSession().generation !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
       };
+      assertOwner();
       const db = getDbClient().drizzle;
       const [row] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+      assertOwner();
       if (!row) throw new Error(`session ${sessionId} row missing after agent switch`);
       if (!row.workingDir) {
         throw new Error(`session ${sessionId} has no workingDir; cannot bootstrap switched engine`);
@@ -114,7 +137,7 @@ export function createSwitchedSessionBootstrap({
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
         fastMode: (row.fastMode ?? false),
         permissionMode: (row.permissionMode ?? 'ask') as CreateOpts['permissionMode'],
-        planMode: false,
+        planMode: row.agentKind !== 'acp' && Boolean(row.planModeEnabled),
         ...(opts?.thinkingEnabled !== undefined
           ? { thinkingEnabled: opts.thinkingEnabled }
           : {}),
@@ -141,7 +164,9 @@ export function createSwitchedSessionBootstrap({
       }
       assertOwner();
       await ensureRemoteReadyForSessionStart({ createOpts: co });
+      assertOwner();
       await bootstrapSession(co, assertOwner, opts?.nativeHistoryResume);
+      assertOwner();
       broadcastSessionCreated(sessionId);
   };
 }

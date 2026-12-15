@@ -65,7 +65,11 @@ vi.mock('../../client/current', () => ({
   tryGetDbClient: () => h.client,
 }));
 
-import { broadcastMessageRow, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
+import { GoalController } from '../../../goal-host/controller';
+import { GoalStorage } from '../../../goal-host/storage';
+import type { SessionLike } from '../../../goal-host/types';
+import * as previews from '../../latestMessageText';
+import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
 import { setTaskChangeListener } from '../../taskEvents';
@@ -84,6 +88,7 @@ function setupDb(): void {
       list_preview_role TEXT,
       list_message_count INTEGER,
       cleared_at INTEGER,
+      sdk_session_id TEXT,
       working_dir TEXT,
       agent_kind TEXT NOT NULL DEFAULT 'cc',
       title TEXT NOT NULL DEFAULT '',
@@ -132,6 +137,248 @@ describe('message write paths avoid large-content readback', () => {
     h.queries.length = 0;
     h.mediaRefCalls.length = 0;
     setupDb();
+  });
+
+  it.each(['before commit', 'during preview'] as const)(
+    'goal edit timeout matches the database receipt when held %s', async stage => {
+      const db = h.sqlite!;
+      db.exec(`CREATE TABLE session_goals (session_id TEXT PRIMARY KEY, objective TEXT, status TEXT,
+        budget_tokens INTEGER, max_turns INTEGER, no_progress_limit INTEGER, turns_used INTEGER,
+        tokens_used INTEGER, no_progress_streak INTEGER, usage_reset_at INTEGER, network_first_failed_at INTEGER,
+        network_online_attempts INTEGER, last_reason TEXT, agent_kind TEXT, started_at INTEGER, updated_at INTEGER);
+        INSERT INTO session_goals VALUES ('s1','old','active',NULL,10,NULL,3,11,0,NULL,NULL,0,NULL,'codex',1,1);`);
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const wait = () => { reached.resolve(); return release.promise; };
+      const preview = vi.spyOn(previews, 'latestVisiblePreviewRow');
+      if (stage === 'before commit') {
+        h.client.tx.mockImplementationOnce(async (name: string, args: unknown, _: unknown, check: () => void) => {
+          await wait();
+          check();
+          return runInprocTx(db, { name, args });
+        });
+      } else {
+        preview.mockImplementationOnce(async () => { await wait(); return null; });
+      }
+      const controller = new GoalController({
+        storage: new GoalStorage(() => h.client.drizzle), commitEdit: commitDesktopGoalEdit,
+        getSession: () => undefined, ensureSession: async () => undefined, isSessionInTurn: () => false,
+        stopActiveGoalTurn() {}, emitStatus() {}, logger: console,
+        getDefaults: () => ({ maxTurns: 10, budgetTokens: null, noProgressLimit: null }),
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const reply = controller.updateGoal('s1', { objective: 'new' });
+        const expected = stage === 'before commit' ? /edit outcome pending.*refresh/i : /edit committed.*refresh/i;
+        const checked = expect(reply).rejects.toThrow(expected);
+        await reached.promise;
+        vi.advanceTimersByTime(10_000);
+        await checked;
+        expect(db.prepare('SELECT objective FROM session_goals').pluck().get()).toBe(stage === 'before commit' ? 'old' : 'new');
+        expect(db.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(stage === 'before commit' ? 0 : 1);
+      } finally {
+        release.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await controller.dispose();
+        preview.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['held read', 'slow terminal', 'post schedule', 'microtasks'] as const)(
+    'keeps a cancelled turn paused when a failed objective edit fences a rejection retry (%s)',
+    async interleaving => {
+      const db = h.sqlite!;
+      db.exec([
+        'CREATE TABLE session_goals (session_id TEXT PRIMARY KEY, objective TEXT, status TEXT,',
+        'budget_tokens INTEGER, max_turns INTEGER, no_progress_limit INTEGER, turns_used INTEGER,',
+        'tokens_used INTEGER, no_progress_streak INTEGER, usage_reset_at INTEGER,',
+        'network_first_failed_at INTEGER, network_online_attempts INTEGER, last_reason TEXT,',
+        'agent_kind TEXT, started_at INTEGER, updated_at INTEGER);',
+        'CREATE TRIGGER reject_objective_edit BEFORE UPDATE OF objective ON session_goals',
+        "WHEN NEW.objective <> OLD.objective BEGIN SELECT RAISE(ABORT, 'objective edit rejected'); END;",
+      ].join(' '));
+      const sends: string[] = [];
+      let listener: ((event: unknown) => void) | null = null;
+      let releasePreflight = (): void => {};
+      const preflightGate = new Promise<boolean>((resolve) => { releasePreflight = () => resolve(true); });
+      const preflightReached = Promise.withResolvers<void>();
+      let gatePreflight = false;
+      const session: SessionLike = {
+        id: 's1',
+        agentKind: 'codex' as const,
+        async send(message, sendOpts) {
+          sends.push(typeof message === 'string' ? message : String(message.content));
+          sendOpts?.onDispatching?.();
+          return sends.length === 1
+            ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+            : { accepted: true };
+        },
+        onEvent(next) {
+          listener = next as (event: unknown) => void;
+          return () => { if (listener === next) listener = null; };
+        },
+        getTurnGeneration: () => 0,
+        isTurnRunning: () => false,
+        abort: async () => {},
+      };
+      const emitAbort = () => listener?.({
+        type: 'error',
+        data: { isTerminal: true, message: 'AbortError: aborted' },
+        source: 'codex',
+      });
+      const storage = new GoalStorage(() => h.client.drizzle);
+      const readReached = Promise.withResolvers<void>();
+      const releaseRead = Promise.withResolvers<void>();
+      let holdNextRead = false;
+      const readGoal = storage.get.bind(storage);
+      storage.get = async (sessionId: string) => {
+        if (holdNextRead) {
+          holdNextRead = false;
+          readReached.resolve();
+          await releaseRead.promise;
+        }
+        return readGoal(sessionId);
+      };
+      const controller = new GoalController({
+        storage, commitEdit: commitDesktopGoalEdit,
+        getSession: () => session, ensureSession: async () => session,
+        isSessionInTurn: () => false, stopActiveGoalTurn() {}, emitStatus() {}, logger: console,
+        ensureInputReady: async () => {
+          if (!gatePreflight) return true;
+          gatePreflight = false;
+          preflightReached.resolve();
+          return preflightGate;
+        },
+        getDefaults: () => ({ maxTurns: 10, budgetTokens: null, noProgressLimit: null }),
+        now: () => Date.now(),
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.setSystemTime(1_000);
+      try {
+        await controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+        expect(sends).toHaveLength(1);
+
+        if (interleaving === 'held read' || interleaving === 'slow terminal') {
+          gatePreflight = true;
+          await vi.advanceTimersByTimeAsync(500);
+          await preflightReached.promise;
+          holdNextRead = true;
+          emitAbort();
+          await readReached.promise;
+          const update = controller.updateGoal('s1', { objective: 'new objective' });
+          await expect(update).rejects.toThrow('objective edit rejected');
+          releasePreflight();
+          if (interleaving === 'slow terminal') await vi.advanceTimersByTimeAsync(680);
+          releaseRead.resolve();
+        } else if (interleaving === 'post schedule') {
+          gatePreflight = true;
+          await vi.advanceTimersByTimeAsync(500);
+          await preflightReached.promise;
+          const update = controller.updateGoal('s1', { objective: 'new objective' });
+          await expect(update).rejects.toThrow('objective edit rejected');
+          holdNextRead = true;
+          emitAbort();
+          await readReached.promise;
+          releasePreflight();
+          await vi.advanceTimersByTimeAsync(680);
+          releaseRead.resolve();
+        } else {
+          const update = controller.updateGoal('s1', { objective: 'new objective' });
+          await Promise.resolve();
+          emitAbort();
+          await expect(update).rejects.toThrow('objective edit rejected');
+        }
+
+        for (let i = 0; i < 4; i += 1) {
+          await vi.advanceTimersByTimeAsync(500);
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        expect(db.prepare('SELECT status, last_reason FROM session_goals').get())
+          .toEqual({ status: 'paused', last_reason: 'paused: stopped by user' });
+        expect(sends).toHaveLength(1);
+      } finally {
+        releasePreflight();
+        releaseRead.resolve();
+        vi.useRealTimers();
+        await controller.dispose();
+      }
+    },
+  );
+
+
+  it('does not block a committed objective when the previous input preparation fails', async () => {
+    const db = h.sqlite!;
+    db.exec([
+      'CREATE TABLE session_goals (session_id TEXT PRIMARY KEY, objective TEXT, status TEXT,',
+      'budget_tokens INTEGER, max_turns INTEGER, no_progress_limit INTEGER, turns_used INTEGER,',
+      'tokens_used INTEGER, no_progress_streak INTEGER, usage_reset_at INTEGER,',
+      'network_first_failed_at INTEGER, network_online_attempts INTEGER, last_reason TEXT,',
+      'agent_kind TEXT, started_at INTEGER, updated_at INTEGER);',
+    ].join(' '));
+    const sends: string[] = [];
+    let listener: ((event: unknown) => void) | null = null;
+    let gatePreflight = false;
+    let rejectPreflight: () => void = () => {};
+    const preflightGate = new Promise<boolean>((_resolve, reject) => {
+      rejectPreflight = () => reject(new Error('queue offline'));
+    });
+    const preflightReached = Promise.withResolvers<void>();
+    const session: SessionLike = {
+      id: 's1',
+      agentKind: 'codex' as const,
+      async send(message, sendOpts) {
+        sends.push(typeof message === 'string' ? message : String(message.content));
+        sendOpts?.onDispatching?.();
+        return sends.length === 1
+          ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+          : { accepted: true };
+      },
+      onEvent(next) {
+        listener = next as (event: unknown) => void;
+        return () => { if (listener === next) listener = null; };
+      },
+      getTurnGeneration: () => 0,
+      isTurnRunning: () => false,
+      abort: async () => {},
+    };
+    const storage = new GoalStorage(() => h.client.drizzle);
+    const controller = new GoalController({
+      storage, commitEdit: commitDesktopGoalEdit,
+      getSession: () => session, ensureSession: async () => session,
+      isSessionInTurn: () => false, stopActiveGoalTurn() {}, emitStatus() {}, logger: console,
+      ensureInputReady: async () => {
+        if (!gatePreflight) return true;
+        gatePreflight = false;
+        preflightReached.resolve();
+        return preflightGate;
+      },
+      getDefaults: () => ({ maxTurns: 10, budgetTokens: null, noProgressLimit: null }),
+      now: () => Date.now(),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(1_000);
+    try {
+      await controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      expect(sends).toHaveLength(1);
+      gatePreflight = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await preflightReached.promise;
+
+      await controller.updateGoal('s1', { objective: 'new objective' });
+      rejectPreflight();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(db.prepare('SELECT status, objective, last_reason FROM session_goals').get())
+        .toEqual({ status: 'active', objective: 'new objective', last_reason: null });
+      expect(sends).toHaveLength(2);
+      expect(sends[1]).toContain('new objective');
+    } finally {
+      vi.useRealTimers();
+      await controller.dispose();
+    }
   });
 
   it('does no extra owner lookup or DB work for an unsubscribed message broadcast', () => {
@@ -292,6 +539,58 @@ describe('message write paths avoid large-content readback', () => {
     await expect(createMessage('s1', body, { beforePublish })).resolves.toMatchObject(body);
     expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(1);
     expect(onMessageCreated).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('runs the pre-publication check before committing the handoff (rejected=%s)', async rejected => {
+    const order: string[] = [];
+    const beforePublish = async () => {
+      order.push('beforePublish');
+      expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+      if (rejected) throw new Error('handoff revoked before publication');
+    };
+    const onPublished = () => {
+      order.push('onPublished');
+      expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(1);
+    };
+    const writing = createMessage('s1', { clientId: 'handoff', role: 'agent_switch', content: {} }, { beforePublish, onPublished });
+    if (rejected) await expect(writing).rejects.toThrow('handoff revoked before publication');
+    else await writing;
+    expect(order).toEqual(rejected ? ['beforePublish'] : ['beforePublish', 'onPublished']);
+    expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(rejected ? 0 : 1);
+    expect(h.sqlite!.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
+  });
+
+  it.each((['before', 'after'] as const).flatMap(point =>
+    (['missing', 'deleted', 'archived', 'native', 'clear'] as const).map(change => ({ point, change })),
+  ))('keeps the handoff unpublished after $change changes $point the publish transaction', async ({ point, change }) => {
+    const sqlite = h.sqlite!;
+    sqlite.prepare("UPDATE sessions SET sdk_session_id = 'replacement' WHERE id = 's1'").run();
+    const mutation = {
+      missing: "DELETE FROM sessions WHERE id = 's1'",
+      deleted: "UPDATE sessions SET status = 'deleted' WHERE id = 's1'",
+      archived: "UPDATE sessions SET status = 'archived' WHERE id = 's1'",
+      native: "UPDATE sessions SET sdk_session_id = 'newer' WHERE id = 's1'",
+      clear: "UPDATE sessions SET cleared_at = 123 WHERE id = 's1'",
+    }[change];
+    const onPublished = vi.fn();
+    let countAfterTransaction: unknown;
+    h.client.tx.mockImplementation(async (name: string, args: { publication?: string }) => {
+      if (args.publication !== 'publish') return runInprocTx(sqlite, { name, args });
+      if (point === 'before') sqlite.exec(mutation);
+      const result = runInprocTx(sqlite, { name, args });
+      countAfterTransaction = sqlite.prepare('SELECT count(*) FROM messages').pluck().get();
+      if (point === 'after') sqlite.exec(mutation);
+      return result;
+    });
+    await expect(createMessage('s1', { clientId: 'stale-handoff', role: 'agent_switch', content: {} }, {
+      beforePublish: async () => {},
+      onPublished,
+      publicationGuard: { sdkSessionId: 'replacement', clearedAt: null },
+    })).rejects.toThrow();
+    expect(countAfterTransaction).toBe(point === 'before' ? 0 : 1);
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+    expect(sqlite.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
   });
 
   it.each(['committed', 'not-committed', 'mismatched'] as const)('recovers only an exact committed publication after a lost receipt: %s', async outcome => {

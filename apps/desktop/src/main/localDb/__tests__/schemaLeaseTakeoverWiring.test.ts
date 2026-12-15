@@ -42,7 +42,7 @@ describe('shared-passive schema lease worker takeover wiring', () => {
     expect(unchangedGuard).toBeGreaterThanOrEqual(0);
     expect(unchangedReturn).toBeGreaterThan(unchangedGuard);
     expect(takeoverStart).toBeGreaterThan(unchangedReturn);
-    expect(takeoverBlock).toContain('localDbCloseDb({ preserveSchemaMigrationLease: true })');
+    expect(takeoverBlock).toContain('localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true })');
   });
 
   it('preserves the real lease across takeover close and releases it on logout/quit close', async () => {

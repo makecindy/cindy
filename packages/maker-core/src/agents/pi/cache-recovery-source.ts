@@ -1,7 +1,9 @@
 export const PI_CACHE_RECOVERY_SOURCE = String.raw`
 function installCindyCacheRecovery(pi) {
   const supported = (api) => api === 'openai-completions' || api === 'openai-responses';
-  const fields = ['prompt_cache_key', 'prompt_cache_retention'];
+  const chatFields = ['prompt_cache_key', 'prompt_cache_retention'];
+  const responsesFields = [...chatFields, 'prompt_cache_options'];
+  const cacheFields = model => model.api === 'openai-responses' ? responsesFields : chatFields;
   const ownedRegistries = new WeakSet();
   const nativeRegistry = ctx => ownedRegistries.has(ctx?.modelRegistry);
   const day = 24 * 60 * 60 * 1000;
@@ -265,13 +267,13 @@ function installCindyCacheRecovery(pi) {
     void persist(key, record);
     return record;
   }
-  function withoutCache(payload) {
+  function withoutCache(payload, fields) {
     const next = { ...payload };
     for (const field of fields) delete next[field];
     return next;
   }
-  function fingerprint(payload, omitCache = true) {
-    return createHash('sha256').update(JSON.stringify(omitCache ? withoutCache(payload) : payload, (_key, value) =>
+  function fingerprint(payload) {
+    return createHash('sha256').update(JSON.stringify(payload, (_key, value) =>
       value && typeof value === 'object' && !Array.isArray(value)
         ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)).digest('hex');
   }
@@ -324,7 +326,7 @@ function installCindyCacheRecovery(pi) {
     }
     return result;
   }
-  function failureKind(message, provider) {
+  function failureKind(message, provider, fields) {
     const text = message?.errorMessage;
     if (typeof text !== 'string' || text.length > 64 * 1024 || message.stopReason !== 'error'
       || message.content?.length || (message.usage?.output ?? 0) > 0) return;
@@ -378,7 +380,8 @@ function installCindyCacheRecovery(pi) {
         }
       }
     }
-    return cacheRejected || /(?:unsupported|not supported|unknown|未知|不支持).{0,80}prompt_cache_(?:key|retention)|prompt_cache_(?:key|retention).{0,80}(?:unsupported|not supported|unknown|未知|不支持)/i.test(body) ? 'explicit' : 'opaque';
+    const named = /(?:unsupported|not supported|unknown|未知|不支持).{0,80}\b(prompt_cache_\w+)\b|\b(prompt_cache_\w+)\b.{0,80}(?:unsupported|not supported|unknown|未知|不支持)/i.exec(body);
+    return cacheRejected || (named && fields.includes((named[1] ?? named[2]).toLowerCase())) ? 'explicit' : 'opaque';
   }
   function invalidate() {
     pendingInput = undefined;
@@ -461,7 +464,7 @@ function installCindyCacheRecovery(pi) {
     // across expiry. Before any input exists, preserve native preparation calls.
     if (!key || !(turn ? turn.learned.has(key) : active(load()?.routes[key], Date.now()))) return;
     const payload = event.payload;
-    if (payload && typeof payload === 'object' && !Array.isArray(payload)) return withoutCache(payload);
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) return withoutCache(payload, cacheFields(ctx.model));
   });
   return {
     refreshRules,
@@ -472,6 +475,7 @@ function installCindyCacheRecovery(pi) {
         await settleInput();
         const key = route(model);
         if (!key || !turn) { yield* invoke(options); return; }
+        const fields = cacheFields(model);
         const owner = turn;
         const startedAt = Date.now();
         const learned = owner.learned.has(key);
@@ -500,8 +504,8 @@ function installCindyCacheRecovery(pi) {
             const currentIdentity = requestIdentity(requestModel, options);
             if (trial) {
               if (!sameInput() || (trial === 'strict'
-                ? fingerprint(finalPayload, false) !== originalStrictFingerprint
-                : fingerprint(finalPayload) !== originalFingerprint)
+                ? fingerprint(finalPayload) !== originalStrictFingerprint
+                : fingerprint(withoutCache(finalPayload, fields)) !== originalFingerprint)
                 || currentIdentity !== originalIdentity) {
                 skipped = true;
                 throw new Error('CINDY_CACHE_RETRY_CONTEXT_CHANGED');
@@ -512,8 +516,8 @@ function installCindyCacheRecovery(pi) {
                 owner.strictTrial = { identity: strictIdentity, fingerprint: originalStrictFingerprint };
                 strictProjection = true;
               }
-              const next = trial === 'strict' ? withoutStrict(finalPayload) : withoutCache(finalPayload);
-              const cached = learned ? withoutCache(next) : next;
+              const next = trial === 'strict' ? withoutStrict(finalPayload) : withoutCache(finalPayload, fields);
+              const cached = learned ? withoutCache(next, fields) : next;
               return hasMixedStrict && learnedStrict ? withoutStrict(cached) : cached;
             }
             hasCache = fields.some(field => Object.hasOwn(finalPayload, field));
@@ -522,14 +526,14 @@ function installCindyCacheRecovery(pi) {
             strictIdentity = JSON.stringify([key, currentIdentity]);
             learnedStrict = hasMixedStrict && mixedStrictRoutes.has(strictIdentity);
             strictProjection = hasMixedStrict && sameInput() && owner.strictTrial?.identity === strictIdentity
-              && owner.strictTrial.fingerprint === fingerprint(finalPayload, false);
+              && owner.strictTrial.fingerprint === fingerprint(finalPayload);
             if ((hasCache || hasMixedStrict) && sameInput() && !owner.attempted && requestModel?.id === model.id
               && requestModel?.api === model.api && requestModel?.baseUrl === model.baseUrl) {
-              originalFingerprint = fingerprint(finalPayload);
-              if (hasMixedStrict) originalStrictFingerprint = fingerprint(finalPayload, false);
+              originalFingerprint = fingerprint(withoutCache(finalPayload, fields));
+              if (hasMixedStrict) originalStrictFingerprint = fingerprint(finalPayload);
               originalIdentity = currentIdentity;
             }
-            const next = learned || owner.trialKey === key ? withoutCache(finalPayload) : finalPayload;
+            const next = learned || owner.trialKey === key ? withoutCache(finalPayload, fields) : finalPayload;
             return hasMixedStrict && (learnedStrict || strictProjection) ? withoutStrict(next) : next;
           },
         });
@@ -544,7 +548,7 @@ function installCindyCacheRecovery(pi) {
           const rejectsStrict = strictRejection(event.error, provider);
           const strictTrial = rejectsStrict && hasMixedStrict && !learnedStrict;
           // A named tools rejection is not evidence about optional cache fields.
-          const evidence = rejectsStrict ? undefined : failureKind(event.error, provider);
+          const evidence = rejectsStrict ? undefined : failureKind(event.error, provider, fields);
           if ((!strictTrial && (!evidence || learned || !hasCache))
             || !originalFingerprint || !sameInput() || owner.attempted) {
             yield { ...event, error: { ...event.error, cindyCacheRecoveryHandled: true } };

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { release } from 'node:os';
 import { isLinuxX11Session } from '../../linuxX11Session.js';
 import { AppShortcutStore, APP_SHORTCUTS_FILE_NAME } from '../../app-shortcuts/AppShortcutStore.js';
 import { inspectVoiceInputSettings } from '../../voice-input/VoiceInputDataStore.js';
@@ -12,16 +13,17 @@ import { SettingsReader } from '../../maker-host/plugins/settings-reader.js';
 import { DEFAULT_DISABLED_PLUGIN_IDS } from '../../maker-host/plugins/types.js';
 import { inspectBrowserBackendSettings } from '../../browser-backend-settings-store.desktop.js';
 import { inspectAndroidAutomationSettings } from '../../android-automation-settings-store.js';
-import { APP_SHORTCUT_DEFINITIONS, getEffectiveAppShortcuts, isAppShortcutAvailableOnPlatform } from '../../../shared/appShortcuts.js';
+import { getAppShortcutDefinition, getEffectiveAppShortcuts, isAppShortcutAvailableOnPlatform } from '../../../shared/appShortcuts.js';
 import { IM_DEFAULT_SETTINGS_CHANNELS } from '../../../shared/imDefaultSettings.js';
 import { WORKLOUDER_MODELS, WORKLOUDER_CODEX_COMMAND_SLOTS, WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS, WORKLOUDER_CODEX_AGENT_SLOT_COUNT, WORKLOUDER_CODEX_ANALOG_DIRECTIONS, WORKLOUDER_CODEX_ENCODER_ACTIONS, type WorkLouderCodexAction } from '../../../shared/workLouderCodex.js';
 import { GAMEPAD_FAMILIES, XBOX_GAMEPAD_BUTTON_IDS, XBOX_GAMEPAD_STICK_IDS, XBOX_GAMEPAD_STICK_DIRECTIONS } from '../../../shared/xboxGamepad.js';
-import { SETTINGS_READ_KEY_CODES, SETTINGS_READ_FIELD_IDS } from '../../../shared/settingsReadCatalog.js';
+import { SETTINGS_READ_KEY_CODES, SETTINGS_READ_FIELD_IDS, SETTINGS_READ_SHORTCUT_IDS } from '../../../shared/settingsReadCatalog.js';
 import { settingsHasPath, isSettingsRecord } from '../../maker-host/inspect-settings-json.js';
 import { inspectedValue, type ReadonlySettingsInspection, type ReadonlySettingSource } from '../readTypes.js';
 
 export interface InteractionInspectionOptions {
   platform?: NodeJS.Platform;
+  osRelease?: string;
   userDataPath: string;
   ownerRoot: string;
   ownerId: string;
@@ -45,6 +47,7 @@ export const INTERACTION_SETTINGS_FIELD_IDS = SETTINGS_READ_FIELD_IDS.filter(id 
 
 export function inspectInteractionSettings(options: InteractionInspectionOptions): ReadonlySettingsInspection {
   const platform = options.platform ?? process.platform;
+  const osRelease = options.osRelease ?? release();
   const fields: ReadonlySettingsInspection['fields'] = {};
   const put = (id: string, value: unknown, source: ReadonlySettingSource) => { fields[id] = inspectedValue(value, source); };
   const domain = (prefixes: string[], read: () => void) => {
@@ -96,14 +99,15 @@ export function inspectInteractionSettings(options: InteractionInspectionOptions
   });
   domain(['shortcuts.'], () => {
     const linuxX11 = isLinuxX11Session(platform);
-    const state = new AppShortcutStore({ platform, linuxX11, getFilePath: () => path.join(options.userDataPath, APP_SHORTCUTS_FILE_NAME) }).inspect();
+    const state = new AppShortcutStore({ platform, linuxX11, osRelease, getFilePath: () => path.join(options.userDataPath, APP_SHORTCUTS_FILE_NAME) }).inspect();
     const shortcut = voiceState.shortcut;
     const yieldTo = shortcut && shortcut.trigger !== 'modifier' && !shortcut.modifiers.fn
       ? [{ code: shortcut.code, meta: shortcut.modifiers.meta, ctrl: shortcut.modifiers.ctrl, alt: shortcut.modifiers.alt, shift: shortcut.modifiers.shift }] : [];
-    const combos = state.status === 'ready' ? getEffectiveAppShortcuts(state.value, platform, yieldTo, linuxX11) : null;
-    for (const def of APP_SHORTCUT_DEFINITIONS) {
+    const combos = state.status === 'ready' ? getEffectiveAppShortcuts(state.value, platform, yieldTo, linuxX11, osRelease) : null;
+    for (const shortcutId of SETTINGS_READ_SHORTCUT_IDS) {
+      const def = getAppShortcutDefinition(shortcutId);
       const id = `shortcuts.${def.id}`;
-      if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) { fields[id] = { status: 'unsupported' }; continue; }
+      if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, osRelease)) { fields[id] = { status: 'unsupported' }; continue; }
       if (state.status !== 'ready' || !combos) { fields[id] = { status: 'unreadable' }; continue; }
       const value = combos.get(def.id) ?? [];
       if (value.some(combo => !keyCodes.has(combo.code))) { fields[id] = { status: 'private' }; continue; }

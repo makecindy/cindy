@@ -54,9 +54,13 @@ describe('media prepare conflict recovery', () => {
     const upload = () => t.media().upload('room', 'reply', [missing, t.file], 'actor', undefined, omitted);
     expect(await upload()).toEqual([{ type: 'media', mediaId: 'file-0', caption: t.file.name }]);
     expect(omitted).toHaveBeenCalledOnce();
-    missing.readBytes = async () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
-    await expect(upload()).rejects.toMatchObject({ code: 'EACCES' });
-    expect(omitted).toHaveBeenCalledOnce();
+    const unreadable = { ...t.file, id: 'unreadable', readBytes: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open' }); } };
+    expect(await t.media().upload('room', 'reply-eacces', [unreadable, t.file], 'actor', undefined, omitted))
+      .toEqual([{ type: 'media', mediaId: 'file-1', caption: t.file.name }]);
+    expect(omitted).toHaveBeenCalledTimes(2);
+    missing.readBytes = async () => { throw new ChatResponseError('PERMISSION_DENIED', 403); };
+    await expect(upload()).rejects.toMatchObject({ message: 'PERMISSION_DENIED', status: 403 });
+    expect(omitted).toHaveBeenCalledTimes(2);
   });
 
   it.each([429, 503])('preserves a signed PUT retry deadline on %s', async status => {
@@ -67,6 +71,17 @@ describe('media prepare conflict recovery', () => {
       message: 'MEDIA_UPLOAD_FAILED', status, retryAt,
     });
     expect(t.sealed.size).toBe(0);
+  });
+
+  it.each([401, 403])('omits only the attachment refused by signed storage on %s', async status => {
+    const t = uploadServer();
+    f.fetch.mockImplementation(async (url: string) => new Response(null, { status: url.endsWith('/file-0') ? status : 200 }));
+    const omitted = vi.fn();
+    const kept = { ...t.file, id: 'second-file', name: 'second.png' };
+    await expect(t.media().upload('room', 'reply', [t.file, kept], 'actor', undefined, omitted))
+      .resolves.toEqual([{ type: 'media', mediaId: 'file-1', caption: kept.name }]);
+    expect(omitted).toHaveBeenCalledOnce();
+    expect([...t.sealed]).toEqual(['file-1']);
   });
 
   it('keeps the later signed PUT deadline when the first attachment fails without one', async () => {

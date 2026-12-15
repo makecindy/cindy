@@ -62,14 +62,12 @@ function publicDays(days: ProviderUsageHistoryView['self']['days']): ProviderSha
 
 function publicUsage(
   history: ProviderUsageHistoryView,
-  share: ProviderShareOwned,
-  viewer: string,
+  shares: readonly ProviderShareOwned[],
+  viewer: Pick<ProviderShareGuestAccess, 'shareId' | 'memberId'>,
   owner: ReturnType<ProviderShareInsightsDeps['owner']>,
 ): ProviderShareUsageDetails {
   const memberUsage = new Map(
-    history.members
-      .filter((item) => item.shareId === share.shareId)
-      .map((item) => [item.memberId, item]),
+    history.members.map((item) => [JSON.stringify([item.shareId, item.memberId]), item]),
   );
   return {
     todayKey: history.todayKey,
@@ -85,22 +83,24 @@ function publicUsage(
         lastUsedAt: history.self.lastUsedAt,
         days: publicDays(history.self.days),
       },
-      ...share.members.map((member) => {
-        const usage = memberUsage.get(member.memberId);
-        return {
-          key: createHash('sha256')
-            .update(JSON.stringify([share.shareId, member.memberId]))
-            .digest('hex')
-            .slice(0, 24),
-          displayName: member.displayName,
-          avatarUrl: member.avatarUrl,
-          isYou: member.memberId === viewer,
-          isOwner: false,
-          isRelay: false,
-          lastUsedAt: usage?.lastUsedAt ?? null,
-          days: publicDays(usage?.days ?? []),
-        };
-      }),
+      ...shares.flatMap((share) =>
+        share.members.map((member) => {
+          const usage = memberUsage.get(JSON.stringify([share.shareId, member.memberId]));
+          return {
+            key: createHash('sha256')
+              .update(JSON.stringify([share.shareId, member.memberId]))
+              .digest('hex')
+              .slice(0, 24),
+            displayName: member.displayName,
+            avatarUrl: member.avatarUrl,
+            isYou: share.shareId === viewer.shareId && member.memberId === viewer.memberId,
+            isOwner: false,
+            isRelay: false,
+            lastUsedAt: usage?.lastUsedAt ?? null,
+            days: publicDays(usage?.days ?? []),
+          };
+        }),
+      ),
       ...(history.relays.length
         ? [
             {
@@ -129,8 +129,16 @@ const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(v
 function boundInsightsFrame(result: ProviderShareInsights): void {
   if (result.memberBudget && jsonBytes({ ...result, usage: null, quota: null }) > INSIGHTS_MAX_BYTES) result.memberBudget = null;
   if (result.quota && jsonBytes({ ...result, usage: null }) > INSIGHTS_MAX_BYTES) {
-    result.quota = null;
-    result.status.quota = 'unavailable';
+    if (result.quota.accounts.some(account => account.routing !== undefined)) {
+      result.quota = {
+        ...result.quota,
+        accounts: result.quota.accounts.map(({ routing: _routing, ...account }) => account),
+      };
+    }
+    if (jsonBytes({ ...result, usage: null }) > INSIGHTS_MAX_BYTES) {
+      result.quota = null;
+      result.status.quota = 'unavailable';
+    }
   }
   const usage = result.usage;
   if (!usage || jsonBytes(result) <= INSIGHTS_MAX_BYTES) return;
@@ -240,8 +248,14 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
       deps.budget?.(access.providerId, access.memberId) ?? null,
     ]);
     assertCurrent();
-    const share = deps.shares().find((item) => item.shareId === access.shareId);
+    const allShares = deps.shares();
+    const share = allShares.find(
+      (item) => item.shareId === access.shareId && item.providerId === access.providerId,
+    );
     if (!share) throwIpcError('PERMISSION_DENIED', 'Provider share is not available');
+    const providerShares = allShares.filter(
+      (item) => item.providerId === share.providerId && item.hostDeviceId === share.hostDeviceId,
+    );
     const history = historyResult.status === 'fulfilled' ? historyResult.value : null;
     const quota = quotaResult.status === 'fulfilled' ? quotaResult.value : null;
     const budget = budgetResult.status === 'fulfilled' ? budgetResult.value : null;
@@ -261,7 +275,7 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
               : 'unavailable',
       },
       quota,
-      usage: history ? publicUsage(history, share, access.memberId, deps.owner()) : null,
+      usage: history ? publicUsage(history, providerShares, access, deps.owner()) : null,
     };
     boundInsightsFrame(result);
     checks.set(result, { peer, assertCurrent });

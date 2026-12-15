@@ -101,6 +101,23 @@ describe('listDir', () => {
     expect(res.parent).toBe(path.dirname(HOME));
   });
 
+  it.runIf(process.platform !== 'win32')('browses and selects the POSIX project with the literal backslash', async () => {
+    const input = '~/\\qa-backslash';
+    const exact = homePath('\\qa-backslash');
+    const plain = homePath('qa-backslash');
+    h.readdir.mockImplementationOnce(async (dir: string) => [
+      dirent(dir === plain ? 'plain-child' : 'with-backslash', 'dir'),
+    ]);
+    h.stat.mockResolvedValueOnce({ isDirectory: () => true });
+
+    expect(await listDir(input)).toEqual({
+      resolvedPath: exact,
+      parent: HOME,
+      entries: [{ name: 'with-backslash', kind: 'dir', path: path.join(exact, 'with-backslash') }],
+    });
+    expect(await statPath(input)).toEqual({ kind: 'dir', resolvedPath: exact });
+  });
+
   it('根目录 parent=null', async () => {
     h.readdir.mockResolvedValueOnce([]);
     const root = path.parse(process.cwd()).root;

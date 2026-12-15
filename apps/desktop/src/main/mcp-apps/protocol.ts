@@ -1,5 +1,5 @@
 import { isCanonicalBase64 } from '@cindy/maker-shared';
-import { validateCspDomains } from '@cindy/plugin-protocol';
+import { validateCspDomains, type GhostUiBrowserFeature } from '@cindy/plugin-protocol';
 import { Buffer } from 'node:buffer';
 import type { ReadResourceResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
@@ -50,7 +50,7 @@ export function toolVisibleTo(tool: Tool, audience: 'model' | 'app'): boolean {
 
 export { validateCspDomains } from '@cindy/plugin-protocol';
 
-export function appCsp(meta: McpUiResourceMeta = {}): {
+export function appCsp(meta: McpUiResourceMeta = {}, features: readonly GhostUiBrowserFeature[] = []): {
   header: string;
   csp: NonNullable<McpUiResourceMeta['csp']>;
 } {
@@ -63,7 +63,7 @@ export function appCsp(meta: McpUiResourceMeta = {}): {
   const resources = csp.resourceDomains.join(' ');
   const header = [
     "default-src 'none'",
-    `script-src 'self' 'unsafe-inline' ${resources}`,
+    `script-src 'self' 'unsafe-inline'${features.includes('wasm') ? " 'wasm-unsafe-eval'" : ''} ${resources}`,
     `style-src 'self' 'unsafe-inline' ${resources}`,
     `img-src 'self' data: ${resources}`,
     `media-src 'self' data: ${resources}`,
@@ -73,7 +73,7 @@ export function appCsp(meta: McpUiResourceMeta = {}): {
     `base-uri ${csp.baseUriDomains.join(' ') || "'self'"}`,
     "object-src 'none'",
     "form-action 'none'",
-    "worker-src 'none'",
+    features.includes('worker') ? 'worker-src blob:' : "worker-src 'none'",
   ].join('; ');
   return { header, csp };
 }

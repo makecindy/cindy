@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { RemoteActionInvokeRequest } from '@cindy/device-link';
 import { BOT_MEMORY_CHANGED } from '../../../../shared/botMemory.js';
 import { BOT_SETTINGS_ACTION_ID, type BotSettingsResult } from '../../../../shared/botRemoteSettings.js';
+import type { BotModelRoute } from '../../../../shared/botModelChain.js';
 import { createIpcError } from '../../../../shared/ipc-errors.js';
 import { RemoteResourceRegistryError } from '../../../device-link/remoteResourceRegistry.js';
 import { createBotRemoteSettingsHost } from '../botRemoteSettingsHost.js';
@@ -32,6 +33,7 @@ function setup(overrides: { allowed?: boolean; visible?: boolean; ownerCurrent?:
     retryInvitation: vi.fn(async () => undefined),
     lifecycle: vi.fn(async () => ({ botId: 'bot-1', action: 'restart', status: 'active', affected: {} })),
     defaultModelChain: vi.fn(async () => []),
+    fillModelGroups: vi.fn(async chain => chain),
     memory: { list: vi.fn(), read: vi.fn(), update: vi.fn(), delete: vi.fn() },
     canonicalSessionId: vi.fn(async () => 'main'),
     capabilities: vi.fn(async () => []),
@@ -113,6 +115,47 @@ it('does not run anything for a controller that lost authorization or for a hidd
   const hidden = setup({ visible: false });
   expect(await hidden.call('profile.get')).toMatchObject({ ok: false, code: 'NOT_FOUND' });
   expect(hidden.deps.readProfile).not.toHaveBeenCalled();
+});
+
+it('returns reversed model-group save receipts to their original buddies', async () => {
+  const route = (modelGroup: string): BotModelRoute => ({ harness: 'codex', model: 'old', providerId: 'openai', effort: '', fastMode: false, modelGroup });
+  const firstRoute = route('group-first');
+  const secondRoute = route('group-second');
+  const firstPicked = { ...firstRoute, model: 'first-model' };
+  const secondPicked = { ...secondRoute, model: 'second-model' };
+  const firstEntered = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<BotModelRoute[]>();
+  const { call, deps } = setup({ deps: {
+    async fillModelGroups([route]) {
+      if (route?.modelGroup === firstRoute.modelGroup) {
+        firstEntered.resolve();
+        return first.promise;
+      }
+      return [secondPicked];
+    },
+    updateProfile: vi.fn(async (input) => input),
+  } });
+  const select = (id: string, route: BotModelRoute) => call('profile.update', { patch: { capabilities: { modelChainOverride: [route] } } }, id);
+  const pending = select('bot-first', firstRoute);
+  await firstEntered.promise;
+  expect(await select('bot-second', secondRoute)).toMatchObject({ ok: true, value: { profile: { id: 'bot-second', capabilities: { modelChainOverride: [secondPicked] } } } });
+  expect(deps.updateProfile).toHaveBeenCalledTimes(1);
+  first.resolve([firstPicked]);
+  expect(await pending).toMatchObject({ ok: true, value: { profile: { id: 'bot-first', capabilities: { modelChainOverride: [firstPicked] } } } });
+  expect(deps.updateProfile.mock.calls.map(([input]) => input.id)).toEqual(['bot-second', 'bot-first']);
+});
+
+it('does not persist a picked group if the account changes during resolution', async () => {
+  let current = true;
+  const { call, deps } = setup({ ownerCurrent: () => current, deps: {
+    async fillModelGroups(chain) {
+      current = false;
+      return [...chain];
+    },
+  } });
+  const route = { harness: 'codex', model: 'old', providerId: 'openai', modelGroup: 'host-group' };
+  await expect(call('profile.update', { patch: { capabilities: { modelChainOverride: [route] } } })).rejects.toBeInstanceOf(RemoteResourceRegistryError);
+  expect(deps.updateProfile).not.toHaveBeenCalled();
 });
 
 it('scopes repository status and retry to the authorized buddy', async () => {

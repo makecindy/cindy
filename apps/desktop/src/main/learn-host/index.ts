@@ -33,6 +33,7 @@ import { LearnController, type LearnSessionLike } from './controller';
 import { computeExcludedOldSideRemovals } from './diff';
 import { LearnRunStore } from './runStore';
 import { applyProposal, resolveInstalledSkillDir } from './apply';
+import { buildMemoryScopeKey } from '@cindy/maker-core';
 import { collectUserProfile } from './profile';
 import { formatSkillsIndexBlock, listInstalledSkills } from './skillsIndex';
 import {
@@ -165,7 +166,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
         : Promise.resolve({ block: '', used: false }),
     getSessionWorkdir: async (sessionId) => {
       const meta = await deps.maker.getSessionMeta(sessionId).catch(() => null);
-      return meta?.workDir ?? null;
+      return meta?.workDir ? buildMemoryScopeKey(meta.workDir, meta.remoteHostId) : null;
     },
     getConversationBlock: async (sessionId) => {
       const db = getDbClient().drizzle;

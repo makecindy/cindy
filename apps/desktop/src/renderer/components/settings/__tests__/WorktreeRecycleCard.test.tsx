@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WorktreeRecycleCard } from '../WorktreeRecycleCard';
 import { toast } from '@/lib/toast';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { formatPrecreatedWorktreePreservedMessage } from '../../../../shared/remotePrecreatedWorktreeLedger';
 import type { PendingRemotePrecreatedWorktree } from '../../../../shared/remotePrecreatedWorktreeLedger';
 
@@ -157,6 +158,83 @@ describe('remote pending worktrees', () => {
     });
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeRecycle.remote.keepSuccess');
   });
+
+  it('skips blocked device lookups on focus and restores names on recovery without refocusing', async () => {
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    const records: PendingRemotePrecreatedWorktree[] = [{
+      dataOwnerId: 'owner-1',
+      deviceId: 'dev-mbp-16',
+      sessionId: 'abcdef1234567890',
+      recoveryKey: 'recovery-key-123456',
+      createdAt: Date.now(),
+      phase: 'reserved',
+      lastFailureKind: 'preserved',
+      lastFailureReason: 'dirty',
+      lastFailureAt: Date.now(),
+    }];
+    const ledgerList = vi.fn(async () => ({ records, storageReadable: true }));
+    const reconnectState = Promise.withResolvers<{ linkStatus: 'connecting' }>();
+    const getState = vi
+      .fn()
+      .mockResolvedValueOnce({ linkStatus: 'stopped' })
+      .mockResolvedValueOnce({ linkStatus: 'online' })
+      .mockReturnValueOnce(reconnectState.promise)
+      .mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockResolvedValue({ devices: [{ deviceId: 'dev-mbp-16', name: 'MacBook Pro 16' }] });
+
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]), control: vi.fn() },
+        remotePrecreatedWorktreeLedger: { list: ledgerList, register: vi.fn(), forget: vi.fn() },
+        deviceLink: {
+          getState,
+          listDevices,
+          onStatusChanged: (cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusChanged = cb;
+            return () => { statusChanged = undefined; };
+          },
+          invoke: vi.fn(),
+        },
+      },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeRecycle.attentionTitle');
+    expect(listDevices).not.toHaveBeenCalled();
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(ledgerList).toHaveBeenCalledTimes(2));
+    expect(listDevices).not.toHaveBeenCalled();
+
+    await act(async () => statusChanged?.({ status: 'online' }));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(ledgerList).toHaveBeenCalledTimes(4));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+    await act(async () => statusChanged?.({ status: 'connecting' }));
+    expect(getState).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      statusChanged?.({ status: 'online' });
+      statusChanged?.({ status: 'online' });
+      reconnectState.resolve({ linkStatus: 'connecting' });
+    });
+    await screen.findByText('MacBook Pro 16');
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    expect(ledgerList).toHaveBeenCalledTimes(6);
+
+    onTestFinished(() => setDataOwnerGeneration(null));
+    listDevices.mockResolvedValueOnce({ devices: [{ deviceId: 'dev-mbp-16', name: 'New device name' }] });
+    await act(async () => setDataOwnerGeneration('owner-1', 1));
+    await screen.findByText('New device name');
+    expect(listDevices).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('worktree storage governance (P2)', () => {
@@ -175,6 +253,43 @@ describe('worktree storage governance (P2)', () => {
     await screen.findByText(unavailableCount ? incomplete : empty);
     expect(screen.queryByText(unavailableCount ? empty : incomplete)).toBeNull();
     expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+  });
+
+  it('reads pending overview results from cache after rescan and stops on unmount', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const initial = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false, probesPending: true };
+    const measured = {
+      ...initial,
+      totalIdleBytes: 4096,
+      safeReclaimableBytes: 4096,
+      repos: [{ baseRepo: '/projects/cindy', name: 'cindy', idleCount: 1, safeCount: 1, activeCount: 0,
+        totalIdleBytes: 4096, safeReclaimableBytes: 4096, safePaths: ['/projects/cindy/.cindy-worktrees/old'] }],
+      probesPending: false,
+    };
+    const overview = vi.fn().mockResolvedValue(initial);
+    overview.mockImplementation(async (_manual: boolean, cacheOnly?: boolean) => cacheOnly ? measured : initial);
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV2: overview,
+      },
+      configurable: true,
+    });
+    const view = render(<WorktreeRecycleCard />);
+    await act(async () => {});
+    expect(overview).toHaveBeenCalledExactlyOnceWith(false);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })); });
+    expect(overview).toHaveBeenLastCalledWith(true);
+    expect(screen.queryByText('cindy')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(overview).toHaveBeenLastCalledWith(false, true);
+    expect(screen.getByText('cindy')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })); });
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(overview.mock.calls).toEqual([[false], [true], [false, true], [true]]);
   });
 
   it('loads and saves auto-cleanup policy and cleans safe idle worktrees across projects', async () => {
@@ -239,6 +354,10 @@ describe('worktree storage governance (P2)', () => {
     await screen.findByText('cindy');
     expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
     expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(getPolicy).toHaveBeenCalledTimes(2));
+    expect(overview).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('settings-worktree-auto-clean-switch'));
     await waitFor(() => expect(setPolicy).toHaveBeenCalledWith({ enabled: true }));

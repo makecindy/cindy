@@ -14,12 +14,42 @@ import {
   type CustomProviderConfig,
   type Provider,
 } from '@cindy/model-providers';
+import { readByokPluginInstallState } from './byokCredentials.js';
 import type { ByokConnection } from './byokSync.js';
 
 export function byokProviderPresentation(provider: ByokConnection['provider']) {
+  const invalid = provider.invalidPluginEngine;
+  const installState = readByokPluginInstallState(provider);
+  const displayBinding = provider.pluginEngine ?? (invalid ? { market: 'organization' as const, pluginId: invalid.pluginId ?? '', ghostId: invalid.ghostId ?? '', name: invalid.name ?? '' } : undefined);
   return {
     id: provider.id,
     name: provider.name,
+    ...(displayBinding ? {
+      byokPluginEngine: displayBinding,
+      ...(invalid || installState === 'identity-mismatch' ? { byokPluginBindingInvalid: true as const } : {}),
+      byokPluginInstallState: installState === 'identity-mismatch' ? undefined : installState,
+      byokPluginModels: provider.models.flatMap((model): CatalogModel[] => (model.pluginEngine || model.invalidPluginEngineModel) ? [{
+        id: model.id,
+        name: model.name ?? model.id,
+        byokPluginEngine: model.pluginEngine,
+        mode: 'chat',
+        description: model.description,
+        group: model.group,
+        icon: model.icon,
+        sortOrder: model.sortOrder,
+        contextWindow: model.contextWindow ?? 200_000,
+        contextWindowVerified: model.contextWindow !== undefined,
+        maxOutput: model.maxOutputTokens,
+        efforts: [...(model.efforts ?? [])],
+        defaultEffort: model.defaultEffort ?? null,
+        defaultEnabled: model.defaultEnabled ?? true,
+        modalities: model.modalities,
+        currency: model.currency,
+        cost: effectiveGatewayModelCost(model),
+        costDiscount: model.costDiscount,
+        ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess } : {}),
+      }] : []),
+    } : {}),
     ...(provider.icon ? { customIcon: provider.icon } : {}),
   };
 }
@@ -55,7 +85,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       const defaults = model.perAgent[agent]!;
       const declaredEfforts = defaults.efforts ?? model.efforts ?? [];
       const efforts =
-        agent === 'pi' ? declaredEfforts.filter((effort) => effort !== 'ultra') : declaredEfforts;
+        agent === 'pi' ? declaredEfforts.filter((effort) => effort !== 'ultra' && effort !== 'persistent') : declaredEfforts;
       const defaultEffort =
         defaults.defaultEffort !== undefined ? defaults.defaultEffort : model.defaultEffort;
       const projected: CatalogModel = {
@@ -110,7 +140,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
         undefined, defaults.defaultEffort,
       ));
       if (agent === 'pi') {
-        resolved.efforts = resolved.efforts.filter(effort => effort !== 'ultra');
+        resolved.efforts = resolved.efforts.filter(effort => effort !== 'ultra' && effort !== 'persistent');
         if (resolved.defaultEffort && !resolved.efforts.includes(resolved.defaultEffort)) resolved.defaultEffort = null;
       }
       resolved.defaultEnabled = (defaults.defaultEnabled ?? model.defaultEnabled ?? true) &&
@@ -166,9 +196,11 @@ export function byokNativeConfigs(providers: readonly Provider[]): CustomProvide
             ...(model.route ? { route: model.route } : {}),
             supportsImageInput: model.supportsImageInput,
             reasoning: model.efforts.length > 0,
-            reasoningEfforts: model.efforts.filter((effort) => effort !== 'ultra'),
+            reasoningEfforts: model.efforts.filter((effort) => effort !== 'ultra' && effort !== 'persistent'),
             reasoningDefaultEffort:
-              model.defaultEffort === 'ultra' ? undefined : (model.defaultEffort ?? undefined),
+              model.defaultEffort === 'ultra' || model.defaultEffort === 'persistent'
+                ? undefined
+                : (model.defaultEffort ?? undefined),
           })),
         },
       },

@@ -25,6 +25,16 @@ function fixture(hostClientMode: boolean) {
   return { resolveSession, unsubscribe, invalidate: (...args: Parameters<OnChanged>) => invalidate!(...args) };
 }
 
+it.each([false, true])('keeps missing or attached thread state unavailable without the binding bridge (client=%s)', hostClientMode => {
+  vi.stubGlobal('electronAPI', { hostClientMode });
+  const view = renderHook((attached: boolean | undefined) => useSessionBinding('thread', attached));
+  expect(view.result.current.unavailable).toBe(true);
+  view.rerender(false);
+  expect(Boolean(view.result.current.unavailable)).toBe(hostClientMode);
+  view.rerender(true);
+  expect(view.result.current.unavailable).toBe(true);
+});
+
 it('refreshes once per binding invalidation, keeping the newer state and treating errors as unavailable', async () => {
   const f = fixture(true);
   const older = Promise.withResolvers<Reply>();
@@ -50,7 +60,7 @@ it('distinguishes an authoritative absence in client mode from a rejected read',
   f.resolveSession.mockResolvedValueOnce({ attached: false });
   const view = renderHook(() => useSessionBinding('task'));
   await act(async () => undefined);
-  expect(view.result.current).toEqual({ attached: false, identity: null, displayName: null });
+  expect(view.result.current).toEqual({ attached: false, identity: null, displayName: null, refresh: expect.any(Function) });
 });
 
 it('invalidates an editable local task until its replacement binding result arrives', async () => {
