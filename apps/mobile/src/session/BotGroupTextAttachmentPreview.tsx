@@ -78,6 +78,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const [sharing, setSharing] = useState(false);
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
   const controller = useRef<AbortController | null>(null);
+  const shareOwner = useRef<object | null>(null);
   const resolveRef = useRef(resolve);
   resolveRef.current = resolve;
 
@@ -98,10 +99,17 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const authorizedRef = useRef(authorizedSource);
   authorizedRef.current = authorizedSource;
 
-  const load = useCallback(async () => {
+  const beginRead = useCallback(() => {
     controller.current?.abort();
+    shareOwner.current = null;
+    setSharing(false);
     const request = new AbortController();
     controller.current = request;
+    return request;
+  }, []);
+
+  const load = useCallback(async () => {
+    const request = beginRead();
     setState({ status: 'loading' });
     let tooLarge = false;
     try {
@@ -130,11 +138,14 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
     } catch {
       if (!request.signal.aborted) setState({ status: 'failed' });
     }
-  }, [attachmentId]);
+  }, [attachmentId, beginRead]);
 
   useEffect(() => {
     void load();
-    return () => { controller.current?.abort(); };
+    return () => {
+      controller.current?.abort();
+      shareOwner.current = null;
+    };
   }, [load]);
 
   const message = state.status === 'too-large'
@@ -145,9 +156,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         ? t('groupChat.server.attachmentPreviewEmpty')
         : t('groupChat.server.attachmentPreviewFailed');
   const openOutside = async () => {
-    controller.current?.abort();
-    const request = new AbortController();
-    controller.current = request;
+    const request = beginRead();
     setState({ status: 'loading' });
     try {
       const attachment = await authorizedRef.current(request.signal);
@@ -160,13 +169,16 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const share = async () => {
-    if (sharing) return;
+    if (shareOwner.current) return;
+    const owner = {};
+    shareOwner.current = owner;
     setSharing(true);
     let uri: string | null = null;
     const request = controller.current;
+    const current = () => shareOwner.current === owner && !request?.signal.aborted;
     try {
       const attachment = await authorizedRef.current(request?.signal);
-      if (request?.signal.aborted) return;
+      if (!current()) return;
       uri = await downloadRemoteMediaShareTemp(
         attachment.url,
         attachment.mimeType ?? "application/octet-stream",
@@ -174,10 +186,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         request?.signal,
       );
       if (!uri) throw new Error("ATTACHMENT_DOWNLOAD_FAILED");
-      if (!request?.signal.aborted)
+      if (current())
         await Sharing.shareAsync(uri, { mimeType: attachment.mimeType });
     } catch {
-      if (!request?.signal.aborted)
+      if (current())
         presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
     } finally {
       if (uri) {
@@ -187,7 +199,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         } catch {
         }
       }
-      if (!request?.signal.aborted) setSharing(false);
+      if (shareOwner.current === owner) {
+        shareOwner.current = null;
+        setSharing(false);
+      }
     }
   };
 
