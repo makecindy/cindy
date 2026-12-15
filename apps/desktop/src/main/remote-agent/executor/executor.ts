@@ -24,7 +24,7 @@ import {
 } from './files';
 import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMode } from './gate';
 import type { GitCredentialHistory } from './gitCredentials';
-import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
+import type { BackgroundTaskSnapshot, CatastrophicDeleteMatch } from '@cindy/maker-core';
 import { piGrep, type PiGrepInput } from './search';
 import {
   resolveExecutorShell,
@@ -66,7 +66,12 @@ export interface RemoteExecutorOptions {
   extractPdfText?: PdfTextExtractor;
   webFetch?: GuardedFetch;
   readTaskMedia?: ExecutorTaskMediaReader;
-  confirm?(action: ExecutorAction, signal: AbortSignal, credential: boolean): Promise<ExecutorConfirmation>;
+  confirm?(
+    action: ExecutorAction,
+    signal: AbortSignal,
+    credential: boolean,
+    catastrophic?: CatastrophicDeleteMatch | null,
+  ): Promise<ExecutorConfirmation>;
   gitCredentials?: GitCredentialHistory;
   credentialGrant?: { remember(): void; forget(): void; watch?(revoke: () => void): () => void };
   beforeWorktreeAccess?(signal?: AbortSignal): Promise<void>;
@@ -234,9 +239,13 @@ export class RemoteExecutor {
       onAbort = () => { settle(); resolve(false); };
       confirmationSignal.addEventListener('abort', onAbort, { once: true });
     });
-    const ask = (credential: boolean) => {
+    const catastrophic = this.gate.catastrophicDeleteTarget(action);
+    const ask = (credential: boolean, catastrophicMatch?: CatastrophicDeleteMatch) => {
       onPrompt?.();
-      return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
+      const call = catastrophicMatch
+        ? confirm(action, confirmationSignal, credential, catastrophicMatch)
+        : confirm(action, confirmationSignal, credential);
+      return Promise.race([call.catch(() => false), aborted]);
     };
     const isApproved = (answer: ExecutorConfirmation) =>
       isCurrent() && (answer === true || answer === 'session' || answer === 'trust');
@@ -245,8 +254,11 @@ export class RemoteExecutor {
       if (!isCurrent()) return false;
       if (this.gate.wouldAllow(action)) return true;
       let credentialConfirmation = !gitVerified && this.gate.needsCredentialConsent(action);
-      let allowed = await ask(credentialConfirmation);
-      if (!isApproved(allowed)) return false;
+      let credentialAllowed: ExecutorConfirmation = false;
+      if (credentialConfirmation || !catastrophic) {
+        credentialAllowed = await ask(credentialConfirmation);
+        if (!isApproved(credentialAllowed)) return false;
+      }
 
       if (!credentialConfirmation && this.gate.needsCredentialConsent(action)) {
         const freshCheck = this.gitReadsCheck(action, confirmationSignal);
@@ -256,16 +268,39 @@ export class RemoteExecutor {
           this.gate.recordCredentialExemption(action);
         } else if (this.gate.needsCredentialConsent(action)) {
           credentialConfirmation = true;
-          allowed = await ask(true);
-          if (!isApproved(allowed)) return false;
+          credentialAllowed = await ask(true);
+          if (!isApproved(credentialAllowed)) return false;
         }
       }
-      if (allowed === 'session' && credentialConfirmation && this.gate.needsCredentialConsent(action)) {
+      if (credentialAllowed === 'session' && credentialConfirmation && this.gate.needsCredentialConsent(action)) {
         this.gate.allowCredentialsForSession();
         this.opts.credentialGrant?.remember();
-        if (this.gate.wouldAllow(action)) return true;
+        if (!catastrophic && this.gate.wouldAllow(action)) return true;
       }
-      this.gate.recordLocalConfirmation(action, credentialConfirmation);
+
+      let catastrophicApproved = false;
+      if (catastrophic) {
+        const deleteAllowed = await ask(false, catastrophic);
+        if (!isApproved(deleteAllowed)) return false;
+        catastrophicApproved = true;
+        if (!credentialConfirmation && this.gate.needsCredentialConsent(action)) {
+          const freshCheck = this.gitReadsCheck(action, confirmationSignal);
+          const stillSafe = freshCheck ? await freshCheck : false;
+          if (!isCurrent()) return false;
+          if (stillSafe) {
+            this.gate.recordCredentialExemption(action);
+          } else if (this.gate.needsCredentialConsent(action)) {
+            credentialConfirmation = true;
+            credentialAllowed = await ask(true);
+            if (!isApproved(credentialAllowed)) return false;
+            if (credentialAllowed === 'session') {
+              this.gate.allowCredentialsForSession();
+              this.opts.credentialGrant?.remember();
+            }
+          }
+        }
+      }
+      this.gate.recordLocalConfirmation(action, credentialConfirmation, catastrophicApproved);
       return true;
     } finally {
       confirmationSignal.removeEventListener('abort', onAbort);

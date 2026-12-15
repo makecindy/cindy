@@ -17,6 +17,7 @@ import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
+import type { CatastrophicDeleteShell } from '@cindy/maker-core';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
@@ -80,13 +81,42 @@ interface Connection {
   batchReassembly: Map<string, BatchMetadataReassembly>;
 }
 
-export function execServerCommand(argv: unknown): string | null {
+function execServerInvocation(argv: unknown): { command: string; shell?: CatastrophicDeleteShell } | null {
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
   const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|\/)(ba|z|da|k)?sh$/.test(parts[0])) {
-    return parts[parts.length - 1];
+  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|[\\/])(ba|z|da|k)?sh(\.exe)?$/i.test(parts[0])) {
+    return { command: parts[parts.length - 1], shell: 'posix' };
   }
-  return parts.join(' ');
+  if (parts.length >= 3 && /(^|[\\/])cmd(\.exe)?$/i.test(parts[0])) {
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part.startsWith('/')) break;
+      if (/^\/[ck]$/i.test(part)) {
+        if (i + 1 < parts.length) return { command: parts.slice(i + 1).join(' '), shell: 'cmd' };
+        break;
+      }
+    }
+  }
+  if (parts.length >= 3 && /(^|[\\/])(powershell|pwsh)(\.exe)?$/i.test(parts[0])) {
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (/^-(?:c|command)$/i.test(part)) {
+        if (i + 1 < parts.length) return { command: parts.slice(i + 1).join(' '), shell: 'powershell' };
+        break;
+      }
+      if (/^-(?:f|file|encodedcommand|enc|e)$/i.test(part)) break;
+      if (/^-(?:executionpolicy|ep|windowstyle|w|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|custompipename|settingsfile)$/i.test(part)) {
+        i += 1;
+        continue;
+      }
+      if (!part.startsWith('-')) break;
+    }
+  }
+  return { command: parts.join(' ') };
+}
+
+export function execServerCommand(argv: unknown): string | null {
+  return execServerInvocation(argv)?.command ?? null;
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
@@ -118,9 +148,16 @@ const TRACKED_READ_METHODS = new Set([
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
-    const command = execServerCommand(record.argv);
+    const invocation = execServerInvocation(record.argv);
     const processCwd = fromFileUrl(record.cwd, cwd) ?? cwd;
-    return command ? [{ kind: 'exec', command, cwd: processCwd }] : [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    if (!invocation) return [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    const defaultShell: CatastrophicDeleteShell = resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
+    return [{
+      kind: 'exec',
+      command: invocation.command,
+      cwd: processCwd,
+      ...(invocation.shell && invocation.shell !== defaultShell ? { shell: invocation.shell } : {}),
+    }];
   }
   if (!method.startsWith('fs/') || METADATA_METHODS.has(method)) return [];
   const rawPaths = [

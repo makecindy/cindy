@@ -237,6 +237,25 @@ describe('shadowAliases', () => {
     expect(aliases.map((alias) => alias.to)).toEqual(['/Users/me/proj', '/Users/me', '/Users']);
     expect(aliases.at(-1)?.from).toBe('C:/runs/fs/Users');
   });
+
+  it('never aliases filesystem roots as virtual ancestors even for depth-1 workspaces', () => {
+    const mirrorRoot = '/Users/host/Library/Application Support/Cindy/remote-agent/workspaces/c/s/fs';
+    const suffix = ['workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p')].join('/');
+    const shadowDir = `${mirrorRoot}/${suffix}`;
+    const winDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, 'C:\\dst-guide-tool', []);
+    expect(winDepth1.some((alias) => /^[A-Za-z]:[\\/]?$/.test(alias.to))).toBe(false);
+    expect(winDepth1).toContainEqual({ from: shadowDir, to: 'C:\\dst-guide-tool' });
+
+    const winDepth2 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, 'C:\\Projects\\dst-guide-tool', []);
+    expect(winDepth2.some((alias) => /^[A-Za-z]:[\\/]?$/.test(alias.to))).toBe(false);
+    expect(winDepth2).toContainEqual({ from: path.posix.dirname(shadowDir), to: 'C:\\Projects' });
+
+    const posixDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '/dst-guide-tool', []);
+    expect(posixDepth1.some((alias) => alias.to === '/')).toBe(false);
+
+    const uncDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '\\\\server\\share\\proj', []);
+    expect(uncDepth1.some((alias) => /^\\\\server\\share\\?$/i.test(alias.to))).toBe(false);
+  });
 });
 
 describe('collectAncestorInstructionFiles', () => {

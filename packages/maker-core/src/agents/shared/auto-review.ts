@@ -1,4 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
+import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
@@ -4752,4 +4753,474 @@ function isInsideWorkspace(target: string, workspaceRoots: string[], aliasFirmli
     if (t.startsWith(r.endsWith('/') ? r : `${r}/`)) return true;
   }
   return false;
+}
+
+export type CatastrophicDeleteReason =
+  | 'filesystem-root'
+  | 'workspace-ancestor'
+  | 'system-path'
+  | 'users-root'
+  | 'home-dir'
+  | 'home-critical-subdir';
+
+export interface CatastrophicDeleteMatch {
+  target: string;
+  resolvedPath: string;
+  reason: CatastrophicDeleteReason;
+}
+
+export type CatastrophicDeleteShell = 'posix' | 'cmd' | 'powershell';
+
+export interface CatastrophicDeleteOptions {
+  cwd?: string;
+  cwdUnknown?: boolean;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  shell?: CatastrophicDeleteShell;
+}
+
+const PROTECTED_TOP_LEVEL_SYSTEM_DIRS: ReadonlySet<string> = new Set([
+  '/usr',
+  '/var',
+  '/var/folders',
+  '/opt',
+  '/applications',
+  '/volumes',
+  '/mnt',
+  '/tmp',
+  '/private',
+  '/private/var',
+  '/private/tmp',
+]);
+
+const HOME_CRITICAL_SUBDIRS: ReadonlySet<string> = new Set([
+  'desktop',
+  'documents',
+  'downloads',
+  'pictures',
+  'photos',
+  'movies',
+  'videos',
+  'music',
+  'favorites',
+  'onedrive',
+  'icloud drive',
+  'appdata',
+  'appdata/roaming',
+  'appdata/local',
+  'appdata/locallow',
+  'library',
+  'library/application support',
+  'library/preferences',
+  'library/keychains',
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.config',
+  '.claude',
+  '.codex',
+  '.cindy',
+  '.gemini',
+]);
+
+function isPowerShellRecurseFlag(token: string): boolean {
+  const colon = token.indexOf(':');
+  const name = colon >= 0 ? token.slice(0, colon) : token;
+  if (!/^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?$/i.test(name)) return false;
+  if (colon < 0) return true;
+  const rawValue = token.slice(colon + 1).trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+  return rawValue === '$true' || rawValue === 'true' || rawValue === '1';
+}
+
+function isRecursiveRmFlag(token: string): boolean {
+  if (token === '--recursive') return true;
+  if (token.includes(':')) return isPowerShellRecurseFlag(token);
+  if (isPowerShellRecurseFlag(token)) return true;
+  return /^-[dfiIrRPRvW]*[rR][dfiIrRPRvW]*$/.test(token);
+}
+
+function isPowerShellPathParamName(token: string): boolean {
+  const lower = token.toLowerCase();
+  if (POWERSHELL_PATH_PARAMS.includes(lower)) return true;
+  if (lower.length < 3 || !lower.startsWith('-')) return false;
+  const matched = POWERSHELL_PATH_PARAMS.filter((param) => param.startsWith(lower));
+  return matched.length === 1;
+}
+
+function extractDeleteOperands(args: string[], stripSlashFlags: boolean): string[] {
+  const out: string[] = [];
+  let optionsEnded = false;
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (!optionsEnded && token === '--') {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded) {
+      if (stripSlashFlags && /^\/[a-zA-Z](?::|$)/.test(token)) continue;
+      if (token.startsWith('-') && token !== '-') {
+        const attached = powerShellLocationAttachedTarget(token);
+        if (attached !== undefined) {
+          out.push(...splitPowerShellPathList(attached));
+          continue;
+        }
+        if (isPowerShellPathParamName(token)) {
+          const { value, last } = absorbPowerShellCommaList(args, i + 1);
+          if (value) out.push(...splitPowerShellPathList(value));
+          i = last;
+          continue;
+        }
+        continue;
+      }
+    }
+    out.push(token);
+  }
+  return out;
+}
+
+function recursiveDeleteTargets(tokens: string[]): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  const args = tokens.slice(1);
+  if (bin === 'rm') {
+    const flags: string[] = [];
+    for (const token of args) {
+      if (token === '--') break;
+      if (token.startsWith('-')) flags.push(token);
+    }
+    if (!flags.some(isRecursiveRmFlag)) return [];
+    return extractDeleteOperands(args, false);
+  }
+  if (bin === 'remove-item' || bin === 'ri') {
+    const flags: string[] = [];
+    for (const token of args) {
+      if (token === '--') break;
+      if (token.startsWith('-')) flags.push(token);
+    }
+    if (!flags.some(isPowerShellRecurseFlag)) return [];
+    return extractDeleteOperands(args, false);
+  }
+  if (bin === 'rd' || bin === 'rmdir' || bin === 'del' || bin === 'erase') {
+    const recursive = args.some((token) => /^\/s$/i.test(token) || isPowerShellRecurseFlag(token));
+    if (!recursive) return [];
+    return extractDeleteOperands(args, true);
+  }
+  return [];
+}
+
+function isFilesystemRootNormalized(normalized: string): boolean {
+  return normalized === '/' || /^[A-Za-z]:\/$/.test(normalized) || /^\/\/[^/]+\/[^/]+$/.test(normalized);
+}
+
+function normalizeCatastrophicPath(raw: string, platform: NodeJS.Platform): string {
+  const fwd = toForwardSlashes(raw);
+  if (/^\/\/[^/]/.test(fwd)) {
+    const parts = fwd.slice(2).split('/').filter((part) => part !== '' && part !== '.');
+    const out: string[] = [];
+    for (const part of parts) {
+      if (part === '..') {
+        if (out.length > 2) out.pop();
+      } else {
+        out.push(part);
+      }
+    }
+    return `//${out.join('/')}`;
+  }
+  const driveFixed = /^[A-Za-z]:$/.test(fwd) ? `${fwd.toUpperCase()}/` : fwd;
+  return canonicalPath(driveFixed, platform === 'darwin');
+}
+
+function expandCatastrophicVars(
+  raw: string,
+  platform: NodeJS.Platform,
+  homeDir: string,
+  cwd: string | undefined,
+): string {
+  const home = trimTrailingSlashes(toForwardSlashes(homeDir));
+  const driveMatch = /^([A-Za-z]:)/.exec(toForwardSlashes(homeDir)) ?? /^([A-Za-z]:)/.exec(toForwardSlashes(cwd ?? ''));
+  const systemDrive = driveMatch ? driveMatch[1].toUpperCase() : 'C:';
+  let value = stripFileSystemQualifier(raw.replace(/^['"]|['"]$/g, ''));
+  if (!value) return value;
+  if (home) {
+    if (value === '~' || value === '$HOME' || value === '${HOME}') return home;
+    if (/^~[\\/]/.test(value)) return `${home}/${value.slice(2)}`;
+    if (/^\$(?:HOME|\{HOME\})[\\/]/.test(value)) return `${home}/${value.replace(/^\$(?:HOME|\{HOME\})[\\/]/, '')}`;
+    if (/^(?:%USERPROFILE%|\$env:USERPROFILE)(?:[\\/]|$)/i.test(value)) {
+      const rest = value.replace(/^(?:%USERPROFILE%|\$env:USERPROFILE)[\\/]?/i, '');
+      return rest ? `${home}/${rest}` : home;
+    }
+  }
+  if (/^(?:%SystemDrive%|\$env:SystemDrive)(?:[\\/]|$)/i.test(value)) {
+    const rest = value.replace(/^(?:%SystemDrive%|\$env:SystemDrive)[\\/]?/i, '');
+    return rest ? `${systemDrive}/${rest}` : `${systemDrive}/`;
+  }
+  if (/^(?:%WINDIR%|%SystemRoot%|\$env:WINDIR|\$env:SystemRoot)(?:[\\/]|$)/i.test(value)) {
+    const rest = value.replace(/^(?:%WINDIR%|%SystemRoot%|\$env:WINDIR|\$env:SystemRoot)[\\/]?/i, '');
+    return rest ? `${systemDrive}/Windows/${rest}` : `${systemDrive}/Windows`;
+  }
+  if (platform === 'win32') {
+    const msysDrive = /^\/([A-Za-z])(?:\/(.*))?$/.exec(toForwardSlashes(value));
+    if (msysDrive) {
+      return `${msysDrive[1].toUpperCase()}:/${msysDrive[2] ?? ''}`;
+    }
+    if (/^\/(?!\/)/.test(value)) {
+      value = `${systemDrive}${value}`;
+    }
+  }
+  return value;
+}
+
+function classifyResolvedCatastrophicPath(
+  resolved: string,
+  workspaceRoots: readonly string[],
+  platform: NodeJS.Platform,
+  homeDir: string,
+): CatastrophicDeleteReason | null {
+  const fold = (p: string): string => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
+  const folded = fold(resolved);
+  const normalizedRoots = workspaceRoots
+    .filter((root): root is string => typeof root === 'string' && root.length > 0)
+    .map((root) => normalizeCatastrophicPath(root, platform));
+
+  if (isFilesystemRootNormalized(resolved)) return 'filesystem-root';
+
+  if (isProtectedSystemPath(resolved) || PROTECTED_TOP_LEVEL_SYSTEM_DIRS.has(folded)) {
+    return 'system-path';
+  }
+
+  if (homeDir) {
+    const normalizedHome = normalizeCatastrophicPath(homeDir, platform);
+    const foldedHome = fold(normalizedHome);
+    if (folded === foldedHome) return 'home-dir';
+    const homeParent = trimTrailingSlashes(normalizedHome.slice(0, normalizedHome.lastIndexOf('/')));
+    if (homeParent && !isFilesystemRootNormalized(homeParent) && folded === fold(homeParent)) {
+      return 'users-root';
+    }
+    if (folded.startsWith(`${foldedHome}/`)) {
+      const rel = folded.slice(foldedHome.length + 1);
+      if (HOME_CRITICAL_SUBDIRS.has(rel)) return 'home-critical-subdir';
+    }
+  }
+
+  if (
+    folded === '/users'
+    || folded === '/home'
+    || /^[a-z]:\/users$/.test(folded)
+    || /^\/(?:users|home)\/[^/]+$/.test(folded)
+    || /^[a-z]:\/users\/[^/]+$/.test(folded)
+  ) {
+    return 'users-root';
+  }
+
+  for (const root of normalizedRoots) {
+    const foldedRoot = fold(root);
+    if (folded !== foldedRoot && foldedRoot.startsWith(`${folded}/`)) {
+      return 'workspace-ancestor';
+    }
+  }
+
+  return null;
+}
+
+function checkCatastrophicDeleteTarget(
+  rawTarget: string,
+  workspaceRoots: readonly string[],
+  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string },
+): CatastrophicDeleteMatch | null {
+  const expanded = expandCatastrophicVars(rawTarget, opts.platform, opts.homeDir, opts.cwd);
+  if (!expanded || expanded === '-') return null;
+  let candidate = toForwardSlashes(expanded);
+  if (/^\/\*\*?$/.test(candidate)) {
+    candidate = '/';
+  } else if (/^[A-Za-z]:\/\*\*?$/.test(candidate)) {
+    candidate = candidate.slice(0, 3);
+  } else if (/\/\*\*?$/.test(candidate)) {
+    candidate = candidate.replace(/\/\*\*?$/, '') || '/';
+  }
+  if (/[$`*?[\]]/.test(candidate)) return null;
+
+  let fullPath = candidate;
+  if (!isAbsolutePath(fullPath) && !/^\/\/[^/]/.test(fullPath)) {
+    if (opts.cwdUnknown) return null;
+    const base = opts.cwd ?? workspaceRoots[0];
+    if (!base) return null;
+    fullPath = `${trimTrailingSlashes(toForwardSlashes(base))}/${fullPath.replace(/^\/+/, '')}`;
+  }
+  const normalized = normalizeCatastrophicPath(fullPath, opts.platform);
+  const lexicalReason = classifyResolvedCatastrophicPath(normalized, workspaceRoots, opts.platform, opts.homeDir);
+  if (lexicalReason) {
+    return { target: rawTarget, resolvedPath: normalized, reason: lexicalReason };
+  }
+  if (opts.platform === process.platform) {
+    const real = resolveDestructiveTargetPath(normalized);
+    if (real) {
+      const normalizedReal = normalizeCatastrophicPath(real, opts.platform);
+      const realReason = classifyResolvedCatastrophicPath(normalizedReal, workspaceRoots, opts.platform, opts.homeDir);
+      if (realReason) {
+        return { target: rawTarget, resolvedPath: normalizedReal, reason: realReason };
+      }
+    }
+  }
+  return null;
+}
+
+function catastrophicDirectoryChangeTarget(
+  tokens: string[],
+  shellKind: CatastrophicDeleteShell,
+): { changesDirectory: boolean; target?: string } {
+  const bin = executableName(tokens[0] ?? '');
+  if ((bin === 'cd' || bin === 'chdir') && (shellKind === 'cmd' || tokens.slice(1).some((token) => /^\/d$/i.test(token)))) {
+    const args = tokens.slice(1).filter((token) => !/^\/d$/i.test(token));
+    return { changesDirectory: true, target: args[0] };
+  }
+  return directoryChangeTarget(tokens);
+}
+
+function scanCatastrophicDeleteCommand(
+  command: string,
+  workspaceRoots: readonly string[],
+  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
+  depth: number,
+): CatastrophicDeleteMatch | null {
+  if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
+  const blocks = braceBlockPayloads(command);
+  for (const inner of blocks.payloads) {
+    if (inner.trim().length > 0) {
+      const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
+  let currentCwdUnknown = opts.cwdUnknown === true;
+  const powerShellQuotes = opts.platform === 'win32';
+  for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
+    const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
+    const tokens = unwrapped.tokens;
+    const segmentOpts = {
+      ...opts,
+      cwd: unwrapped.cwd,
+      cwdUnknown: unwrapped.cwdUnknown,
+    };
+    const bin = executableName(tokens[0] ?? '');
+    for (const target of recursiveDeleteTargets(tokens)) {
+      const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, segmentOpts);
+      if (hit) return hit;
+    }
+    if (bin === 'find') {
+      const roots = findDeleteRoots(tokens);
+      const deletes = tokens.includes('-delete');
+      let execRecursiveRm = false;
+      for (const { argv, dirRelative } of findExecCommands(tokens)) {
+        const execScope = dirRelative ? { ...segmentOpts, cwdUnknown: true } : segmentOpts;
+        const rmTargets = recursiveDeleteTargets(argv);
+        for (const target of rmTargets) {
+          if (isMatchedPathPlaceholder(target)) {
+            execRecursiveRm = true;
+          } else {
+            const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, execScope);
+            if (hit) return hit;
+          }
+        }
+        const innerHit = scanCatastrophicDeleteCommand(shellQuoteArgvForReview(argv), workspaceRoots, execScope, depth + 1);
+        if (innerHit) return innerHit;
+      }
+      if (deletes || execRecursiveRm) {
+        for (const root of roots) {
+          const hit = checkCatastrophicDeleteTarget(root, workspaceRoots, segmentOpts);
+          if (hit) return hit;
+        }
+      }
+    }
+    const nestedRm = tokens.findIndex((token) => executableName(token) === 'rm');
+    if ((bin === 'xargs' || bin === 'parallel') && nestedRm >= 0) {
+      for (const target of recursiveDeleteTargets(tokens.slice(nestedRm))) {
+        const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, segmentOpts);
+        if (hit) return hit;
+      }
+    }
+    const shellPayload = shellCommandPayload(tokens);
+    if (shellPayload) {
+      const hit = scanCatastrophicDeleteCommand(shellPayload, workspaceRoots, { ...segmentOpts, shellKind: 'posix' }, depth + 1);
+      if (hit) return hit;
+    }
+    const cmdPayload = cmdCommandPayload(tokens);
+    if (cmdPayload) {
+      const hit = scanCatastrophicDeleteCommand(cmdPayload, workspaceRoots, { ...segmentOpts, shellKind: 'cmd' }, depth + 1);
+      if (hit) return hit;
+    }
+    const psPayload = powerShellCommandPayload(tokens);
+    if (psPayload) {
+      const hit = scanCatastrophicDeleteCommand(psPayload, workspaceRoots, { ...segmentOpts, shellKind: 'powershell' }, depth + 1);
+      if (hit) return hit;
+    }
+    const cwdChange = catastrophicDirectoryChangeTarget(tokens, opts.shellKind);
+    if (!cwdChange.changesDirectory || separatorAfter === 'pipe' || separatorAfter === 'background') continue;
+    if (separatorAfter === 'or') {
+      currentCwd = undefined;
+      currentCwdUnknown = true;
+      continue;
+    }
+    const nextCwd = resolveCatastrophicCwd(
+      bin,
+      cwdChange.target,
+      unwrapped.cwd,
+      unwrapped.cwdUnknown,
+      opts.platform,
+      opts.homeDir,
+      opts.shellKind,
+    );
+    currentCwd = nextCwd.cwd;
+    currentCwdUnknown = nextCwd.cwdUnknown;
+  }
+  return null;
+}
+
+function resolveCatastrophicCwd(
+  bin: string,
+  target: string | undefined,
+  currentCwd: string | undefined,
+  currentCwdUnknown: boolean,
+  platform: NodeJS.Platform,
+  homeDir: string,
+  shellKind: CatastrophicDeleteShell,
+): { cwd?: string; cwdUnknown: boolean } {
+  if (target === undefined) {
+    if (shellKind === 'cmd' && (bin === 'cd' || bin === 'chdir')) {
+      return { cwd: currentCwd, cwdUnknown: currentCwdUnknown };
+    }
+    if (shellKind === 'posix' && bin === 'cd' && homeDir) {
+      return { cwd: normalizeCatastrophicPath(homeDir, platform), cwdUnknown: false };
+    }
+    return { cwd: undefined, cwdUnknown: true };
+  }
+  const expanded = expandCatastrophicVars(target, platform, homeDir, currentCwd);
+  if (!expanded || expanded === '-' || /[$`*?[\]%]/.test(expanded)) {
+    return { cwd: undefined, cwdUnknown: true };
+  }
+  const fwd = toForwardSlashes(expanded);
+  if (isAbsolutePath(fwd) || /^\/\/[^/]/.test(fwd)) {
+    return { cwd: normalizeCatastrophicPath(fwd, platform), cwdUnknown: false };
+  }
+  if (currentCwdUnknown || !currentCwd) {
+    return { cwd: undefined, cwdUnknown: true };
+  }
+  const joined = `${trimTrailingSlashes(toForwardSlashes(currentCwd))}/${fwd.replace(/^\/+/, '')}`;
+  return { cwd: normalizeCatastrophicPath(joined, platform), cwdUnknown: false };
+}
+
+export function findCatastrophicDeleteTarget(
+  command: string,
+  workspaceRoots: readonly string[],
+  opts: CatastrophicDeleteOptions = {},
+): CatastrophicDeleteMatch | null {
+  if (!command || typeof command !== 'string') return null;
+  const platform = opts.platform ?? process.platform;
+  const homeDir = opts.homeDir ?? nodeOs.homedir();
+  return scanCatastrophicDeleteCommand(command, workspaceRoots, {
+    cwd: opts.cwd,
+    cwdUnknown: opts.cwdUnknown,
+    platform,
+    homeDir,
+    shellKind: opts.shell ?? 'posix',
+  }, 0);
 }
