@@ -2,7 +2,9 @@ import {
   AUTO_REVIEW_CONTINUATION_POLICY,
   GITHUB_READ_ONLY_QUERIES,
   isReadOnlyGithubQueryArgs,
+  isReadOnlyShellInspectionCommand,
   normalizeAutoReviewUserIntent,
+  reviewAction,
   getAutoReviewActionTextLength,
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
   MAX_AUTO_REVIEW_AGENT_CONTEXT_CHARS,
@@ -439,15 +441,55 @@ function isReadOnlyCindyGithubGhostCall(
   return true;
 }
 
+function isReadOnlyNetworkLookup(request: AutoReviewRequest): boolean {
+  const { action } = request;
+  if (action.kind !== 'network') return false;
+  if (reviewAction(action, request.workspaceRoots, {
+    platform: request.platform,
+    writableRoots: request.writableRoots,
+  }) === 'prompt-each-time') {
+    return false;
+  }
+  if (action.request !== undefined) {
+    const parsed = parsePlainObject(action.request);
+    if (!parsed) return false;
+    const method = typeof parsed.method === 'string' ? parsed.method.trim().toUpperCase() : undefined;
+    if (method && method !== 'GET' && method !== 'HEAD') return false;
+    if (parsed.body !== undefined && parsed.body !== null && parsed.body !== '') return false;
+  }
+  return true;
+}
+
 function isReadOnlyAutoReviewAction(
-  action: AutoReviewRequest['action'],
+  request: AutoReviewRequest,
   resolvePublicRootGhost: (target: {
     ghostId: string;
     namespace?: string | null;
     tool: string;
   }) => boolean | null,
 ): boolean {
-  return action.kind === 'read' || isReadOnlyCindyGithubGhostCall(action, resolvePublicRootGhost);
+  const { action } = request;
+  if (action.kind === 'read') return true;
+  if (isReadOnlyCindyGithubGhostCall(action, resolvePublicRootGhost)) return true;
+  const { references } = splitAutoReviewUserReferences(
+    normalizeAutoReviewUserIntent(request.userIntent),
+  );
+  const hasCurrentUserReferences = references !== undefined;
+  if (action.kind === 'network' && hasCurrentUserReferences) {
+    return isReadOnlyNetworkLookup(request);
+  }
+  if (action.kind === 'exec') {
+    const cwdUnknown = action.cwdUnknown === true || (action.cwd !== undefined && action.cwd.trim() === '');
+    return isReadOnlyShellInspectionCommand(action.command, request.workspaceRoots, {
+      cwd: cwdUnknown ? undefined : action.cwd,
+      cwdUnknown,
+      platform: request.platform,
+      writableRoots: request.writableRoots,
+      allowReadOnlyGitFetch: hasCurrentUserReferences,
+      readOnlyAttachmentPaths: references?.readOnlyAttachmentPaths,
+    });
+  }
+  return false;
 }
 
 function isGuestMemoryAction(request: AutoReviewRequest): boolean {
@@ -490,7 +532,7 @@ export function createAutoPermissionReviewer(
     if (
       !request.delegatedTask
       && hasNoUserIntent(request.userIntent)
-      && !isReadOnlyAutoReviewAction(request.action, resolvePublicRootGhost)
+      && !isReadOnlyAutoReviewAction(request, resolvePublicRootGhost)
     ) {
       return {
         verdict: 'ask',

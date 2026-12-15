@@ -439,6 +439,51 @@ describe('dedicated Auto-review candidate policy', () => {
     expect(observedSignals.every((signal) => signal.aborted)).toBe(true);
   });
 
+  it('retries a malformed primary candidate after unavailable fallbacks skip', async () => {
+    const log = logger();
+    const calls: string[] = [];
+    const requestCandidate = vi.fn(async (_prompt, candidate) => {
+      calls.push(candidate.id);
+      if (candidate.id === 'cindy-gateway') {
+        return calls.length === 1
+          ? succeeded(candidate, 'not valid json')
+          : succeeded(candidate, '{"verdict":"allow"}');
+      }
+      return { ok: false as const, reason: 'no_candidate' as const, attempts: [] };
+    });
+    const route = createAutoReviewModelRouter({ logger: log, sleep: async () => {}, requestCandidate });
+
+    await expect(route('classify')).resolves.toBe('{"verdict":"allow"}');
+    expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
+    expect(log.warn).toHaveBeenCalledWith('auto-review model candidate returned malformed decision', expect.objectContaining({
+      candidateId: 'cindy-gateway',
+      attempt: 1,
+      retrying: 'deferred',
+    }));
+  });
+
+  it('retries a single malformed candidate in place once when budget remains', async () => {
+    const log = logger();
+    const candidate = DEDICATED_AUTO_REVIEW_CANDIDATES[0];
+    const requestCandidate = vi.fn()
+      .mockResolvedValueOnce(succeeded(candidate, '{"verdict":"maybe"}'))
+      .mockResolvedValueOnce(succeeded(candidate, '{"verdict":"allow"}'));
+    const route = createAutoReviewModelRouter({
+      logger: log,
+      candidates: [candidate],
+      sleep: async () => {},
+      requestCandidate,
+    });
+
+    await expect(route('classify')).resolves.toBe('{"verdict":"allow"}');
+    expect(requestCandidate).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenCalledWith('auto-review model candidate returned malformed decision', expect.objectContaining({
+      candidateId: candidate.id,
+      attempt: 1,
+      retrying: 'in_place',
+    }));
+  });
+
   it('stops immediately when the owning reviewer aborts', async () => {
     const controller = new AbortController();
     const requestCandidate = vi.fn((_prompt, candidate, opts) =>

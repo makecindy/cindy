@@ -209,13 +209,28 @@ export function createAutoReviewModelRouter(
             return JSON.stringify(decision);
           }
           recordFailure(result);
+          const pendingAttempts = queue.length;
+          const retriable = attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
+            && !controller.signal.aborted;
+          const retryDeferred = retriable && pendingAttempts > 0;
+          const retryInPlace = retriable && !retryDeferred && deadlineAt - now() >= (
+            AUTO_REVIEW_CANDIDATE_TIMEOUT_MS
+            + AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS
+          );
           deps.logger.warn('auto-review model candidate returned malformed decision', {
             candidateId: candidate.id,
             providerId: candidate.providerId,
             model: candidate.model,
             attempt,
+            retrying: retryInPlace ? 'in_place' : retryDeferred ? 'deferred' : false,
             durationMs,
           });
+          if (retryInPlace) {
+            await sleep(AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS, controller.signal);
+            queue.unshift({ candidate, attempt: attempt + 1 });
+          } else if (retryDeferred) {
+            queue.push({ candidate, attempt: attempt + 1 });
+          }
           continue;
         }
         recordFailure(result);
