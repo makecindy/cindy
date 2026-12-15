@@ -9478,6 +9478,127 @@ describe('Chat Server result delivery and refresh', () => {
       const completed = fixture.handle.mock.calls.find(([r, m, body]) => r === `/conversations/${roomId}/executions/${execution.id}` && m === 'POST' && body?.action === 'complete');
       expect(completed?.[2]).toMatchObject({ action: 'complete', content: expect.arrayContaining([expect.objectContaining({ type: 'text', text: 'Summary inside topic' })]) });
     });
+
+    it('projects slowmode, topic lock, and chat-mode change metadata, and enforces capabilities on update/lockTopic', async () => {
+      const members = [
+        makeMember(selfId, 'human', 'AdminSelf', 'admin'),
+        makeMember(peerId, 'human', 'Peer', 'member'),
+      ];
+      const topicRoom = {
+        ...room(roomId),
+        chat_mode: 'topic',
+        chat_mode_changed_seq: '1',
+        slowmode_seconds: 30,
+        topic_post_slowmode_seconds: 300,
+      };
+      const preSwitch = makeMessage(ownerMsgId, 1, peerId, { entry_mode: 'standard', content: [{ type: 'text', text: 'Old chat message' }] });
+      const switchCard = makeMessage(sysMsgId, 2, selfId, {
+        origin: 'system',
+        content: [{ type: 'card', namespace: 'cindy.chat-mode-changed', schemaRevision: 1, data: { chatMode: 'topic', actorName: 'AdminSelf' } }],
+      });
+      const topicRoot = makeMessage(rootMsgId, 3, peerId, {
+        entry_mode: 'topic',
+        title: 'Locked Topic',
+        locked: true,
+        locked_at: '2026-12-09T10:00:00Z',
+        locked_by: selfId,
+      });
+      let caps: Record<string, number> = { groupTopicMode: 1, groupSlowmode: 1, groupTopicLock: 1 };
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: caps } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot, switchCard, preSwitch], cursor: '3' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot, switchCard, preSwitch] };
+        if (route === `/conversations/${roomId}` && method === 'PATCH') return { body: { revision: 2 } };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/lock` && method === 'PATCH') return { body: { locked: false } };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsSlowmode).toBe(true);
+      expect(detail.group.supportsTopicLock).toBe(true);
+      expect(detail.group.slowmodeSeconds).toBe(30);
+      expect(detail.group.topicPostSlowmodeSeconds).toBe(300);
+      expect(detail.group.chatModeChangedSeq).toBe('1');
+      const byId = new Map(detail.group.messages.map(m => [m.id, m]));
+      expect(byId.get(ownerMsgId)?.entryMode).toBe('standard');
+      expect(byId.get(sysMsgId)?.chatModeChange).toEqual({ chatMode: 'topic', actorName: 'AdminSelf' });
+      expect(byId.get(rootMsgId)).toMatchObject({ entryMode: 'topic', locked: true, lockedBy: selfId, canLock: true });
+
+      expect(await service.updateGroup({ groupId: roomId, slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 })).toMatchObject({ ok: true });
+      const patchCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}` && m === 'PATCH');
+      expect(patchCall?.[2]).toMatchObject({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 });
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toEqual({ ok: true });
+      const lockCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/lock` && m === 'PATCH');
+      expect(lockCall?.[2]).toMatchObject({ locked: false });
+    });
+
+    it('blocks slowmode update and lockTopic when server lacks groupSlowmode/groupTopicLock capabilities', async () => {
+      const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      fixture.handle.mockImplementation((route) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: {} } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [], cursor: '0' } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      expect(await service.updateGroup({ groupId: roomId, slowmodeSeconds: 60 })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+    });
+
+    it('isolates 429 SLOWMODE_LIMITED from global rate-limit retry and surfaces TOPIC_LOCKED on thread replies', async () => {
+      const members = [makeMember(selfId, 'human', 'MemberSelf', 'member')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', slowmode_seconds: 30, topic_post_slowmode_seconds: 300 };
+      const rootMsg = makeMessage(rootMsgId, 1, ownerId, { locked: true });
+      let postCalls = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupSlowmode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [rootMsg], cursor: '1' } };
+        if (route.endsWith('/members')) return { body: members };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          postCalls += 1;
+          if ((body as { threadRootId?: string })?.threadRootId) {
+            return { status: 409, body: { error: { code: 'TOPIC_LOCKED', message: 'locked' } } };
+          }
+          return {
+            status: 429,
+            headers: { 'retry-after': '42' },
+            body: { error: { code: 'SLOWMODE_LIMITED', details: { retryAfterMs: 42_000, scope: 'topic_post' } } },
+          };
+        }
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      await service.getGroup(roomId);
+
+      const slowmodeResult = await service.sendMessage({
+        groupId: roomId,
+        text: 'Too fast topic',
+        mentions: { all: false, botIds: [] },
+        clientId: 'client-slowmode-1',
+      });
+      expect(postCalls).toBe(1);
+      expect(slowmodeResult).toMatchObject({
+        ok: false,
+        errorCode: 'SLOWMODE_LIMITED',
+        retryAfterMs: 42_000,
+        slowmodeScope: 'topic_post',
+      });
+
+      const lockedReply = await service.chatServer!.reply({
+        groupId: roomId,
+        rootId: rootMsgId,
+        text: 'Replying to locked topic',
+        clientId: 'client-locked-1',
+        mentions: { all: false, botIds: [] },
+      });
+      expect(lockedReply).toMatchObject({ ok: false, errorCode: 'TOPIC_LOCKED' });
+    });
   });
 });
 
@@ -9554,6 +9675,48 @@ describe('Chat Server directed sends', () => {
     expect(await service.chatServer!.reply(input)).toMatchObject({ ok: true });
     expect(posts()).toHaveLength(2);
     expect(posts()[1]![2]).toEqual(first);
+  });
+
+  it.each([true, false])('revalidates companion reaction eligibility on the auth retry (revoked=%s)', async revoked => {
+    const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
+    fixture.profiles = [profile];
+    fixture.token = 'isolated-test-token';
+    const requestStart = fixture.requests.length;
+    const reactionRoute = `/conversations/${roomId}/messages/${rootId}/reactions`;
+    const reactionPosts = () => fixture.handle.mock.calls.filter(([route, method]) =>
+      route === reactionRoute && method === 'POST');
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) =>
+      route === reactionRoute && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : route === reactionRoute && method === 'POST'
+          ? { body: {} }
+          : response(route, method, body));
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) profile.status = 'archived';
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    try {
+      const outcome = await service.agentTools!.setReaction({
+        groupId: roomId,
+        messageId: rootId,
+        emoji: '👀',
+        present: true,
+        asBotId: profile.id,
+      });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(revoked
+        ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
+        : { ok: true, actor_id: botId, emoji: '👀', present: true });
+      expect(reactionPosts()).toHaveLength(revoked ? 1 : 2);
+      const reactionWire = fixture.requests.slice(requestStart).filter(r => r.url.endsWith(reactionRoute));
+      expect(reactionWire).toHaveLength(revoked ? 1 : 2);
+      expect(reactionWire.every(r => r.actor === botId)).toBe(true);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
   });
 
   it.each([true, false])('revalidates companion eligibility on the auth retry (revoked=%s)', async revoked => {

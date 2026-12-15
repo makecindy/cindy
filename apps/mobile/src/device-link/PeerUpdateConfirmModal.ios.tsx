@@ -33,8 +33,10 @@ export function PeerUpdateConfirmModal({
         from: target.currentVersion,
         to: target.targetVersion,
       }),
-      target.busy ? t('devices.management.peerUpdate.confirm.busyWarning') : null,
-      platformHint,
+      t(target.busy
+        ? 'devices.management.peerUpdate.confirm.busyWarning'
+        : 'devices.management.peerUpdate.confirm.interruptionHint'),
+      platformHint ?? t('devices.management.peerUpdate.confirm.localPermissionHint'),
     ].filter(Boolean).join('\n\n');
     Alert.alert(
       t('devices.management.peerUpdate.confirm.title', { name: target.deviceName }),

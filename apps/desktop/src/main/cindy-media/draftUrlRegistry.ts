@@ -1,4 +1,5 @@
 import type { WebContents, WebFrameMain } from 'electron';
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createDraftProtection } from './storageMaintenanceCore.js';
 
 const registry = createDraftProtection();
@@ -11,18 +12,18 @@ export function reportDraftUrls(sender: WebContents, urls: string[], frame: WebF
     const current = { sequence: 0, frame, report: registry.enroll(sender.id, 'desktop', frame) };
     state = current;
     senders.set(sender, current);
-    sender.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, sameDocument, mainFrame) => {
       if (!(details.isMainFrame ?? mainFrame) || (details.isSameDocument ?? sameDocument)) return;
       current.report.suspend();
     });
-    sender.on('did-navigate', () => {
+    onWebContentsEvent(sender, 'did-navigate', () => {
       current.frame = sender.mainFrame;
       current.report = registry.enroll(sender.id, 'desktop', current.frame);
     });
     const settle = () => { if (sender.mainFrame === current.frame) current.report.resume(); };
     sender.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => { if (isMainFrame === true) settle(); });
-    sender.on('did-stop-loading', settle);
-    sender.once('destroyed', () => { current.report.close(); senders.delete(sender); });
+    onWebContentsEvent(sender, 'did-stop-loading', settle);
+    onceWebContentsEvent(sender, 'destroyed', () => { current.report.close(); senders.delete(sender); });
   }
   if (frame === state.frame) state.report.report(++state.sequence, urls);
 }
