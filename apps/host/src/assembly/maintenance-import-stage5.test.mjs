@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import files, { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,9 +7,12 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { createHostMaintenanceImportStage5, createMaintenanceScope, createMaintenanceScan, createMaintenanceResultReader,
   createWorkspaceProgressReader, createWorkspaceStatusReader } from './maintenance-import-stage5.ts';
+import { readDbSlimmingScan } from '../../../desktop/src/main/localDb/dbSlimmingScan.ts';
 import { readDbSlimmingRequest, readDbSlimmingResult, writeDbSlimmingResult } from '../../../desktop/src/main/localDb/maintenanceStore.ts';
 import { beginDbSlimmingStartupProgress } from '../../../desktop/src/main/localDb/dbSlimmingStartupState.ts';
 import { beginWorkspaceMigrationStartupProgress } from '../../../desktop/src/main/workspace-migration/startupState.ts';
+import { captureDbWorkspaceMaintenance } from '../agent/maintenance/db-workspace-maintenance-sources.ts';
+import { createDatabaseMaintenance, createWorkspaceMaintenance } from './maintenance-import-stage5.ts';
 import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.ts';
 
 async function fixture(t, change = () => {}) {
@@ -32,10 +35,12 @@ async function fixture(t, change = () => {}) {
   await mkdir(folder, { recursive: true });
   await mkdir(target);
   await writeFile(path.join(folder, 'draft'), 'keep');
+  const client = { withMaintenanceRead: operation => operation() };
   const ports = {
     database: {
       captureOwner: () => owner, isOwnerCurrent: o => o === owner, getDbClientOwnerId: () => owner.ownerId,
-      getDbClient: () => ({ queryOne: async (sql, args) => db.prepare(sql).get(...args) }),
+      getDbClient: () => client,
+      scanDatabase: async input => readDbSlimmingScan(input),
       getCurrentDbPath: () => dbPath, getUserDataDir: () => root, canSchedule: () => true,
       confirmWithoutBackup: async () => true, relaunch: id => effects.restarts.push(id),
     },
@@ -65,7 +70,7 @@ async function fixture(t, change = () => {}) {
   const commands = createHostMaintenanceImportStage5({ assertCurrent() {
     if (!valid) throw Error('revoked lease');
   } }, () => ports);
-  return { root, commands, bot, folder, effects, revoke() { valid = false; } };
+  return { root, commands, bot, folder, effects, ports, revoke() { valid = false; } };
 }
 
 test('maintenance scan, consent and restart use the scanned database; consuming the result requires admission', async t => {
@@ -343,4 +348,155 @@ test('individual read ports retain the maintenance result and require no dialogs
   await draining;
   await assert.rejects(peek(), /retired/);
   assert.deepEqual(readDbSlimmingResult(root), record);
+});
+
+test('a committed startup cancellation survives a hold only for the original caller, service and profile', async t => {
+  const { root, ports } = await fixture(t);
+  for (const change of ['control', 'before', 'lease-before', 'hold', 'standalone', 'legacy', 'owner', 'caller', 'profile', 'retirement', 'lost']) {
+    let held = false;
+    let authorized = true;
+    let occupied = true;
+    let ownerGeneration = 1;
+    let reply;
+    const owner = { dataOwnerId: 'one', ownerGeneration };
+    const authority = {
+      readOwnerStamp: () => ({ ...owner, ownerGeneration }), isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => Number(held), assertWritable() { assert.equal(held, false); },
+    };
+    const connection = new AbortController();
+    const request = { caller: 'local', owner, signal: connection.signal,
+      assertCallerAuthorized() { assert.equal(authorized, true); }, registerReplyCheck(check) { reply = check; } };
+    let leaseHeld = false;
+    const alive = () => assert.equal(occupied, true);
+    const lease = {
+      profile: root, assertCurrent() { alive(); assert.equal(leaseHeld, false, 'writer held'); },
+      ...(change === 'legacy' ? {} : { assertDeliveryCurrent: alive }),
+    };
+    const source = captureDbWorkspaceMaintenance(root, lease, authority, request);
+    const db = change === 'standalone'
+      ? createHostMaintenanceImportStage5(lease, () => ports).database
+      : createDatabaseMaintenance(source.scope, ports.database);
+    const operation = beginDbSlimmingStartupProgress({ id: randomUUID(), ownerId: 'one', phase: 'scheduled', beforeBytes: 256 });
+    let dispatched = 0;
+    operation.signal.addEventListener('abort', () => {
+      dispatched++;
+      if (['hold', 'standalone', 'legacy'].includes(change)) held = leaseHeld = true;
+      if (change === 'owner') ownerGeneration++;
+      if (change === 'caller') authorized = false;
+      if (change === 'profile') occupied = false;
+      if (change === 'retirement') void source.scope.drain();
+      if (change === 'lost') connection.abort();
+    }, { once: true });
+    try {
+      if (change === 'before') held = true;
+      if (change === 'lease-before') leaseHeld = true;
+      if (['hold', 'standalone', 'control'].includes(change)) {
+        assert.deepEqual(await db.cancelStartup(), { cancelled: true });
+        assert.equal(reply(), true);
+      } else if (change === 'lost') {
+        await assert.rejects(db.cancelStartup(), { code: 'RESULT_UNKNOWN' });
+        assert.equal(reply(), false);
+      } else {
+        await assert.rejects(db.cancelStartup());
+      }
+      if (change === 'legacy') assert.equal(reply(), false);
+      assert.equal(dispatched, change === 'before' || change === 'lease-before' ? 0 : 1);
+    } finally { operation.finish(); await source.scope.drain(); }
+  }
+});
+
+test('rescheduling preserves the current receipt and removes only its own unpublished history on retirement', async t => {
+  const { commands, root, bot, revoke } = await fixture(t);
+  const ws = commands.workspace;
+  async function select() {
+    const chosen = await ws.chooseTarget(bot, false);
+    assert.ok(chosen.preview);
+    return { botId: bot, grantId: chosen.preview.grantId, restartNow: false };
+  }
+  await ws.schedule(await select());
+  await ws.cancel(bot);
+  const directory = path.join(root, 'workspace-migrations');
+  const [name] = (await readdir(directory)).filter(n => n.endsWith('.json'));
+  const before = await readFile(path.join(directory, name), 'utf8');
+  const { id } = JSON.parse(before);
+  const history = path.join(directory, 'history');
+  const next = await select();
+  const open = files.open;
+  let reached = 0;
+  t.mock.method(files, 'open', async (file, flags, ...args) => {
+    const fd = await open(file, flags, ...args);
+    if (flags === 'wx' && path.basename(String(file)).includes(id)) {
+      reached++;
+      revoke();
+    }
+    return fd;
+  });
+  await assert.rejects(ws.schedule(next), /revoked lease/);
+  assert.equal(reached, 1);
+  assert.equal(await readFile(path.join(directory, name), 'utf8'), before);
+  const [bucket] = await readdir(history);
+  assert.deepEqual(await readdir(path.join(history, bucket)), []);
+});
+
+test('a workspace receipt survives hold after rename, while a subsequent restart still requires write admission', async t => {
+  const { ports, root, bot } = await fixture(t);
+  let held = false;
+  let owner = 1;
+  let relaunches = 0;
+  const scope = createMaintenanceScope({ assertCurrent() {
+    assert.equal(owner, 1, 'owner changed');
+    assert.equal(held, false, 'writer held');
+  } }, () => assert.equal(owner, 1, 'owner changed'));
+  const ws = createWorkspaceMaintenance(scope, { ...ports.workspace, relaunch() { relaunches++; held = true; } });
+  const move = files.rename;
+  let afterCommit = () => { held = true; };
+  t.mock.method(files, 'rename', async (...args) => {
+    await move(...args);
+    if (String(args[1]).endsWith('.json')) afterCommit();
+  });
+  const choose = async restartNow => ({ botId: bot, grantId: (await ws.chooseTarget(bot)).preview.grantId, restartNow });
+  assert.equal((await ws.schedule(await choose(false))).status.phase, 'pending');
+  assert.equal(relaunches, 0);
+  held = false;
+  assert.deepEqual(await ws.restart(bot), { relaunching: true });
+  assert.equal(relaunches, 1);
+  held = false;
+  assert.equal((await ws.cancel(bot)).phase, 'cancelled');
+  held = false;
+  await assert.rejects(ws.schedule(await choose(true)), /writer held/);
+  assert.equal(relaunches, 1);
+  held = false;
+  afterCommit = () => { owner++; };
+  await assert.rejects(ws.cancel(bot), /owner changed/);
+  const journal = path.join(root, 'workspace-migrations');
+  const [receipt] = (await readdir(journal)).filter(file => file.endsWith('.json'));
+  assert.equal(JSON.parse(await readFile(path.join(journal, receipt), 'utf8')).phase, 'cancelled');
+});
+
+test('a refused registrar removes only the history entry this scheduling attempt published', async t => {
+  let refuse = false;
+  const { commands, root, bot } = await fixture(t, ports => {
+    const bind = ports.workspace.bindMaintenance;
+    ports.workspace.bindMaintenance = async identity => {
+      if (refuse) throw Error('registrar retired');
+      await bind(identity);
+    };
+  });
+  const ws = commands.workspace;
+  const schedule = async () => ws.schedule({ botId: bot, grantId: (await ws.chooseTarget(bot)).preview.grantId, restartNow: false });
+  await schedule();
+  await ws.cancel(bot);
+  refuse = true;
+  const journal = path.join(root, 'workspace-migrations');
+  const [name] = (await readdir(journal)).filter(file => file.endsWith('.json'));
+  const original = JSON.parse(await readFile(path.join(journal, name), 'utf8'));
+  await assert.rejects(schedule(), /registrar retired/);
+  const [bucket] = await readdir(path.join(journal, 'history'));
+  const history = path.join(journal, 'history', bucket);
+  assert.deepEqual(await readdir(history), []);
+  const previous = path.join(history, original.id + '.json');
+  await writeFile(previous, JSON.stringify(original));
+  await assert.rejects(schedule(), /registrar retired/);
+  assert.deepEqual(JSON.parse(await readFile(previous, 'utf8')), original);
+  assert.deepEqual(JSON.parse(await readFile(path.join(journal, name), 'utf8')), original);
 });

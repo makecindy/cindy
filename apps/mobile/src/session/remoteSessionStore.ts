@@ -59,7 +59,7 @@ import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
-import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts } from '@/session/interactionDraftStore';
+import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
 import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
@@ -300,6 +300,14 @@ const messages = {
 const listMessageKeys = new Map<string, Set<string>>();
 const livePlanSnapshots = new Map<string, Map<string, LivePlanSnapshot>>();
 const pendingInteractions = new Map<string, PendingInteraction[]>();
+interface PendingInteractionReads {
+  version: object;
+  started: number;
+  committed: number;
+  active: number;
+  lastChangeByKey: Map<string, number>;
+}
+const pendingInteractionReads = new Map<string, PendingInteractionReads>();
 const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
 const pendingInteractionsAuthoritative = new Set<string>();
@@ -712,6 +720,67 @@ type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
 };
 const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
 let nextSessionAttentionReceiptVersion = 0;
+type ManualUnreadHold = {
+  token: symbol;
+  state: 'pending' | 'bound';
+  completionToken?: string;
+};
+export interface ManualUnreadHoldHandle {
+  bind(completionToken?: string): void;
+  release(): void;
+}
+const activeViewedSessionTokens = new Map<string, Set<{ token: symbol; deviceId?: string }>>();
+const manualUnreadHolds = new Map<string, Set<ManualUnreadHold>>();
+
+function normalizeManualUnreadToken(completionToken: string | undefined): string | undefined {
+  return typeof completionToken === 'string' && completionToken.length > 0 && completionToken.length <= 128
+    ? completionToken
+    : undefined;
+}
+
+function isManualUnreadLiveActivity(activity: RemoteSessionLiveActivity | undefined): boolean {
+  return activity?.phase === 'completed'
+    && activity.attention === true
+    && typeof activity.completionToken === 'string'
+    && activity.completionToken.startsWith('manual:');
+}
+
+function matchesBoundManualUnreadHold(
+  hold: Pick<ManualUnreadHold, 'completionToken'>,
+  activity: RemoteSessionLiveActivity | undefined,
+): boolean {
+  if (!activity || activity.phase !== 'completed' || activity.attention !== true) return false;
+  if (hold.completionToken !== undefined) {
+    return activity.completionToken === hold.completionToken;
+  }
+  return activity.completionToken === undefined;
+}
+
+function reconcileManualUnreadHoldsForActivity(
+  sessionId: string,
+  activity: RemoteSessionLiveActivity | undefined,
+): void {
+  const holds = manualUnreadHolds.get(sessionId);
+  if (!holds || holds.size === 0) return;
+  for (const hold of holds) {
+    if (hold.state === 'bound' && !matchesBoundManualUnreadHold(hold, activity)) {
+      holds.delete(hold);
+    }
+  }
+  if (holds.size === 0) manualUnreadHolds.delete(sessionId);
+}
+
+function hasActiveViewedSession(sessionId: string, deviceId?: string): boolean {
+  const entries = activeViewedSessionTokens.get(sessionId);
+  if (!entries || entries.size === 0) return false;
+  if (!deviceId) return true;
+  for (const entry of entries) {
+    if (!entry.deviceId || entry.deviceId === deviceId || sessionStateWriteAllowed(sessionId, deviceId)) {
+      return true;
+    }
+  }
+  return false;
+}
 function readSessionActivityMarker(sessionId: string): string | undefined {
   const deviceId = sessionDeviceIndex.get(sessionId);
   const shard = deviceId ? shards.get(deviceId) : undefined;
@@ -1142,12 +1211,20 @@ function bumpHomeStatusVersion(): void {
   homeStatusNotifyPending = true;
 }
 
+function recordInteractionChange(sessionId: string, key: string): void {
+  const reads = pendingInteractionReads.get(sessionId);
+  if (!reads) return;
+  reads.version = {};
+  reads.lastChangeByKey.set(key, reads.started);
+}
+
 function setPendingInteractionState(sessionId: string, next: PendingInteraction[]): void {
   pendingInteractions.set(sessionId, next);
   bumpHomeStatusVersion();
 }
 
 function deletePendingInteractionState(sessionId: string): boolean {
+  pendingInteractionReads.delete(sessionId);
   const changed = pendingInteractions.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -1196,8 +1273,14 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
   }, delay);
 }
 
-function deleteSessionLiveActivity(sessionId: string): boolean {
+function deleteSessionLiveActivity(
+  sessionId: string,
+  options?: { preserveManualUnreadHold?: boolean },
+): boolean {
   if (errorLiveActivityExpiresAt.delete(sessionId)) scheduleErrorLiveActivityExpiryTimer();
+  if (!options?.preserveManualUnreadHold) {
+    reconcileManualUnreadHoldsForActivity(sessionId, undefined);
+  }
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -1386,6 +1469,7 @@ function sessionStateReadAllowed(sessionId: string, deviceId: string | undefined
 function clearSourcedSessionState(sessionId: string, sources: Map<string, string>): void {
   sources.delete(sessionId);
   if (sources === sessionInteractionSources) {
+    prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
   } else {
@@ -1481,6 +1565,7 @@ function invalidateSessionMessageWindowState(
 }
 
 function removeSessionRuntimeState(sessionId: string): void {
+  prunePluginPublishDrafts(sessionId);
   sessionRuntimeSources.delete(sessionId);
   sessionInteractionSources.delete(sessionId);
   protectedQuestions.delete(sessionId);
@@ -3839,7 +3924,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
     changed = pendingInteractionsAuthoritative.delete(sessionId) || changed;
     changed = invalidateInputProjectionForOffline(sessionId) || changed;
     bumpInputProjectionAuthorityEpoch(sessionId);
-    changed = deleteSessionLiveActivity(sessionId) || changed;
+    changed = deleteSessionLiveActivity(sessionId, { preserveManualUnreadHold: true }) || changed;
     changed = sessionGoalStatus.delete(sessionId) || changed;
     changed = sessionTaskUpdates.delete(sessionId) || changed;
     changed = sessionParkedTaskUpdates.delete(sessionId) || changed;
@@ -3866,6 +3951,8 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 }
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
+  pendingInteractionReads.delete(sessionId);
+  prunePluginPublishDrafts(sessionId);
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
   void clearHistoryDisk(deviceId, sessionId);
@@ -3898,6 +3985,10 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   sessionsOpenedInDetail.delete(sessionId);
   clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
+}
+
+function isBackgroundInteraction(item: PendingInteraction): boolean {
+  return item.request.kind === 'phone_diagnostics' || item.request.kind === 'plugin_publish_confirm';
 }
 
 export const remoteSessionStore = {
@@ -4156,14 +4247,14 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
+  hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): boolean {
     if (!deviceId || rawSessions.length === 0 || sessionListRefreshSeen.has(deviceId)
-      || deviceSessionListMutationEpochs.has(deviceId)) return;
+      || deviceSessionListMutationEpochs.has(deviceId)) return false;
     const existing = shards.get(deviceId);
     const existingIds = new Set(existing?.sessions.map((session) => session.id));
     const missing = rawSessions.filter((session) => !existingIds.has(session.id)
       && sessionPendingWrites.pendingFields(session.id).length === 0);
-    if (missing.length === 0) return;
+    if (missing.length === 0) return false;
     const currentDeviceName = resolveStoredDeviceName(deviceId, existing?.deviceName ?? '', deviceName);
     shards.set(deviceId, {
       deviceId,
@@ -4172,6 +4263,7 @@ export const remoteSessionStore = {
         stamp({ ...s, cacheSeeded: true }, deviceId, currentDeviceName))],
     });
     recomputeSessions();
+    return true;
   },
 
   upsertDeviceSession(
@@ -4428,6 +4520,7 @@ export const remoteSessionStore = {
       return { cleared: false, previous, incomingEpoch };
     }
     markSessionMakerActivity(sessionId);
+    manualUnreadHolds.delete(sessionId);
     const receiptVersion = ++nextSessionAttentionReceiptVersion;
     suppressedSessionActivity.set(sessionId, {
       ...suppression,
@@ -4483,6 +4576,109 @@ export const remoteSessionStore = {
 
   getSessionActivityIncomingEpoch(sessionId: string): number {
     return sessionActivityIncomingEpochs.get(sessionId) ?? 0;
+  },
+
+  registerViewedSession(sessionId: string, deviceId?: string): () => void {
+    if (!sessionId) return () => {};
+    const entry = { token: Symbol('viewed-session'), deviceId: deviceId || undefined };
+    let entries = activeViewedSessionTokens.get(sessionId);
+    if (!entries) {
+      entries = new Set();
+      activeViewedSessionTokens.set(sessionId, entries);
+    }
+    entries.add(entry);
+    return () => {
+      const current = activeViewedSessionTokens.get(sessionId);
+      if (!current) return;
+      current.delete(entry);
+      if (current.size === 0) {
+        activeViewedSessionTokens.delete(sessionId);
+        if (manualUnreadHolds.delete(sessionId)) emit();
+      }
+    };
+  },
+
+  holdManualUnreadWhileViewed(sessionId: string, deviceId?: string): ManualUnreadHoldHandle | null {
+    if (!sessionId || !hasActiveViewedSession(sessionId, deviceId)) return null;
+    const hold: ManualUnreadHold = { token: Symbol('manual-unread-hold'), state: 'pending' };
+    let holds = manualUnreadHolds.get(sessionId);
+    if (!holds) {
+      holds = new Set();
+      manualUnreadHolds.set(sessionId, holds);
+    }
+    holds.add(hold);
+    const release = () => {
+      const current = manualUnreadHolds.get(sessionId);
+      if (!current || !current.delete(hold)) return;
+      if (current.size === 0) manualUnreadHolds.delete(sessionId);
+      emit();
+    };
+    const bind = (completionToken?: string) => {
+      const current = manualUnreadHolds.get(sessionId);
+      if (!current || !current.has(hold)) return;
+      const normalizedToken = normalizeManualUnreadToken(completionToken);
+      const liveActivity = sessionLiveActivity.get(sessionId);
+      if (!matchesBoundManualUnreadHold({ completionToken: normalizedToken }, liveActivity)) {
+        release();
+        return;
+      }
+      hold.state = 'bound';
+      hold.completionToken = normalizedToken;
+    };
+    return { bind, release };
+  },
+
+  isManualUnreadHeld(sessionId: string, deviceId?: string): boolean {
+    if (!hasActiveViewedSession(sessionId, deviceId)) return false;
+    const holds = manualUnreadHolds.get(sessionId);
+    if (!holds || holds.size === 0) return false;
+    const current = this.getSessionLiveActivity(sessionId, deviceId) ?? undefined;
+    for (const hold of holds) {
+      if (hold.state === 'pending' || matchesBoundManualUnreadHold(hold, current)) {
+        return true;
+      }
+    }
+    return false;
+  },
+
+  applyManualSessionUnread(
+    deviceId: string | undefined,
+    sessionId: string,
+    completionToken?: string,
+    expectedIncomingEpoch?: number,
+  ): boolean {
+    if (!sessionId) return false;
+    if (!sessionStateWriteAllowed(sessionId, deviceId)) return false;
+    if (
+      expectedIncomingEpoch !== undefined
+      && (sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch
+    ) {
+      return false;
+    }
+    const existing = this.getSessionLiveActivity(sessionId, deviceId);
+    const runStatus = readSessionRunStatus(sessionId);
+    if (
+      existing?.phase === 'running'
+      || existing?.phase === 'needs-interaction'
+      || runStatus.isRunning
+      || runStatus.sideTaskRunning
+    ) {
+      return false;
+    }
+    if (!acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return false;
+    const normalizedToken = normalizeManualUnreadToken(completionToken);
+    suppressedSessionActivity.delete(sessionId);
+    markSessionMakerActivity(sessionId);
+    const changed = writeSessionLiveActivity(sessionId, {
+      sessionId,
+      phase: 'completed',
+      compactDetail: '',
+      attention: true,
+      ...(normalizedToken ? { completionToken: normalizedToken } : {}),
+    });
+    bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+    if (changed) emit();
+    return true;
   },
 
   subscribeSessionActivitySuperseded(
@@ -5149,10 +5345,47 @@ export const remoteSessionStore = {
     emit();
   },
 
+  async syncPendingInteractions(
+    sessionId: string,
+    deviceId: string,
+    read: (version: object) => Promise<PendingInteraction[]>,
+    isCurrent: () => boolean,
+    options: { finalizeStreaming?: boolean } = {},
+  ): Promise<boolean> {
+    const reads = pendingInteractionReads.get(sessionId) ?? {
+      version: {}, started: 0, committed: 0, active: 0, lastChangeByKey: new Map<string, number>(),
+    };
+    pendingInteractionReads.set(sessionId, reads);
+    const generation = ++reads.started;
+    reads.active++;
+    try {
+      const list = await read(reads.version);
+      if (!Array.isArray(list) || !isCurrent() || pendingInteractionReads.get(sessionId) !== reads
+        || generation < reads.committed || !sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)) {
+        return false;
+      }
+      reads.committed = generation;
+      reads.version = {};
+      const changedDuringRead = reads.lastChangeByKey.size
+        ? (key: string) => (reads.lastChangeByKey.get(key) ?? 0) >= generation
+        : undefined;
+      this.setPendingInteractions(sessionId, list, { deviceId, ...options, changedDuringRead });
+      return true;
+    } finally {
+      if (--reads.active === 0 && pendingInteractionReads.get(sessionId) === reads) {
+        pendingInteractionReads.delete(sessionId);
+      }
+    }
+  },
+
   setPendingInteractions(
     sessionId: string,
     list: readonly PendingInteraction[],
-    options: { finalizeStreaming?: boolean; deviceId?: string } = {},
+    options: {
+      finalizeStreaming?: boolean;
+      deviceId?: string;
+      changedDuringRead?: (key: string) => boolean;
+    } = {},
   ): void {
     if (!acceptSessionStateSource(sessionId, options.deviceId, sessionInteractionSources)) return;
     const sessionPrefix = interactionResolveKey(sessionId, '');
@@ -5161,10 +5394,15 @@ export const remoteSessionStore = {
       .filter((id): id is string => typeof id === 'string' && id.length > 0));
     for (const key of [...confirmedInteractionDismissals]) {
       if (!key.startsWith(sessionPrefix)) continue;
-      if (!presentIds.has(key.slice(sessionPrefix.length))) confirmedInteractionDismissals.delete(key);
+      const id = key.slice(sessionPrefix.length);
+      if (!presentIds.has(id) && !options.changedDuringRead?.(`request:${id}`)) confirmedInteractionDismissals.delete(key);
     }
-    const currentByRequestId = interactionsByRequestId(pendingInteractions.get(sessionId) ?? emptyPendingInteractions);
-    const next = dedupeInteractions(list
+    const current = pendingInteractions.get(sessionId) ?? emptyPendingInteractions;
+    const currentByRequestId = interactionsByRequestId(current);
+    const snapshot = options.changedDuringRead
+      ? reconcilePendingInteractionChanges(list, current, options.changedDuringRead)
+      : list;
+    const next = dedupeInteractions(snapshot
       .filter((item) => !isInteractionResolveSuppressed(sessionId, item))
       .map((item) => {
         const requestId = item.request.requestId;
@@ -5173,7 +5411,9 @@ export const remoteSessionStore = {
           typeof requestId === 'string' ? currentByRequestId.get(requestId) : undefined,
         );
       }));
-    const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
+    prunePluginPublishDrafts(sessionId, new Set(next.flatMap(({ request }) =>
+      request.kind === 'plugin_publish_confirm' && typeof request.requestId === 'string' ? [request.requestId] : [])));
+    const streamingChanged = options.finalizeStreaming === true && next.some(item => !isBackgroundInteraction(item))
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
@@ -5217,8 +5457,14 @@ export const remoteSessionStore = {
     sessionId: string,
     projection: unknown,
     expectedEpoch: number,
-    options: { expectedRemoteEpoch?: number; acceptedClientId?: string; source?: QueueProjectionSource } = {},
+    options: {
+      expectedRemoteEpoch?: number;
+      expectedDeviceId?: string;
+      acceptedClientId?: string;
+      source?: QueueProjectionSource;
+    } = {},
   ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.expectedDeviceId)) return false;
     const { expectedRemoteEpoch, acceptedClientId, source } = options;
     const remoteEpoch = inputProjectionRemoteEpochs.get(sessionId) ?? inputProjectionRemoteEpochFloor;
     const currentEpoch = inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
@@ -5421,8 +5667,10 @@ export const remoteSessionStore = {
           || (sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
-        suppressedSessionActivity.delete(sessionId);
-        changed = deleteSessionLiveActivity(sessionId) || changed;
+        if (!isManualUnreadLiveActivity(sessionLiveActivity.get(sessionId))) {
+          suppressedSessionActivity.delete(sessionId);
+          changed = deleteSessionLiveActivity(sessionId, { preserveManualUnreadHold: true }) || changed;
+        }
         const current = readSessionRunStatus(sessionId);
         changed = writeSessionRunStatus(sessionId, {
           ...current,
@@ -5438,9 +5686,10 @@ export const remoteSessionStore = {
 
   applyInteractionRequest(sessionId: string, item: PendingInteraction): void {
     if (isInteractionResolveSuppressed(sessionId, item)) return;
-    const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
-    const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
-    const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
+    recordInteractionChange(sessionId, interactionDedupeKey(item));
+    const background = isBackgroundInteraction(item);
+    const streamingChanged = !background && flushAndFinalizeRemoteStreamingMessages(sessionId);
+    const reconnectCleared = !background && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
     const requestId = item.request.requestId;
     const fresher = pickFresherInteraction(
@@ -5459,6 +5708,7 @@ export const remoteSessionStore = {
   },
 
   dismissInteraction(sessionId: string, requestId: string): void {
+    recordInteractionChange(sessionId, `request:${requestId}`);
     const existing = pendingInteractions.get(sessionId) ?? [];
     const next = existing.filter((i) => i.request.requestId !== requestId);
     if (next.length === existing.length) return;
@@ -5822,6 +6072,7 @@ export const remoteSessionStore = {
           clearAskUserDraft(requestId);
         }
         clearIssueConfirmDraft(requestId);
+        clearPluginPublishDraft(requestId);
         this.dismissInteraction(sessionId, requestId);
         if (messageChanged && !pendingItem) emit();
       }
@@ -6396,6 +6647,7 @@ export const remoteSessionStore = {
       pendingInteractions.clear();
       bumpHomeStatusVersion();
     }
+    pendingInteractionReads.clear();
     pendingInteractionsAuthoritative.clear();
     inFlightInteractionResolves.clear();
     confirmedInteractionDismissals.clear();
@@ -6417,6 +6669,8 @@ export const remoteSessionStore = {
     errorLiveActivityExpiresAt.clear();
     clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
+    activeViewedSessionTokens.clear();
+    manualUnreadHolds.clear();
     sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
     sessionRuntimeSources.clear();
@@ -6823,6 +7077,21 @@ export const remoteSessionStore = {
 sessionMessageLifecycle.setReclaimer((sessionId, reason) =>
   remoteSessionStore.releaseSessionRuntimeState(sessionId, { reason }));
 
+function reconcilePendingInteractionChanges(
+  list: readonly PendingInteraction[],
+  current: readonly PendingInteraction[],
+  changed: (key: string) => boolean,
+): PendingInteraction[] {
+  const incoming = interactionsByRequestId(list);
+  const result = list.filter(item => !changed(interactionDedupeKey(item)));
+  for (const item of current) {
+    if (!changed(interactionDedupeKey(item))) continue;
+    const id = item.request.requestId;
+    result.push(pickFresherInteraction(item, id ? incoming.get(id) : undefined));
+  }
+  return result;
+}
+
 function dedupeInteractions(list: readonly PendingInteraction[]): PendingInteraction[] {
   const byId = new Map<string, PendingInteraction>();
   for (const item of list) {
@@ -7060,6 +7329,7 @@ function writeSessionLiveActivity(
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
+  reconcileManualUnreadHoldsForActivity(sessionId, next);
   syncLiveActivityErrorExpiry(sessionId, next);
   bumpHomeStatusVersion();
   return true;

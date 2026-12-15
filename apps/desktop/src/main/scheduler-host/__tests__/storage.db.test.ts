@@ -313,6 +313,40 @@ function createStorageHarness(queries?: { query: string; params: unknown[] }[], 
   };
 }
 
+it('keeps on-time SQLite run bytes unchanged and adds a plain note only for a sleep catch-up', async () => {
+  const plannedAt = Date.parse('2026-12-14T14:05:00Z');
+  const resultText = '原始结果  \n第二行';
+  const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+  const run = async (canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'], lateMs = 0) => {
+    const h = createStorageHarness();
+    let now = plannedAt - 60_000;
+    const scheduler = new Scheduler({
+      canTick, storage: h.storage, clock: { now: () => now }, suspendGapMs: 0, generateId: () => 'run-id',
+      runner: { fire: async () => ({ sessionId: '', resultText }) },
+    });
+    try {
+      await h.storage.insert(baseSchedule({ cronExpr: '* * * * *', timezone: 'UTC',
+        createdAt: now, updatedAt: now, nextFireAt: plannedAt,
+      }));
+      await scheduler.start();
+      now = plannedAt + lateMs;
+      await scheduler.tick();
+      return h.sqlite.prepare('SELECT * FROM schedule_runs').get();
+    } finally {
+      await scheduler.stop();
+      h.close();
+    }
+  };
+  const baseline = await run();
+  expect(baseline).toMatchObject({ status: 'success', result_text: resultText, error_msg: null });
+  expect(await run(() => true)).toEqual(baseline);
+  const backgroundDelay = await run(() => true, 180_000);
+  expect(backgroundDelay).toMatchObject({ result_text: resultText, fired_at: plannedAt + 180_000 });
+  expect(await run(due => due ? 'sleep-catch-up' : true, 180_000)).toEqual({
+    ...(backgroundDelay as object), result_text: resultText + '\n\n' + note,
+  });
+});
+
 it('bounds timed-out replans and restores a claimed interval through the worker', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'scheduler-replan-'));
   const dbPath = join(dir, 'scheduler.db');
@@ -541,6 +575,43 @@ it.each(['late write', 'pause/resume'] as const)('preserves the shared cron slot
     first.close();
     second.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['new task', 'existing task', 'ordinary session', 'bound schedule'] as const)('verifies the original standalone run during recovery: %s', async mode => {
+  const h = createStorageHarness();
+  const task = 'continued-task';
+  const runId = 'interrupted-run';
+  const schedule = baseSchedule({ targetSessionId: mode === 'bound schedule' ? task : undefined });
+  const active = () => scheduler.isActiveStandaloneRun(schedule.id, runId, task);
+  const checks: boolean[] = [];
+  const scheduler = new Scheduler({
+    storage: h.storage, generateId: () => 'unexpected', clock: { now: () => schedule.createdAt + 50 },
+    runner: { fire: async (_, ctx) => {
+      checks.push(active());
+      await ctx.onSessionBound?.(task);
+      checks.push(active(), scheduler.isActiveStandaloneRun(schedule.id, runId, 'other'));
+      ctx.onTurnActive?.(task);
+      checks.push(active());
+      return { sessionId: task, resultText: 'continued' };
+    } },
+  });
+  try {
+    h.sqlite.prepare(`INSERT INTO sessions (id, title, source, created_at, active_turn_started_at, last_turn_ended_at, status)
+      VALUES (?, 'task', ?, ?, 20, 0, 'active')`).run(task, mode === 'ordinary session' ? 'desktop' : 'scheduler', mode === 'existing task' ? 5 : 12);
+    await h.storage.insert(schedule);
+    await h.storage.insertRun({ id: runId, scheduleId: schedule.id, sessionId: task,
+      firedAt: 10, finishedAt: 25, status: 'interrupted', errorMsg: 'app restarted' });
+    h.sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('input', 'input', ?, 'user', 'continue', ?, 15)`).run(task, JSON.stringify({ origin: { kind: 'scheduler', scheduleId: schedule.id, runId } }));
+    await scheduler.start();
+    const resumed = await scheduler.resumeInterruptedRun(task, undefined, runId);
+    await expect(resumed!.completion).resolves.toMatchObject({ runId });
+    expect(checks).toEqual([false, mode === 'new task', false, mode === 'new task']);
+    expect(active()).toBe(false);
+  } finally {
+    await scheduler.stop();
+    h.close();
   }
 });
 

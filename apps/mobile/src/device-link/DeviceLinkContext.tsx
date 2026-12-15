@@ -57,6 +57,7 @@ import {
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
@@ -261,6 +262,7 @@ import {
   SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL,
 } from '@/session/remoteProjectOrder';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { recoverQueueEditUnlocks } from '@/session/remoteQueueEditLock';
 import { applyMobileVoiceDictionarySnapshot } from '@/session/mobileVoiceDictionaryCache';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import {
@@ -271,6 +273,7 @@ import {
   classifyLinkOpenFailure,
   clearDeviceResponsivenessTrackingFor,
   createDeviceSendCohort,
+  createDeviceUnresponsiveError,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
   expediteDeviceResponsivenessProbe,
   isDeviceProbeDue,
@@ -486,6 +489,7 @@ const CONTROLLER_CAPABILITIES = [
 ];
 const SAME_ACCOUNT_CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   ...CONTROLLER_CAPABILITIES, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ];
@@ -1085,6 +1089,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
       }
     };
+    const rejectBeforeReuse = !allowProbe && !pendingReplyRecovery
+      ? () => {
+          if (!unresponsiveDevicesStore.has(deviceId)) return undefined;
+          try {
+            checkAvailability();
+          } catch (err) {
+            return err;
+          }
+          return createDeviceUnresponsiveError(deviceId);
+        }
+      : undefined;
     const previous = refreshSettled ? openLinkInFlightRef.current.get(deviceId) : undefined;
     const tracked = getOrCreatePresenceTrackedRequest(
       openLinkInFlightRef.current,
@@ -1096,8 +1111,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           noteSharedTaskPeerOffline(client, deviceId, err);
           throw err;
         }),
-      { retainSuccessful: true, refreshSettled },
+      { retainSuccessful: true, refreshSettled, rejectBeforeReuse },
     );
+    if (openLinkInFlightRef.current.get(deviceId) !== tracked) return tracked;
     if (previous && previous !== tracked) refreshedOpenLinksRef.current.set(previous, tracked);
     ownRequest = tracked;
     if (!presendRecovery) explicitOpenLinksRef.current.add(tracked);
@@ -1338,6 +1354,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
 
     const result = await rehydrateDeviceLinkPeer(plan, {
+      hasTopic: (deviceId, topic) => registryRef.current.hasTopic(deviceId, topic),
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
         || client !== clientRef.current
@@ -3070,6 +3087,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
     JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]), openLink);
 
+  useEffect(() => {
+    const recover = () => recoverQueueEditUnlocks(deviceId => {
+      const generation = getReadRecoveryGeneration(deviceId);
+      return generation === undefined ? undefined : JSON.stringify([generation, readRecoveryForegroundVersion]);
+    });
+    recover();
+    return unresponsiveDevicesStore.subscribe(recover);
+  }, [getReadRecoveryGeneration, status, connectionEpoch, crossAccountState.status,
+    crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]);
+
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
       ? crossAccountState : { status, connectionEpoch, connectionIssue }
@@ -3283,12 +3310,17 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
   ), [value]);
   useEffect(() => {
     let mounted = true;
-    void import('@/debug/visualMock')
-      .then(({ prepareVisualMockDeviceLinkContext }) => prepareVisualMockDeviceLinkContext())
-      .then((context) => {
-        if (mounted) setValue(context);
-      });
-    return () => { mounted = false; };
+    let unsubscribe: (() => void) | undefined;
+    void import('@/debug/visualMock').then(async (mock) => {
+      const context = await mock.prepareVisualMockDeviceLinkContext();
+      if (!mounted) return;
+      setValue(context);
+      unsubscribe = mock.subscribeVisualPeerReconnect(() => setValue(mock.createVisualMockDeviceLinkContext()));
+    });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
   }, []);
   if (!value || !stateStore) return null;
   return <DeviceLinkActionsContext.Provider value={value}>
@@ -3556,7 +3588,6 @@ async function rebuildSessionSnapshot(
     ? null
     : remoteSessionStore.captureUnenteredSessionMessageAuthority(sessionId);
   const snapshotScope = { deviceId, sessionId, connectionEpoch, subscriptionIdentity: opts?.subscriptionIdentity };
-  const pendingSnapshotAtRequestStart = remoteSessionStore.getPendingInteractions(sessionId);
   const applyHistory = (value: RemoteMessage[], moreBeyondWindow: boolean) => {
     if (!isCurrent()) return false;
     if (Array.isArray(value)) {
@@ -3575,14 +3606,6 @@ async function rebuildSessionSnapshot(
       ) {
         return remoteSessionStore.setLatestMessageWindow(sessionId, value, windowOptions);
       }
-    }
-    return false;
-  };
-  const applyPending = (value: PendingInteraction[]) => {
-    if (!isCurrent()) return false;
-    if (Array.isArray(value)) {
-      remoteSessionStore.setPendingInteractions(sessionId, value, { finalizeStreaming: true, deviceId });
-      return true;
     }
     return false;
   };
@@ -3657,17 +3680,23 @@ async function rebuildSessionSnapshot(
   };
   const [history, pending, projection, goal] = await Promise.all([
     measured('history', readHistory(), (applied) => applied),
-    measured('pending', runSessionPendingInteractionsSnapshotSingleFlight(
-      snapshotScope,
-      pendingSnapshotAtRequestStart,
-      () => sendInvokeWithAccessHandling<PendingInteraction[]>(
-        client,
-        deviceId,
-        'maker:get-pending-interactions',
-        [sessionId],
-        sendOpts,
+    measured('pending', remoteSessionStore.syncPendingInteractions(
+      sessionId,
+      deviceId,
+      (version) => runSessionPendingInteractionsSnapshotSingleFlight(
+        snapshotScope,
+        version,
+        () => sendInvokeWithAccessHandling<PendingInteraction[]>(
+          client,
+          deviceId,
+          'maker:get-pending-interactions',
+          [sessionId],
+          sendOpts,
+        ),
       ),
-    ), applyPending),
+      isCurrent,
+      { finalizeStreaming: true },
+    ), (applied) => applied),
     measured('projection', runSessionProjectionSnapshotSingleFlight(
       snapshotScope,
       projectionEpochAtRequestStart,

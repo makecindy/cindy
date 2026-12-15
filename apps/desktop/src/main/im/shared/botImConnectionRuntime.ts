@@ -14,8 +14,9 @@ import { clearDirectDeliveries, directDeliveryDirectory } from '../imessage/dire
 import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
 import { BOT_IM_CONNECTION_CHANGED_EVENT, PERSONAL_FEISHU_CONNECTION_ID, isBotImGroupChatId, type BotImConnectionRecord } from '../../../shared/botImConnection';
-import { isBotImConnectionId, updateBotImConnectionRecord } from './botImConnectionStore';
-import { createTeammateImRuntime } from './botImConnectionRuntimeCore';
+import { isBotImConnectionId, listBotImConnectionsForBot, readBotImConnection, secretKeyPrefixFor, updateBotImConnectionRecord } from './botImConnectionStore';
+import { createTeammateImRuntime, IDENTITY_SECRET_KEY, type BotImConnectionRuntimeDeps } from './botImConnectionRuntimeCore';
+import { regionalClientGate, regionalPlatformOf } from '../regionalClientHandoff.js';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 
 export type { BotImSettingsIdentity, BotImConnectionRuntimeDeps, BotImConnectionAddOptions, BotImTransportInstance } from './botImConnectionRuntimeCore';
@@ -39,7 +40,11 @@ const runtime = createTeammateImRuntime({
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
     };
   },
-  assertWritable: assertDesktopImWritable, credentials: ownerScopedImSecrets, readBotProfileStatus,
+  assertWritable: (channel) => {
+    assertDesktopImWritable(channel);
+    if (channel) regionalClientGate.assert(channel);
+  },
+  credentials: ownerScopedImSecrets, readBotProfileStatus,
   archiveLanes: routeKeyPrefix => archiveBotChannelLanes({ routeKeyPrefix }),
   directDeliveryDirectory, clearDirectDeliveries, readWechatChannelSettings,
   writeWechatBinding: (botId, check) => writeWechatCompanionBinding(botId, undefined, check),
@@ -61,22 +66,41 @@ const runtime = createTeammateImRuntime({
 });
 
 export const {
-  beginBotImRetirement, configureBotImConnectionRuntime, buildBotImConnectionListPayload,
+  regionalTeammates, beginBotImRetirement, buildBotImConnectionListPayload,
   startBotImConnections, getBotIMessageDirectTarget, getBotIMessageLaneTarget,
   getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
-  assertBotImConnectionAddable, addBotImConnection, listTeammateIMessageGroups,
+  assertBotImConnectionAddable, listTeammateIMessageGroups,
   configureTeammateIMessageGroup, getBotIMessageConfig, updateBotIMessageConfig,
   listBotImConnectionGroups, setBotImConnectionGroupMode, listBotImDiscordChannels,
-  setBotImDiscordChannelAccess, setBotImFeishuReplySetting, removeBotImConnection, setWechatCompanionBinding,
-  removeBotImConnectionsForBot, stopBotImConnections,
+  setBotImDiscordChannelAccess, setBotImFeishuReplySetting, stopBotImConnections,
   __testing,
 } = runtime;
+
+const regionalScope = (channel: () => string | null | undefined) => regionalClientGate.enabled() ? channel() ?? null : null;
+export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
+  runtime.configureBotImConnectionRuntime({
+    ...next,
+    create: record => regionalClientGate.wrapTeammate(record.channel, next.create(record), () =>
+      ownerScopedImSecrets.read(`${secretKeyPrefixFor(record.id)}${IDENTITY_SECRET_KEY[record.channel]}`)?.trim() || null),
+  });
+}
+export const addBotImConnection: typeof runtime.addBotImConnection = (input, options) =>
+  regionalClientGate.run(regionalScope(() => input.channel), () => runtime.addBotImConnection(input, options));
+export const removeBotImConnection = (id: string) =>
+  regionalClientGate.run(regionalScope(() => readBotImConnection(id)?.channel), () => runtime.removeBotImConnection(id));
+export const setWechatCompanionBinding: typeof runtime.setWechatCompanionBinding = (...args) =>
+  regionalClientGate.run('wechat', () => runtime.setWechatCompanionBinding(...args));
+export const removeBotImConnectionsForBot = (botId: string) =>
+  regionalClientGate.run(regionalScope(() => readWechatChannelSettings().companionBotId === botId
+    || listBotImConnectionsForBot(botId).some(record => regionalPlatformOf(record.channel)) ? 'wechat' : null),
+  () => runtime.removeBotImConnectionsForBot(botId));
 export { parseBotImConnectionAddInput };
 
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => runtime.listKnownGroups(record) });
 export const listBotImConnectionLanesForSettings = (id: string) => listBotImConnectionLanes(id, laneOptions());
-export const resetBotImConnectionLaneForSettings = (id: string, sessionId: string) =>
-  resetBotImConnectionLane(id, sessionId, laneOptions());
+export const resetBotImConnectionLaneForSettings = regionalTeammates.guard((id: string, sessionId: string) =>
+  resetBotImConnectionLane(id, sessionId, laneOptions()));
+const archiveLane = regionalTeammates.guard((id: string, sessionId: string) => archiveBotImConnectionLane(id, sessionId, laneOptions()));
 
 let ipcRegistered = false;
 export function registerBotImConnectionIpc(): void {
@@ -164,7 +188,7 @@ export function registerBotImConnectionIpc(): void {
     if (typeof p.sessionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(p.sessionId)) {
       throwIpcError('INVALID_PARAMS', 'sessionId is invalid');
     }
-    return archiveBotImConnectionLane(p.id, p.sessionId, laneOptions()).catch((error: unknown) => {
+    return archiveLane(p.id, p.sessionId).catch((error: unknown) => {
       if (isIpcError(error)) throw error;
       if (error instanceof Error && (error.message === 'ARCHIVE_CAPACITY_REACHED' || error.message === 'OWNER_CHANGED')) {
         throwIpcError('PRECONDITION_FAILED', error.message);

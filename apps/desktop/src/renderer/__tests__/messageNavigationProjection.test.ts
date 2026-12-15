@@ -84,6 +84,25 @@ describe('navigation projection', () => {
     },
   );
 
+  it('does not replay tool calls, results or reasoning when only the final answer streams', () => {
+    const derive = vi.fn(deriveNavRailEntries);
+    const project = createMessageNavigationProjection(derive);
+    const work = Array.from({ length: 100 }, (_, i): ChatMessage[] => [
+      { clientId: `think-${i}`, role: 'thinking', content: 'Planning' },
+      { clientId: `call-${i}`, role: 'tool_use', toolUseId: `tool-${i}`, content: '' },
+      { clientId: `result-${i}`, role: 'tool_result', toolUseId: `tool-${i}`, content: 'Done' },
+    ]).flat();
+    const history = [...prefix, user('u2'), answer('intro'), ...work];
+    const live = answer('live', { isStreaming: true });
+    project([...history, live], true);
+    derive.mockClear();
+    for (const content of ['Updated', '<!-- hidden -->', 'New conclusion']) {
+      const rows = [...history, { ...live, content }];
+      expect(project(rows, true)).toEqual(deriveNavRailEntries(rows));
+    }
+    expect(derive.mock.calls.map(([rows]) => rows.length)).toEqual([3, 3, 3]);
+  });
+
   it('keeps array identity when the visible excerpt is unchanged, including after a sealed answer', () => {
     for (const sealed of [false, true]) for (const copyHistory of [false, true]) {
       const project = createMessageNavigationProjection();
@@ -103,7 +122,7 @@ describe('navigation projection', () => {
 
   it('invalidates on earlier edits, prepend, reorder, deletion and clearing', () => {
     const project = createMessageNavigationProjection();
-    let rows = [...prefix, user('u2'), answer('live', { isStreaming: true })];
+    const rows = [...prefix, user('u2'), answer('live', { isStreaming: true })];
     project(rows, true);
     for (const next of [
       rows.map((row) => (row.clientId === 'u1' ? { ...row, content: 'Edited question' } : row)),

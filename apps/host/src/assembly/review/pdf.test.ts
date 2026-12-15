@@ -226,6 +226,50 @@ test('failed initial RSS lookup returns no worker bytes and leaves the slot reus
   } finally { await pool.dispose(); }
 });
 
+test('Linux RSS sampling rechecks a missing reading before reporting a live worker failure', { skip: process.platform !== 'linux' }, async () => {
+  const entry = path.join(sessionDir, 'linux-sample-supervisor.mjs');
+  const fixture = path.join(sessionDir, 'linux-sample');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import { promises as sampleFs, readFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const readSampleFile = sampleFs.readFile.bind(sampleFs);
+      let exitStat;
+      sampleFs.readFile = async (file, ...args) => {
+        if (file === exitStat?.file) return exitStat.stat;
+        if (typeof file !== 'string' || !file.startsWith('/proc/') || !file.endsWith('/status')) return readSampleFile(file, ...args);
+        const row = readFileSync(${JSON.stringify(fixture)}, 'utf8');
+        if (row === 'exiting' || row === 'zombie') {
+          const pid = Number(file.split('/')[2]);
+          const statFile = '/proc/' + pid + '/stat';
+          const stat = readFileSync(statFile, 'utf8');
+          const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+          if (Number(fields[1]) !== process.pid) throw new Error('Expected the fixture parser');
+          fields[0] = row === 'exiting' ? 'R' : 'Z';
+          fields[6] = row === 'exiting' ? '4' : '0';
+          exitStat = { file: statFile, stat: pid + ' (node) ' + fields.join(' ') };
+          setImmediate(() => process.kill(pid, 'SIGKILL'));
+        }
+        return 'State:\\tR (running)\\n' + (exitStat || row === 'missing' ? '' : 'VmRSS:\\t' + row + ' kB\\n');
+      };
+      syncBuiltinESMExports();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    for (const row of ['exiting', 'zombie']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /PDF worker exited/, row);
+    }
+    for (const row of ['missing', 'invalid', '0', '262145']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /memory limit or invalid reading/, row);
+    }
+    await writeFile(fixture, '262144');
+    assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok']);
+  } finally { await pool.dispose(); }
+});
+
 test('macOS RSS sampling preserves worker exit and rejects unusable live samples', { skip: process.platform !== 'darwin' }, async () => {
   const entry = path.join(sessionDir, 'sample-supervisor.mjs');
   const fixture = path.join(sessionDir, 'ps-sample');

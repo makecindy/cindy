@@ -53,6 +53,21 @@ it('uses a Host-restored authorization snapshot without reviving live or decorat
   })).toBe('');
 });
 
+it.each([
+  { kind: 'file-write', path: '/repo/report.txt' },
+  { kind: 'exec', command: 'npm test' },
+] as const)('requests confirmation for $kind when inherited Lead authorization was revoked', async action => {
+  const input = {
+    agentKind: 'pi', model: 'mock', userIntent: '', action, workspaceRoots: roots, platform: 'linux',
+    orcaLeadAuthorization: { revision: 'guest', revoked: true },
+  } as const;
+  const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
+  expect((await resolveAutoReviewDecision(input, reviewer)).verdict).toBe('ask');
+  expect((await resolveAutoReviewDecision(input, reviewer, true)).verdict).toBe('ask');
+  expect(reviewer).not.toHaveBeenCalled();
+  expect((await resolveAutoReviewDecision({ ...input, action: { kind: 'read', path: '/repo/report.txt' } }, reviewer)).verdict).toBe('allow');
+});
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();

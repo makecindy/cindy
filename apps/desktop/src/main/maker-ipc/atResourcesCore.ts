@@ -27,7 +27,8 @@ export function withManagedWorktreeAtResourceRoots(registeredRoots: AtResourceRo
 }
 
 export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: AtResourceRoots,
-  check: () => void, prepareSkillLinks?: (root: ProjectRootIdentity, check: () => void) => Promise<unknown>, reply?: AtResourceReply) {
+  check: () => void, prepareSkillLinks?: (root: ProjectRootIdentity, check: () => void) => Promise<unknown>, reply?: AtResourceReply,
+  signal?: AbortSignal) {
   check();
   let result: ScanAtResourcesResult;
   let prepareReply: AtResourceRoot['prepareReply'];
@@ -46,7 +47,7 @@ export async function scanAtResourceCatalog(kind: unknown, input: unknown, regis
       check();
       await prepareSkillLinks(root, check);
     }
-    result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check);
+    result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check, signal);
     check();
     prepareReply = root.prepareReply;
   } catch (error) {

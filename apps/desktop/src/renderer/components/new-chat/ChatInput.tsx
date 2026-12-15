@@ -1,5 +1,6 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
+import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
 import { WinterCap } from '@/components/xmas/WinterDecor';
 import {
   useCallback,
@@ -1450,7 +1451,11 @@ export function ChatInput({
   const sessionModelLoading = Boolean(sessionId && !initialModel && !runtimeEffective?.model);
   const localVendorDefaults =
     getDraft().lastByVendor[vendorKey === 'pi' ? 'pi' : vendorKey === 'codex' ? 'codex' : 'cc'];
-  const storedIntent = sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null;
+  const storedIntent = useSyncExternalStore(
+    useCallback((notify) => sessionId ? makerChatStore.subscribe(sessionId, notify) : () => undefined, [sessionId]),
+    () => sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null,
+    () => null,
+  );
   const storedAgentSwitchIntent = !remoteHostId ||
     (runtimeAgentKind && isSameEngineNonPiModelIntent(builtinAgentSwitchIntent(storedIntent), runtimeAgentKind))
     ? storedIntent : null;
@@ -4243,6 +4248,7 @@ export function ChatInput({
 
   const [atState, setAtState] = useState<AtPanelState>({ kind: 'loading' });
   const atScanSeqRef = useRef(0);
+  const [atRequestSource] = useState(() => crypto.randomUUID());
   const atLastScanQueryRef = useRef('');
   const atQueryScanTimerRef = useRef<number | null>(null);
   useEffect(
@@ -4287,6 +4293,7 @@ export function ChatInput({
         normalizedQuery || undefined,
         remoteDeviceId,
         {
+          requestSource: atRequestSource,
           sessionId,
           includeLocalContext: !remoteDeviceId,
           includeTaskHistory: !!normalizedQuery,
@@ -4324,7 +4331,7 @@ export function ChatInput({
           setAtState({ kind: 'error', message: m });
         });
     },
-    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, t],
+    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t],
   );
 
   const syntheticAtQuery = useMemo(
@@ -8669,7 +8676,9 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
-        {composerRegionVisible && <WinterCap editor={editor} mascot={Boolean(sessionId)} busy={showStopButton} />}
+        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor}>
+          {active => <WinterCap editor={editor} mascot={!active && Boolean(sessionId)} busy={showStopButton} />}
+        </TaskPetInput>}
         <ComposerCard
           ref={mergedCardRef}
           framed={showFusedWrapper}

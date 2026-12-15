@@ -308,7 +308,7 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
           phase: 'progress',
           eventKind: e.kind,
         });
-      }, getInstallerProxySetup(host));
+      }, getInstallerProxySetup(host), { automaticClaudeInstall: !forceReinstall });
       if (!nodeInstall.ready) {
         throw new Error(`bundled node install failed: ${nodeInstall.error ?? 'unknown error'}`);
       }

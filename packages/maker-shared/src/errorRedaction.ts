@@ -317,6 +317,16 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
     && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
 }
 
+const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
+  /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
+
+export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
+  if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
+    return false;
+  }
+  return ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE.test(message);
+}
+
 export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
 
 export const ACP_MODEL_NOT_OFFERED_MESSAGE = '[ACP_MODEL_NOT_OFFERED] The agent does not offer the selected model for this session.';
