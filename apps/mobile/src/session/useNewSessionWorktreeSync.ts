@@ -123,7 +123,22 @@ export function useNewSessionWorktreeSync({
     ? remoteWorktreeProjectKey(selectedDeviceId, worktreeEligibility.status === "eligible"
       ? worktreeEligibility.baseRepo : draft.workingDir)
     : null;
-  const projectMode = projectKey ? worktreeModeByProject?.[projectKey] : undefined;
+  const lastProject = useRef<{ deviceId: string; directory: string; key: string } | null>(null);
+  const directory = draft.workingDir.trim();
+  const probing = worktreeEligibility.status === "probing" || worktreeEligibility.status === "recovering"
+    || worktreeEligibility.status === "detect-failed";
+  const pendingMainKey = projectKey && probing && lastProject.current?.deviceId === selectedDeviceId
+    && lastProject.current.directory === directory ? lastProject.current.key : null;
+  useLayoutEffect(() => {
+    if (pendingMainKey) return;
+    lastProject.current = projectKey && worktreeEligibility.status === "eligible"
+      ? { deviceId: selectedDeviceId, directory, key: projectKey }
+      : null;
+  }, [directory, pendingMainKey, projectKey, selectedDeviceId, worktreeEligibility.status]);
+
+  const projectMode = pendingMainKey && worktreeModeByProject?.[pendingMainKey] === "main"
+    ? "main"
+    : projectKey ? worktreeModeByProject?.[projectKey] : undefined;
   const activeChoice = projectMode
     ? { enabled: projectMode !== "main", onDemand: projectMode === "on-demand" }
     : projectKey ? worktreePreference : worktreeChoicesRef.current.get(selectedDeviceId) ?? worktreePreference;
@@ -523,7 +538,8 @@ export function useNewSessionWorktreeSync({
     worktreeOnDemandRef.current = deferred;
     worktreeEnabledRef.current = next;
     if (projectKey && saveProjectWorktreeMode) {
-      saveProjectWorktreeMode(projectKey, !next ? "main" : deferred ? "on-demand" : "immediate");
+      const key = !next && pendingMainKey ? pendingMainKey : projectKey;
+      saveProjectWorktreeMode(key, !next ? "main" : deferred ? "on-demand" : "immediate");
       return;
     }
     worktreeChoicesRef.current.set(targetDeviceId, { enabled: next, onDemand: deferred });
@@ -648,6 +664,7 @@ export function useNewSessionWorktreeSync({
     maker,
     selectedDeviceId,
     projectKey,
+    pendingMainKey,
     saveProjectWorktreeMode,
     worktreeEnabled,
     worktreePreferenceSaving,
