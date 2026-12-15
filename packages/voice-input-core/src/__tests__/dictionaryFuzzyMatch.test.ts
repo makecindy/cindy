@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  boundedDamerauLevenshtein,
   buildFuzzyUserDictionaryMatches,
   DictationRefiner,
   type TextModelClient,
@@ -134,5 +135,85 @@ describe('dictionaryFuzzyMatch', () => {
       'userDictionaryMatches',
     ]);
     expect('precedingRefinedText' in (userPayload.context ?? {})).toBe(false);
+  });
+
+  it('computes bounded Damerau-Levenshtein accurately across transpositions, bounds, and long inputs', () => {
+    expect(boundedDamerauLevenshtein('kubernetes', 'kubernetes', 0)).toBe(0);
+    expect(boundedDamerauLevenshtein('kubernetes', 'kubernetse', 0)).toBe(1);
+    expect(boundedDamerauLevenshtein('', 'abc', 2)).toBe(3);
+    expect(boundedDamerauLevenshtein('', 'ab', 2)).toBe(2);
+    expect(boundedDamerauLevenshtein('kubernets', 'kubernetes', 2)).toBe(1);
+    expect(boundedDamerauLevenshtein('ukbernetes', 'kubernetes', 1)).toBe(1);
+    expect(boundedDamerauLevenshtein('kuberentes', 'kubernetes', 1)).toBe(1);
+    expect(boundedDamerauLevenshtein('kubernetse', 'kubernetes', 1)).toBe(1);
+    expect(boundedDamerauLevenshtein('ukbernetse', 'kubernetes', 2)).toBe(2);
+    expect(boundedDamerauLevenshtein('ukbernetse', 'kubernetes', 1)).toBe(2);
+    expect(boundedDamerauLevenshtein('aaa', 'axxxxx', 3)).toBe(4);
+
+    const longBase = `${'ab'.repeat(160)}cd${'ef'.repeat(160)}`;
+    const longTransposed = `${'ab'.repeat(160)}dc${'ef'.repeat(160)}`;
+    const longTwoEdits = `xb${'ab'.repeat(159)}dc${'ef'.repeat(160)}`;
+    expect(boundedDamerauLevenshtein(longBase, longTransposed, 1)).toBe(1);
+    expect(boundedDamerauLevenshtein(longBase, longTwoEdits, 2)).toBe(2);
+    expect(boundedDamerauLevenshtein(longBase, longTwoEdits, 1)).toBe(2);
+  });
+
+  it('recalls 4+ character Chinese terms when the leading character mismatches and avoids cross-run matches', () => {
+    const leadingMismatch = buildFuzzyUserDictionaryMatches(
+      '先排查阿动网络的网关延迟',
+      undefined,
+      '心动网络',
+    );
+    expect(leadingMismatch).toBe('- “阿动网络” 可能是 “心动网络”');
+
+    const secondMismatch = buildFuzzyUserDictionaryMatches(
+      '先排查心阿网络的网关延迟',
+      undefined,
+      '心动网络',
+    );
+    expect(secondMismatch).toBe('- “心阿网络” 可能是 “心动网络”');
+
+    const splitAcrossRuns = buildFuzzyUserDictionaryMatches(
+      '先确认阿动，网络今天很稳',
+      undefined,
+      '心动网络',
+    );
+    expect(splitAcrossRuns).toBeUndefined();
+  });
+
+  it('preserves first-seen tie-breaking for CJK polyphones and Latin matches across length buckets', () => {
+    const cjkTie = buildFuzzyUserDictionaryMatches(
+      '先把新洞和欣冻都同步一遍',
+      undefined,
+      '心动',
+    );
+    expect(cjkTie).toBe('- “新洞” 可能是 “心动”');
+
+    const polyphoneMatch = buildFuzzyUserDictionaryMatches(
+      '请把中庆的分行数据同步过来',
+      undefined,
+      '重庆',
+    );
+    expect(polyphoneMatch).toBe('- “中庆” 可能是 “重庆”');
+
+    const latinCrossBucketTie = buildFuzzyUserDictionaryMatches(
+      'compare Kubernetess and Kubernets in staging',
+      undefined,
+      'Kubernetes',
+    );
+    expect(latinCrossBucketTie).toBe('- “Kubernetess” 可能是 “Kubernetes”');
+
+    const latinTrailingBlockRecall = buildFuzzyUserDictionaryMatches(
+      'inspect XubeXnetes cluster health',
+      undefined,
+      'Kubernetes',
+    );
+    expect(latinTrailingBlockRecall).toBe('- “XubeXnetes” 可能是 “Kubernetes”');
+
+    const latinNonAsciiAlias = buildFuzzyUserDictionaryMatches(
+      'meet at café tomorrow',
+      [{ term: 'CoffeeShop', aliases: [{ text: 'café' }] }],
+    );
+    expect(latinNonAsciiAlias).toBe('- “café” 可能是 “CoffeeShop”');
   });
 });
