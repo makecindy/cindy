@@ -249,7 +249,7 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(injectedWorker, 'createHostRemoteWorker') && variable(device, 'bindWorker')?.getText() === 'deps.remoteWorker'
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
     const workerHost = fn(file('apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts'), 'createOrcaRemoteWorkerHost');
-    const returned = first(workerHost?.body, n => ts.isReturnStatement(n))?.expression;
+    const returned = workerHost?.body?.statements.find(ts.isReturnStatement)?.expression;
     const hostReceiver = first(fn(file('apps/host/src/agent/orca-remote-worker.ts'), 'createHostRemoteWorker')?.body,
       n => ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression)
         && n.expression.expression.getText() === 'createOrcaRemoteWorkerHost');
