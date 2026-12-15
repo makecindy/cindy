@@ -319,4 +319,19 @@ describe('composerDraftStore', () => {
 
     expect(store.get(key)).toBe('new draft');
   });
+  it.each(['text', 'document'] as const)('discards a delayed %s read after the clear marker was trimmed by many other clears', async (kind) => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const { __testing, clearComposerDraft, readComposerDraft, readComposerDocumentDraft } = await import('@/session/composerDraftStore');
+    const { textComposerDocument } = await import('@/session/composerDocument');
+    store.set(__testing.storageKeyForSession('target'), 'stale text');
+    store.set(__testing.documentStorageKeyForSession('target'), JSON.stringify(textComposerDocument('stale text')));
+    let release!: (value: string | null) => void;
+    vi.mocked(storage.getItem).mockImplementationOnce(() => new Promise<string | null>((resolve) => { release = resolve; }));
+    const pending = kind === 'text' ? readComposerDraft('target') : readComposerDocumentDraft('target');
+    clearComposerDraft('target');
+    for (let i = 0; i < 300; i += 1) clearComposerDraft(`other-${i}`);
+    release(kind === 'text' ? 'stale text' : JSON.stringify(textComposerDocument('stale text')));
+    expect(await pending).toBeNull();
+    expect(kind === 'text' ? await readComposerDraft('target') : await readComposerDocumentDraft('target')).toBeNull();
+  });
 });

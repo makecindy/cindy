@@ -1,16 +1,59 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { desktopDaemonTarget, macDaemonNode } from '../../scripts/desktop-target.mjs';
 import {
   buildNativeMediaCargoPlan,
+  macNativeMediaTargets,
   resolveCargoExecutable,
   resolveNativeMediaCargoTarget,
 } from '../../scripts/build-native-media.mjs';
 
 describe('build-native-media cargo targeting', () => {
-  it('resolves explicit Windows targets and leaves non-Windows targets default', () => {
+  it('targets macOS 12 by default for both Swift architectures and honors deployment overrides', () => {
+    expect(macNativeMediaTargets('arm64', {}).swiftTarget).toEqual(['-target', 'arm64-apple-macos12.0']);
+    expect(macNativeMediaTargets('x64', {}).swiftTarget).toEqual(['-target', 'x86_64-apple-macos12.0']);
+    expect(macNativeMediaTargets('x64', { MACOSX_DEPLOYMENT_TARGET: '13.3' }).swiftTarget)
+      .toEqual(['-target', 'x86_64-apple-macos13.3']);
+  });
+
+  it('isolates Darwin releases by target and bundle while sharing the desktop version', () => {
+    const root = path.resolve('daemon');
+    const targets = new Set();
+    for (const bundle of ['com.xd.cindy.remote-daemon', 'com.xd.cindycn.remote-daemon']) {
+      for (const arch of ['x64', 'arm64'] as const) {
+        const release = desktopDaemonTarget(root, 'darwin', arch, bundle);
+        expect(release.args).toEqual([`--desktop-arch=${arch}`]);
+        targets.add(path.join(release.releaseBase, '0.1.183'));
+        const plan = buildNativeMediaCargoPlan({
+          nativeMediaDir: root, desktopNativeDir: root, platform: 'darwin', arch,
+        });
+        const triple = arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+        expect(plan.mediaArgs).toEqual(['build', '--release', '--target', triple]);
+        expect(plan.mediaBuiltPath).toBe(path.join(root, 'target', triple, 'release', 'cindy-remote-media'));
+      }
+    }
+    expect(targets.size).toBe(4);
+    expect(() => desktopDaemonTarget(root, 'darwin', 'x64', '..')).toThrow('Invalid Darwin bundle ID');
+  });
+
+  it('rejects a missing, wrong-architecture or wrong-version Node for a cross-built launcher', () => {
+    const arch = process.arch === 'arm64' ? 'x64' : 'arm64';
+    const node = path.resolve('target node');
+    const env = { [`CINDY_REMOTE_DAEMON_${arch.toUpperCase()}_NODE`]: node };
+    expect(macDaemonNode(process.arch)).toBe(process.execPath);
+    expect(() => macDaemonNode(arch, {})).toThrow('absolute Node path');
+    expect(() => macDaemonNode(arch, env, () => `darwin:${process.arch}:${process.version}`)).toThrow('Wrong');
+    expect(() => macDaemonNode(arch, env, () => `darwin:${arch}:v0`)).toThrow('Wrong');
+    expect(macDaemonNode(arch, env, () => `darwin:${arch}:${process.version}`)).toBe(node);
+    expect(() => desktopDaemonTarget('.', 'win32', arch, 'app')).toThrow('Cross builds');
+  });
+
+  it('resolves explicit Windows and macOS targets and leaves Linux native', () => {
     expect(resolveNativeMediaCargoTarget('win32', 'arm64')).toBe('aarch64-pc-windows-msvc');
     expect(resolveNativeMediaCargoTarget('win32', 'x64')).toBe('x86_64-pc-windows-msvc');
-    expect(resolveNativeMediaCargoTarget('darwin', 'arm64')).toBeNull();
+    expect(resolveNativeMediaCargoTarget('darwin', 'arm64')).toBe('aarch64-apple-darwin');
+    expect(resolveNativeMediaCargoTarget('darwin', 'x64')).toBe('x86_64-apple-darwin');
+    expect(() => resolveNativeMediaCargoTarget('darwin', 'ia32')).toThrow('Unsupported macOS');
     expect(resolveNativeMediaCargoTarget('linux', 'x64')).toBeNull();
     expect(() => resolveNativeMediaCargoTarget('win32', 'ia32')).toThrow(
       'Unsupported Windows native-media architecture',
@@ -37,6 +80,15 @@ describe('build-native-media cargo targeting', () => {
       expect(plan.mediaBuiltPath).toBe(
         path.join(nativeMediaDir, 'target', targetTriple, 'release', 'cindy-remote-media.exe'),
       );
+      const launcherDir = path.join(nativeMediaDir, 'target', 'windows-launcher');
+      expect(plan.launcher).toEqual({
+        args: [
+          'build', '--locked', '--release', '--target', targetTriple,
+          '--manifest-path', path.join(path.dirname(nativeMediaDir), 'native-windows', 'Cargo.toml'),
+          '--target-dir', launcherDir, '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
+        ],
+        builtPath: path.join(launcherDir, targetTriple, 'release', 'cindy-remote-launcher.exe'),
+      });
       expect(plan.winInputArgs).toEqual([
         'build',
         '--release',
@@ -63,7 +115,7 @@ describe('build-native-media cargo targeting', () => {
     },
   );
 
-  it('keeps default release layout on non-Windows hosts and resolves cargo.exe on Windows', () => {
+  it('keeps default release layout on Linux and resolves cargo.exe on Windows', () => {
     const plan = buildNativeMediaCargoPlan({
       nativeMediaDir: '/repo/apps/remote-daemon/native-media',
       desktopNativeDir: '/repo/apps/desktop/native/remote-desktop',

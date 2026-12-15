@@ -1,3 +1,4 @@
+import type { TransportCloseReceipt } from './client.js';
 import { MAX_FRAME_BYTES } from './protocol.js';
 import { byteLength } from './transport.js';
 import { DIRECT_LINK_MAX_SDP, type DirectRuntime, type DirectRuntimeCloseReason,
@@ -10,6 +11,7 @@ export type DirectRuntimeCommand = { id: string; connection: string } & (
   | { action: 'send'; text: string; sequence: number }
 );
 export type DirectRuntimeEvent =
+  | { type: 'executor-close'; id: string; connection: string; confirmed: boolean }
   | { type: 'reply'; id: string; ok: boolean; value?: string }
   | { type: 'open' | 'closed'; connection: string; reason?: DirectRuntimeCloseReason }
   | { type: 'message'; connection: string; text: string }
@@ -21,6 +23,14 @@ export function createDirectRuntimeBridge(options: { maxPeers?: number; reserved
   let nextId = 0;
   const sessions = new Map<string, { events: DirectRuntimeEvents; buffered: number;
     queue: Map<number, number>; sequence: number; acknowledged: number; open: boolean; release(): void }>();
+  const executions = new Map<string, string>();
+  let unverified = false;
+  let drained: Promise<void> | undefined;
+  let notifyDrain: (() => void) | undefined;
+  const settleExecution = (confirmed: boolean) => {
+    if (!confirmed) { unverified = true; executions.clear(); }
+    if (!executions.size) { notifyDrain?.(); drained = undefined; notifyDrain = undefined; }
+  };
   const pending = new Map<string, { connection: string; resolve(value: string): void;
     reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const close = (connection: string, notify = true, reason: DirectRuntimeCloseReason = 'channel-closed') => {
@@ -37,13 +47,25 @@ export function createDirectRuntimeBridge(options: { maxPeers?: number; reserved
   const invoke = (connection: string, action: 'offer' | 'accept' | 'answer', sdp?: string) => new Promise<string>((resolve, reject) => {
     if (!sessions.has(connection) || !transport) { reject(new Error('DIRECT_RUNTIME_UNAVAILABLE')); return; }
     const id = String(++nextId);
+    if (action !== 'answer' && !unverified) {
+      if (executions.size >= DIRECT_LINK_DESKTOP_MAX_PEERS * 2) settleExecution(false);
+      else executions.set(id, connection);
+    }
     const timer = setTimeout(() => { pending.delete(id); reject(new Error('DIRECT_RUNTIME_TIMEOUT')); close(connection, true, 'runtime-timeout'); }, 10_000);
     pending.set(id, { connection, resolve, reject, timer });
     try {
       transport(action === 'offer' ? { id, connection, action } : { id, connection, action, sdp: sdp! });
     } catch { close(connection); }
   });
-  const runtime: DirectRuntime = { capacity, create(connection, events, options): DirectRuntimeSession {
+  const runtime: DirectRuntime & { confirmExecutorStopped?(): Promise<void> } = { capacity,
+    async confirmExecutorStopped() {
+      while (executions.size) {
+        drained ??= new Promise<void>(resolve => { notifyDrain = resolve; });
+        await drained;
+      }
+      if (unverified) throw new Error('DISCONNECT_UNVERIFIED');
+    },
+    create(connection, events, options): DirectRuntimeSession {
     if (!transport || sessions.has(connection)) throw new Error('DIRECT_RUNTIME_UNAVAILABLE');
     const release = capacity.acquire(connection, options?.kind ?? 'device');
     const s = { events, buffered: 0, queue: new Map<number, number>(), sequence: 0, acknowledged: 0, open: false, release };
@@ -78,6 +100,13 @@ export function createDirectRuntimeBridge(options: { maxPeers?: number; reserved
     receive(value: unknown) {
       if (!value || typeof value !== 'object') return;
       const e = value as Record<string, unknown>;
+      if (e.type === 'executor-close') {
+        if (typeof e.id === 'string' && typeof e.connection === 'string' && executions.get(e.id) === e.connection) {
+          executions.delete(e.id);
+          settleExecution(e.confirmed === true);
+        }
+        return;
+      }
       if (e.type === 'reply' && typeof e.id === 'string') {
         const p = pending.get(e.id);
         if (!p) return;
@@ -123,6 +152,10 @@ export function createDirectRuntimeHost(runtime: DirectRuntime, emit: (event: Di
             drained: () => { const current = sessions.get(c.connection); if (current) emit({ type: 'buffer', connection: c.connection, sequence: current.sequence, buffered: current.session.bufferedAmount }); },
             closed: (reason) => { if (sessions.has(c.connection)) { sessions.delete(c.connection); emit({ type: 'closed', connection: c.connection, reason }); } },
           });
+          const receipt = (session as Partial<TransportCloseReceipt>).executorClosed;
+          const report = (confirmed: boolean) => emit({ type: 'executor-close', id: c.id, connection: c.connection, confirmed });
+          if (receipt && typeof receipt.then === 'function') void receipt.then(() => report(true), () => report(false)).catch(() => {});
+          else report(false);
           s = { session, sequence: 0 };
           sessions.set(c.connection, s);
         }

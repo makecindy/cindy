@@ -199,6 +199,7 @@ export async function startMobileRealtimeAudio(
     onError?: (error: Error) => void;
     sampleRate?: number;
     bufferSize?: number;
+    signal?: AbortSignal;
     enableStartCue?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
@@ -226,13 +227,27 @@ async function startCustomNativeRealtimeAudio(
     onError?: (error: Error) => void;
     sampleRate?: number;
     bufferSize?: number;
+    signal?: AbortSignal;
     enableStartCue?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
+  if (options.signal?.aborted) {
+    throw createRealtimeAudioAbortError();
+  }
   const previousCapture = customNativeCaptureReleased;
   let releaseCapture!: () => void;
-  customNativeCaptureReleased = new Promise<void>((resolve) => { releaseCapture = resolve; });
-  await previousCapture;
+  const currentCapture = new Promise<void>((resolve) => { releaseCapture = resolve; });
+  customNativeCaptureReleased = previousCapture.then(() => currentCapture);
+  try {
+    await waitForPreviousCaptureOrAbort(previousCapture, options.signal);
+  } catch (error) {
+    releaseCapture();
+    throw error;
+  }
+  if (options.signal?.aborted) {
+    releaseCapture();
+    throw createRealtimeAudioAbortError();
+  }
   const subscriptions: EventSubscription[] = [];
   let activeCaptureId = String(++nextCaptureId);
   const enableStartCue = options.enableStartCue === true && typeof binding.module.playDictationStartCue === 'function';
@@ -454,7 +469,11 @@ async function startCustomNativeRealtimeAudio(
       captureId: activeCaptureId,
       ...(enableStartCue ? { enableStartCue } : {}),
     });
-    if (stoppingRequested) {
+    if (stoppingRequested || options.signal?.aborted) {
+      await stopCapture(undefined, false).catch(() => undefined);
+      if (options.signal?.aborted) {
+        throw createRealtimeAudioAbortError();
+      }
       return (stopRequestedAt) => stopCapture(stopRequestedAt);
     }
     readStartCueRoute(input);
@@ -779,6 +798,35 @@ function convertExpoAudioPcm16(
   resampleState.sourceFramesConsumed = sourceFrameEnd;
   resampleState.outputFramesProduced = outputFrameEnd;
   return output;
+}
+
+function createRealtimeAudioAbortError(): Error {
+  const error = new Error('Realtime audio capture start aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function waitForPreviousCaptureOrAbort(
+  previousCapture: Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) return previousCapture;
+  if (signal.aborted) return Promise.reject(createRealtimeAudioAbortError());
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      reject(createRealtimeAudioAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void previousCapture.then(() => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    });
+  });
 }
 
 function isE2eMockRealtimeAudioEnabled(): boolean {

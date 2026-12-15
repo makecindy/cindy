@@ -1,10 +1,10 @@
-import type { HostIpcEntry } from '../hostIpcRegistry.js';
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const text = { type: 'string' } as const;
 const nullable = { ...text, nullable: true } as const;
 const count = { type: 'number', integer: true } as const;
 
-export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [{
+const listSources: HostIpcEntry = {
   channel: 'plugin-market:list-sources',
   contractVersion: 1,
   audience: ['local'],
@@ -34,4 +34,78 @@ export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [{
       },
     },
   },
-}];
+};
+
+const flag = { type: 'boolean' } as const;
+const yes = { ...flag, literal: true, optional: true } as const;
+const choice = (...values: string[]) => ({ ...text, enum: values });
+const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
+const array = (items: HostIpcSchema) => ({ type: 'array', items }) as const;
+const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
+const oneOf = (...variants: HostIpcSchema[]) => ({ type: 'oneOf', variants }) as const;
+const id = { ...text, nonBlank: true, maxLength: 1024 };
+const rating = { average: { type: 'number', nullable: true }, count } as const;
+const source = { serverRoot: { ...text, nonBlank: true }, ownerKey: { ...text, nonBlank: true } };
+const target = object({ pluginId: id, ...source, installedVersion: nullable, canReadOwnReview: optional(flag) });
+const item = {
+  ratingStatistics: optional(object(rating)), reviewSource: optional(object(source)),
+  usageStatistics: optional(object({ asOf: text, installationCount: optional(text), usageCount: optional(text),
+    usageCountLast7Days: optional(text) })),
+  downloadStatistics: optional(object({ requestCount: text, last7DaysRequestCount: optional(text) })),
+  sortValue: optional(oneOf(count, text)), pluginId: text, ghostId: text, namespace: optional(nullable),
+  name: text, description: nullable, author: nullable, marketCategory: optional(text),
+  publisherKind: optional({ ...choice('official', 'personal'), nullable: true }), installedAuthor: optional(nullable),
+  scope: choice('public', 'organization', 'personal'), organizationId: nullable, defaultInstall: flag,
+  organizationAdopted: yes, releaseId: text, version: text, sizeBytes: optional(count), publishedAt: text,
+  icon: { ...object({ mimeType: text, sha256: text, sizeBytes: count, url: text, thumbnailUrl: optional(text), expiresAt: text }), nullable: true },
+  customIconKey: optional(text), installState: choice('not-installed', 'installed', 'update-available', 'conflict'),
+  enabled: { ...flag, nullable: true }, sourceType: choice('server', 'git-market', 'local-market'), sourceMarketName: nullable,
+  sourceIdentity: optional(oneOf(object({ kind: choice('git'), repository: text, ref: optional(text), sourceId: text }),
+    object({ kind: choice('local'), sourceId: text }))),
+  installedSourceId: optional(text), installedOperationId: optional(text),
+  installedOperationAttribution: optional(choice('self', 'unattributed')), updateRequiresConsent: yes, updateScheduled: yes,
+};
+const snapshot = {
+  items: array(object(item)), unavailableReason: nullable, customSourceNames: array(text),
+  unavailableCustomSourceNames: array(text), organizationAccessError: optional(nullable),
+};
+const query = object({ sort: optional(text), query: optional(text), scope: optional(choice('all', 'public', 'organization', 'personal', 'custom')),
+  cursor: optional(nullable), limit: optional(count), excludeInstalled: optional(flag), counts: optional(flag) });
+const page = object({
+  ...snapshot, sort: optional(text), sorts: optional(array(object({ key: text, label: text,
+    metric: optional(object({ kind: choice('count', 'date'), label: text })) }))),
+  customSourceCounts: optional(array(object({ name: text, count }))), nextCursor: nullable,
+  counts: { ...object({ all: count, public: count, organization: count, personal: count, custom: count,
+    official: optional(count), community: optional(count), organizationAdopted: optional(count) }), nullable: true },
+});
+const detail = object({
+  ...item, manifest: { type: 'record', values: { type: 'json' } },
+  updates: optional(array(object({ version: text, publishedAt: text, releaseNotes: text }))),
+  readme: optional({ ...object({ path: text, markdown: text, images: { type: 'record', values: text } }), nullable: true }),
+});
+const author = object({ label: text, avatarUrl: nullable });
+const reviewInput = { anonymous: flag, stars: count, text };
+const review = { ...reviewInput, id: text, version: text, createdAt: text, updatedAt: text, author };
+const own = object({ ...review, textModerationStatus: optional(choice('pending', 'approved', 'rejected')) });
+const summary = object({ ...rating, distribution: object({ '1': count, '2': count, '3': count, '4': count, '5': count }) });
+const icon = { pluginId: id, expectedIconKey: { ...text, maxLength: 64 } };
+const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
+  nativeOnly: true, documentScope: 'connection', access: 'read' } as const;
+
+export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
+  { ...read, channel: 'plugin-market:detail', params: [id, optional(object({
+    includeReadme: optional(flag), includeUpdates: optional(flag),
+  }))], result: detail },
+  listSources,
+  { ...read, channel: 'plugin-market:local-icons', params: [{ ...array(object(icon)), maxItems: 8 }],
+    result: array(oneOf(object({ ...icon, status: choice('loaded'), dataUrl: text }), object({ ...icon, status: choice('missing', 'retryable') }))) },
+  { ...read, channel: 'plugin-market:lookup', params: [array(text)], result: object(snapshot) },
+  { ...read, channel: 'plugin-market:my-review', params: [target], result: object({ review: { ...own, nullable: true }, authorPreview: author }) },
+  { ...read, channel: 'plugin-market:put-my-review', access: 'write', params: [target, object(reviewInput)], result: object({ review: own, summary }) },
+  { ...read, channel: 'plugin-market:query', params: [query], result: page },
+  { ...read, channel: 'plugin-market:recommendations', params: [optional(array(text))], result: array(object(item)) },
+  { ...read, channel: 'plugin-market:review-target', params: [oneOf(object({ instanceId: id }), object({ pluginId: id }))], result: target },
+  { ...read, channel: 'plugin-market:reviews', params: [target, optional({ ...nullable, nonBlank: true, maxLength: 4096 })],
+    result: object({ items: array(object(review)), nextCursor: nullable, summary }) },
+  { ...read, channel: 'plugin-market:snapshot', params: [], result: object(snapshot) },
+];

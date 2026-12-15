@@ -23,6 +23,12 @@ export interface LiveScreenSource {
 }
 
 export interface LiveScreenProvider extends LiveScreenSource {
+  open(
+    plugin: string,
+    id: string,
+    identity?: string,
+    options?: { reconnect: boolean },
+  ): Promise<LiveScreenOpened>;
   list(): Promise<RemoteLiveScreen[]>;
 }
 

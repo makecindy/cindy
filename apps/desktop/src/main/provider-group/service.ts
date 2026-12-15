@@ -22,6 +22,7 @@ import type {
   ProviderGroupUsageLimit,
 } from '../../shared/providerGroup.js';
 import { providerGroupMemberKey } from '../../shared/providerGroup.js';
+import { promptCacheTtlMsForProvider } from '../../shared/modelGroups.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
   localGroupMemberKey,
@@ -295,6 +296,13 @@ interface RebalanceTarget {
   memberKey: string;
   label: string;
   quota: ProviderGroupMemberQuota;
+}
+
+function hasWarmPromptCache(row: ProviderGroupSessionRow, now: number): boolean {
+  const endedAt = row.lastTurnEndedAt;
+  if (endedAt == null || !Number.isFinite(endedAt) || endedAt <= 0) return false;
+  const idleMs = now - endedAt;
+  return idleMs >= 0 && idleMs < promptCacheTtlMsForProvider({ id: row.providerId, model: row.model });
 }
 
 function rebalanceLabel(config: ProviderGroupConfig, memberKey: string, label: string, account: string | undefined): string {
@@ -2346,7 +2354,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       );
       if (belowReserve && (!canSwitch || !config.autoSwitch || reserve?.autoSwitch === false)) blockBelowReserve();
       if (!canSwitch) return;
-      if (cached === false && accepted && config.strategy === 'expiring' && await deps.isFailoverEligible(sessionId, { kind: 'rebalance' })
+      if (cached === false && accepted && config.strategy === 'expiring' && !hasWarmPromptCache(row, deps.now())
+        && await deps.isFailoverEligible(sessionId, { kind: 'rebalance' })
         && !deps.readRebalanceDisabled?.(sessionId)
         && config.members.some((m) => m.key === accepted.memberKey)
         && !switchExclusion(current, new Set()).has(accepted.memberKey)) {
@@ -2461,7 +2470,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       const context = await rebalanceContext(sessionId);
       if (!context) return null;
       const { binding, source, config, row, current } = context;
-      if (config.strategy !== 'expiring') return null;
+      if (config.strategy !== 'expiring' || hasWarmPromptCache(row, deps.now())) return null;
       const target = await source.rebalanceTarget(
         binding.providerId, config, current.key, row.model, row.agentKind,
         rebalanceExclusion(source, binding.providerId, config, current),

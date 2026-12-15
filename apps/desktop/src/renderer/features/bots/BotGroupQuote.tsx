@@ -19,10 +19,24 @@ export function botGroupQuoteSummary(display: BotGroupQuoteDisplay, t: TFunction
     : display.attachmentName;
 }
 
-function QuoteLines({ display, compact }: { display: BotGroupQuoteDisplay; compact: boolean }) {
+function QuoteLines({ display, compact, mutedSingleLine = false }: { display: BotGroupQuoteDisplay; compact: boolean; mutedSingleLine?: boolean }) {
   const { t } = useTranslation();
   const summary = botGroupQuoteSummary(display, t);
   const attachmentsOnly = display.state !== 'deleted' && !display.excerpt && !!display.attachmentName;
+  if (mutedSingleLine) {
+    return (
+      <span className="block min-w-0 flex-1 truncate text-12 leading-[1.5] text-[var(--text-tertiary)]">
+        <span>{display.authorName}</span>
+        {summary ? (
+          <>
+            <span aria-hidden>{': '}</span>
+            {attachmentsOnly ? <Paperclip size={12} aria-hidden className="mr-1 inline-block align-[-2px]" /> : null}
+            <span>{summary}</span>
+          </>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <span className={cn('flex min-w-0 flex-1', compact ? 'items-baseline gap-1.5' : 'flex-col')}>
       <span className="min-w-0 shrink-0 truncate text-12 font-medium leading-[1.5] text-[var(--text-secondary)]">
@@ -68,12 +82,12 @@ export function BotGroupQuoteBlock({
 
   const body = (
     <>
-      <span aria-hidden className="w-0.5 shrink-0 self-stretch bg-[var(--msg-blockquote-border)]" />
-      <QuoteLines display={display} compact={false} />
+      <span aria-hidden className="my-[2px] w-0.5 shrink-0 self-stretch rounded-full bg-[var(--msg-blockquote-border)]" />
+      <QuoteLines display={display} compact={false} mutedSingleLine />
     </>
   );
   const frame = cn(
-    'flex w-fit min-w-0 max-w-full select-text gap-2 rounded-lg py-0.5 text-left',
+    'flex w-fit min-w-0 max-w-full select-text items-center gap-2 rounded-lg text-left',
     align === 'right' && 'self-end',
   );
   if (!onLocate || display.state === 'deleted') {
@@ -103,7 +117,7 @@ export function BotGroupQuoteBlock({
       }}
       className={cn(
         frame,
-        'outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        '-my-1 min-h-6 py-1 outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
       )}
     >
       {body}

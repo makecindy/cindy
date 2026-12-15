@@ -897,6 +897,31 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
   });
 
+  it.each([false, true])('ends a Feishu companion turn on the inline media budget error without recovery (Smart Routing: %s)', async modelGroupAutoSwitch => {
+    const canSwitchAccount = vi.fn(async () => false);
+    const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+      canSwitchAccount,
+      canUseModelGroupOverloadFallback: async () => modelGroupAutoSwitch,
+      canUseBotRuntimeFallback: async () => true,
+      tryModelGroupOverloadFallback,
+    });
+    await runTurn(OWNER);
+    const session = harnesses.get('mimi-main')!;
+    const message = 'ACP session/prompt failed (-32603): request inline media budget exceeded: request media exceeds limit 25165824';
+    session.emit({ type: 'error', data: {
+      isTerminal: true, message, reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false,
+    } } as AgentEvent);
+
+    await vi.waitFor(() => expect(mocks.im.sendText).toHaveBeenCalledOnce());
+    expect(mocks.im.sendText).toHaveBeenCalledWith(OWNER, expect.stringContaining(message), expect.anything());
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(canSwitchAccount).not.toHaveBeenCalled();
+    expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+    expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+  });
+
   it('routes private topic scopes to independent durable companion lanes', async () => {
     runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu',
       companionLane: (userId, scopeKey) => scopeKey

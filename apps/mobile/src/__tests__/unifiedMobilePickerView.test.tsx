@@ -11,7 +11,7 @@ vi.mock('react-native', async () => {
   const View = ({ children, accessibilityElementsHidden, pointerEvents, accessibilityValue, accessibilityLabel, testID }: any) => el('div', { 'aria-hidden': accessibilityElementsHidden, 'data-pointer-events': pointerEvents, 'data-quota': accessibilityValue?.now, 'aria-label': accessibilityLabel, 'data-testid': testID }, children);
   return {
     Platform: { OS: "android" },
-    View, ScrollView: View,
+    View, ScrollView: View, ActivityIndicator: View,
     FlatList: ({
       ref,
       testID,
@@ -101,7 +101,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
   ['id', 'containerRelativeFrame', 'onGeometryChange', 'scrollPosition', 'scrollTargetLayout'].map(key => [key, (value: any) => ({ [key]: value ?? true })]),
 ), ...Object.fromEntries(
-  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'onScrollPhaseChange', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit', 'accessibilityAddTraits', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'multilineTextAlignment', 'submitLabel'].map(key => [key, (value: any) => ({ [key]: value })]),
+  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'onScrollPhaseChange', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'controlSize', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit', 'accessibilityAddTraits', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'multilineTextAlignment', 'submitLabel'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), shapes:{rectangle:()=>({}), capsule:()=>({}), circle:()=>({}), roundedRectangle:(value: any)=>value}}));
 vi.mock('@expo/ui', () => ({Host:({children}:any)=>children}));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
@@ -195,6 +195,23 @@ it('shows both available providers and two folded Studio models in the new-task 
   const studioQuick = host.querySelector<HTMLElement>('[data-testid*="studio-reasoning"][data-testid$=".quick"]');
   expect(studioQuick).not.toBeNull();
 });
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'shows progress only on the tapped model while the picker waits on %s', async (_platform, Component) => {
+    const rows = ['first', 'second'].map(key => ({
+      key, entry: { displayName: key, modelId: key }, config: { agent: 'codex', effort: 'high' },
+      subtitle: 'Codex', effortLabel: 'High', providerMark: {}, selected: key === 'first',
+    }));
+    const render = (selectingModelKey?: string) => act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'all', filters: [],
+      groups: [{ key: 'provider', title: 'Provider', rows }], busy: !!selectingModelKey, selectingModelKey,
+    } as any)));
+    await render('second');
+    expect(host.querySelector('[data-testid="picker.model.second.selecting"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="picker.model.first.selecting"]')).toBeNull();
+    await render();
+    expect(host.querySelector('[data-testid$=".selecting"]')).toBeNull();
+  },
+);
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'exposes the disclosure, rowQuick, and single-tap select from folded model rows on %s', async (_platform, Component) => {
     const row = { key: 'studio', subtitle: 'Studio · Medium', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },

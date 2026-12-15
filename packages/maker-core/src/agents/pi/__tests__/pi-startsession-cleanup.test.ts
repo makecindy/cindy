@@ -2845,7 +2845,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       const env = knobs.spawnedEnvs.at(-1)!;
       expect(env.CINDY_PI_IM_PROJECT_QUERY).toBe('1');
       expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
-        'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
+        mode === 'ordinary'
+          ? 'cindy_request_worktree,cindy_project_query'
+          : 'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
       ]);
       expect(env.CINDY_PI_REVIEW_ONLY).toBe('1');
       const request = (token: string | undefined) => knobs.onEvent?.({

@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty';
@@ -498,7 +499,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
   private trackOwner(owner: Owner): void {
     if (this.trackedOwners.has(owner)) return;
     this.trackedOwners.add(owner);
-    owner.once('destroyed', () => {
+    onceWebContentsEvent(owner, 'destroyed', () => {
       this.handleOwnerDestroyed(owner);
     });
   }

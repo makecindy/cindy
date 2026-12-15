@@ -7,6 +7,7 @@ import {
   isSessionInProject,
   isSessionInProjectComparisonSet,
   isSessionInHiddenProject,
+  mergeSidebarFocusProjects,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
   visibleSidebarProjects,
@@ -247,6 +248,22 @@ describe('sidebar project visibility', () => {
         'linux',
       ).map((entry) => entry.projectKey),
     ).toEqual(['remote:host-a:/one', 'local:/two']);
+  });
+
+  it('keeps empty pinned projects resolvable in the focus index without duplicating filtered entries', () => {
+    const merged = mergeSidebarFocusProjects(
+      [project('local:d:/active')],
+      [project('local:D:/Active'), project('local:d:/pinned-empty'), project('local:D:/Pinned-Empty')],
+      'win32',
+    );
+    expect(merged.map((entry) => entry.projectKey)).toEqual([
+      'local:d:/active',
+      'local:d:/pinned-empty',
+    ]);
+    expect(findProjectRepresentativeKey(merged, 'local:D:/PINNED-EMPTY', 'win32')).toBe(
+      'local:d:/pinned-empty',
+    );
+    expect(findProjectRepresentativeKey(merged, 'local:d:/unpinned-empty', 'win32')).toBeNull();
   });
 });
 

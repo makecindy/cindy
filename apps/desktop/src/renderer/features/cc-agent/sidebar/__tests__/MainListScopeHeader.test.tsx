@@ -122,6 +122,7 @@ describe('MainListScopeHeader actions visibility', () => {
     ['the task list showing archived tasks', 'tasks', { status: 'archived' }, true],
     ['the inbox without a filter', 'inbox', {}, true],
     ['the inbox hiding automation tasks', 'inbox', { hideAutomations: true }, false],
+    ['the inbox hiding empty projects after flat tasks', 'inbox', { groupBy: 'flat', hideEmptyProjects: true }, false],
     ['the inbox hiding teammates explicitly', 'inbox', { creators: 'none' }, false],
     ['the inbox showing all teammates by default', 'inbox', { creators: 'all' }, true],
     ['the inbox narrowed to a specific teammate', 'inbox', { creators: ['bot-a'] }, false],
