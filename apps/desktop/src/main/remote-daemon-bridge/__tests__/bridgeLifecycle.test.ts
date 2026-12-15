@@ -88,6 +88,20 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('discovers the desktop build without an explicit path and falls back if the scoped build is incomplete', async () => {
+    const { resolveBundledRemoteDaemonRelease } = await import('../index.desktop.js');
+    const { CURRENT_CINDY_REGION } = await import('../../../shared/brandRegion.js');
+    const base = path.join(tmpRoot, 'remote-daemon', 'dist', 'release');
+    const legacy = await writeBundleFixture(base);
+    if (process.platform === 'darwin') {
+      const bundle = CURRENT_CINDY_REGION === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+      const scoped = await writeBundleFixture(path.join(base, `darwin-${process.arch}`, bundle));
+      expect(await resolveBundledRemoteDaemonRelease()).toEqual(scoped);
+      await fs.unlink(path.join(scoped.sourceDir, 'daemon.mjs'));
+    }
+    expect(await resolveBundledRemoteDaemonRelease()).toEqual(legacy);
+  });
+
   it('starts one detached supervisor and attaches both callers when cold starts overlap', async () => {
     const mod = await import('../index.desktop.js');
     const rootDir = path.join(tmpRoot, 'cold-daemon');

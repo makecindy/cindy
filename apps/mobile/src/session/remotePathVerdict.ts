@@ -7,12 +7,14 @@ export type RemotePathStatFn = (absPath: string) => Promise<RemotePathStatResult
 
 const VERDICT_CACHE_CAP = 1000;
 const UNKNOWN_TTL_MS = 30_000;
+const UNKNOWN_MAX_TTL_MS = 300_000;
 const UNKNOWN_CACHE_CAP = 1000;
 const STAT_MAX_CONCURRENCY = 3;
 
 const verdictCache = new Map<string, RemotePathVerdict>();
 const verdictInflight = new Map<string, Promise<RemotePathVerdict>>();
 const unknownUntil = new Map<string, number>();
+const unknownFailures = new Map<string, number>();
 
 let statActive = 0;
 const statWaiters: Array<() => void> = [];
@@ -52,9 +54,28 @@ function capMapSize(map: Map<string, unknown>, cap: number): void {
 }
 
 const changeListeners = new Set<(key: string) => void>();
+const keyedListeners = new Map<string, Set<(key: string) => void>>();
 let staleTimer: ReturnType<typeof setTimeout> | null = null;
+let staleTimerDeadline = Number.POSITIVE_INFINITY;
 
-export function subscribeRemotePathVerdictChange(listener: (key: string) => void): () => void {
+export function subscribeRemotePathVerdictChange(
+  listener: (key: string) => void,
+  filterKey?: string,
+): () => void {
+  if (filterKey !== undefined) {
+    let bucket = keyedListeners.get(filterKey);
+    if (!bucket) {
+      bucket = new Set();
+      keyedListeners.set(filterKey, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+      const current = keyedListeners.get(filterKey);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) keyedListeners.delete(filterKey);
+    };
+  }
   changeListeners.add(listener);
   return () => {
     changeListeners.delete(listener);
@@ -62,7 +83,22 @@ export function subscribeRemotePathVerdictChange(listener: (key: string) => void
 }
 
 function notifyVerdictChange(key: string): void {
-  for (const listener of [...changeListeners]) listener(key);
+  const bucket = keyedListeners.get(key);
+  if (bucket) {
+    for (const listener of [...bucket]) listener(key);
+  }
+  if (changeListeners.size > 0) {
+    for (const listener of [...changeListeners]) listener(key);
+  }
+}
+
+function readVerdictCache(key: string): RemotePathVerdict | undefined {
+  const hit = verdictCache.get(key);
+  if (hit !== undefined && verdictCache.size > VERDICT_CACHE_CAP / 2) {
+    verdictCache.delete(key);
+    verdictCache.set(key, hit);
+  }
+  return hit;
 }
 
 export function remotePathVerdictKey(origin: RemotePathVerdictOrigin, workdir: string, absPath: string): string {
@@ -75,16 +111,22 @@ export function peekRemotePathVerdictForRender(
   absPath: string,
 ): RemotePathVerdict | undefined {
   const key = verdictKey(origin, workdir, absPath);
-  const definitive = verdictCache.get(key);
+  const definitive = readVerdictCache(key);
   if (definitive) return definitive;
   const until = unknownUntil.get(key);
   return until !== undefined && until > Date.now() ? 'unknown' : undefined;
 }
 
 function scheduleStaleSweep(delayMs: number): void {
-  if (staleTimer !== null) return;
+  const deadline = Date.now() + Math.max(1, delayMs);
+  if (staleTimer !== null) {
+    if (staleTimerDeadline <= deadline) return;
+    clearTimeout(staleTimer);
+  }
+  staleTimerDeadline = deadline;
   staleTimer = setTimeout(() => {
     staleTimer = null;
+    staleTimerDeadline = Number.POSITIVE_INFINITY;
     const now = Date.now();
     let earliest = Number.POSITIVE_INFINITY;
     const expired: string[] = [];
@@ -103,7 +145,7 @@ export function peekRemotePathVerdict(
   workdir: string,
   absPath: string,
 ): RemotePathVerdict | undefined {
-  return verdictCache.get(verdictKey(origin, workdir, absPath));
+  return readVerdictCache(verdictKey(origin, workdir, absPath));
 }
 
 export function verifyRemotePathCached(
@@ -113,7 +155,7 @@ export function verifyRemotePathCached(
   stat: RemotePathStatFn,
 ): Promise<RemotePathVerdict> {
   const key = verdictKey(origin, workdir, absPath);
-  const hit = verdictCache.get(key);
+  const hit = readVerdictCache(key);
   if (hit) return Promise.resolve(hit);
   const pending = verdictInflight.get(key);
   if (pending) return pending;
@@ -137,11 +179,20 @@ export function verifyRemotePathCached(
   })()
     .then((verdict) => {
       if (verdict === 'unknown') {
+        const failures = (unknownFailures.get(key) ?? 0) + 1;
+        capMapSize(unknownFailures, UNKNOWN_CACHE_CAP);
+        unknownFailures.delete(key);
+        unknownFailures.set(key, failures);
+        const ttlMs = Math.min(UNKNOWN_MAX_TTL_MS, UNKNOWN_TTL_MS * (2 ** Math.min(failures - 1, 4)));
         capMapSize(unknownUntil, UNKNOWN_CACHE_CAP);
-        unknownUntil.set(key, Date.now() + UNKNOWN_TTL_MS);
-        scheduleStaleSweep(UNKNOWN_TTL_MS);
+        unknownUntil.delete(key);
+        unknownUntil.set(key, Date.now() + ttlMs);
+        scheduleStaleSweep(ttlMs);
       } else {
+        unknownFailures.delete(key);
+        unknownUntil.delete(key);
         capMapSize(verdictCache, VERDICT_CACHE_CAP);
+        verdictCache.delete(key);
         verdictCache.set(key, verdict);
       }
       notifyVerdictChange(key);
@@ -156,11 +207,14 @@ export function _clearRemotePathVerdictCache(): void {
   verdictCache.clear();
   verdictInflight.clear();
   unknownUntil.clear();
+  unknownFailures.clear();
   statActive = 0;
   statWaiters.length = 0;
   if (staleTimer !== null) {
     clearTimeout(staleTimer);
     staleTimer = null;
   }
+  staleTimerDeadline = Number.POSITIVE_INFINITY;
   changeListeners.clear();
+  keyedListeners.clear();
 }

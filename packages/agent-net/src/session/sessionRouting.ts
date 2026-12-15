@@ -10,7 +10,7 @@ import {
   type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks,
 } from './peerLinks.js';
 
-type Routed = Pick<PeerLinks, PeerLinkRoutedMethod | 'hasBackgroundTransferPressure' | 'hasPendingInvokeResult' | 'hasPeerViewPackageSupport' | 'hasActiveOutboundLink'>;
+type Routed = Pick<PeerLinks, PeerLinkRoutedMethod | 'getInboundSessionToken' | 'hasBackgroundTransferPressure' | 'hasPendingInvokeResult' | 'hasPeerViewPackageSupport' | 'hasActiveOutboundLink'>;
 type Owned = Pick<PeerLinks, PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod>;
 
 function delegate(connection: DeviceLinkClient, names: readonly (PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod)[]): Owned {
@@ -272,6 +272,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         links.closeLink(dst, reason, direction);
         if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
           target.closeLink(dst, reason, direction, requestId);
+        } else if (direction === 'inbound' && reason !== 'transport-timeout') {
+          target.retireInboundPendingFrames?.(dst);
         }
       } else target.closeLink(dst, reason, direction, requestId);
     },
@@ -283,6 +285,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     hasPendingRequestsTo: (dst) => links.hasPendingRequestsTo(dst) || target.hasPendingRequestsTo(dst),
     isOutboundExplicitlyClosed: (dst) => (links.knowsOutbound(dst) ? links.isOutboundExplicitlyClosed(dst) : target.isOutboundExplicitlyClosed(dst)),
     getPeerLinkGeneration: (dst) => (links.ownsGeneration(dst) ? links.getPeerLinkGeneration(dst) : target.getPeerLinkGeneration(dst)),
+    getInboundSessionToken: (dst) => links.getInboundSessionToken(dst) ?? target.getInboundSessionToken?.(dst),
     hasBackgroundTransferPressure: (dst) => links.ownsInbound(dst) ||
       (target.hasBackgroundTransferPressure?.(dst) ?? true),
     hasPendingInvokeResult: (dst, id) => !links.ownsInbound(dst) && (target.hasPendingInvokeResult?.(dst, id) ?? false),
@@ -305,8 +308,9 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         if (!targetOutboundPeers.has(dst)) target.retireSupersededInboundPeer?.(dst);
         return accepted;
       }
+      const accepted = target.sendLinkAccept(dst, requestId, payload);
       links.noteDeviceLinkLink(dst, 'inbound');
-      return target.sendLinkAccept(dst, requestId, payload);
+      return accepted;
     },
     sendInvokeResult: (dst, requestId, payload, sendGuard, allowClosedLegacyResponse) => {
       if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendGuard);

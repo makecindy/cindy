@@ -176,7 +176,7 @@ export async function upsertRecentWorkdir(
   }
 }
 
-async function dirExists(path: string): Promise<boolean> {
+export async function dirExists(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
   } catch {

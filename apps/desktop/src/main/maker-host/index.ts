@@ -180,17 +180,12 @@ import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChang
 import {
   captureRemoteControlTargetAccess,
   getSelfDeviceId,
-  isSharedTaskAvailable,
-  isSharedTaskRelayOnline,
+  captureDesktopSharedTaskCommand,
   openRemoteLink,
   remoteBackgroundInvoke,
   remoteInvoke,
   setProviderShareDirectTargetActiveCheck,
-  waitForSharedTaskRelay,
 } from '../device-link/index.js';
-import { captureSharedTaskAgentCommand } from '../device-link/sharedTaskCommands.js';
-import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
-import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../device-link/providerShareCrossRegion.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import {
@@ -1026,10 +1021,7 @@ export function getMaker(): Maker {
       invokeRemote: remoteInvoke,
       getLocalDeviceId: getSelfDeviceId,
       captureRemoteControlTargetAccess,
-      captureSharedTaskCommand: (sessionId: string, assertCurrent: () => void) => captureSharedTaskAgentCommand(sessionId, assertCurrent, {
-        ready: waitForSharedTaskRelay, online: isSharedTaskRelayOnline, available: isSharedTaskAvailable,
-        host: tryGetSharedTaskHost, runScoped: runWithSharedTaskCallerGuard,
-      }),
+      captureSharedTaskCommand: captureDesktopSharedTaskCommand,
       machineDirectory: {
         listDevices: async () => (await handleListDevices(deviceDirectoryDeps())).devices,
         invokeStatus: (deviceId: string) => invokeDeviceValue(remoteBackgroundInvoke, deviceId, MACHINE_STATUS_CHANNEL, []),

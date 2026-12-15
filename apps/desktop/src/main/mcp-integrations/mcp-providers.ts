@@ -72,6 +72,7 @@ import { GITHUB_READ_CHANNEL } from '../../shared/githubReadInvoke.js';
 import { getDeviceId } from '../authManager.js';
 import { movedTaskRejection } from '../task-migration/moveFence.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import { aiVirtualDisplay } from '../ai-virtual-display/index.js';
 import { setTaskActionLeaseTransport } from '../maker-ipc/remoteTaskActionReceipt.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
@@ -262,6 +263,7 @@ import { isSessionProjectMutedSync } from '../projectNotificationMuteStore.js';
 import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler } from './sessionInboxControl.desktop.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
+import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks.js';
 
 let desktopSendToSessionCreateDeduplicator: ReturnType<typeof createSendToSessionCreateDeduplicator> | null = null;
 function getDesktopSendToSessionCreateDeduplicator() {
@@ -705,10 +707,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return svc ? svc.listSessionQueuedCounts(sessionIds) : { ok: false as const };
     },
     readLocalQueuePaused: readLocalTaskQueuePaused,
-    readRemoteQueueBlock: async (deviceId, sessionId, callerSessionId) => {
-      const result = await runRemoteControl(callerSessionId, remote => remote.getSessionRuntime(deviceId, sessionId));
-      return result.ok ? result.runtime.queueBlock : undefined;
-    },
+    readRemoteRuntime: (deviceId, sessionId, callerSessionId) =>
+      runRemoteControl(callerSessionId, remote => remote.getSessionRuntime(deviceId, sessionId)),
     readWorktreeProvisioning: (sessionId) => {
       return getHandoffProvisioningService()?.getSnapshot(sessionId) ?? null;
     },
@@ -2423,6 +2423,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: true as const, machines };
         },
       } } : {}),
+      aiVirtualDisplay: createAiVirtualDisplayToolCallbacks({
+        localService: aiVirtualDisplay,
+        getLocalDeviceId: deps.getLocalDeviceId,
+        isSessionSharedTaskActive,
+        isAppSessionBoundaryPending,
+        activeOwnerScopeKey,
+        assertTaskActionCurrent,
+        captureTaskActionSyncGuard,
+        invokeRemote: deps.invokeRemote,
+        captureRemoteControlTargetAccess: deps.captureRemoteControlTargetAccess,
+      }),
       teammateHome: {
         get: async ({ teammateId }) => {
           const runtime = activeCompanionCloud();

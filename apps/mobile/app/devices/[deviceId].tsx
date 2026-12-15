@@ -302,6 +302,7 @@ function DeviceDetailScreenContent() {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     allowMenuFork,
+    allowMenuMarkUnread,
     closeRenameSession,
     confirmRenameSession,
     handleSessionSheetAction,
@@ -544,6 +545,7 @@ function DeviceDetailScreenContent() {
         snoozeSessionTarget={snoozeSessionTarget} confirmSnooze={confirmSnooze} closeSnooze={closeSnooze} handleSnoozeClosed={handleSnoozeClosed}
         actionSheetSession={actionSheetSession}
         allowFork={allowMenuFork}
+        allowMarkUnread={allowMenuMarkUnread}
         closeRenameSession={closeRenameSession}
         confirmRenameSession={confirmRenameSession}
         handleSessionSheetAction={handleSessionSheetAction}
@@ -829,6 +831,7 @@ function DeviceDetailSessionRow({
 
 function SessionListActionOverlays({
   allowFork,
+  allowMarkUnread,
   snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
   actionSheetSession,
   closeRenameSession,
@@ -841,6 +844,7 @@ function SessionListActionOverlays({
   setRenameSessionDraft,
 }: {
   allowFork: boolean;
+  allowMarkUnread: boolean;
   snoozeSessionTarget: RemoteSession | null;
   confirmSnooze(until: string): void;
   closeSnooze(): void;
@@ -861,6 +865,7 @@ function SessionListActionOverlays({
         onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />
       <SessionOptionsPresenter
         allowFork={allowFork}
+        allowMarkUnread={allowMarkUnread}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
         onClose={() => setActionSheetSession(null)}

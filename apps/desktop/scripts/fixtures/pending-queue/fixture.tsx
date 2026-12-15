@@ -26,8 +26,18 @@ function entry(clientId: string, text: string): QueuedMessage {
     },
   } as QueuedMessage;
 }
-function Fixture() {
-  const [queue, setQueue] = useState([
+function Fixture({ letters = false }: { letters?: boolean }) {
+  const [queue, setQueue] = useState<QueuedMessage[]>(() => letters ? [
+    ...['构建检查', '接口回归', '文档校对'].map((title, index): QueuedMessage => {
+      const text = [`${title}已完成。`, ...Array.from({ length: 8 }, (_, i) =>
+        `${title}明细 ${i + 1}：已逐项比对输入和输出，结果与预期一致。`)].join('\n');
+      return {
+        ...entry(`letter-${index}`, text),
+        origin: { kind: 'session', senderSessionId: `task-${index}`, senderSessionTitle: title, displayText: text },
+      };
+    }),
+    entry('mine', '请把三项结果汇总给我。'),
+  ] : [
     entry('question-reply:answered:fixture', '这条回答只在原问题卡片展示。'),
     {
       ...entry('worker', '复核已完成，请先查看这条结果。'),
@@ -55,6 +65,7 @@ function Fixture() {
         <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           key={entry.clientId}
           entry={entry}
+          simplifiedBotConversation={letters}
           index={visibleIndex}
           count={visibleQueue.length}
           editingClientId={editing}
@@ -137,5 +148,5 @@ function UnsentFixture() {
 void mountPage({
   route: '/sessions/queue-fixture',
   render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture />
-    : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture />,
+    : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture letters={ctx.case === 'letters'} />,
 });

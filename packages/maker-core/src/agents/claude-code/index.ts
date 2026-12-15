@@ -455,6 +455,13 @@ function reviewGlobPatternEscapesScope(pattern: string): boolean {
   return /(^|[{(,|])(?:\/|[a-zA-Z]:\/)/.test(value);
 }
 
+function isReviewNegatedGrepGlob(selector: unknown): boolean {
+  if (typeof selector !== 'string') return false;
+  const trimmed = selector.trim();
+  if (!trimmed.startsWith('!') || trimmed.startsWith('!(') || /\s/.test(trimmed)) return false;
+  return !reviewGlobPatternEscapesScope(trimmed.slice(1));
+}
+
 function reviewFileSelectorIsAllowed(selector: unknown): selector is string {
   return (
     typeof selector === 'string' &&
@@ -475,6 +482,7 @@ async function resolveReviewReadToolInput(params: {
   if (
     params.toolName === 'Grep' &&
     params.toolInput?.glob !== undefined &&
+    !isReviewNegatedGrepGlob(params.toolInput.glob) &&
     !reviewFileSelectorIsAllowed(params.toolInput.glob)
   ) {
     return null;
@@ -1098,7 +1106,7 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query);
+    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query, opts.signal);
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {
@@ -1613,8 +1621,11 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
+    const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
+      ? ['cindy_memory', 'cindy']
+      : ['cindy_group_history', 'cindy_memory', 'cindy'];
     const mcpProviders = imQuery
-      ? (this.deps.mcpProviders ?? []).filter(p => ['cindy_group_history', 'cindy_memory', 'cindy'].includes(p.name))
+      ? (this.deps.mcpProviders ?? []).filter(p => imQueryAllowedMcpNames.includes(p.name))
       : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
@@ -1976,7 +1987,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
       }
       const projectQueryMatch = imQuery
-        ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames)
+        ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames, {
+            allowGroupHistory: imQuery.allowGroupHistory,
+            imLazyWorktree: imQuery.imLazyWorktree === true && !imQuery.snapshot,
+          })
         : null;
       if (projectQueryMatch) {
         return projectQueryMatch.updatedInput
@@ -2014,7 +2028,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           permissionDecision: 'deny',
           permissionDecisionReason: reviewMode
             ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
-            : 'Read-only project mode only permits reading files inside the authorized project directories.',
+            : imQuery
+              ? 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
+              : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
     };
@@ -3294,10 +3310,10 @@ export class ClaudeCodeAgent extends BaseAgent {
                 return { content: [{ type: 'text' as const, text: text ?? 'Project query unavailable' }], isError: !text };
               })] : []),
             sdkTool('cindy_request_worktree',
-            'Request an isolated checkout for changes to the current project, then end this read-only turn.',
+            'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
             {}, async () => {
               imQuery.requested = true;
-              return { content: [{ type: 'text', text: 'End this turn now. Cindy will continue the original request in the isolated checkout.' }] };
+              return { content: [{ type: 'text', text: 'End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.' }] };
             })],
         }),
       } : buildMcpServers();

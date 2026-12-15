@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { channel } from 'node:diagnostics_channel';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,10 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/sr
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
+import { dbSlimmingRequestPath } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
+import type { DatabaseScanExecutor } from './databaseScanOwnerCore.js';
+import { createHostDatabaseScan, createHostDatabaseScanOwner } from '../../assembly/database-scan.js';
 import { createEventHub } from '../../events.mjs';
 import { createHostConfirmations } from '../../host-confirmations.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
@@ -33,7 +38,7 @@ const entry: HostIpcEntry = {
 };
 const defaults = { archiveAgeMonths: 1, includeActiveTasks: false };
 
-async function fixture(t: TestContext, missing = false) {
+async function fixture(t: TestContext, missing = false, isolated = false, managed: boolean | 'startup' = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'scan-grant-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   const cleanup: Array<() => unknown> = [];
@@ -66,7 +71,7 @@ async function fixture(t: TestContext, missing = false) {
   cleanup.push(occupancy.release);
   const lease = occupancy.admission; assert.ok(lease);
   const db = new Database(ownerDatabasePath(profile, 'A'));
-  cleanup.push(() => db.close());
+  cleanup.push(() => { if (db.open) db.close(); });
   db.exec(`CREATE TABLE sessions(id TEXT, status TEXT, updated_at INTEGER);
     CREATE TABLE messages(id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT);
     INSERT INTO sessions VALUES ('s','archived',0),('d','deleted',0),('a','active',0),('f','active',9000000000000);
@@ -103,32 +108,85 @@ async function fixture(t: TestContext, missing = false) {
     },
   };
   const retired = Promise.withResolvers<void>();
-  const service = createDatabaseScanGrants({ authority, admission: () => lease, ownerLeaseRetired: retirement.signal,
+  const shared = { authority, admission: () => lease, ownerLeaseRetired: retirement.signal,
     startup: missing ? undefined : port, canSchedule: () => true,
-    async scanDatabase(input) {
-      state.queries++;
-      const row = readDbSlimmingScan(input);
+    relaunch(id: string) { state.restarts.push(id); },
+  };
+  if (managed === true) job.finish();
+  const control = { exclusive: '', count: 0, stopped: 0, backup: importSource, guard: () => {},
+    stop: async () => {}, afterRestart: () => {} };
+  const executor: DatabaseScanExecutor = {
+    current: () => ({ ...live, profile, ownerGeneration: 1, jobId: getDbSlimmingStartupProgress() ? live.jobId : null }),
+    async drainPrevious(ask, signal, check) {
+      control.count++;
       await state.beforeCommit();
-      return row;
+      signal.throwIfAborted();
+      check();
+      control.exclusive = ask.nonce;
+      return { ...ask, stopped: true, drained: true };
     },
-    captureDocument(...args) {
-      const scope = controllers.captureDocument(...args);
-      if (scope) scope.registration.signal.addEventListener('abort', () => retired.resolve(), { once: true });
-      return scope;
+    assertExclusive(ask) {
+      assert.equal(control.exclusive, ask.nonce);
+      control.guard();
     },
-    async confirm(registration) {
-      state.confirms.push(registration.document);
+    async selectDirectory(ask, scope) {
+      const handle = openMaintenanceDirectory(control.backup);
+      handle.close();
+      return { ...ask, registration: scope.registration, directory: { path: control.backup, identity: handle.identity } };
+    },
+    async cancel(ask, signal, check) {
       await state.beforeCommit();
-      return state.consent;
+      signal.throwIfAborted();
+      check();
+      state.cancels++;
+      return { ...ask, cancelled: cancelDbSlimmingStartupProgress(ask.ownerId) };
     },
-    relaunch(id) { state.restarts.push(id); },
-  });
-  cleanup.push(service.close);
+    async status(ask) { return { ...ask, status: state.restarts.includes(ask.id) ? 'accepted' : 'absent' }; },
+    async relaunch(ask, signal, check) {
+      signal.throwIfAborted();
+      check();
+      shared.relaunch(ask.id);
+      control.afterRestart();
+      return { ...ask, status: 'accepted' };
+    },
+    async stopAndDrain(ask) {
+      await control.stop();
+      control.stopped++;
+      control.exclusive = '';
+      return { ...ask, stopped: true, drained: true };
+    },
+  };
+  if (managed === 'startup' && missing) clearCurrentDbClient();
+  const build = () => createHostDatabaseScanOwner({ authority, admission: () => lease, ownerLeaseRetired: retirement.signal,
+    executor: () => state.online ? executor : null, confirmations: controllers, translate: key => key });
+  const service = managed ? build() : isolated ? createHostDatabaseScan({ ...shared, confirmations: controllers, translate: key => key })
+    : createDatabaseScanGrants({
+      ...shared,
+      async scanDatabase(input) {
+        state.queries++;
+        const row = readDbSlimmingScan(input);
+        await state.beforeCommit();
+        return row;
+      },
+      captureDocument(...args) {
+        const scope = controllers.captureDocument(...args);
+        if (scope) scope.registration.signal.addEventListener('abort', () => retired.resolve(), { once: true });
+        return scope;
+      },
+      async confirm(registration) {
+        state.confirms.push(registration.document);
+        await state.beforeCommit();
+        return state.consent;
+      },
+    });
+  cleanup.push(service.drain);
+  const windows = new Map<string, (id: string, answer: boolean) => boolean>();
   const instanceId = randomUUID(), token = randomUUID();
   const route = createHostIpcRoute({ instanceId, entries: [entry], readOwnerStamp, assertWritable: authority.assertWritable,
     bindings: { [entry.channel]: async ([input], ctx) => {
       const { action, params } = input as { action: string; params: never };
       const result = action === 'scan' ? await service.scan(params, ctx)
+        : action === 'choose' ? await service.chooseBackupDirectory(ctx)
         : action === 'schedule' ? await service.schedule(params, ctx) : await service.cancelStartup(ctx);
       await state.beforeReply();
       return result;
@@ -141,7 +199,11 @@ async function fixture(t: TestContext, missing = false) {
       const connection = controllers.connect(caller, send);
       const owner = readOwnerStamp();
       return Object.assign(() => connection(), {
-        registerDocument: (id: string, deliver: Connect[1]) => connection.registerDocument(id, owner, deliver),
+        registerDocument(id: string, deliver: Connect[1]) {
+          const handle = connection.registerDocument(id, owner, deliver);
+          if (handle) windows.set(id, (key, answer) => handle.resolve('confirm', key, answer));
+          return handle;
+        },
       });
     },
   });
@@ -156,12 +218,16 @@ async function fixture(t: TestContext, missing = false) {
     const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': stream,
       'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
     const ready = Promise.withResolvers<void>();
+    const prompt = Promise.withResolvers<{ requestId: string; body: string; danger: boolean; document: string }>();
     const events = startHostEventStream({
       confirmations: true,
       open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
       onState(status) { if (status.status === 'connected') ready.resolve(); },
       onError: ready.reject,
-      onEvent: event => t.diagnostic('event ' + event.type),
+      onEvent(event) {
+        if (event.type === 'plugin_push' && event.channel === 'ghosts:confirm-request')
+          prompt.resolve(event.payload as Parameters<typeof prompt.resolve>[0]);
+      },
     });
     cleanup.push(events.stop);
     await ready.promise;
@@ -176,8 +242,11 @@ async function fixture(t: TestContext, missing = false) {
     const ticket = opened.body.result;
     const call = (action: string, params?: unknown, documentTicket = ticket) =>
       post(entry.channel, { args: [{ action, params }], documentTicket });
-    return { document, ticket, stop: events.stop, call,
+    return { document, ticket, stop: events.stop, call, prompt: prompt.promise,
+      answer: (id: string, answer: boolean) => windows.get(document)!(id, answer),
       scan: (params: unknown = defaults) => call('scan', params),
+      backup: (scanId: string, backupDirectoryGrantId?: string) =>
+        call('schedule', { scanId, backupEnabled: true, backupDirectoryGrantId }),
       schedule: (scanId: string) => call('schedule', { scanId, backupEnabled: false }),
       cancel: () => call('cancel'),
       retire: () => post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket }),
@@ -200,7 +269,7 @@ async function fixture(t: TestContext, missing = false) {
       default: throw Error('change');
     }
   }
-  return { a, b, open, state, change, live, job, service, retired, marker: () => readDbSlimmingRequest(profile) };
+  return { a, b, open, build, profile, control, executor, state, change, live, job, service, retired, db, client, marker: () => readDbSlimmingRequest(profile) };
 }
 
 test('real SQL and original document consume exactly once and persist the original scan', async t => {
@@ -377,4 +446,311 @@ test('a new job already present before dispatch cannot receive the original requ
   assert.notEqual((await f.a.cancel()).status, 200);
   assert.equal(dispatched, false);
   assert.equal(f.job.signal.aborted, false);
+});
+
+test('isolated reader sees committed WAL data only, then the issuing window confirms one marker', { timeout: 20000 }, async t => {
+  const f = await fixture(t, false, true);
+  f.db.pragma('journal_mode = WAL');
+  f.db.exec("INSERT INTO messages SELECT 'w','s','w','user','abc',NULL,NULL,NULL; BEGIN; DELETE FROM messages");
+  const before = fs.readFileSync(f.db.name);
+  assert.equal((await f.a.scan({ ...defaults, dbFilePath: f.db.name })).status, 400);
+  const reply = await f.a.scan({ ...defaults, includeActiveTasks: true });
+  assert.equal(reply.status, 200);
+  assert.deepEqual(fs.readFileSync(f.db.name), before);
+  f.db.exec('ROLLBACK');
+  const scan = reply.body.result;
+  assert.deepEqual([scan.messageCount, scan.estimatedMessageBytes, scan.activeTaskCount], [4, 45, 1]);
+  const id = scan.scanId;
+  assert.notEqual((await f.b.schedule(id)).status, 200);
+  assert.equal((await f.a.call('schedule', { scanId: id, backupEnabled: true, backupDirectory: f.db.name })).status, 400);
+  const scheduling = f.a.schedule(id);
+  const prompt = await f.a.prompt;
+  assert.equal(prompt.document, f.a.document);
+  assert.equal(prompt.danger, true);
+  assert.match(prompt.body, /IncludeActiveConfirmDescription/);
+  assert.match(prompt.body, /ConfirmDescriptionWithoutBackup/);
+  assert.equal(f.b.answer(prompt.requestId, true), false);
+  assert.notEqual((await f.a.schedule(id)).status, 200);
+  assert.equal(f.marker(), null);
+  f.state.beforeReply = () => f.change('hold');
+  assert.equal(f.a.answer(prompt.requestId, true), true);
+  assert.equal((await scheduling).body.result.scheduled, true);
+  f.state.held = false;
+  f.state.beforeReply = () => {};
+  assert.equal(f.a.answer(prompt.requestId, true), false);
+  assert.notEqual((await f.a.schedule(id)).status, 200);
+  assert.deepEqual(f.state.restarts, [id]);
+  assert.equal(f.marker()?.messageCount, 4);
+  assert.equal(f.marker()?.id, id);
+});
+
+test('draining interrupts outstanding original window confirmation before publishing', { timeout: 20000 }, async t => {
+  const f = await fixture(t, false, true);
+  const id = (await f.a.scan()).body.result.scanId;
+  const scheduling = f.a.schedule(id);
+  const prompt = await f.a.prompt;
+  await f.service.drain();
+  assert.equal(f.a.answer(prompt.requestId, true), false);
+  assert.notEqual((await scheduling).status, 200);
+  assert.equal(f.marker(), null);
+  assert.deepEqual(f.state.restarts, []);
+});
+
+test('a changed file identity cannot use the original read grant', async t => {
+  const f = await fixture(t, false, true);
+  const id = (await f.a.scan()).body.result.scanId;
+  const file = f.db.name;
+  f.db.close();
+  fs.renameSync(file, file + '.prior');
+  const successor = new Database(file);
+  successor.close();
+  assert.notEqual((await f.a.schedule(id)).status, 200);
+  assert.equal(f.service.pendingGrants, 0);
+  assert.equal(f.marker(), null);
+  assert.deepEqual(f.state.restarts, []);
+});
+
+test('SQLite corruption reaches the original client and a missing schema does not poison it', async t => {
+  const f = await fixture(t, false, true);
+  f.db.exec('ALTER TABLE messages RENAME TO saved');
+  assert.notEqual((await f.a.scan()).status, 200);
+  assert.ok(!f.client.corruptionError);
+  f.db.exec('ALTER TABLE saved RENAME TO messages');
+  const page = f.db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='messages'").pluck().get() as number;
+  const size = f.db.pragma('page_size', { simple: true }) as number;
+  assert.ok(page > 1 && size > 0);
+  const fd = fs.openSync(f.db.name, 'r+');
+  try { fs.writeSync(fd, Buffer.alloc(1), 0, 1, (page - 1) * size); }
+  finally { fs.closeSync(fd); }
+  assert.notEqual((await f.a.scan()).status, 200);
+  assert.ok(f.client.corruptionError);
+  assert.equal(f.service.pendingGrants, 0);
+});
+
+for (const reason of ['navigation', 'disconnect', 'owner', 'swap', 'retire', 'close', 'hold', 'generation', 'release']) {
+  test('slow SQL does not block other Host requests and drains on ' + reason, { timeout: 20000 }, async t => {
+    const f = await fixture(t, false, true);
+    f.db.exec(`ALTER TABLE messages RENAME TO saved;
+      CREATE VIEW messages AS WITH RECURSIVE seq(n) AS
+        (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 100000000)
+        SELECT saved.* FROM saved CROSS JOIN seq;`);
+    const reading = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const phases = channel('cindy.host.database-scan');
+    const observe = (message: unknown) => {
+      const { phase } = message as { phase: string };
+      events.push(phase);
+      if (phase === 'reading') reading.resolve();
+    };
+    phases.subscribe(observe);
+    t.after(() => { phases.unsubscribe(observe); });
+    const scan = f.a.scan();
+    try {
+      await Promise.race([reading.promise, scan.then(() => assert.fail('scan ended before reading'))]);
+      const started = performance.now();
+      assert.equal((await f.b.cancel()).body.result.cancelled, true);
+      assert.equal(f.job.signal.aborted, true);
+      assert.notEqual((await f.b.scan()).status, 200);
+      assert.deepEqual(events, ['reading']);
+      t.diagnostic('parallel cancel and busy check ms=' + (performance.now() - started).toFixed(1));
+      if (reason === 'disconnect') f.a.stop();
+      else if (reason === 'close') await f.service.drain();
+      else await f.change(reason);
+      assert.notEqual((await scan).status, 200);
+      assert.deepEqual(events, ['reading', 'closed']);
+      assert.equal(f.service.pendingGrants, 0);
+      assert.equal(f.marker(), null);
+      assert.ok(!f.client.corruptionError);
+    } finally { await f.service.drain(); }
+  });
+}
+
+test('managed maintenance keeps the lease exclusive through retirement and drain', async t => {
+  const f = await fixture(t, false, true, true);
+  assert.throws(f.build);
+  f.service.close();
+  assert.throws(f.build);
+  await f.service.drain();
+  await f.build().drain();
+});
+
+test('managed schedule admits one original window only after prior writer drain', async t => {
+  const f = await fixture(t, false, true, true);
+  const a = await f.a.scan(), b = await f.b.scan();
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.state.beforeCommit = () => { entered.resolve(); return resume.promise; };
+  const pending = f.a.schedule(a.body.result.scanId);
+  const prompt = await f.a.prompt;
+  assert.equal(f.b.answer(prompt.requestId, true), false);
+  assert.equal(f.control.count, 0);
+  assert.equal(f.a.answer(prompt.requestId, true), true);
+  await entered.promise;
+  try {
+    assert.notEqual((await f.b.backup(b.body.result.scanId)).status, 200);
+    assert.equal(f.marker(), null);
+    assert.equal(f.control.count, 1);
+  } finally { resume.resolve(); }
+  assert.equal((await pending).body.result.scheduled, true);
+  assert.deepEqual(f.state.restarts, [a.body.result.scanId]);
+  assert.notEqual((await f.b.backup(b.body.result.scanId)).status, 200);
+});
+
+test('managed interrupted relaunch reconciles the same file without reissuing a restart', async t => {
+  const f = await fixture(t, false, true, true);
+  const id = (await f.a.scan()).body.result.scanId;
+  const grant = (await f.a.call('choose')).body.result.grantId;
+  f.control.afterRestart = () => { throw Error('reply lost'); };
+  assert.notEqual((await f.a.backup(id, grant)).status, 200);
+  assert.equal(f.marker()?.backupDirectory, f.control.backup);
+  const path = dbSlimmingRequestPath(f.profile);
+  const original = fs.statSync(path, { bigint: true });
+  assert.notEqual((await f.a.backup(id)).status, 200);
+  await f.b.scan();
+  assert.notEqual((await f.b.backup(id, grant)).status, 200);
+  assert.equal((await f.a.backup(id, grant)).body.result.scheduled, true);
+  assert.deepEqual(f.state.restarts, [id]);
+  assert.equal(fs.statSync(path, { bigint: true }).ino, original.ino);
+  const status = f.executor.status;
+  f.executor.status = async ask => ({ ...ask, status: 'absent' });
+  assert.notEqual((await f.a.backup(id, grant)).status, 200);
+  assert.deepEqual(f.state.restarts, [id]);
+  f.executor.status = status;
+  fs.renameSync(path, path + '.old');
+  fs.copyFileSync(path + '.old', path);
+  assert.notEqual((await f.a.backup(id, grant)).status, 200);
+});
+
+test('managed retirement waits for the in-flight writer and authenticated release', async t => {
+  const f = await fixture(t, false, true, true);
+  const id = (await f.a.scan()).body.result.scanId;
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.state.beforeCommit = () => { entered.resolve(); return resume.promise; };
+  const pending = f.a.backup(id);
+  await entered.promise;
+  const stop = f.executor.stopAndDrain;
+  f.executor.stopAndDrain = async ask => ({ ...await stop(ask), writer: 'wrong' });
+  const drained = assert.rejects(f.service.drain());
+  assert.throws(f.build);
+  assert.equal(f.control.stopped, 0);
+  resume.resolve();
+  assert.notEqual((await pending).status, 200);
+  await drained;
+  assert.equal(f.marker(), null);
+  assert.throws(f.build);
+  f.executor.stopAndDrain = stop;
+  await Promise.all([f.service.drain(), f.service.drain()]);
+  assert.equal(f.control.stopped, 2);
+  await f.build().drain();
+});
+
+for (const reason of ['offline', 'hold', 'owner', 'generation', 'navigation', 'directory', 'process', 'receipt', 'exclusive']) {
+  test('managed before publication refuses ' + reason, async t => {
+    const f = await fixture(t, false, true, true);
+    const id = (await f.a.scan()).body.result.scanId;
+    const grant = (await f.a.call('choose')).body.result.grantId;
+    if (reason === 'receipt') {
+      const drain = f.executor.drainPrevious;
+      f.executor.drainPrevious = async (...args) => ({ ...await drain(...args), nonce: 'stale' });
+    } else if (reason === 'exclusive') {
+      f.control.guard = () => { throw Error('lost writer'); };
+    } else if (reason === 'hold') {
+      f.control.guard = () => {
+        if (fs.readdirSync(f.profile).some(name => name.endsWith('.tmp'))) f.change('hold');
+      };
+    } else {
+      f.state.beforeCommit = () => {
+        if (reason === 'offline') f.state.online = false;
+        else if (reason === 'process') f.live.generation++;
+        else if (reason === 'directory') {
+          fs.renameSync(f.control.backup, f.control.backup + '-old');
+          fs.mkdirSync(f.control.backup);
+        } else return f.change(reason);
+      };
+    }
+    assert.notEqual((await f.a.backup(id, grant)).status, 200);
+    if (reason === 'hold') assert.equal(f.state.held, true);
+    assert.equal(f.marker(), null);
+    assert.deepEqual(f.state.restarts, []);
+  });
+}
+
+test('managed startup cancellation targets the original job once and accepts a committed hold', async t => {
+  const f = await fixture(t, true, true, 'startup');
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.state.beforeCommit = () => { entered.resolve(); return resume.promise; };
+  const first = f.a.cancel();
+  await entered.promise;
+  try { assert.notEqual((await f.b.cancel()).status, 200); }
+  finally { resume.resolve(); }
+  f.state.beforeReply = () => f.change('hold');
+  assert.equal((await first).body.result.cancelled, true);
+  assert.equal(f.job.signal.aborted, true);
+  assert.equal(f.state.cancels, 1);
+  assert.equal(f.control.count, 0);
+});
+
+test('managed cancellation refuses a receipt from a different startup job', async t => {
+  const f = await fixture(t, false, true, 'startup');
+  const cancel = f.executor.cancel;
+  f.executor.cancel = async (...args) => ({ ...await cancel(...args), jobId: randomUUID() });
+  assert.notEqual((await f.a.cancel()).status, 200);
+  assert.equal(f.job.signal.aborted, true);
+});
+
+test('managed original process unavailable never falls back to a local cancel or relaunch', async t => {
+  const f = await fixture(t, false, true, 'startup');
+  f.state.online = false;
+  assert.notEqual((await f.a.cancel()).status, 200);
+  assert.equal(f.job.signal.aborted, false);
+  await f.service.drain();
+  assert.throws(f.build);
+});
+
+for (const reason of ['hold', 'epoch', 'owner', 'release', 'db']) {
+  test('managed committed schedule delivery after ' + reason, async t => {
+    const f = await fixture(t, false, true, true);
+    const id = (await f.a.scan()).body.result.scanId;
+    f.control.afterRestart = () => f.change(reason);
+    const result = await f.a.backup(id);
+    assert.equal(result.status === 200, reason === 'hold');
+    assert.equal(f.marker()?.id, id);
+    assert.deepEqual(f.state.restarts, [id]);
+  });
+}
+
+test('managed wrong directory identity cannot mint a grant and another window cannot use one', async t => {
+  const f = await fixture(t, false, true, true);
+  const picker = f.executor.selectDirectory;
+  f.executor.selectDirectory = async (...args) => ({ ...await picker(...args),
+    directory: { path: f.control.backup, identity: 'stale' } });
+  assert.notEqual((await f.a.call('choose')).status, 200);
+  f.executor.selectDirectory = picker;
+  const grant = (await f.a.call('choose')).body.result.grantId;
+  const id = (await f.b.scan()).body.result.scanId;
+  assert.notEqual((await f.b.backup(id, grant)).status, 200);
+  assert.equal(f.control.count, 0);
+  assert.equal(f.marker(), null);
+});
+
+test('managed refuses to redispatch a published request on unknown restart status', async t => {
+  const f = await fixture(t, false, true, true);
+  const id = (await f.a.scan()).body.result.scanId;
+  const status = f.executor.status;
+  f.executor.status = async ask => ({ ...ask, nonce: 'old', status: 'absent' });
+  assert.notEqual((await f.a.backup(id)).status, 200);
+  assert.equal(f.marker()?.id, id);
+  assert.deepEqual(f.state.restarts, []);
+  f.executor.status = status;
+  assert.equal((await f.a.backup(id)).body.result.scheduled, true);
+  assert.deepEqual(f.state.restarts, [id]);
+});
+
+test('managed preflight rejects an active writer even if the prior queue was drained', async t => {
+  const f = await fixture(t, false, true, true);
+  const id = (await f.a.scan()).body.result.scanId;
+  const drain = f.executor.drainPrevious;
+  f.executor.drainPrevious = async (...args) => Object.assign(await drain(...args), { stopped: false });
+  assert.notEqual((await f.a.backup(id)).status, 200);
+  assert.equal(f.marker(), null);
+  assert.deepEqual(f.state.restarts, []);
 });
