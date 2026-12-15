@@ -13,6 +13,7 @@ import {
 import {
   buildPlatformServiceSpec,
   WINDOWS_LAUNCHER,
+  WINDOWS_TASK_RETRY_EXIT_CODE,
   type PlatformServiceSpec,
 } from './platformService.js';
 
@@ -145,7 +146,7 @@ export async function migrateWindowsDaemonTask(options: {
     try {
       await migrate();
     } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 1) throw error;
+      if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
       await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
       if (!options.authorized()) return;
       await migrate();

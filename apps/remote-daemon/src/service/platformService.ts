@@ -2,6 +2,7 @@ import path from 'node:path';
 import { buildRemoteDaemonPaths } from '../paths.js';
 
 export const WINDOWS_LAUNCHER = 'cindy-remote-launcher.exe';
+export const WINDOWS_TASK_RETRY_EXIT_CODE = 75;
 
 export interface PlatformServiceSpec {
   platform: NodeJS.Platform;
@@ -149,12 +150,13 @@ $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')
 if ($MigrateOnly) {
   try {
     $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
+    if ($task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $task.Actions[0].Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}) {
+      Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+    }
   } catch {
-    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return }
-    throw
-  }
-  if ($task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $task.Actions[0].Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}) {
-    Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*,Get-ScheduledTask') { return }
+    if ($_.CategoryInfo.Category -in 'PermissionDenied', 'SecurityError', 'ObjectNotFound') { throw }
+    exit ${WINDOWS_TASK_RETRY_EXIT_CODE}
   }
   return
 }
