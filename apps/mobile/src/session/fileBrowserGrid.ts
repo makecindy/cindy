@@ -24,20 +24,32 @@ export {
 export function formatFileBrowserDate(mtimeMs: number, nowMs: number): string {
   if (!mtimeMs) return '';
   const date = new Date(mtimeMs);
+  return createListingDateFormatter(nowMs)(date);
+}
+
+function createListingDateFormatter(nowMs: number): (date: Date) => string {
+  const locale = i18n.resolvedLanguage || i18n.language;
   const now = new Date(nowMs);
   const dayStart = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-  const diffDays = Math.round((dayStart(now) - dayStart(date)) / 86_400_000);
-  const time = new Intl.DateTimeFormat(i18n.resolvedLanguage || i18n.language, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-  if (diffDays === 0) return i18n.t('files.presentation.grid.today', { time });
-  if (diffDays === 1) return i18n.t('files.presentation.grid.yesterday', { time });
-  return new Intl.DateTimeFormat(i18n.resolvedLanguage || i18n.language, {
-    day: 'numeric',
-    month: 'short',
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' as const }),
-  }).format(date);
+  const todayStart = dayStart(now);
+  const currentYear = now.getFullYear();
+  let clock: Intl.DateTimeFormat | undefined;
+  let monthDay: Intl.DateTimeFormat | undefined;
+  let yearMonthDay: Intl.DateTimeFormat | undefined;
+  return (date) => {
+    const diffDays = Math.round((todayStart - dayStart(date)) / 86_400_000);
+    if (diffDays === 0 || diffDays === 1) {
+      const time = (clock ??= new Intl.DateTimeFormat(locale, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })).format(date);
+      return i18n.t(diffDays === 0 ? 'files.presentation.grid.today' : 'files.presentation.grid.yesterday', { time });
+    }
+    const format = date.getFullYear() === currentYear
+      ? (monthDay ??= new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }))
+      : (yearMonthDay ??= new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }));
+    return format.format(date);
+  };
 }
 
 export function buildFileBrowserGridItems(
@@ -45,12 +57,14 @@ export function buildFileBrowserGridItems(
   sort: FileBrowserSortMode,
   nowMs: number,
 ) {
-  return buildFileBrowserGridItemsShared(entries, sort, nowMs).map((item) => ({
-    ...item,
-    metaLabel: item.kind === 'dir'
-      ? formatFileBrowserDate(item.mtimeMs, nowMs)
-      : [formatByteSize(item.sizeBytes), formatFileBrowserDate(item.mtimeMs, nowMs)].filter(Boolean).join(' · '),
-  }));
+  const formatDate = createListingDateFormatter(nowMs);
+  return buildFileBrowserGridItemsShared(entries, sort, nowMs).map((item) => {
+    const date = item.mtimeMs ? formatDate(new Date(item.mtimeMs)) : '';
+    return {
+      ...item,
+      metaLabel: item.kind === 'dir' ? date : [formatByteSize(item.sizeBytes), date].filter(Boolean).join(' · '),
+    };
+  });
 }
 
 export function summarizeFileBrowserGrid(items: readonly { kind: 'dir' | 'file' }[]): string {
