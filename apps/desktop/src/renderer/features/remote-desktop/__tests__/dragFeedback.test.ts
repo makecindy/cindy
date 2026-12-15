@@ -44,3 +44,38 @@ it('reduces the drag ceiling on queued bursts and requires four healthy samples 
   expect(monitor.ceiling()).toBe(8_000_000);
   expect(tune).toHaveBeenCalledTimes(5);
 });
+
+it('keeps the weak-link cap through zero packets and ignores lossless probe jitter', async () => {
+  vi.useFakeTimers();
+  const tune = vi.fn();
+  const monitor = dragFeedback(8_000_000, tune, () => false);
+  const row = {
+    id: 'v', kind: 'video', type: 'outbound-rtp', transportId: 't',
+    packetsSent: 0, totalPacketSendDelay: 0, qualityLimitationReason: 'bandwidth',
+  };
+  const sample = async (availableOutgoingBitrate: number | undefined, delay: number, packets = 100) => {
+    row.packetsSent += packets;
+    row.totalPacketSendDelay += delay * packets / 1000;
+    const stats = new Map<string, object>([
+      ['v', { ...row }],
+      ['t', { selectedCandidatePairId: 'p' }],
+      ['p', { availableOutgoingBitrate }],
+    ]);
+    await monitor.sample({ getStats: async () => stats } as unknown as RTCPeerConnection);
+    vi.advanceTimersByTime(250);
+  };
+  await sample(1_000_000, 0);
+  await sample(1_000_000, 200);
+  for (let i = 0; i < 20; i++) await sample(1_000_000, 0, 0);
+  expect(monitor.ceiling(false)).toBe(800_000);
+  expect(tune).toHaveBeenCalledOnce();
+  for (let i = 0; i < 4; i++) await sample(1_000_000, 0);
+  expect(monitor.ceiling(false)).toBe(1_000_000);
+  for (const delay of [5.76, 6.15, 7.16]) await sample(1_000_000, delay);
+  expect(tune).toHaveBeenCalledTimes(2);
+  await sample(1_000_000, 35);
+  expect(monitor.ceiling(false)).toBe(800_000);
+  for (let i = 0; i < 12; i++) await sample(undefined, 0, 0);
+  expect(monitor.ceiling(false)).toBe(Infinity);
+  expect(monitor.ceiling()).toBe(8_000_000);
+});

@@ -7,7 +7,7 @@ type Sample = {
   retransmittedPacketsSent?: number;
 };
 
-export function dragFeedback(limit: number, changed: () => void) {
+export function dragFeedback(limit: number, changed: () => void, dragging = () => true) {
   let previous: Sample | undefined;
   let next = 0;
   let pending = false;
@@ -24,6 +24,10 @@ export function dragFeedback(limit: number, changed: () => void) {
   return {
     ceiling: (dragging = true) =>
       Math.min(networkLimit, dragging ? (reduced ? Math.floor(limit * 0.75) : limit) : Infinity),
+    release() {
+      reduced = false;
+      healthy = 0;
+    },
     reset() {
       epoch++;
       clearNetworkLimit();
@@ -42,6 +46,11 @@ export function dragFeedback(limit: number, changed: () => void) {
         if (current !== epoch) return;
         for (const row of stats.values()) {
           if (row.type !== 'outbound-rtp' || row.kind !== 'video') continue;
+          const transport = stats.get(row.transportId);
+          const pair = transport?.selectedCandidatePairId ? stats.get(transport.selectedCandidatePairId) : undefined;
+          const available = pair?.availableOutgoingBitrate;
+          measured = Number.isFinite(available) && available > 0;
+          if (measured) missingSamples = 0;
           const prior = previous;
           previous = row;
           if (!prior || prior.id !== row.id) return;
@@ -50,31 +59,29 @@ export function dragFeedback(limit: number, changed: () => void) {
           if (!Number.isFinite(packets) || packets < 1 || !Number.isFinite(delay) || delay < 0) return;
           const queueMs = (delay * 1000) / packets;
           const retries = (row.retransmittedPacketsSent ?? 0) - (prior.retransmittedPacketsSent ?? 0);
-          const transport = stats.get(row.transportId);
-          const pair = transport?.selectedCandidatePairId ? stats.get(transport.selectedCandidatePairId) : undefined;
-          const available = pair?.availableOutgoingBitrate;
-          measured = Number.isFinite(available) && available > 0;
-          if (measured) missingSamples = 0;
           const before = networkLimit;
-          if (measured && available < limit && (queueMs >= 10 ||
-              (row.qualityLimitationReason === 'bandwidth' && queueMs >= 3))) {
+          const congested = queueMs >= 10 || (queueMs >= 4 && packets >= 10 && retries >= packets * 0.1);
+          const firstWarning = !Number.isFinite(networkLimit) &&
+            row.qualityLimitationReason === 'bandwidth' && queueMs >= 3;
+          if (measured && available < limit && (congested || firstWarning)) {
             const budget = Math.max(WINDOWS_AUTO_MIN_KBPS * 1000, Math.floor((available * 0.8) / 50_000) * 50_000);
             if (budget < networkLimit * 0.9) networkLimit = budget;
             drainedSamples = 0;
           } else if (measured && Number.isFinite(networkLimit)) {
             drainedSamples = queueMs < 3 ? drainedSamples + 1 : 0;
             if (drainedSamples >= 4) {
-              const probe = Math.min(networkLimit * 1.5, available * 1.1);
+              const probe = Math.min(networkLimit * 1.5, available);
               if (available >= limit && probe >= limit) clearNetworkLimit();
               else if (probe > networkLimit * 1.05) networkLimit = Math.floor(probe);
               drainedSamples = 0;
             }
           }
-          if (packets < 10) {
+          if (!dragging()) {
+            healthy = 0;
+            reduced = false;
             if (before !== networkLimit) changed();
             return;
           }
-          const congested = queueMs >= 10 || (queueMs >= 4 && retries >= packets * 0.1);
           const drained = queueMs < 1 || (queueMs < 3 && retries < packets * 0.1);
           healthy = drained ? healthy + 1 : 0;
           const wasReduced = reduced;

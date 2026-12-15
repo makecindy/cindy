@@ -242,6 +242,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     interactiveBoostTimer = undefined;
     interactiveBoost = false;
     dragBitrateActive = false;
+    pressure?.release();
   };
   let senderUpdates = Promise.resolve();
   const updateVideoSenders = (
@@ -479,7 +480,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen
             ? profile.windowsBitrate
             : 0;
-        pressure = dragBitrate ? dragFeedback(dragBitrate, () => void tune()) : undefined;
+        pressure = dragBitrate ? dragFeedback(dragBitrate, () => void tune(), () => dragBitrateActive) : undefined;
         let moving = true;
         const tune = () =>
           updateVideoSenders((parameters, track) => {
@@ -1163,6 +1164,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             desktopVideoFramerate(command.settings) < 60 &&
             events.some((event) => event.kind !== 'release');
           if (dragBitrateActive) samplePressure();
+          else if (wasDragging) pressure?.release();
           const changed = wasDragging !== dragBitrateActive || (boost && !interactiveBoost);
           if (boost) interactiveBoost = true;
           if (changed) void tune();
