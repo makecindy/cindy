@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, unlinkSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -901,25 +901,35 @@ describe('working directory conversation recovery', () => {
   });
 
   it.skipIf(process.platform === 'win32')('keeps FIFO gitdir metadata from occupying the shared workdir probe pool', async () => {
-    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-fifo-'));
+    const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-fifo-')));
     roots.push(root);
     const fifoPaths = [0, 1].map((index) => path.join(root, 'repo-' + index, '.git', 'worktrees', 'poison', 'gitdir'));
-    for (const fifoPath of fifoPaths) {
+    for (const [index, fifoPath] of fifoPaths.entries()) {
       await fsp.mkdir(path.dirname(fifoPath), { recursive: true });
-      execFileSync('mkfifo', [fifoPath]);
+      await fsp.writeFile(fifoPath, 'gitdir: ' + path.join(root, 'worktree-' + index, '.git') + '\n');
     }
 
     type OpenHandle = Awaited<ReturnType<typeof fsp.open>>;
     const blockedOpenResolvers: ((handle: OpenHandle) => void)[] = [];
     const blockedFifoPaths: string[] = [];
+    const swappedFifoPaths: string[] = [];
+    const openedFifoPaths: string[] = [];
     const fifoPathSet = new Set(fifoPaths.map((fifoPath) => path.resolve(fifoPath)));
     const originalOpen = fsp.open.bind(fsp);
     const openSpy = vi.spyOn(fsp, 'open').mockImplementation((filePath, flags, mode) => {
       const normalizedPath = typeof filePath === 'string' ? path.resolve(filePath) : undefined;
-      const nonblocking = typeof flags === 'number' && (flags & fsConstants.O_NONBLOCK) !== 0;
-      if (normalizedPath && fifoPathSet.has(normalizedPath) && !nonblocking) {
-        blockedFifoPaths.push(normalizedPath);
-        return new Promise<OpenHandle>((resolve) => blockedOpenResolvers.push(resolve));
+      if (normalizedPath && fifoPathSet.has(normalizedPath)) {
+        if (!swappedFifoPaths.includes(normalizedPath)) {
+          swappedFifoPaths.push(normalizedPath);
+          unlinkSync(normalizedPath);
+          execFileSync('mkfifo', [normalizedPath]);
+        }
+        const nonblocking = typeof flags === 'number' && (flags & fsConstants.O_NONBLOCK) !== 0;
+        if (!nonblocking) {
+          blockedFifoPaths.push(normalizedPath);
+          return new Promise<OpenHandle>((resolve) => blockedOpenResolvers.push(resolve));
+        }
+        openedFifoPaths.push(normalizedPath);
       }
       return originalOpen(filePath, flags, mode);
     });
@@ -947,7 +957,10 @@ describe('working directory conversation recovery', () => {
       }
     }
 
+    const expectedFifoPaths = fifoPaths.map((fifoPath) => path.resolve(fifoPath)).sort();
     expect(probeResults).toEqual(['unavailable', 'unavailable']);
+    expect([...swappedFifoPaths].sort()).toEqual(expectedFifoPaths);
+    expect([...openedFifoPaths].sort()).toEqual(expectedFifoPaths);
     expect(blockedFifoPaths).toEqual([]);
     expect(healthyProbe).toBe('healthy');
   });
@@ -1883,6 +1896,125 @@ describe('working directory conversation recovery', () => {
     expect(await resolveLinkedGitWorktreeRoot(outerWt, {
       runBounded: async () => { throw Object.assign(new Error('timeout'), { code: 'WORKDIR_PROBE_TIMEOUT' }); },
     })).toEqual({ status: 'unavailable' });
+  });
+
+  it('fails closed when a nested .git entry cannot be confirmed instead of returning an enclosing linked worktree', async () => {
+    const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-wt-root-unconfirmed-')));
+    roots.push(root);
+    const outerWt = path.join(root, 'outer-wt');
+    const innerWt = path.join(outerWt, 'inner-wt');
+    const nestedChild = path.join(innerWt, 'packages', 'app');
+    const innerDotGit = path.join(innerWt, '.git');
+    const repo = path.join(root, 'repo');
+    await Promise.all([
+      fsp.mkdir(path.join(repo, '.git', 'worktrees', 'outer'), { recursive: true }),
+      fsp.mkdir(path.join(repo, '.git', 'worktrees', 'inner'), { recursive: true }),
+      fsp.mkdir(nestedChild, { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(outerWt, '.git'), `gitdir: ${path.join(repo, '.git', 'worktrees', 'outer')}\n`);
+    await fsp.writeFile(innerDotGit, `gitdir: ${path.join(repo, '.git', 'worktrees', 'inner')}\n`);
+    const realOuterWt = await fsp.realpath(outerWt);
+    const realInnerWt = await fsp.realpath(innerWt);
+
+    expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'linked', root: realInnerWt, isRoot: false });
+
+    const originalLstat = fsp.lstat.bind(fsp);
+    const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation((async (filePath, options) => {
+      if (typeof filePath === 'string' && path.resolve(filePath) === path.resolve(innerDotGit)) {
+        throw Object.assign(new Error('temporarily unreadable'), { code: 'EACCES' });
+      }
+      return originalLstat(filePath, options);
+    }) as typeof fsp.lstat);
+    try {
+      expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'unavailable' });
+      expect(await probeLinkedGitWorktree(nestedChild)).toBe(false);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    const originalOpen = fsp.open.bind(fsp);
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation((filePath, flags, mode) => {
+      if (typeof filePath === 'string' && path.resolve(filePath) === path.resolve(innerDotGit)) {
+        return Promise.reject(Object.assign(new Error('temporarily unreadable'), { code: 'EACCES' }));
+      }
+      return originalOpen(filePath, flags, mode);
+    });
+    try {
+      expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'unavailable' });
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    await fsp.writeFile(innerDotGit, `gitdir: ${path.join(repo, '.git', 'worktrees', 'inner')}-${'x'.repeat(600)}\n`);
+    expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'unavailable' });
+
+    await fsp.rm(innerDotGit);
+    expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'linked', root: realOuterWt, isRoot: false });
+  });
+
+  it('preserves an inner worktree marker when a nested .git becomes unavailable during observation', async () => {
+    const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-wt-marker-unconfirmed-')));
+    roots.push(root);
+    const outerWt = path.join(root, 'outer-wt');
+    const innerWt = path.join(outerWt, 'inner-wt');
+    const workingDir = path.join(innerWt, 'packages', 'app');
+    const innerDotGit = path.join(innerWt, '.git');
+    const repo = path.join(root, 'repo');
+    await Promise.all([
+      fsp.mkdir(path.join(repo, '.git', 'worktrees', 'outer'), { recursive: true }),
+      fsp.mkdir(path.join(repo, '.git', 'worktrees', 'inner'), { recursive: true }),
+      fsp.mkdir(workingDir, { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(outerWt, '.git'), `gitdir: ${path.join(repo, '.git', 'worktrees', 'outer')}\n`);
+    await fsp.writeFile(innerDotGit, `gitdir: ${path.join(repo, '.git', 'worktrees', 'inner')}\n`);
+    const realInnerWt = await fsp.realpath(innerWt);
+
+    const records: { root: string; observedWorkingDir: string; observedIsWorktreeRoot: boolean }[] = [];
+    const recordMarker = vi.fn(async (
+      _sessionId: string,
+      worktreeRoot: string,
+      observedWorkingDir: string,
+      observedIsWorktreeRoot: boolean,
+    ) => {
+      records.push({ root: worktreeRoot, observedWorkingDir, observedIsWorktreeRoot });
+      return true;
+    });
+    const makeRecovery = () => createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir: vi.fn(),
+      resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+      recordExternalWorktreeMarker: recordMarker,
+    });
+
+    await makeRecovery().observe('nested-marker-session', workingDir);
+    expect(records).toEqual([{
+      root: realInnerWt,
+      observedWorkingDir: path.resolve(workingDir),
+      observedIsWorktreeRoot: false,
+    }]);
+
+    const originalLstat = fsp.lstat.bind(fsp);
+    const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation((async (filePath, options) => {
+      if (typeof filePath === 'string' && path.resolve(filePath) === path.resolve(innerDotGit)) {
+        throw Object.assign(new Error('temporarily unreadable'), { code: 'EACCES' });
+      }
+      return originalLstat(filePath, options);
+    }) as typeof fsp.lstat);
+    const afterRestart = makeRecovery();
+    try {
+      await afterRestart.observe('nested-marker-session', workingDir);
+      expect(records).toHaveLength(1);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    await afterRestart.observe('nested-marker-session', workingDir);
+    expect(records).toHaveLength(2);
+    expect(records[1]).toEqual({
+      root: realInnerWt,
+      observedWorkingDir: path.resolve(workingDir),
+      observedIsWorktreeRoot: false,
+    });
   });
 
   it('detects a missing external worktree accessed through a symlinked parent alias without creating an empty directory', async () => {
