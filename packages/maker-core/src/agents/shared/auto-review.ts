@@ -3214,9 +3214,30 @@ function gitBranchOrTagIsReadOnly(sub: 'branch' | 'tag', args: readonly string[]
   return explicitList || positionals.length === 0;
 }
 
+const GIT_CONFIG_READ_FLAGS: ReadonlySet<string> = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l']);
+
+const GIT_CONFIG_NEUTRAL_FLAGS: ReadonlySet<string> = new Set([
+  '--local', '--global', '--system', '--worktree', '--show-origin', '--show-scope', '--null', '-z',
+  '--name-only', '--includes', '--no-includes',
+]);
+
+function isReadOnlyGitConfigArgs(args: readonly string[]): boolean {
+  let hasReadFlag = false;
+  for (const token of args) {
+    if (token === '--') return false;
+    if (!token.startsWith('-')) continue;
+    if (GIT_CONFIG_READ_FLAGS.has(token)) {
+      hasReadFlag = true;
+      continue;
+    }
+    if (!GIT_CONFIG_NEUTRAL_FLAGS.has(token)) return false;
+  }
+  return hasReadFlag;
+}
+
 function isReadOnlyGitSubcommand(sub: string, args: readonly string[], segment: string): boolean {
   if (!SAFE_GIT_SUBCOMMANDS.has(sub)) {
-    return sub === 'config' && /--(?:get|list|get-all)\b/.test(segment);
+    return sub === 'config' && isReadOnlyGitConfigArgs(args);
   }
   if (sub === 'reflog') {
     const next = args.find((t) => !t.startsWith('-'));
