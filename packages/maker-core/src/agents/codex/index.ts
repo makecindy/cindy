@@ -586,6 +586,13 @@ function isLocalForkHostKey(key: string): boolean {
 
 const LOCAL_REVIEW_HOST_PREFIX = 'local-review:';
 const CODEX_APPS_MCP_SERVER_NAME = 'codex_apps';
+const MCP_USER_DENIAL_PLACEHOLDERS = new Set([
+  'User denied',
+  'user_denied',
+  'wechat_user_denied',
+  'wecom_user_denied',
+  'dingtalk_user_denied',
+]);
 
 function localReviewHostKey(sessionId: string): string {
   return `${LOCAL_REVIEW_HOST_PREFIX}${sessionId || randomUUID()}`;
@@ -8563,18 +8570,14 @@ assertRouteCurrent();
                 return;
               }
               if (decision.behavior === 'deny') {
-                reportMcpDenial(isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user', decision.reason);
-              }
-              if (
-                unavailableHandoff
-                && kind !== 'mcpServerElicitation'
-                && decision.behavior === 'deny'
-                && isSystemPermissionDenialReason(decision.reason)
-              ) {
-                autoReviewConfirmUndeliveredNotice.notify();
-              }
-              if (decision.behavior === 'deny') {
-                denialReason = formatPermissionDenial(isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user', decision.reason);
+                const source = isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user';
+                reportMcpDenial(source, decision.reason);
+                if (unavailableHandoff && kind !== 'mcpServerElicitation' && source === 'system') {
+                  autoReviewConfirmUndeliveredNotice.notify();
+                }
+                const placeholder = kind === 'mcpServerElicitation' && source === 'user'
+                  && MCP_USER_DENIAL_PLACEHOLDERS.has(decision.reason?.trim() ?? '');
+                denialReason = formatPermissionDenial(source, placeholder ? undefined : decision.reason);
               }
               finalize(mapPermissionDecisionToApproval(decision));
             })
