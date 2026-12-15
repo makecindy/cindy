@@ -875,6 +875,31 @@ describe('BotChannelsPage unified Settings handover and legacy preload compatibi
     fireEvent.click(entry);
     expect(mocks.navigate).toHaveBeenCalledWith('/settings?tab=im-bot');
   });
+
+  it('localizes Telegram transport errors from status.code without leaking raw transport reasons', async () => {
+    const api = installApi({ connections: [] });
+    Object.assign(api, {
+      getPersonalChannel: vi.fn(async ({ channel }: { channel: string }) => ({
+        channel,
+        companionBotId: channel === 'telegram' ? mia.id : null,
+      })),
+    });
+    Object.assign(window.electronAPI, {
+      telegramBot: {
+        getStatus: vi.fn(async () => ({
+          botUsername: 'mia_bot',
+          ownerUserId: '12345',
+          status: { kind: 'error', code: 'invalid-token', reason: 'telegram api 401' },
+        })),
+        onStatusChange: vi.fn(() => () => undefined),
+      },
+    });
+    render(<BotChannelsPage bot={mia} />);
+    const row = await screen.findByRole('button', { name: /settings\.imBot\.apps\.telegram/ });
+    expect(await within(row).findByText('settings.telegramBot.errorCode.invalid-token')).toBeTruthy();
+    expect(within(row).getByText('@mia_bot')).toBeTruthy();
+    expect(within(row).queryByText(/telegram api 401/)).toBeNull();
+  });
 });
 
 it.each([false, true])('edits iMessage settings with a blank password and refreshes groups (existing group: %s)', async existingGroup => {

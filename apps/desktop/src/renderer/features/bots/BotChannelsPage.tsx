@@ -161,6 +161,29 @@ function personalWireStatus(status: { kind: string; reason?: string } | undefine
   }
 }
 
+const TELEGRAM_ERROR_CODES = new Set([
+  'invalid-token',
+  'provider-api',
+  'network',
+  'secret-unavailable',
+]);
+
+function personalTelegramStatus(
+  status: { kind: string; reason?: string; code?: string } | undefined,
+): ChannelRowStatus | undefined {
+  if (!status) return undefined;
+  if (status.kind === 'error') {
+    return {
+      tone: 'error',
+      labelKey:
+        status.code && TELEGRAM_ERROR_CODES.has(status.code)
+          ? `settings.telegramBot.errorCode.${status.code}`
+          : 'bots.channels.status.error',
+    };
+  }
+  return personalWireStatus(status);
+}
+
 function personalFeishuStatus(status: string | undefined, error?: string): ChannelRowStatus | undefined {
   if (!status) return undefined;
   switch (status) {
@@ -380,7 +403,7 @@ function useHandedOverSettingsApps(botId: string, enabled: boolean) {
           if (!state) return;
           updateDetail('telegram', {
             account: state.botUsername ? `@${state.botUsername}` : undefined,
-            status: personalWireStatus(state.status as { kind: string; reason?: string }),
+            status: personalTelegramStatus(state.status as { kind: string; reason?: string; code?: string }),
           });
         }).catch(() => {});
       };
