@@ -2,6 +2,8 @@
 
 2026-12-15 · [PR #17658](https://github.com/makecindy/cindy/pull/17658)
 
+后续在 Mac mini 上验证了原生 GPU 采集，60 帧档拖动时的 CPU 消耗比同版 JPEG 降低 36.1%。[Mac 专项报告](remote-desktop-macos-gpu-capture.md)记录了与 UU 远程的双端 CPU、内存、上行、操作延迟及移动端复测结果。
+
 ## 结论
 
 四种观看端均成功操作了 Windows 和 macOS 被控端。**Windows 控制 Windows 的连续拖动中位数与 UU 相差 2.7 ms，Windows 控制 MacBook Air 的初测相差 75 ms**。两条链路都有偶发长停顿。后续在同一台 Mac mini 上补测，见文末的分档对照。
