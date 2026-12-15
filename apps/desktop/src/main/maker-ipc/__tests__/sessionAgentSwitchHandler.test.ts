@@ -407,6 +407,60 @@ it.each([
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+it.each(['applied', 'write-failed', 'newer-selection'] as const)(
+  'uses the committed Claude source on the next send after a deferred local account switch (%s)',
+  async outcome => {
+    const {
+      acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearSessionRuntimeControlState,
+      getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation,
+    } = await import('../sessionRuntimeControl.js');
+    const sessionId = `claude-switch-${outcome}`;
+    const model = 'claude-opus-5-5';
+    const agentKind = 'claude-code' as const;
+    const providerId = 'anthropic-sub-12345678';
+    const profile = { agentKind, model, providerId: 'anthropic', effort: null, fastMode: false };
+    const newer = { ...profile, providerId: 'anthropic-sub-87654321' };
+    let row = makeRow({ id: sessionId, agentKind: 'cc', model, providerId: profile.providerId, agentDeviceId: null });
+    const { deps } = makeDeps({
+      getSessionRow: async () => ({ ...row }),
+      applyAgentSwitchToDb: async (_id, patch) => {
+        if (outcome === 'write-failed') throw new Error('route write failed');
+        row = { ...row, ...patch, providerId: patch.providerId ?? null };
+        if (outcome === 'newer-selection') {
+          acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile: newer, deferred: false });
+        }
+      },
+    });
+    try {
+      acceptSessionRuntimeMutation({ sessionId, source: 'fallback', profile, deferred: false });
+      recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
+      expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toEqual(profile);
+      const switching = performSessionAgentSwitch(deps, {
+        sessionId, targetAgentKind: agentKind, model, providerId, applyNow: true, skipBootstrap: true,
+        configStaged: true, preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit: async () => {} },
+        routeChangeAttribution: { by: 'user', reason: 'explicit' },
+        modelChoiceCommit: {
+          expected: 'saved-choice',
+          binding: { selection: { type: 'route', id: 'opus' }, pickedKey: ['cc', providerId, model, ''].join('\\0') },
+        },
+      });
+      if (outcome === 'write-failed') {
+        await expect(switching).rejects.toThrow('route write failed');
+        expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toEqual(profile);
+        return;
+      }
+      await expect(switching).resolves.toMatchObject({ switched: true });
+      expect(row.providerId).toBe(providerId);
+      const target = { id: sessionId, agentKind, model, providerId: row.providerId, agentDeviceId: null };
+      applySessionRuntimeOverrideForStart(target, false);
+      expect(target.providerId).toBe(outcome === 'newer-selection' ? newer.providerId : providerId);
+      expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toMatchObject({ by: 'user', to: { providerId } });
+    } finally {
+      clearSessionRuntimeControlState(sessionId);
+    }
+  },
+);
+
 it('rebuilds a same-engine route when Smart Routing moves the task to another local account', async () => {
   let row = makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', agentDeviceId: null });
   const order: string[] = [];
