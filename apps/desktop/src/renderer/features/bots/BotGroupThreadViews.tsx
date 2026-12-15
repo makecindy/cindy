@@ -126,10 +126,10 @@ export function BotGroupThreadPreview({ message, members, onOpen, active = false
           strokeWidth={1.9}
           aria-hidden
           className={cn(
-            '-ml-1 shrink-0 transition-all duration-[var(--motion-fast)]',
+            '-ml-1 shrink-0 transition-[color,transform] duration-[var(--motion-fast)]',
             active
-              ? 'text-[var(--text-secondary)] opacity-100'
-              : 'text-[var(--text-tertiary)] opacity-70 group-hover/thread:translate-x-0.5 group-hover/thread:text-[var(--text-secondary)] group-hover/thread:opacity-100 group-focus-visible/thread:text-[var(--text-secondary)] group-focus-visible/thread:opacity-100',
+              ? 'text-[var(--text-secondary)]'
+              : 'text-[var(--text-tertiary)] group-hover/thread:translate-x-0.5 group-hover/thread:text-[var(--text-secondary)] group-focus-visible/thread:text-[var(--text-secondary)]',
           )}
         />
       ) : null}
