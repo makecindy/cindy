@@ -935,7 +935,7 @@ export function subscribeDraftPresence(sessionId: string, handler: DraftListener
 export function saveDraft(
   sessionId: string,
   draft: ComposerDraft,
-  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean },
+  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean; persistImmediately?: boolean },
 ): void {
   saveDraftAtKey(sessionId, draftKey(sessionId), draft, opts);
 }
@@ -955,7 +955,7 @@ export function captureDraftRecoveryScope(sessionId: string) {
 
 function saveDraftAtKey(
   sessionId: string, key: string, draft: ComposerDraft,
-  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean },
+  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean; persistImmediately?: boolean },
 ): void {
   if (!opts?.silent && !opts?.preserveRemoteOptimisticRecovery) {
     remoteOptimisticRecoveries.delete(key);
@@ -998,6 +998,10 @@ function saveDraftAtKey(
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
   schedulePersistDraft(sessionId, key);
+  if (opts?.persistImmediately) {
+    cancelPersistDraft(key);
+    persistDraftText(sessionId, key);
+  }
 }
 
 export function clearDraft(

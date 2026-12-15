@@ -1247,6 +1247,28 @@ describe('restart persistence (text only)', () => {
     }
   });
 
+  it('persists worktree first input before clearing the source draft, without waiting for debounce', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    try {
+      setComposerDraftOwner('worktree-recovery');
+      const text = plainTextToTiptapDoc('create a game');
+      saveDraft('new-maker', draft({ text }), { silent: true });
+      saveDraft('worktree-task', draft({ text }), { silent: true, persistImmediately: true });
+      clearDraft('new-maker');
+
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('worktree-recovery');
+      expect(fresh.getDraft('worktree-task')?.text).toEqual(text);
+      expect(fresh.getDraft('new-maker')).toBeUndefined();
+      fresh.clearDraft('worktree-task');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
   it('forgets text after send, and flushes a pending edit when the window closes', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('localStorage', new MemoryStorage());

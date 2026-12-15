@@ -420,6 +420,7 @@ async function submit(options: {
   workingDir?: string;
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
+  onWorktreeCreate?: (drafts: Map<string, Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]>) => void;
   toastError?: ReturnType<typeof vi.fn>;
 } = {}) {
   const providers = options.providers ?? [provider()];
@@ -520,7 +521,11 @@ async function submit(options: {
     worktreeSkills = options.worktreeSkillsAfterCollab;
     return { workerSessionId: 'worker' };
   });
-  const createWorktree = vi.fn(async () => ({ ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } }));
+  const savedDrafts = new Map<string, Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]>();
+  const createWorktree = vi.fn(async () => {
+    options.onWorktreeCreate?.(savedDrafts);
+    return { ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } };
+  });
   precreatedWorktreeTesting.setLedgerApi({
     list: async () => ({ records: [], storageReadable: true }),
     register: async () => ({ persisted: true }),
@@ -585,7 +590,7 @@ async function submit(options: {
   const setPendingGoal = vi.fn();
   const toastError = options.toastError ?? vi.fn();
   const toastWarning = vi.fn();
-  const clearDraft = vi.fn();
+  const clearDraft = vi.fn((id: string) => { savedDrafts.delete(id); });
   const refreshDisplayedBranch = vi.fn();
   const setWtExistingWorktree = vi.fn();
   let started = false;
@@ -756,7 +761,7 @@ async function submit(options: {
     sessionsStore: { patchLocal: vi.fn(), setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
     markSessionStarting: noop, clearSessionStarting: noop,
-    rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => (
+    rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: (id = 'fixture') => savedDrafts.get(id) ?? (
       options.builtInSkillIntent || options.permissionModeOverride !== undefined
         ? {
             ...(options.builtInSkillIntent ? { builtInSkillIntent: options.builtInSkillIntent } : {}),
@@ -797,7 +802,7 @@ async function submit(options: {
         if (state.status === 'failed') finishWorktree();
       }),
     },
-    saveComposerDraft: vi.fn(),
+    saveComposerDraft: vi.fn((id: string, draft: Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]) => { savedDrafts.set(id, draft); }),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
     rememberRemoteDraftPermission: vi.fn(() => 77),
@@ -903,9 +908,64 @@ async function submit(options: {
     }
     if (started) await finished;
     if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length && environment.worktreeCreationStore.set.mock.calls.length) await worktreeFinished;
-    return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
+    return { accepted, savedDrafts, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
+
+describe('local worktree first input recovery', () => {
+  it('retains the first input before checkout starts and clears it only after accepted send', async () => {
+    let retained = false;
+    const result = await submit({
+      worktree: { enabled: true, sourceBranch: 'main' },
+      onWorktreeCreate: drafts => {
+        expect([...drafts.values()]).toContainEqual(expect.objectContaining({
+          text: plainTextToTiptapDoc('hello'),
+        }));
+        retained = true;
+      },
+    });
+    expect(result.errors).toEqual([]);
+    expect(retained).toBe(true);
+    const { id } = await result.createSession.mock.results[0].value;
+    expect(result.environment.saveComposerDraft).toHaveBeenCalledWith(id, expect.any(Object),
+      { silent: true, persistImmediately: true });
+    expect(result.clearDraft).toHaveBeenCalledWith(id, { reason: 'sent' });
+    expect(result.savedDrafts.has(id)).toBe(false);
+  });
+
+  it('preserves a newer draft when the original first input is accepted', async () => {
+    let drafts!: Map<string, Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]>;
+    const next = { text: plainTextToTiptapDoc('follow-up input'), attachments: [] };
+    const result = await submit({
+      worktree: { enabled: true, sourceBranch: 'main' },
+      onWorktreeCreate: saved => { drafts = saved; },
+      onFirstSend: () => { drafts.set('created', next); },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.savedDrafts.get('created')).toBe(next);
+    expect(result.clearDraft).not.toHaveBeenCalledWith('created', expect.anything());
+  });
+
+  it('retains the original draft after the first send is rejected', async () => {
+    const result = await submit({ worktree: { enabled: true, sourceBranch: 'main' }, sendAccepted: false });
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.savedDrafts.get('created')?.text).toEqual(plainTextToTiptapDoc('hello'));
+    expect(result.environment.restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first input when checkout fails without restoring a duplicate copy', async () => {
+    const result = await submit({
+      worktree: { enabled: true, sourceBranch: 'main' },
+      onWorktreeCreate: () => { throw new Error('checkout unavailable'); },
+    });
+    const { id } = await result.createSession.mock.results[0].value;
+    expect(result.savedDrafts.get(id)?.text).toEqual(plainTextToTiptapDoc('hello'));
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.environment.restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalledWith(id, expect.anything());
+  });
+});
 
 describe('draft remote creation failures', () => {
   const fallback = 'ccAgent.draft.createSessionFailed';
@@ -2460,10 +2520,10 @@ describe('homepage submission to Main admission and first-message handoff', () =
       }));
       expect(result.invokeRemote.mock.calls.every(([target]) => target === deviceId)).toBe(true);
     } else {
-      expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith('created', expect.objectContaining({
+      expect(result.savedDrafts.get('created')).toMatchObject({
         text: plainTextToTiptapDoc('/cindy-plugin-creator Make a plugin'),
         builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' },
-      }));
+      });
     }
     expect(result.toastError).toHaveBeenCalledWith('settings.ghosts.page.creatorUnavailable');
   });

@@ -7572,6 +7572,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
             const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
             const preNavBrowserComments = preNavDraft?.browserComments ?? [];
+            saveComposerDraft(newSession.id, {
+              text: preNavDraftDoc ?? plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message),
+              ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+              attachments: excludeCommentScreenshots(files, preNavBrowserComments),
+              browserComments: preNavBrowserComments,
+              permissionModeOverride: permissionMode,
+            }, { silent: true, persistImmediately: true });
+            let recoveryDraft = getComposerDraft(newSession.id);
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
             clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             attachmentState.clearFiles();
@@ -7584,6 +7592,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               const restoreFirstMessageDraft = () => {
                 if (!isCurrentDataOwner()) return;
                 flushDraft(newSession.id);
+                if (recoveryDraft && getComposerDraft(newSession.id) === recoveryDraft) {
+                  emitAutoTitlePreviewCleared(newSession.id);
+                  clearSessionStarting(newSession.id);
+                  return;
+                }
                 restoreRemoteOptimisticDraft(newSession.id, {
                   clientId: firstMessageIdentity.clientId,
                   text: preNavDraftDoc ?? plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message),
@@ -7613,6 +7626,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   preNavBrowserComments,
                   rehomedFiles,
                 );
+                if (recoveryDraft && getComposerDraft(newSession.id) === recoveryDraft) {
+                  saveComposerDraft(newSession.id, {
+                    ...recoveryDraft,
+                    attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
+                    browserComments: rehomedComments,
+                  }, { silent: true, persistImmediately: true });
+                  recoveryDraft = getComposerDraft(newSession.id);
+                }
                 if (namingWithModel) {
                   name = await resolveTaskWorktreeName(message, name);
                   if (!isCurrentDataOwner()) {
@@ -7787,6 +7808,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 );
                 if (accepted) {
+                  if (isCurrentDataOwner() && recoveryDraft && getComposerDraft(newSession.id) === recoveryDraft) {
+                    clearComposerDraftAndNotify(newSession.id, { reason: 'sent' });
+                  }
                   acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
