@@ -1,3 +1,4 @@
+import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 import { type Surrender, transportCloseSql, withSharedRetirement } from './sharedTaskRetirementProofCore.js';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
@@ -131,23 +132,35 @@ function checkSingleton(profile: string, env: NodeJS.ProcessEnv) {
   return client.directory;
 }
 
+function windowsIdentity(path: string, kind: 'directory' | 'file', maxLinks = 1n) {
+  try {
+    return resolveVerifiedWindowsPhysicalPath({ lstatSync, realpathSync }, path, { platform: 'win32', kind, maxLinks });
+  } catch {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+}
+
 export function retirementFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
-  const stat = lstatSync(file, { bigint: true });
-  if (!stat.isFile() || !stat.ino || stat.nlink !== links || (windows
-    ? realpathSync.native(file) !== file
-    : (stat.mode & 0o077n) || !process.getuid || Number(stat.uid) !== process.getuid())) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const stat = windows ? windowsIdentity(file, 'file', links).stat : lstatSync(file, { bigint: true });
+  if (!stat.isFile() || !stat.ino || stat.nlink !== links || (!windows &&
+      ((stat.mode & 0o077n) || !process.getuid || Number(stat.uid) !== process.getuid()))) throw new AdmissionError('HANDOVER_UNVERIFIED');
   return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
 }
 
 const insertClose = 'INSERT INTO transport_close VALUES(?,?,?,?,?,?)';
 
-export function publishWindowsTransportClose(profile: string, boot: string, owner: string, generation: number,
+export function publishWindowsTransportClose(rawProfile: string, boot: string, owner: string, generation: number,
   assertCurrent: () => void) {
   assertCurrent();
   if (!/^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot) ||
-      !owner.trim() || !Number.isSafeInteger(generation) || generation < 0 || realpathSync.native(profile) !== profile)
+      !owner.trim() || !Number.isSafeInteger(generation) || generation < 0)
     throw recoveryFailure('VERIFY');
+  const profile = windowsIdentity(rawProfile, 'directory').canonical;
   const scope = cutoverScope(profile);
+  const checkRoot = () => {
+    if (windowsIdentity(rawProfile, 'directory').canonical !== profile || scope !== cutoverScope(profile))
+      throw recoveryFailure('DIRECTORY');
+  };
   const id = randomBytes(24).toString('hex');
   const stage = join(profile, '.handover-' + id);
   const file = join(profile, 'handover-reboot.sqlite');
@@ -159,10 +172,12 @@ export function publishWindowsTransportClose(profile: string, boot: string, owne
       db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
       db.prepare(insertClose).run(id, boot, scope, identity, owner, generation);
       assertCurrent();
+      checkRoot();
       db.exec('COMMIT');
     } finally { db.close(); }
     assertCurrent();
-    if (identity !== retirementFileIdentity(stage, 1n, true) || scope !== cutoverScope(profile))
+    checkRoot();
+    if (identity !== retirementFileIdentity(stage, 1n, true))
       throw recoveryFailure('DIRECTORY');
     if (process.platform === 'win32') {
       execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
@@ -174,12 +189,14 @@ export function publishWindowsTransportClose(profile: string, boot: string, owne
     if (entry && scope === cutoverScope(profile) && retirementFileIdentity(stage, entry.nlink, true) === identity)
       unlinkSync(stage);
   }
+  checkRoot();
   if (retirementFileIdentity(file, 1n, true) !== identity) throw recoveryFailure('VERIFY');
 }
 
 export async function retireDesktopTransports(profile: string, owner: () => { dataOwnerId: string | null; generation: number },
   holdsSingleton: () => boolean, closeTransports: () => Promise<void | Surrender>, linux?: LinuxPaths, managedWindows = false) {
   const before = { ...owner() };
+  if (managedWindows && process.platform === 'win32') windowsIdentity(profile, 'directory');
   const scope = cutoverScope(profile);
   const boot = await readSchemaMigrationBootIdentity();
   if (!boot || !holdsSingleton() || !before.dataOwnerId) throw new AdmissionError('HANDOVER_UNVERIFIED');
