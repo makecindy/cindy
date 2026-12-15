@@ -91,9 +91,22 @@ describeWithDb('0180 partial idx_messages_rewind_at migration', () => {
         { cap: 10, statusFilter: 'active' },
       );
       const beforeListPlans = beforeStatements.flatMap(({ sql: sqlText, params }) => explainDetails(db, sqlText, params));
-      expect(beforeListPlans.some((d) => d.includes('idx_messages_rewind_at'))).toBe(true);
-      expect(explainDetails(db, historyJoinSql, ['s1', 's2']).some((d) => d.includes('idx_messages_rewind_at'))).toBe(true);
-      expect(explainDetails(db, rewindScanSql, ['s1']).some((d) => d.includes('idx_messages_rewind_at'))).toBe(true);
+      const sqliteVersion = (db.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
+      const describePlan = (label: string, plan: string[]) => `${label} (sqlite ${sqliteVersion}):\n${plan.join('\n')}`;
+      expect(
+        beforeListPlans.some((d) => d.includes('idx_messages_rewind_at')),
+        describePlan('session list', beforeListPlans),
+      ).toBe(true);
+      const beforeHistoryPlan = explainDetails(db, historyJoinSql, ['s1', 's2']);
+      expect(
+        beforeHistoryPlan.some((d) => d.includes('idx_messages_rewind_at')),
+        describePlan('history join', beforeHistoryPlan),
+      ).toBe(true);
+      const beforeRewindScanPlan = explainDetails(db, rewindScanSql, ['s1']);
+      expect(
+        beforeRewindScanPlan.some((d) => d.includes('idx_messages_rewind_at')),
+        describePlan('rewind scan', beforeRewindScanPlan),
+      ).toBe(true);
 
       runMigrationReplay(db, {
         drizzleDir,
