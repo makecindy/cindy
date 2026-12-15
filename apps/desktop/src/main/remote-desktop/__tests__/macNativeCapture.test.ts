@@ -339,11 +339,38 @@ it('force-kills a hung macOS ScreenCaptureKit helper after drain timeout before 
   expect(firstChild.kill).not.toHaveBeenCalled();
   expect(h.spawn).toHaveBeenCalledOnce();
 
+  firstChild.kill.mockImplementation(() => {
+    queueMicrotask(() => firstChild.emit('exit', null, 'SIGKILL'));
+    return true;
+  });
   await vi.advanceTimersByTimeAsync(1);
   expect(firstChild.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
   expect(h.spawn).toHaveBeenCalledTimes(2);
   secondChild.stdout.write(JSON.stringify({ jpeg: 'bmV3', cursor: null }) + '\n');
   await expect(second).resolves.toEqual({ jpeg: 'bmV3', cursor: null });
+});
+
+it('does not spawn a replacement helper while a force-killed helper has not confirmed exit', async () => {
+  vi.useFakeTimers();
+  const { child: firstChild, owner } = setup(true);
+  owner.setExcludedWindows([7]);
+  const first = owner.frame('1', true);
+  await vi.advanceTimersByTimeAsync(0);
+  firstChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(first).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  const secondChild = makeChild();
+  h.spawn.mockReturnValue(secondChild);
+  owner.setExcludedWindows([8]);
+  const second = owner.frame('1', true).then(
+    () => 'resolved',
+    (error: Error) => error.message,
+  );
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(firstChild.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  await expect(second).resolves.toBe('DESKTOP_CAPTURE_DRAIN_TIMEOUT');
 });
 
 it('reuses the active macOS ScreenCaptureKit helper for window photos without colliding with display frames', async () => {

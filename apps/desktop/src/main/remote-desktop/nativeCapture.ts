@@ -38,6 +38,7 @@ const FRAME_MS = 3000;
 const RESTART_BACKOFF_MS = [250, 500, 1000, 2000] as const;
 const CAPTURE_SHUTDOWN_MS = 6000;
 const CAPTURE_DRAIN_FORCE_KILL_MS = 2500;
+const CAPTURE_DRAIN_KILL_CONFIRM_MS = 1500;
 const WINDOW_PHOTO_TIMEOUT_MS = 5000;
 const WINDOW_PHOTO_TEXT_LIMIT = 4_200_000;
 
@@ -98,26 +99,28 @@ function registerDrainingMacScProcess(child: ChildProcessWithoutNullStreams): Pr
   return exited;
 }
 
-async function drainMacScProcesses(): Promise<void> {
+async function raceWithTimeout(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = await Promise.race([
+    work.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), ms);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  return !timedOut;
+}
+
+async function drainMacScProcesses(): Promise<boolean> {
   while (macScDraining.size > 0) {
     const entries = Array.from(macScDraining);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let timedOut = false;
-    await Promise.race([
-      Promise.all(entries.map((entry) => entry.exited)),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          for (const entry of entries) entry.forceKill();
-          resolve();
-        }, CAPTURE_DRAIN_FORCE_KILL_MS);
-        timer.unref?.();
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-    for (const entry of entries) macScDraining.delete(entry);
-    if (timedOut) break;
+    const exited = Promise.all(entries.map((entry) => entry.exited));
+    if (await raceWithTimeout(exited, CAPTURE_DRAIN_FORCE_KILL_MS)) continue;
+    for (const entry of entries) entry.forceKill();
+    if (!(await raceWithTimeout(exited, CAPTURE_DRAIN_KILL_CONFIRM_MS))) return false;
   }
+  return true;
 }
 
 async function withMacScGate<T>(work: () => Promise<T>): Promise<T> {
@@ -293,7 +296,7 @@ async function runMacWindowPhoto(
       fallbackToActive = activeMacScCapture;
       return null;
     }
-    await drainMacScProcesses();
+    if (!(await drainMacScProcesses())) return null;
     if (activeMacScCapture) {
       fallbackToActive = activeMacScCapture;
       return null;
@@ -686,7 +689,7 @@ export class NativeDesktopCapture {
           const executable = gnome ? await resolveGnomeCaptureBinary() : await binary();
           if (generation !== this.generation) return null;
           if (usesMacSc) {
-            await drainMacScProcesses();
+            if (!(await drainMacScProcesses())) throw new Error('DESKTOP_CAPTURE_DRAIN_TIMEOUT');
             if (generation !== this.generation) return null;
           }
           const quality = profile.jpegQuality;
