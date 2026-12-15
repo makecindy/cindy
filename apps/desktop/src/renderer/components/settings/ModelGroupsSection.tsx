@@ -1,5 +1,5 @@
 import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
-import { candidateStatus, remoteSourceQuotaStatus, sourceQuotaStatus, sourceUsesPoolCredits, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, sourceQuotaStatus, sourceUsesPoolCredits, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -75,7 +75,7 @@ import {
 import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
-import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceQuotaBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -849,7 +849,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
                   const quota = !merged ? sourceQuotaStatus(sourceOptions, candidate, candidate.model) : null;
-                  const remoteQuota = !merged ? remoteSourceQuotaStatus(sourceOptions, candidate, candidate.model) : null;
                   const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
@@ -905,7 +904,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           onChange={(checked) => void patchCandidate(key, (item) => ({
                             ...item, allowCredits: checked ? true : undefined,
                           }))} />}
-                        {remoteQuota && <> · <SourceQuotaBalance {...remoteQuota} usingCredits={remoteQuota.usingCredits && !reason && !candidate.off} /></>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>, hintReason)}
                       className={sourceRowClassName(candidate.off, !!reason || quota?.blocked === true)}
