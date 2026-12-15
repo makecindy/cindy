@@ -461,23 +461,31 @@ describe("PiAgent native auto-compaction ownership", () => {
       if (mode === 'failed') knobs.compactResult = { success: false, error: 'compaction provider unavailable' };
       if (mode === 'still-full') knobs.compactContextTokens = 195_000;
       const handle = await start();
+      const warn = vi.spyOn(noopLogger, 'warn');
       try {
         settleWithUsage(199_000, 'length');
         if (mode === 'unknown-after') {
           knobs.compactClearsUsage = true;
         }
         for (let attempt = 0; attempt < 2; attempt++) {
-          await expect(handle.send({ type: 'user', content: 'Retry' })).rejects.toMatchObject({
+          const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
+          expect(error).toMatchObject({
             diagnostic: 'pi-retry-context-unavailable',
           });
+          expect(error).not.toHaveProperty('cause');
+          expect(String(error)).not.toContain('compaction provider unavailable');
         }
         expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry')).toBe(false);
         expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+        expect(warn.mock.calls).toEqual(mode === 'failed' ? Array.from({ length: 2 }, () => [
+          'pi context retry recovery failed',
+          { operation: 'retry-context', stage: 'compact', diagnostic: 'pi-retry-context-unavailable' },
+        ]) : []);
       } finally { await handle.close(); }
     },
   );
 
-  it('does not dispatch a cancelled retry after native compaction finishes', async () => {
+  it.each([false, true])('does not dispatch a cancelled retry after native compaction finishes (failed=%s)', async (failed) => {
     knobs.outputLimited = true;
     knobs.contextTokens = 199_000;
     knobs.compactContextTokens = 30_000;
@@ -485,6 +493,8 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.compactHold = new Promise<void>(resolve => { release = resolve; });
     const handle = await start();
     const controller = new AbortController();
+    const warn = vi.spyOn(noopLogger, 'warn');
+    if (failed) knobs.compactResult = { success: false, error: 'private compaction response' };
     try {
       settleWithUsage(199_000, 'length');
       const send = handle.send({ type: 'user', content: 'Retry after compact' }, { signal: controller.signal })
@@ -493,6 +503,7 @@ describe("PiAgent native auto-compaction ownership", () => {
       controller.abort();
       release();
       expect(await send).toBeInstanceOf(Error);
+      expect(warn).not.toHaveBeenCalled();
       expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry after compact')).toBe(false);
     } finally { release(); await handle.close(); }
   });

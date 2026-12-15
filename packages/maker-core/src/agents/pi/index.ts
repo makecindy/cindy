@@ -7609,10 +7609,13 @@ export class PiAgent extends BaseAgent {
                   }
                   const threshold = window - reserveForWindow(window, mutableProviderId, mutableModel);
                   if (tokens >= threshold) {
-                    const result = await requestPiCompact().catch(cause => {
+                    const result = await requestPiCompact().catch(() => {
                       rejectIfCancelled(sendOpts, 'send');
+                      deps.logger.warn('pi context retry recovery failed', {
+                        operation: 'retry-context', stage: 'compact', diagnostic: 'pi-retry-context-unavailable',
+                      });
                       throw new TurnDispatchRejectedError('Pi could not compact context before retrying', {
-                        diagnostic: 'pi-retry-context-unavailable', cause,
+                        diagnostic: 'pi-retry-context-unavailable',
                       });
                     });
                     rejectIfCancelled(sendOpts, 'send');
