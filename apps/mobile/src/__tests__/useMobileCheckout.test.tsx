@@ -428,6 +428,40 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     });
   });
 
+  it.each(['reopen', 'reconnect'])('shows fresh branch changes instead of the previous success after %s', async change => {
+    vi.useFakeTimers();
+    try {
+      const synced = { branch: 'main', ahead: 0, behind: 0, dirtyFiles: 0, remoteOnly: false };
+      const changed = { ...synced, behind: 3, dirtyFiles: 1 };
+      const invoke = vi.fn()
+        .mockResolvedValueOnce(synced)
+        .mockResolvedValueOnce({ status: synced, updated: 0 })
+        .mockResolvedValueOnce(changed);
+      const { result, rerender } = renderHook(
+        (props: { enabled: boolean; connectionEpoch: number }) => useMobileBranchSync({
+          ...props, deviceId: 'dev-1', baseRepo: '/repo/a', branch: 'main', invoke,
+        }),
+        { enabled: true, connectionEpoch: 1 },
+      );
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await result.current.sync(); });
+      expect(result.current.resultNotice).toBe('session.branchSync.current');
+      if (change === 'reopen') rerender({ enabled: false, connectionEpoch: 1 });
+      rerender({ enabled: true, connectionEpoch: change === 'reopen' ? 1 : 2 });
+      await act(async () => { await Promise.resolve(); });
+      act(() => { vi.advanceTimersByTime(5_000); });
+      expect(result.current.status).toEqual(changed);
+      expect(result.current.details).toContain('session.branchSync.behind');
+      expect(result.current.details).toContain('session.branchSync.dirty');
+      expect(result.current.resultNotice).toBeUndefined();
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+        'worktree:branch-sync-status', 'worktree:sync-branch', 'worktree:branch-sync-status',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('re-probes branch-sync capability when connectionEpoch advances after a host upgrade/reconnect', async () => {
     let allowChannel = false;
     const invoke = vi.fn((_deviceId: string, channel: string) => {
