@@ -5124,15 +5124,66 @@ function resolveSymlinkAwarePath(rawFullPath: string, platform: NodeJS.Platform)
   return normalizeCatastrophicPath(current, platform);
 }
 
-function checkCatastrophicDeleteTarget(
+const MAX_BRACE_EXPANSION_ITEMS = 64;
+
+function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
+  let open = -1;
+  let close = -1;
+  let depth = 0;
+  const commas: number[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '\\' && i + 1 < value.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '{' && (i === 0 || value[i - 1] !== '$')) {
+      if (depth === 0) {
+        open = i;
+        commas.length = 0;
+      }
+      depth += 1;
+    } else if (ch === ',' && depth === 1) {
+      commas.push(i);
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0) {
+        if (commas.length > 0) {
+          close = i;
+          break;
+        }
+        open = -1;
+      }
+    }
+  }
+  if (open < 0 || close < 0 || commas.length === 0) return [value];
+  const prefix = value.slice(0, open);
+  const suffix = value.slice(close + 1);
+  const alternatives: string[] = [];
+  let segStart = open + 1;
+  for (const comma of commas) {
+    alternatives.push(value.slice(segStart, comma));
+    segStart = comma + 1;
+  }
+  alternatives.push(value.slice(segStart, close));
+  const out: string[] = [];
+  for (const alt of alternatives) {
+    if (out.length >= budget) break;
+    for (const expanded of expandBraceAlternatives(`${prefix}${alt}${suffix}`, budget - out.length)) {
+      out.push(expanded);
+      if (out.length >= budget) break;
+    }
+  }
+  return out;
+}
+
+function checkSingleCatastrophicTarget(
   rawTarget: string,
+  candidateInput: string,
   workspaceRoots: readonly string[],
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
 ): CatastrophicDeleteMatch | null {
-  const expanded = expandCatastrophicVars(rawTarget, opts.platform, opts.homeDir, opts.cwd);
-  if (!expanded || expanded === '-') return null;
-  const decoded = decodeShellOperand(expanded, opts.platform, opts.shellKind);
-  let candidate = toForwardSlashes(decoded);
+  let candidate = toForwardSlashes(candidateInput);
   if (/^\/\*\*?$/.test(candidate)) {
     candidate = '/';
   } else if (/^[A-Za-z]:\/\*\*?$/.test(candidate)) {
@@ -5162,6 +5213,22 @@ function checkCatastrophicDeleteTarget(
         return { target: rawTarget, resolvedPath: symlinkResolved, reason: realReason };
       }
     }
+  }
+  return null;
+}
+
+function checkCatastrophicDeleteTarget(
+  rawTarget: string,
+  workspaceRoots: readonly string[],
+  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
+): CatastrophicDeleteMatch | null {
+  const expanded = expandCatastrophicVars(rawTarget, opts.platform, opts.homeDir, opts.cwd);
+  if (!expanded || expanded === '-') return null;
+  const decoded = decodeShellOperand(expanded, opts.platform, opts.shellKind);
+  const candidates = opts.shellKind === 'posix' ? expandBraceAlternatives(decoded) : [decoded];
+  for (const candidateInput of candidates) {
+    const hit = checkSingleCatastrophicTarget(rawTarget, candidateInput, workspaceRoots, opts);
+    if (hit) return hit;
   }
   return null;
 }
@@ -5394,6 +5461,127 @@ function stripPrivilegeWrappers(tokens: string[]): string[] {
   return current;
 }
 
+function executableSubstitutionBodies(
+  text: string,
+  shellKind: CatastrophicDeleteShell,
+): string[] {
+  const out: string[] = [];
+  let singleQuoted = false;
+  let doubleQuoted = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !singleQuoted && shellKind === 'posix') {
+      escaped = true;
+      continue;
+    }
+    if (shellKind === 'powershell' && ch === '`' && !singleQuoted && i + 1 < text.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !doubleQuoted) {
+      singleQuoted = !singleQuoted;
+      continue;
+    }
+    if (ch === '"' && !singleQuoted) {
+      doubleQuoted = !doubleQuoted;
+      continue;
+    }
+    if (singleQuoted) continue;
+    const opensParen = (ch === '$' && text[i + 1] === '(')
+      || (!doubleQuoted && shellKind === 'posix' && (ch === '<' || ch === '>') && text[i + 1] === '(');
+    if (opensParen) {
+      let depth = 1;
+      let j = i + 2;
+      let sq = false;
+      let dq = false;
+      let esc = false;
+      for (; j < text.length && depth > 0; j += 1) {
+        const c = text[j];
+        if (esc) { esc = false; continue; }
+        if (c === '\\' && !sq) { esc = true; continue; }
+        if (c === "'" && !dq) { sq = !sq; continue; }
+        if (c === '"' && !sq) { dq = !dq; continue; }
+        if (sq || dq) continue;
+        if (c === '(') depth += 1;
+        else if (c === ')') depth -= 1;
+      }
+      if (depth === 0) {
+        out.push(text.slice(i + 2, j - 1));
+        i = j - 1;
+      }
+      continue;
+    }
+    if (ch === '`' && shellKind === 'posix') {
+      let end = -1;
+      for (let j = i + 1; j < text.length; j += 1) {
+        if (text[j] === '\\') { j += 1; continue; }
+        if (text[j] === '`') { end = j; break; }
+      }
+      if (end > i) {
+        out.push(text.slice(i + 1, end).replace(/\\`/g, '`'));
+        i = end;
+      }
+    }
+  }
+  return out;
+}
+
+function subshellBoundaryCounts(segment: string): { opens: number; closes: number } {
+  const trimmed = segment.trim();
+  let opens = 0;
+  let i = 0;
+  while (i < trimmed.length) {
+    if (trimmed[i] === '(') {
+      opens += 1;
+      i += 1;
+      while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+    } else {
+      break;
+    }
+  }
+  let closes = 0;
+  let j = trimmed.length - 1;
+  let singleQuoted = false;
+  let doubleQuoted = false;
+  let escaped = false;
+  let substDepth = 0;
+  const trailingClosePositions = new Set<number>();
+  for (let k = 0; k < trimmed.length; k += 1) {
+    const ch = trimmed[k];
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\' && !singleQuoted) { escaped = true; continue; }
+    if (ch === "'" && !doubleQuoted) { singleQuoted = !singleQuoted; continue; }
+    if (ch === '"' && !singleQuoted) { doubleQuoted = !doubleQuoted; continue; }
+    if (singleQuoted || doubleQuoted) continue;
+    if ((ch === '$' || ch === '<' || ch === '>') && trimmed[k + 1] === '(') {
+      substDepth += 1;
+      k += 1;
+      continue;
+    }
+    if (substDepth > 0) {
+      if (ch === '(') substDepth += 1;
+      else if (ch === ')') substDepth -= 1;
+      continue;
+    }
+    if (ch === ')') trailingClosePositions.add(k);
+  }
+  while (j >= 0) {
+    if (trimmed[j] === ')' && trailingClosePositions.has(j)) {
+      closes += 1;
+      j -= 1;
+      while (j >= 0 && /\s/.test(trimmed[j])) j -= 1;
+    } else {
+      break;
+    }
+  }
+  return { opens, closes };
+}
+
 function scanCatastrophicDeleteCommand(
   command: string,
   workspaceRoots: readonly string[],
@@ -5410,10 +5598,15 @@ function scanCatastrophicDeleteCommand(
   }
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let currentCwdUnknown = opts.cwdUnknown === true;
+  const subshellCwdStack: Array<{ cwd?: string; cwdUnknown: boolean }> = [];
   let pipedTargets: PipedCatastrophicTarget[] = [];
   const powerShellQuotes = opts.platform === 'win32';
   for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
-    for (const body of substitutionBodies(segment)) {
+    const subshellBounds = opts.shellKind === 'posix' ? subshellBoundaryCounts(segment) : { opens: 0, closes: 0 };
+    for (let o = 0; o < subshellBounds.opens; o += 1) {
+      subshellCwdStack.push({ cwd: currentCwd, cwdUnknown: currentCwdUnknown });
+    }
+    for (const body of executableSubstitutionBodies(segment, opts.shellKind)) {
       if (body.trim().length > 0) {
         const hit = scanCatastrophicDeleteCommand(body, workspaceRoots, {
           ...opts,
@@ -5546,23 +5739,31 @@ function scanCatastrophicDeleteCommand(
       pipedTargets = [];
     }
     const cwdChange = catastrophicDirectoryChangeTarget(tokens, opts.shellKind);
-    if (!cwdChange.changesDirectory || separatorAfter === 'pipe' || separatorAfter === 'background') continue;
-    if (separatorAfter === 'or') {
-      currentCwd = undefined;
-      currentCwdUnknown = true;
-      continue;
+    if (cwdChange.changesDirectory && separatorAfter !== 'pipe' && separatorAfter !== 'background') {
+      if (separatorAfter === 'or') {
+        currentCwd = undefined;
+        currentCwdUnknown = true;
+      } else {
+        const nextCwd = resolveCatastrophicCwd(
+          bin,
+          cwdChange.target,
+          unwrapped.cwd,
+          unwrapped.cwdUnknown,
+          opts.platform,
+          opts.homeDir,
+          opts.shellKind,
+        );
+        currentCwd = nextCwd.cwd;
+        currentCwdUnknown = nextCwd.cwdUnknown;
+      }
     }
-    const nextCwd = resolveCatastrophicCwd(
-      bin,
-      cwdChange.target,
-      unwrapped.cwd,
-      unwrapped.cwdUnknown,
-      opts.platform,
-      opts.homeDir,
-      opts.shellKind,
-    );
-    currentCwd = nextCwd.cwd;
-    currentCwdUnknown = nextCwd.cwdUnknown;
+    for (let c = 0; c < subshellBounds.closes; c += 1) {
+      const restored = subshellCwdStack.pop();
+      if (restored) {
+        currentCwd = restored.cwd;
+        currentCwdUnknown = restored.cwdUnknown;
+      }
+    }
   }
   return null;
 }

@@ -4742,6 +4742,10 @@ describe('findCatastrophicDeleteTarget', () => {
       ['output=$(rm -rf /home/alice/Documents 2>&1)', '/home/alice/Documents', 'home-critical-subdir'],
       ['cd /home/alice && output=$(rm -rf Documents 2>&1)', '/home/alice/Documents', 'home-critical-subdir'],
       ['output=`rm -rf /home/alice/Desktop`', '/home/alice/Desktop', 'home-critical-subdir'],
+      ['(cd /var/tmp); rm -rf ../Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ['(cd /home/alice && rm -rf Documents); rm -rf dist', '/home/alice/Documents', 'home-critical-subdir'],
+      ['rm -rf /home/alice/{Documents,Downloads}', '/home/alice/Documents', 'home-critical-subdir'],
+      ['rm -rf /home/alice/{scratch,Desktop}', '/home/alice/Desktop', 'home-critical-subdir'],
     ] as const) {
       expect(findCatastrophicDeleteTarget(command, linuxRoots, linuxOpts), command).toMatchObject({
         resolvedPath,
@@ -4750,6 +4754,9 @@ describe('findCatastrophicDeleteTarget', () => {
     }
     expect(findCatastrophicDeleteTarget('sudo -n rm -rf /home/alice/project/dist', linuxRoots, linuxOpts)).toBeNull();
     expect(findCatastrophicDeleteTarget('output=$(rm -rf /home/alice/project/dist 2>&1)', linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget("printf '%s\\n' '$(rm -rf /home/alice/Documents)'", linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget('echo "\\$(rm -rf /home/alice/Documents)"', linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget('rm -rf /home/alice/project/{dist,build}', linuxRoots, linuxOpts)).toBeNull();
 
     const symlinkTempRoot = mkdtempSync(join(tmpdir(), 'cindy-catastrophic-link-'));
     try {
