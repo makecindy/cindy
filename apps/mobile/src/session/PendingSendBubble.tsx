@@ -684,8 +684,6 @@ function QueuedSendMenu({ item, actions, accessibilityLabel, screenWidth }: {
 }) {
   const window = useWindowDimensions();
   const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
-  // The Android menu captures an anchor when opened. Discard it on tablet
-  // split-window or pane resize rather than leaving the old menu out of view.
   const viewportKey = screen && Math.min(screen.width, screen.height) >= 600
     ? `${window.width}:${window.height}:${screenWidth ?? ''}` : undefined;
   const { t } = useTranslation();
