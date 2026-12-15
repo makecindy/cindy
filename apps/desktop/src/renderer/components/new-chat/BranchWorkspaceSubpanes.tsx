@@ -1,3 +1,4 @@
+import type { WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -47,6 +48,12 @@ export interface WorktreeModeCardProps {
   existingWorktreeBranch?: string | null;
   existingWorktreePath?: string;
   perProjectScope?: boolean;
+  worktreeDefaults?: {
+    mode: WorktreeMode;
+    overridden: boolean;
+    onChange: (mode: WorktreeMode) => void;
+    onReset: () => void;
+  };
   onDemand?: boolean;
   recommendOnDemand?: boolean;
   onIsolationChange?: (onDemand: boolean) => void;
@@ -75,6 +82,7 @@ export function WorktreeModeCard({
   existingWorktreeBranch,
   existingWorktreePath,
   perProjectScope = false,
+  worktreeDefaults,
   onDemand = false,
   recommendOnDemand,
   onIsolationChange,
@@ -338,6 +346,41 @@ export function WorktreeModeCard({
         </div>
       )}
 
+      {worktreeDefaults && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-11 font-medium text-[var(--text-primary)]">
+              {t('newChat.workspaceCapsule.globalDefault')}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-11 text-[var(--text-secondary)]">
+              {worktreeDefaults.overridden ? (
+                <>
+                  <span>{t('newChat.workspaceCapsule.projectOverride')}</span>
+                  <Button compact size="sm" tone="quiet" disabled={disabled} onClick={worktreeDefaults.onReset}>
+                    {t('newChat.workspaceCapsule.followDefault')}
+                  </Button>
+                </>
+              ) : t('newChat.workspaceCapsule.followsDefault')}
+            </div>
+          </div>
+          <Select
+            size="compact"
+            className="max-w-[55%]"
+            label={t('newChat.workspaceCapsule.globalDefault')}
+            value={worktreeDefaults.mode}
+            disabled={disabled}
+            onValueChange={mode => {
+              if (mode === 'main' || mode === 'on-demand' || mode === 'immediate') worktreeDefaults.onChange(mode);
+            }}
+            options={[
+              { value: 'main', label: t('newChat.workspaceCapsule.compareDirectTitle') },
+              { value: 'on-demand', label: t('newChat.workspaceCapsule.isolateOnDemand') },
+              { value: 'immediate', label: t('newChat.workspaceCapsule.isolateNow') },
+            ]}
+          />
+        </div>
+      )}
+
       <div className="mt-1.5 flex items-center justify-between gap-2">
         <button
           type="button"
@@ -356,7 +399,7 @@ export function WorktreeModeCard({
           />
           <span>{t('newChat.workspaceCapsule.worktreeCompareToggle')}</span>
         </button>
-        {perProjectScope && (
+        {perProjectScope && !worktreeDefaults && (
           <span className="text-10 text-[var(--text-tertiary)]">
             {t('newChat.workspaceCapsule.perProjectScopeHint')}
           </span>

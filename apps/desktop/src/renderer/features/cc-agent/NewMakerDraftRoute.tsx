@@ -171,6 +171,8 @@ import {
   clearDefaultTupleTuningCustomization,
   resetDraftWorkspaceTargets,
   getFastModeForModel,
+  normalizeWorktreeProjectKey,
+  resetProjectWorktreePreference,
   resolveProjectWorktreeMode,
   setFastModeForModel,
   setEffortForModel,
@@ -2610,6 +2612,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const wtProjectKey = isDeviceLinkDraft
     ? remoteWorktreeProjectKey(effectiveDeviceLinkDeviceId ?? '', wtBaseRepo ?? effectiveWorkingDir)
     : wtBaseRepo ?? effectiveWorkingDir ?? null;
+  const localPreferenceKey = !isDeviceLinkDraft && !effectiveRemoteHostId
+    ? normalizeWorktreeProjectKey(wtProjectKey) : null;
   const hasRemoteProjectChoice = Boolean(isDeviceLinkDraft && wtProjectKey
     && Object.hasOwn(draft.worktreeEnabledByProject ?? {}, wtProjectKey));
   const wtMode = isDeviceLinkDraft && !hasRemoteProjectChoice
@@ -9883,6 +9887,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onSelectExistingWorktree={handleWtSelectExistingWorktree}
                   onReturnToMain={handleWtReturnToMain}
                   perProjectScope={Boolean(wtProjectKey)}
+                  worktreeDefaults={localPreferenceKey && !wtUseMainOnce ? {
+                    mode: resolveProjectWorktreeMode(draft),
+                    overridden: Object.hasOwn(draft.worktreeEnabledByProject ?? {}, localPreferenceKey),
+                    onChange: mode => setWorktreePreference(mode !== 'main', mode),
+                    onReset: () => resetProjectWorktreePreference(localPreferenceKey),
+                  } : undefined}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
                   preferenceSaving={wtPreferenceSaving}
