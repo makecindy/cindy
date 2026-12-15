@@ -79,7 +79,7 @@ function fingerprint(root: string, directory = root): Array<{ name: string; valu
   });
 }
 
-async function fixture(context: TestContext, writable = false) {
+async function fixture(context: TestContext, writable = false, nestedSession?: 'live' | 'missing') {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restore-status-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -108,9 +108,15 @@ async function fixture(context: TestContext, writable = false) {
   const add = (id: string, checkout: string, project = repo, remote: string | null = null, status = 'active') => db.prepare(
     'INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path, remote_host_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(id, 'maker', status, 'project', checkout, project, checkout, remote);
-  add('live', live);
-  add('missing', missing);
-  add('ssh', missing, repo, 'fixture-remote');
+  if (nestedSession) {
+    const project = path.join(repo, 'packages', 'nested');
+    fs.mkdirSync(project, { recursive: true });
+    add(nestedSession, nestedSession === 'live' ? live : missing, project, null, nestedSession === 'live' ? 'active' : 'archived');
+  } else {
+    add('live', live);
+    add('missing', missing);
+    add('ssh', missing, repo, 'fixture-remote');
+  }
   const bindPath = (id: string, value: string | null) => db.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(value, id);
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, OWNER);
@@ -154,6 +160,7 @@ async function fixture(context: TestContext, writable = false) {
   const contract = findHostIpcEntry(CHANNEL)!;
   const restore = (id: unknown) => proxy.invoke(findHostIpcEntry('worktree:restore-for-session')!, [id]);
   const invoke = (id: unknown) => proxy.invoke(contract, [id]);
+  const branchSync = (branch: string) => proxy.invoke(findHostIpcEntry('worktree:branch-sync-status')!, [{ baseRepo: repo, branch }]);
   const meta = (id: string, checkout: string) => ({
     sessionId: id, name: path.basename(checkout), path: checkout, baseRepo: repo,
     branch: id === 'live' ? 'cindy/live' : 'xdt/missing', sourceBranch: 'main', createdAt: '2026-12-07T00:00:00.000Z',
@@ -166,10 +173,78 @@ async function fixture(context: TestContext, writable = false) {
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
   return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, registry, writeRegistry, saved, client,
-    routeResult: () => received, outcomes,
+    routeResult: () => received, outcomes, branchSync, meta,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
     replaceDb: () => setCurrentDbClient(client, OWNER) };
+}
+
+test('a nested project keeps its grouping while its owned checkout authorizes branch sync and restore status', async t => {
+  const f = await fixture(t, false, 'live');
+  const live = { ...f.meta('live', f.live), ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { live } }));
+  const changes = f.changes();
+  assert.deepEqual(await f.branchSync(live.branch), {
+    branch: live.branch, remoteOnly: false, ahead: 0, behind: 0, dirtyFiles: 0, checkoutPath: f.live, blocked: 'no-remote',
+  });
+  assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
+  assert.equal(f.changes(), changes);
+  f.git('worktree', 'add', '-b', 'cindy/other', path.join(f.repo, '.cindy-worktrees', 'other'));
+  await assert.rejects(f.branchSync('cindy/other'), { code: 'PERMISSION_DENIED' });
+});
+
+test('an archived nested project can inspect its registered branch without a checkout or another root session', async t => {
+  const f = await fixture(t, false, 'missing');
+  const missing = { ...f.saved.meta, ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { missing } }));
+  assert.deepEqual(await f.invoke('missing'), { state: 'restorable', worktreePath: f.missing, hasSnapshot: false });
+  assert.equal(fs.existsSync(f.missing), false);
+});
+
+test('a nested project missing from the primary checkout can restore only with its own hibernation record', async t => {
+  const f = await fixture(t, true, 'live');
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-nested', updatedAt: Date.now(),
+  }));
+  const record = await newRecycleRecord({ ...f.meta('live', f.live), ownerStamp: { dataOwnerId: OWNER } });
+  const draft = path.join(f.live, 'draft.txt');
+  fs.writeFileSync(draft, 'unsaved');
+  record.snapshot = await captureWorktreeContent(f.live, 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true, captureConflictState: true });
+  f.git('worktree', 'remove', '--force', f.live);
+  assert.equal(fs.existsSync(f.registry), false);
+  fs.renameSync(path.join(f.repo, 'packages', 'nested'), path.join(f.repo, 'packages', 'moved'));
+  await assert.rejects(f.invoke('live'), { code: 'PERMISSION_DENIED' });
+  await writeRecycleRecord({ ...record, phase: 'removed', meta: { ...record.meta, ownerStamp: { dataOwnerId: 'other' } } });
+  await assert.rejects(f.restore('live'), { code: 'PERMISSION_DENIED' });
+  await writeRecycleRecord({ ...record, phase: 'restoring' });
+  assert.deepEqual(await f.invoke('live'), { state: 'restorable', worktreePath: f.live, hasSnapshot: true });
+  await writeRecycleRecord({ ...record, phase: 'removed' });
+  assert.deepEqual(await f.invoke('live'), { state: 'restorable', worktreePath: f.live, hasSnapshot: true });
+  assert.deepEqual(await f.restore('live'), { ok: true, snapshotApplied: true });
+  assert.equal(fs.readFileSync(draft, 'utf8'), 'unsaved');
+});
+
+test('a nested project cannot use a registry entry with a different repository root', async t => {
+  const f = await fixture(t, false, 'live');
+  const live = { ...f.meta('live', f.live), baseRepo: f.root, ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { live } }));
+  await assert.rejects(f.invoke('live'), { code: 'PERMISSION_DENIED' });
+});
+
+for (const [reason, sessionId, dataOwnerId] of [
+  ['a foreign owner', 'live', 'restore-b'],
+  ['a mismatched session checkout', 'missing', OWNER],
+] as const) {
+  test(`a nested project cannot authorize the repository through ${reason}`, async t => {
+    const f = await fixture(t, false, sessionId);
+    const entry = { ...f.meta('live', f.live), sessionId, ownerStamp: { dataOwnerId } };
+    fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { [sessionId]: entry } }));
+    await assert.rejects(f.branchSync(entry.branch), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(f.invoke(sessionId), { code: 'PERMISSION_DENIED' });
+  });
 }
 
 test('hold reads match the desktop planner and do not repair the registry, Git, journal or SQLite', async t => {

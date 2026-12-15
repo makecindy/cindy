@@ -7,6 +7,8 @@ import {
 } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
+import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
 export interface SessionDirectoryRow {
@@ -71,6 +73,27 @@ export async function readOwnerWorktreeScope(
     }
   }
   return { sessions: byId, roots: [...candidates], signal };
+}
+
+export async function resolveBoundWorktreeBase(
+  meta: WorktreeMeta, row: SessionDirectoryRow, owner: OwnerStampLike,
+): Promise<string | null> {
+  if (!owner.dataOwnerId || meta.ownerStamp?.dataOwnerId !== owner.dataOwnerId
+    || meta.sessionId !== row.id || row.remoteHostId || row.status === 'deleted'
+    || meta.quarantinePath || meta.pendingSessionTransfer
+    || !row.worktreePath || !row.projectDir
+    || ![row.worktreePath, row.projectDir, meta.path, meta.baseRepo].every(value =>
+      typeof value === 'string' && path.isAbsolute(value) && !value.split(/[\\/]/).includes('..'))
+    || path.relative(row.worktreePath, meta.path) !== '') return null;
+  const parsed = parseManagedWorktreePath(meta.path);
+  if (!parsed || path.relative(parsed.baseRepo, meta.baseRepo) !== ''
+    || !isWithinPhysicalRoot(row.projectDir, parsed.baseRepo)) return null;
+  const [base, project, checkout] = await Promise.all([
+    realpath(parsed.baseRepo), physicalWorktreeKey(row.projectDir), physicalWorktreeKey(meta.path),
+  ]);
+  const expected = path.join(base, path.basename(path.dirname(path.resolve(meta.path))), parsed.name);
+  return path.relative(checkout, expected) === '' && path.relative(base, project) !== ''
+    && isWithinPhysicalRoot(project, base) ? base : null;
 }
 
 export async function resolveOwnedDirectory(
