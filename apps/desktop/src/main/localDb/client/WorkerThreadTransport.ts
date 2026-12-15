@@ -83,17 +83,89 @@ function normalizeLoggedOp(op: string): string {
   return LOGGED_OPS.has(op) ? op : 'other';
 }
 
+function scanQuotedLiteral(sql: string, start: number): number {
+  let i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] === "'") {
+      if (sql[i + 1] === "'") {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return sql.length;
+}
+
+function scanQuotedIdentifier(sql: string, start: number, close: string): number {
+  let i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] === close) {
+      if (close !== ']' && sql[i + 1] === close) {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return sql.length;
+}
+
+function maskSqlLiteralsAndComments(sql: string): string {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+    if (ch === "'") {
+      i = scanQuotedLiteral(sql, i);
+      out += '?';
+    } else if (ch === '/' && next === '*') {
+      const close = sql.indexOf('*/', i + 2);
+      i = close === -1 ? sql.length : close + 2;
+      out += ' ';
+    } else if (ch === '-' && next === '-') {
+      const newline = sql.indexOf('\n', i + 2);
+      i = newline === -1 ? sql.length : newline;
+      out += ' ';
+    } else if (ch === '"' || ch === '`' || ch === '[') {
+      const end = scanQuotedIdentifier(sql, i, ch === '[' ? ']' : ch);
+      out += sql.slice(i, end);
+      i = end;
+    } else if (/[A-Za-z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < sql.length && /[A-Za-z0-9_$]/.test(sql[end]!)) end += 1;
+      const word = sql.slice(i, end);
+      if (/^[xX]$/.test(word) && sql[end] === "'") {
+        i = scanQuotedLiteral(sql, end);
+        out += '?';
+      } else if (/^\d+$/.test(word)) {
+        let numberEnd = end;
+        if (sql[numberEnd] === '.' && /\d/.test(sql[numberEnd + 1] ?? '')) {
+          numberEnd += 1;
+          while (numberEnd < sql.length && /\d/.test(sql[numberEnd]!)) numberEnd += 1;
+        }
+        i = numberEnd;
+        out += '?';
+      } else {
+        out += word;
+        i = end;
+      }
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
 export function sanitizeSqlFingerprint(rawSql: string): string | undefined {
   const bounded = rawSql.length > MAX_SQL_INSPECT_CHARS
     ? rawSql.slice(0, MAX_SQL_INSPECT_CHARS)
     : rawSql;
-  const withoutComments = bounded
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/--[^\n]*/g, ' ');
-  const withoutLiterals = withoutComments
-    .replace(/\b[xX]'[^']*'|'(?:''|[^'])*'|'[^']*$/g, '?')
-    .replace(/\b\d+(?:\.\d+)?\b/g, '?');
-  const collapsed = withoutLiterals
+  const collapsed = maskSqlLiteralsAndComments(bounded)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/(\?,\s*){3,}\?/g, '?, ...');

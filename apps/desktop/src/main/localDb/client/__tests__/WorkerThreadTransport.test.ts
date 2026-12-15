@@ -919,6 +919,14 @@ describe('WorkerThreadTransport', () => {
       'SELECT id FROM messages WHERE content = ?',
     );
 
+    expect(sanitizeSqlFingerprint(`SELECT '/*' /* comment */, 'private-token'`)).toBe('SELECT ? , ?');
+    expect(sanitizeSqlFingerprint(`SELECT '--' AS a, 'private-token' FROM t -- trailing 'secret'`)).toBe(
+      'SELECT ? AS a, ? FROM t',
+    );
+    expect(sanitizeSqlFingerprint(`SELECT 'a' /* 'private-token' */ , "col--x" FROM t WHERE n = 1.5`)).toBe(
+      'SELECT ? , "col--x" FROM t WHERE n = ?',
+    );
+
     const longSql = `SELECT ${Array.from({ length: 40 }, (_, i) => `column_name_${i}`).join(', ')} FROM messages`;
     const fingerprint = sanitizeSqlFingerprint(longSql)!;
     expect(fingerprint.length).toBeLessThanOrEqual(240);
