@@ -10959,6 +10959,7 @@
         "filesUnit": "fichiers",
         "diskFreeLabel": "Espace disque libre",
         "stateDiskMissing": "Bibliothèque indisponible : le disque de stockage n'est pas connecté. Reconnectez-le, puis sélectionnez à nouveau l'emplacement dans les paramètres.",
+        "recoveryRequired": "Le stockage du plugin doit être restauré. Actualisez la vue plus tard.",
         "stateBindingMoved": "Bibliothèque indisponible : l'emplacement de stockage a changé. Veuillez sélectionner à nouveau l'emplacement.",
         "stateReadonly": "La bibliothèque est actuellement en lecture seule.",
         "orphanedBanner": "Le plugin est désinstallé, mais ses données de travail sont conservées. Réinstaller le plugin rétablit automatiquement l'accès.",

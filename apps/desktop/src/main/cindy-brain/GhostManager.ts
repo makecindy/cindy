@@ -3041,6 +3041,14 @@ export class GhostManager {
   }
 
   isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
+    return this.isRosterTargetCurrent(target, true);
+  }
+
+  isLibraryOverviewTargetCurrent(target: InstalledGhost): boolean {
+    return this.isRosterTargetCurrent(target, target.enabled);
+  }
+
+  private isRosterTargetCurrent(target: InstalledGhost, expectedEnabled: boolean): boolean {
     return this.withResolvedReadRootsSync(() => {
       const relId = installedGhostPhysicalRelId(target);
       const identity = parsePluginInstallRelId(relId);
@@ -3049,7 +3057,10 @@ export class GhostManager {
       if (dir !== target.dir || classifyGhostDirEntrySync(dir) !== 'directory' || this.hasPendingMutationJournal(relId)) return false;
       const approval = this.readApproval(relId);
       if (approval.state !== 'approved' || approval.receipt.revision !== target.approval.revision
-        || !this.effectiveEnabled(dir, approval.receipt.enabled) || findFeatureRetirement(approval.receipt.manifest)) return false;
+        || findFeatureRetirement(approval.receipt.manifest)) return false;
+      if (expectedEnabled) {
+        if (!this.effectiveEnabled(dir, approval.receipt.enabled)) return false;
+      } else if (approval.receipt.enabled || approval.receipt.manifest.library !== true) return false;
 
       const read = this.instanceRegistryStore().read();
       let record: PluginInstanceRecord | null = null;

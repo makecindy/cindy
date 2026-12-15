@@ -244,9 +244,8 @@ describe('detail content defaults', () => {
   const recordRow = (name: string) => within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
     .getByText(name).closest('details')!;
 
-  it('opens local plugin storage from the record and reads usage only when expanded', async () => {
+  async function renderStorage(libraryOverview: () => Promise<unknown>) {
     const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
-    const libraryOverview = vi.fn(async () => ({ state: 'ready', location: 'default', usedBytes: 1024, fileCount: 1, diskFreeBytes: null }));
     Object.assign(window.electronAPI, { ghosts: { libraryOverview } });
     const ghost: InstalledGhost = {
       dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'storage-fixture' },
@@ -256,7 +255,38 @@ describe('detail content defaults', () => {
       <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} /></ConfirmDialogProvider>
     );
     const { rerender } = render(view(false));
-    const storage = recordRow('settings.ghosts.library.title');
+    return { storage: recordRow('settings.ghosts.library.title'), rerender, view };
+  }
+
+  it('shows only a recovery notice and refresh until a new overview is available', async () => {
+    const libraryOverview = vi.fn()
+      .mockResolvedValueOnce({ state: 'unavailable', reason: 'recovery-required', location: 'custom' })
+      .mockResolvedValueOnce({ state: 'ready', location: 'default', usedBytes: 42, fileCount: 1, diskFreeBytes: null });
+    const { storage } = await renderStorage(libraryOverview);
+    fireEvent.click(storage.querySelector('summary')!);
+    const area = within(storage);
+    expect((await area.findByRole('status')).textContent).toBe('settings.ghosts.library.recoveryRequired');
+    expect(area.queryByText('settings.ghosts.library.stateBindingMoved')).toBeNull();
+    expect(area.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(area.getByRole('button', { name: 'settings.ghosts.library.refresh' }));
+    expect(await area.findByText('settings.ghosts.library.locationDefault')).toBeTruthy();
+    expect(area.queryByRole('status')).toBeNull();
+  });
+
+  it.each([['disk-missing', 'stateDiskMissing'], ['binding-moved', 'stateBindingMoved']])(
+    'keeps the location warning and unbind action for %s', async (reason, warning) => {
+      const { storage } = await renderStorage(async () => ({
+        state: 'unavailable', reason, location: 'custom', usedBytes: 0, fileCount: 0, diskFreeBytes: null,
+      }));
+      fireEvent.click(storage.querySelector('summary')!);
+      expect(await within(storage).findByText('settings.ghosts.library.' + warning)).toBeTruthy();
+      expect(within(storage).getByRole('button', { name: 'settings.ghosts.library.unbind' })).toBeTruthy();
+    },
+  );
+
+  it('opens local plugin storage from the record and reads usage only when expanded', async () => {
+    const libraryOverview = vi.fn(async () => ({ state: 'ready', location: 'default', usedBytes: 1024, fileCount: 1, diskFreeBytes: null }));
+    const { storage, rerender, view } = await renderStorage(libraryOverview);
     expect(storage.open).toBe(false);
     expect(libraryOverview).not.toHaveBeenCalled();
     fireEvent.click(storage.querySelector('summary')!);

@@ -101,19 +101,26 @@ export function isLibraryBindingRecord(value: unknown): value is LibraryBindingR
 
 const LIBRARY_META_MAX_BYTES = 64 * 1024;
 
+export class InvalidLibraryMetaError extends Error {}
+
 async function readLibraryMeta(root: string, noFollowFlag?: number | null): Promise<Record<string, unknown> | null> {
   const file = path.join(root, '.cindy-library', 'meta.json');
   const read = await readBoundedSettingsFileStrict(file, LIBRARY_META_MAX_BYTES, { noFollowFlag });
   if (read.kind === 'missing') {
     if (!fs.existsSync(root)) return null;
-    throw Object.assign(new Error('library meta is unavailable'), { code: 'ENOENT' });
+    throw Object.assign(new InvalidLibraryMetaError('library meta is unavailable'), { code: 'ENOENT' });
   }
-  const meta: unknown = JSON.parse(read.text);
+  let meta: unknown;
+  try {
+    meta = JSON.parse(read.text);
+  } catch (cause) {
+    throw new InvalidLibraryMetaError('library meta is invalid', { cause });
+  }
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
       (meta as { version?: unknown }).version !== 1 ||
       typeof (meta as { createdAt?: unknown }).createdAt !== 'number' ||
       typeof (meta as { ghostId?: unknown }).ghostId !== 'string') {
-    throw new Error('library meta is invalid');
+    throw new InvalidLibraryMetaError('library meta is invalid');
   }
   return meta as Record<string, unknown>;
 }
@@ -121,7 +128,9 @@ async function readLibraryMeta(root: string, noFollowFlag?: number | null): Prom
 export async function assertLibraryMetaOwner(root: string, ownerId: string, priorOwner?: string): Promise<void> {
   if (!isLibraryOwnerId(ownerId)) throw new Error('library owner id is invalid');
   const meta = await readLibraryMeta(root);
-  if (meta && meta.ghostId !== ownerId && meta.ghostId !== priorOwner) throw new Error('library meta belongs to a different plugin');
+  if (meta && meta.ghostId !== ownerId && meta.ghostId !== priorOwner) {
+    throw new InvalidLibraryMetaError('library meta belongs to a different plugin');
+  }
 }
 
 export function libraryFileStamp(stat: fs.BigIntStats, contents: string | Buffer) {

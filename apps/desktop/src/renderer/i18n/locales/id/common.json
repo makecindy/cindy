@@ -10843,6 +10843,7 @@
         "filesUnit": "berkas",
         "diskFreeLabel": "Ruang disk tersisa",
         "stateDiskMissing": "Pustaka tidak tersedia: disk penyimpanan tidak terhubung. Sambungkan lagi, lalu pilih ulang lokasinya di pengaturan.",
+        "recoveryRequired": "Penyimpanan plugin perlu dipulihkan. Muat ulang beberapa saat lagi.",
         "stateBindingMoved": "Pustaka tidak tersedia: lokasi penyimpanan sudah berubah. Pilih ulang lokasinya.",
         "stateReadonly": "Pustaka saat ini bersifat hanya-baca.",
         "orphanedBanner": "Plugin sudah dilepas, tetapi data karyanya tetap disimpan; memasang ulang Plugin ini akan memulihkan aksesnya otomatis.",

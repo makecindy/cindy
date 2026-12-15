@@ -10858,6 +10858,7 @@
         "filesUnit": "Dateien",
         "diskFreeLabel": "Freier Speicherplatz",
         "stateDiskMissing": "Bibliothek nicht verfügbar: Der Datenträger ist nicht verbunden. Verbinde ihn erneut und wähle dann den Speicherort in den Einstellungen erneut aus.",
+        "recoveryRequired": "Der Plugin-Speicher muss wiederhergestellt werden. Aktualisiere die Ansicht später erneut.",
         "stateBindingMoved": "Bibliothek nicht verfügbar: Der Speicherort hat sich geändert. Wähle ihn erneut aus.",
         "stateReadonly": "Die Bibliothek ist derzeit schreibgeschützt.",
         "orphanedBanner": "Das Plugin ist deinstalliert, seine Arbeitsdaten bleiben jedoch erhalten. Wenn du das Plugin erneut installierst, wird der Zugriff automatisch wiederhergestellt.",

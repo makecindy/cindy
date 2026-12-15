@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Session, type AgentSessionHandle, type Capabilities, type Logger, type Maker } from '@cindy/maker-core';
-import { installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { writeTestCindyPackage } from '../../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -233,7 +233,7 @@ test('rewind requires a workspace restorer, checks the queued writer and deliver
   assert.equal(f.reply(), false);
 });
 
-test('library overview uses the installed instance, detects bare occupancy and reads a custom binding without granting access', async t => {
+async function libraryFixture(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const f = await fixture(cleanup);
   configureHostOwner({ userDataDir: f.profile, ownerId: owner });
@@ -263,6 +263,66 @@ test('library overview uses the installed instance, detects bare occupancy and r
   const runtime = { library, manager, getGhostReadOnly, dispatcher: {}, archiveServices: { bindingStore },
     profileDir: f.profile, ownerId: owner, assertCurrent() { assert.equal(f.state.owner, owner); } };
   const read = createNodeLibraryOverview({ ...f.origin, plugins: () => runtime });
+  return { f, paths, manager, id, read, runtime, bindingStore, getGhostReadOnly, relId: installedGhostPhysicalRelId(installed.ghost) };
+}
+
+test('only a persisted disable allows a disabled overview and stale approvals cannot deliver it', async t => {
+  const { f, manager, id, read, runtime, getGhostReadOnly, relId } = await libraryFixture(t);
+  const active = getGhostReadOnly(id)!;
+  runtime.getGhostReadOnly = () => ({ ...active, enabled: false });
+  await assert.rejects(read(id, f.caller));
+  runtime.getGhostReadOnly = getGhostReadOnly;
+  assert.deepEqual(await manager.setEnabled(relId, false), { ok: true });
+  const disabled = getGhostReadOnly(id)!;
+  assert.equal(disabled.enabled, false);
+  assert.equal(manager.isReadOnlyRosterTargetCurrent(disabled), false);
+  assert.equal((await read(id, f.caller)).state, 'ready');
+  assert.ok(f.reply());
+  const receipt = path.join(manager.approvalStateRoot(), relId + '.json');
+  const original = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  fs.writeFileSync(receipt, JSON.stringify({ ...original, revision: 'changed' }));
+  assert.equal(f.reply(), false);
+  fs.unlinkSync(receipt);
+  await assert.rejects(read(id, f.caller));
+});
+
+test('only invalid legacy metadata is optional when reading current library usage', async t => {
+  const { f, paths, id, read } = await libraryFixture(t);
+  const current = path.join(paths.defaultRoot(id), '.cindy-library');
+  const previous = path.join(paths.defaultRoot('sample'), '.cindy-library');
+  const meta = path.join(previous, 'meta.json');
+  const record = (ghostId: string) => JSON.stringify({ version: 1, ghostId, createdAt: 1 });
+  fs.mkdirSync(current, { recursive: true });
+  fs.mkdirSync(previous, { recursive: true });
+  fs.writeFileSync(path.join(current, 'meta.json'), record(id));
+  fs.writeFileSync(path.join(current, 'usage.json'), JSON.stringify({ bytes: 42, files: 2 }));
+  for (const value of [undefined, '{', '{}', record('other')]) {
+    if (value) fs.writeFileSync(meta, value);
+    assert.partialDeepStrictEqual(await read(id, f.caller), {
+      state: 'ready', usedBytes: 42, fileCount: 2, legacyLibrary: null, legacyLibraryInUse: false,
+    });
+  }
+  fs.writeFileSync(meta, record('sample'));
+  assert.equal((await read(id, f.caller)).legacyLibrary?.provenance, 'uninstalled');
+  const open = fs.promises.open;
+  const fault = Object.assign(new Error('access denied'), { code: 'EACCES' });
+  const denied = t.mock.method(fs.promises, 'open', (...args: Parameters<typeof open>) => {
+    if (args[0] === meta) throw fault;
+    return open(...args);
+  });
+  await assert.rejects(read(id, f.caller), error => error === fault);
+  denied.mock.restore();
+  fs.unlinkSync(meta);
+  fs.mkdirSync(meta);
+  await assert.rejects(read(id, f.caller));
+  fs.renameSync(previous, previous + '-moved');
+  fs.symlinkSync(previous + '-moved', previous, 'junction');
+  await assert.rejects(read(id, f.caller), /PRECONDITION_FAILED/);
+  assert.equal(fs.existsSync(paths.bindingFile), false);
+});
+
+test('library overview uses the installed instance, detects bare occupancy and reads a custom binding without granting access', async t => {
+  const { f, paths, id, read, runtime, bindingStore } = await libraryFixture(t);
   const bare = paths.defaultRoot('sample');
   fs.mkdirSync(bare, { recursive: true });
   fs.writeFileSync(path.join(bare, 'data'), 'abc');

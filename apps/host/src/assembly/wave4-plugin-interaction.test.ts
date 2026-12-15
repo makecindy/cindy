@@ -168,6 +168,30 @@ async function inventory(root: string) {
   return output;
 }
 
+test('a disabled plugin stays cold and pending recovery stays untouched at the document route', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.runtime.setEnabled(f.instance, false);
+  assert.equal(f.runtime.getGhostReadOnly(f.instance)?.enabled, false);
+  const before = await inventory(f.paths.base);
+  const response = await a.read();
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual((await response.json()).result, { state: 'ready', legacyLibrary: { usedBytes: 6 } });
+  assert.deepEqual(await inventory(f.paths.base), before);
+  await writeFile(f.paths.reattachFile, JSON.stringify({ version: 2, fromId: 'sample', toId: f.instance,
+    oldLocation: 'default', newLibrary: null, newStaging: null, trashName: 'sample-1765800000000-replaced' }));
+  const pending = await inventory(f.paths.base);
+  const blocked = await a.read();
+  assert.equal(blocked.status, 200);
+  assert.partialDeepStrictEqual((await blocked.json()).result, {
+    state: 'unavailable', reason: 'recovery-required', legacyLibrary: null,
+  });
+  assert.deepEqual(await inventory(f.paths.base), pending);
+  f.afterRead(async () => { await f.runtime.setEnabled(f.instance, true); });
+  assert.notEqual((await a.read()).status, 200);
+  assert.equal(f.runtime.getGhostReadOnly(f.instance)?.enabled, true);
+});
+
 test('two native windows read the installed library without changing the cold vault or its binding', async t => {
   const f = await fixture(t);
   const a = await f.window(), b = await f.window();

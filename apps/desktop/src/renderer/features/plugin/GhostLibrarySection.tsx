@@ -45,7 +45,8 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
     if (open) void refresh();
   }, [open, refresh]);
 
-  const drifted = overview !== null && overview.state === 'unavailable';
+  const recoveryRequired = overview?.state === 'unavailable' && overview.reason === 'recovery-required';
+  const drifted = overview?.state === 'unavailable' && !recoveryRequired;
 
   const handleChangeLocation = async () => {
     if (busy) return;
@@ -150,9 +151,11 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
   return (
     <PluginDetailRecordRow icon={HardDrive} title={t('settings.ghosts.library.title')} open={open} onOpenChange={setOpen}>
       {open && <div>
-        {loadError ? (
+        {loadError || recoveryRequired ? (
           <div className={ROW_CLASS}>
-            <p className="text-[var(--warning-fg)]" role="status">{t('settings.ghosts.library.loadFailed')}</p>
+            <p className="text-[var(--warning-fg)]" role="status">
+              {loadError ? t('settings.ghosts.library.loadFailed') : t('settings.ghosts.library.recoveryRequired')}
+            </p>
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => void refresh()}>
               {t('settings.ghosts.library.refresh')}
             </button>

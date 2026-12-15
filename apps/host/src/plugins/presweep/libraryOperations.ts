@@ -182,8 +182,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
       }
       if ((read || attach) && id !== manifestId && original.supported) {
         const status = ports.bareOffer(original);
-        offer = attach ? await legacyOffer(store, original, bindings, status)
-          : await legacyOffer(store, original, bindings, status).catch(error => { ports.warn(error); return null; });
+        offer = await legacyOffer(store, original, bindings, status, attach ? 'reattach' : 'overview');
         if (offer && offer !== 'in-use') guards.push(pinDirectory(offer.root));
       }
       const verifySelection = () => { for (const guard of guards) guard(); };
@@ -250,7 +249,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
             let next: string | null;
             if (attach) {
               requireLibrary(offer && offer !== 'in-use' && ports.bareOffer(original) === 'available');
-              requireLibrary(equal(offer, await legacyOffer(store, original, snapshot.data.bindings, 'available')));
+              requireLibrary(equal(offer, await legacyOffer(store, original, snapshot.data.bindings, 'available', 'reattach')));
               checkSource();
               const source = physicalId(offer.root);
               requireLibrary(source);
@@ -383,7 +382,7 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
 type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 type ReadOnlyPlugins = Runtime & Pick<Plugins, 'ownerId' | 'profileDir' | 'assertCurrent' | 'getGhostReadOnly'> & {
   dispatcher: object;
-  manager: Pick<Plugins['manager'], 'isReadOnlyRosterTargetCurrent'>;
+  manager: Pick<Plugins['manager'], 'isLibraryOverviewTargetCurrent'>;
 };
 
 function readBareOffer(base: string, id: string, namespace: string | null) {
@@ -402,7 +401,7 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
   requireLibrary(isGhostInstanceId(instance) && isPluginInstanceKey(instance));
   const { library, manager, dispatcher, archiveServices: { bindingStore }, ownerId, profileDir } = plugins;
   const ghost = plugins.getGhostReadOnly(instance);
-  requireLibrary(dispatcher && ghost?.enabled && ghost.approval.state === 'approved' && ghost.approval.revision
+  requireLibrary(dispatcher && ghost && ghost.approval.state === 'approved' && ghost.approval.revision
     && installedGhostStoragePart(ghost) === instance && isValidGhostId(ghost.manifest.id));
   const target = { id: instance, manifestId: ghost.manifest.id, revision: ghost.approval.revision,
     supported: ghost.manifest.library === true };
@@ -418,13 +417,13 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
       plugins.archiveServices.bindingStore === bindingStore && plugins.ownerId === ownerId && plugins.profileDir === profileDir);
     for (const pin of pins) pin();
     bindingStore.assertLocation(paths.bindingFile, instance, paths.defaultRoot(instance));
-    requireLibrary(manager.isReadOnlyRosterTargetCurrent(ghost));
+    requireLibrary(manager.isLibraryOverviewTargetCurrent(ghost));
   };
   let completed: View | undefined;
   const check = () => {
     current();
     const live = plugins.getGhostReadOnly(instance);
-    requireLibrary(live?.enabled && live.approval.state === 'approved' && live.approval.revision === target.revision &&
+    requireLibrary(live && live.enabled === ghost.enabled && live.approval.state === 'approved' && live.approval.revision === target.revision &&
       live.manifest.id === target.manifestId && live.namespace === ghost.namespace && installedGhostStoragePart(live) === instance &&
       bareOffer() === occupancy);
     if (completed) {
@@ -449,7 +448,7 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
         : await bindingStore.resolveSnapshotRoot(instance, record);
       current();
       if (resolved.root) pins.push(pinDirectory(resolved.root));
-      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy);
+      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy, 'overview');
       if (offer && offer !== 'in-use') pins.push(pinDirectory(offer.root));
       current();
       const result = await overview(library, target, resolved.root, record?.root ?? null, offer,

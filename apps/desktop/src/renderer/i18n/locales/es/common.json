@@ -10959,6 +10959,7 @@
         "filesUnit": "archivos",
         "diskFreeLabel": "Espacio libre en disco",
         "stateDiskMissing": "Biblioteca no disponible: el disco de almacenamiento no está conectado. Vuelve a conectarlo y selecciona de nuevo la ubicación en la configuración.",
+        "recoveryRequired": "Es necesario recuperar el almacenamiento del complemento. Actualiza la vista más tarde.",
         "stateBindingMoved": "Biblioteca no disponible: la ubicación de almacenamiento cambió. Selecciona de nuevo la ubicación.",
         "stateReadonly": "La biblioteca está actualmente en modo de solo lectura.",
         "orphanedBanner": "El complemento está desinstalado, pero sus datos de trabajo se conservan. Al reinstalarlo, el acceso se restablece automáticamente.",

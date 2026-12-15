@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
-import { assertLibraryMetaOwner, relocateLibraryMetaOwner, type LibraryBindingStore,
+import { assertLibraryMetaOwner, InvalidLibraryMetaError, relocateLibraryMetaOwner, type LibraryBindingStore,
   type LibraryBindingRecord } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import { beginLibraryRecovery, discoverLibraryRecovery } from '../../../../desktop/src/main/cindy-brain/libraryRecovery.js';
 import { relocateOrAdoptLibraryMeta, startLegacyLibraryReattach, type GuardedReattachDeps } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
@@ -103,20 +103,31 @@ async function countFiles(dir: string) {
 
 export async function legacyOffer(store: LibraryBindingStore, target: OriginalLibraryTarget,
   bindings: Record<string, LibraryBindingRecord>, status: 'available' | 'unavailable' | 'in-use',
+  intent: 'overview' | 'reattach',
 ): Promise<LegacyOffer | 'in-use' | null> {
   const { id: toId, manifestId: fromId } = target;
   if (!target.supported || toId === fromId || status === 'unavailable' || Object.hasOwn(bindings, toId)) return null;
   const source = await store.resolveSnapshotRoot(fromId, Object.hasOwn(bindings, fromId) ? bindings[fromId] : null);
   const root = source.root;
-  if (!root || !physicalId(root)) return null;
+  const sourceId = root && physicalId(root);
+  if (!root || !sourceId) return null;
   if (status === 'in-use') return status;
   const common = { fromId, toId, root, oldLocation: source.kind };
-  if (!physicalId(path.join(root, '.cindy-library'))) {
+  const metaDir = path.join(root, '.cindy-library');
+  const metaId = physicalId(metaDir);
+  if (!metaId) {
     const counts = await countFiles(root);
     return counts.fileCount ? { ...common, ...counts, provenance: 'unknown' } : null;
   }
-  await assertLibraryMetaOwner(root, fromId);
+  try {
+    await assertLibraryMetaOwner(root, fromId);
+  } catch (error) {
+    if (intent !== 'overview' || !(error instanceof InvalidLibraryMetaError)) throw error;
+    requireLibrary(physicalId(root) === sourceId && physicalId(metaDir) === metaId);
+    return null;
+  }
   const usage = await readLibraryUsageSnapshot(root);
+  requireLibrary(physicalId(root) === sourceId && physicalId(metaDir) === metaId);
   return { ...common, fileCount: usage?.files ?? 0, usedBytes: usage?.bytes ?? 0, provenance: 'uninstalled' };
 }
 

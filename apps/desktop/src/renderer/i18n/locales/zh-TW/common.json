@@ -10795,6 +10795,7 @@
         "filesUnit": "個檔案",
         "diskFreeLabel": "磁碟剩餘",
         "stateDiskMissing": "庫不可用：儲存磁碟未連線。重新連線後請在設定中重新選擇位置。",
+        "recoveryRequired": "插件儲存空間尚未復原。請稍後重新整理。",
         "stateBindingMoved": "庫不可用：儲存位置已發生變化。請重新選擇位置。",
         "stateReadonly": "庫目前處於唯讀狀態。",
         "orphanedBanner": "插件已解除安裝，但作品資料保留未刪除；重新安裝該插件後會自動恢復使用。",

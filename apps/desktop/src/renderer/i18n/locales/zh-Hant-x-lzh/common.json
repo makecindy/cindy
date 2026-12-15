@@ -10781,6 +10781,7 @@
         "filesUnit": "卷",
         "diskFreeLabel": "磁碟餘量",
         "stateDiskMissing": "庫不可用：儲存磁碟未連。重新連接後，請於設定中重擇其處。",
+        "recoveryRequired": "法器儲藏尚未復，請稍後重新整理。",
         "stateBindingMoved": "庫不可用：存放之處已變。請重擇其處。",
         "stateReadonly": "庫今為唯讀之狀。",
         "orphanedBanner": "法器已卸除，然作品資料仍存未刪；重納此法器即自行復用。",

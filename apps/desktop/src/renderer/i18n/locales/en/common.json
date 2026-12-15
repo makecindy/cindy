@@ -10857,6 +10857,7 @@
         "filesUnit": "files",
         "diskFreeLabel": "Disk free",
         "stateDiskMissing": "Library unavailable: the storage disk is not connected. Reconnect it, then re-select the location in settings.",
+        "recoveryRequired": "Plugin storage needs recovery. Refresh again later.",
         "stateBindingMoved": "Library unavailable: the storage location has changed. Re-select the location.",
         "stateReadonly": "The library is currently read-only.",
         "orphanedBanner": "The plugin is uninstalled, but its work data is kept. Reinstalling the plugin restores access automatically.",
