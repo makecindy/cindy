@@ -6,7 +6,7 @@ import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
-import { spawnDetachedCurrentDaemon } from '../../../../../remote-daemon/src/service/serviceManager.js';
+import { migrateWindowsDaemonTask, spawnDetachedCurrentDaemon } from '../../../../../remote-daemon/src/service/serviceManager.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -28,6 +28,7 @@ async function writeBundleFixture(root: string, includeNative = true) {
       : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
     await fs.writeFile(path.join(native, process.platform === 'win32' ? 'node.exe' : 'node'), 'runtime');
     await fs.writeFile(path.join(native, media), 'media');
+    if (process.platform === 'win32') await fs.writeFile(path.join(native, 'cindy-remote-launcher.exe'), 'launcher');
     await fs.writeFile(path.join(native, capture), 'capture');
     if (process.platform === 'darwin') {
       await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
@@ -66,6 +67,7 @@ vi.mock('../../logger.js', () => ({
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(),
   spawnDetachedCurrentDaemon: vi.fn(),
+  migrateWindowsDaemonTask: vi.fn(async () => {}),
 }));
 
 describe('Desktop remote-daemon-bridge lifecycle', () => {
@@ -227,6 +229,27 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(await mod.restoreViewerResumeAfterUpgrade('other-owner')).toBeNull();
     expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
+  });
+
+  it.runIf(process.platform === 'win32')('updates the task after attaching to an existing standby without launching a second supervisor', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'running');
+    const bundledRelease = await writeBundleFixture(tmpRoot);
+    daemon = new RemoteDaemonServer({
+      rootDir, version: bundledRelease.version,
+      adapter: { platform: 'win32', listDisplays: async () => [], canControl: async () => false },
+    });
+    await daemon.start();
+    const authorized = () => true;
+    expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir, bundledRelease, authorized, desktopStandby: true, registerService: true, serviceName: 'cindycn',
+      onInvoke: async () => null,
+    })).toBe(true);
+    expect(migrateWindowsDaemonTask).toHaveBeenCalledWith({
+      daemonRoot: rootDir, brandSlug: 'cindycn', release: bundledRelease, authorized,
+    });
+    expect(spawnDetachedCurrentDaemon).not.toHaveBeenCalled();
+    expect(mod.getActiveRemoteDaemonBridge()?.isConnected).toBe(true);
   });
 
   it('reattaches to a restarted daemon and sends current settings without restarting Desktop', async () => {

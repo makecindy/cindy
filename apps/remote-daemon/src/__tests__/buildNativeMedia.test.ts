@@ -20,7 +20,7 @@ describe('build-native-media cargo targeting', () => {
     const root = path.resolve('daemon');
     const targets = new Set();
     for (const bundle of ['com.xd.cindy.remote-daemon', 'com.xd.cindycn.remote-daemon']) {
-      for (const arch of ['x64', 'arm64']) {
+      for (const arch of ['x64', 'arm64'] as const) {
         const release = desktopDaemonTarget(root, 'darwin', arch, bundle);
         expect(release.args).toEqual([`--desktop-arch=${arch}`]);
         targets.add(path.join(release.releaseBase, '0.1.183'));
@@ -80,6 +80,15 @@ describe('build-native-media cargo targeting', () => {
       expect(plan.mediaBuiltPath).toBe(
         path.join(nativeMediaDir, 'target', targetTriple, 'release', 'cindy-remote-media.exe'),
       );
+      const launcherDir = path.join(nativeMediaDir, 'target', 'windows-launcher');
+      expect(plan.launcher).toEqual({
+        args: [
+          'build', '--locked', '--release', '--target', targetTriple,
+          '--manifest-path', path.join(path.dirname(nativeMediaDir), 'native-windows', 'Cargo.toml'),
+          '--target-dir', launcherDir, '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
+        ],
+        builtPath: path.join(launcherDir, targetTriple, 'release', 'cindy-remote-launcher.exe'),
+      });
       expect(plan.winInputArgs).toEqual([
         'build',
         '--release',

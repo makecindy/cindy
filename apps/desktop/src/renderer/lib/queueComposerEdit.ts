@@ -7,7 +7,7 @@ import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
 import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { queuedAnnotationEditMeta, toEditableAnnotatedAttachment } from '@/lib/annotationRestore';
-import type { QueuedMessage, QueueItemContentUpdate } from '@/lib/makerChatStore';
+import type { ChatMessage, QueuedMessage, QueueItemContentUpdate } from '@/lib/makerChatStore';
 import { rebaseInlineRangesAfterSlashCommandRewrite } from '@/lib/slashCommands';
 import { formatMentionRef } from '@/lib/mentionRefFormat';
 import type { AgentInputMention, AgentInputReference } from '../../shared/agentInputQueue';
@@ -171,7 +171,11 @@ function mentionWireText(mention: AgentInputMention, forceQuote = false): string
   return format(mention.path);
 }
 
-function collectInlineReplacements(entry: QueuedMessage, text: string): InlineReplacement[] {
+type ComposerDocumentSource = Pick<QueuedMessage, 'agentReferences' | 'mentions'> & {
+  chatMessage: Pick<ChatMessage, 'quotesEncoded' | 'agentReferences' | 'pastedTextRanges'>;
+};
+
+function collectInlineReplacements(entry: ComposerDocumentSource, text: string): InlineReplacement[] {
   const replacements: InlineReplacement[] = [];
   const agentReferences = readAgentInputReferences(
     entry.chatMessage.agentReferences?.length
@@ -281,7 +285,7 @@ function textSegmentNodes(
 
 const LIST_ROW_MARKER_RE = /^(?:[-+*•][ \t]+|[1-9]\d{0,8}[.)][ \t]+|[1-9]\d{0,8}、[ \t]*)/;
 
-function structuredQueueDocument(entry: QueuedMessage, text: string): JSONContent | null {
+export function structuredQueueDocument(entry: ComposerDocumentSource, text: string): JSONContent | null {
   if (!text) return null;
   const segments = entry.chatMessage.quotesEncoded
     ? parseChatQuoteSegments(text)

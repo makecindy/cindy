@@ -348,8 +348,8 @@ describe('multi-device recovery lifecycle', () => {
       }
     });
     await settle();
-    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow');
-    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow');
+    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow', { keepIdle: true });
+    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow', { keepIdle: true });
   });
 
   it.each(['maker:agents:changed', 'provider-group:changed', 'maker:provider:changed'])(
@@ -371,7 +371,7 @@ describe('multi-device recovery lifecycle', () => {
       act(() => listeners.onRemotePush({ deviceId: 'healthy', channel,
         payload: { providerContinuity: { stale: true, remainingMs: 0 } } }));
       await settle();
-      expect(evictDeviceProviders).toHaveBeenLastCalledWith('healthy', { retainDisplaySnapshot: false });
+      expect(evictDeviceProviders).toHaveBeenLastCalledWith('healthy', { retainDisplaySnapshot: false, keepIdle: true });
       expect(prefetchDeviceProviders).not.toHaveBeenCalled();
       expect(prefetchDeviceCapabilities).not.toHaveBeenCalled();
     },
@@ -1024,11 +1024,14 @@ describe('wake-from-sleep recovery', () => {
     expect(connected()).toEqual(expect.arrayContaining(['slow', 'healthy']));
   });
 
-  it('a failed bootstrap is completed without user activity, with bounded retries', async () => {
+  it.each([
+    { kind: 'an unavailable peer', failure: '[DEVICE_LINK_UNAVAILABLE] not yet', maxLists: 10, recoveryMs: 130_000 },
+    { kind: 'a permanent channel rejection', failure: '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not yet', maxLists: 1, recoveryMs: 4 * 60_000 + 130_000 },
+  ])('a failed bootstrap is completed without user activity, with bounded retries, after $kind', async ({ failure, maxLists, recoveryMs }) => {
     let slowAvailable = false;
     invoke.mockImplementation(async (peer, channel) => {
       if (peer === 'slow' && channel === 'local-db:sessions:list' && !slowAvailable) {
-        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not yet');
+        throw new Error(failure);
       }
       return channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : [];
     });
@@ -1039,10 +1042,10 @@ describe('wake-from-sleep recovery', () => {
       invoke.mock.calls.filter(([peer, channel]) => peer === 'slow' && channel === 'local-db:sessions:list').length;
 
     await advance(6 * 60_000);
-    expect(slowLists()).toBeLessThanOrEqual(10);
+    expect(slowLists()).toBeLessThanOrEqual(maxLists);
 
     slowAvailable = true;
-    await advance(130_000);
+    await advance(recoveryMs);
     expect(connected()).toEqual(expect.arrayContaining(['slow', 'healthy']));
   });
 });

@@ -11,10 +11,14 @@ const state = vi.hoisted(() => ({
   next: 0,
   mounts: new Map<string, { caller: string; document: McpAppDocument; frame: (raw: unknown) => Promise<unknown>; dispose: () => void }>(),
 }));
-vi.mock('../sandboxProtocol.js', () => ({
-  mountRemoteAppDocument(document: McpAppDocument, caller: string, frame: (raw: unknown) => Promise<unknown>, dispose: () => void) {
+vi.mock('../sandboxProtocol.js', async (original) => ({
+  assertMcpAppCarrierLive: (await original<typeof import('../sandboxProtocol.js')>()).assertMcpAppCarrierLive,
+  mountRemoteAppDocument(document: McpAppDocument, caller: string, invoke: (raw: unknown, assertDisplayCurrent: () => void) => Promise<unknown>, dispose: () => void) {
     const id = `local-${++state.next}`;
-    state.mounts.set(id, { caller, document, frame, dispose });
+    const assertDisplayCurrent = () => {
+      if (!state.mounts.has(id)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    };
+    state.mounts.set(id, { caller, document, frame: (raw) => invoke(raw, assertDisplayCurrent), dispose });
     return id;
   },
   assertMcpAppDocumentCaller(id: string, caller: string) {
@@ -28,6 +32,7 @@ vi.mock('../sandboxProtocol.js', () => ({
   },
 }));
 import { MCP_APPS_MAX_REMOTE_BYTES } from '../protocol.js';
+import type { McpAppDisplayOptions } from '../sandboxProtocol.js';
 import { RemoteMcpAppViews } from '../remoteViews.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
 const document = { viewId: 'remote-view', html: '<p>Private server-authored App</p>',
@@ -176,6 +181,32 @@ describe('Main-bound remote MCP App Views', () => {
     await failed;
     expect(state.mounts.size).toBe(0);
     expect(f.invoke).toHaveBeenCalledOnce();
+  });
+  it('tears down a completed remote open when its carrier was destroyed while awaiting the document', async () => {
+    const f = fixture();
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<typeof document>();
+    let destroyed = false;
+    const carrier = {
+      contents: { isDestroyed: () => destroyed, isCrashed: () => false },
+      frame: { detached: false },
+    } as NonNullable<McpAppDisplayOptions['carrier']>;
+    f.invoke.mockImplementationOnce(async (_device, _session, _input, preSend) => {
+      preSend();
+      entered.resolve();
+      return reply.promise;
+    });
+    const failed = expect(f.views.control('renderer:1', 'device-a', 'task',
+      { op: 'open', clientId: 'card' }, undefined, { carrier })).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    await entered.promise;
+    destroyed = true;
+    reply.resolve(document);
+    await failed;
+
+    expect(state.mounts.size).toBe(0);
+    expect(f.invoke.mock.calls.map(call => call[2].op)).toEqual(['open', 'teardown']);
+    expect(f.invoke.mock.lastCall?.[2]).toMatchObject({ viewId: document.viewId });
+    expect(f.released).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'renderer:1', 'device-a', 'pending');
   });
   it('rechecks the View generation at actual dispatch after it waited in the invoke queue', async () => {
     const f = fixture();

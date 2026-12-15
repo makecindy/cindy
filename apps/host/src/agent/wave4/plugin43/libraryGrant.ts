@@ -3,11 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingStore } from '../../../../../desktop/src/main/cindy-brain/libraryBinding.js';
-import type { LibraryGrantResult, LibraryGrantWriter } from '../../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
+import type { LibraryGrantResult } from '../../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { invalidateSessionGetFlight } from '../../../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.js';
 import { listVisibleActiveSessionDirectoryGrants } from '../../../../../desktop/src/main/maker-host/session-storage.js';
-import { excludeDirectoryGrantConflictsWithSlots, extraDirsForRuntime, libraryExtraDirSlot, nextLibraryExtraDirs,
+import { excludeDirectoryGrantConflictsWithSlots, extraDirsForRuntime, libraryExtraDirSlot, libraryRootForRuntime, nextLibraryExtraDirs,
   validateSessionDirectoryGrants } from '../../../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { libraryExtraDirSyncTargets } from '../../../../../desktop/src/main/maker-ipc/libraryExtraDirSyncTargets.js';
 import { withSendToSessionLock } from '../../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -17,10 +17,11 @@ import type { InstalledGhost } from '../../../../../desktop/src/shared/ghost.js'
 import { DESKTOP_VISIBLE_SESSION_SOURCES, type SessionSource } from '../../../../../desktop/src/shared/sessionSource.js';
 import type { DocumentRegistration } from '../../../assembly/request-document.js';
 import { inspectLibrary, libraryPaths, physicalId, pinDirectory, requireLibrary } from '../../../plugins/presweep/libraryRecovery.js';
+import type { LibraryRefreshWriter } from '../../../plugins/presweep/libraryOperations.js';
 import type { SessionRequestPorts } from '../helpAskRuntime.js';
 
 type Check = () => void;
-type Origin = { registration: DocumentRegistration; id: string; signal: AbortSignal; check: Check };
+type Origin = { registration: DocumentRegistration; id: string; signal: AbortSignal; check: Check; refreshFrom?: string };
 type Runtime = {
   profileDir: string; ownerId: string; assertCurrent(): void;
   archiveServices: { bindingStore: LibraryBindingStore };
@@ -60,8 +61,8 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
     ports.report({ ownerId: original.ownerId, id, sessionId: null, stage });
   }
 
-  function grant(origin: Origin): LibraryGrantWriter {
-    const { registration, id, signal } = origin;
+  function grant(origin: Origin): LibraryRefreshWriter {
+    const { registration, id, signal, refreshFrom } = origin;
     const runtime = ports.plugins(), lease = ports.admission(), db = getCurrentDbClientSnapshot();
     const owner = activeOwnerScopeKey(), stamp = getActiveDataOwnerPushStamp();
     requireLibrary(runtime && db && db.client.withMemberDatabase && lease && owner && isPluginInstanceKey(id));
@@ -95,7 +96,7 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
     const original = focus && read(focus.sessionId);
     const live = focus && ports.session(focus.sessionId);
     let invoked = false;
-    return (root, check) => {
+    return (root, check, previous) => {
       requireLibrary(!invoked);
       invoked = true;
       const write = () => { admit(); check(); };
@@ -109,6 +110,9 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
         };
         try {
           write();
+          const expected = refreshFrom ?? previous;
+          if (expected === null) return 'not-granted';
+          const oldSlot = expected === undefined ? undefined : libraryExtraDirSlot(expected);
           stage = 'targets';
           const visible = await listVisibleActiveSessionDirectoryGrants();
           write();
@@ -125,10 +129,15 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                 if (!row || row.source === 'review') return;
                 stage = 'read';
                 const before = decode(row.extra);
-                const user = nextLibraryExtraDirs(before, null);
+                if (oldSlot !== undefined && !before.includes(oldSlot)) return;
+                const user = oldSlot === undefined ? nextLibraryExtraDirs(before, null) : before.filter(dir => dir !== oldSlot);
                 const focused = focus && focus.sessionId === key && ports.focus() === focus;
-                if (!focused && ports.focus()?.sessionId === key && ports.focus() !== focus) return;
-                if (focused && focus.pluginId !== id) return;
+                if (oldSlot === undefined) {
+                  if (!focused && ports.focus()?.sessionId === key && ports.focus() !== focus) return;
+                  if (focused && focus.pluginId !== id) return;
+                }
+                const canRenew = oldSlot === undefined ||
+                  (focus?.pluginId === id && isDeepStrictEqual(row, original) && libraryRootForRuntime(before) === expected);
                 const same = () => {
                   write();
                   requireLibrary(session === ports.session(key) && isDeepStrictEqual(row, read(key)));
@@ -149,7 +158,7 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                 try {
                   let next: string | null = null;
                   let verify: Check = same;
-                  if (!failed && focused && root && focus.registration === registration && original &&
+                  if (!failed && canRenew && focused && root && focus.registration === registration && original &&
                       original.created === row.created && live === session && row.status === 'active' &&
                       DESKTOP_VISIBLE_SESSION_SOURCES.includes(row.source) && row.remote === null && row.device === null && !session?.agentDeviceId) {
                     stage = 'binding';
@@ -186,7 +195,7 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                       }
                     }
                   }
-                  const after = nextLibraryExtraDirs(user, next);
+                  const after = next ? nextLibraryExtraDirs(user, next) : user;
                   const changed = !isDeepStrictEqual(before, after);
                   if (!changed && !next) return;
                   stage = 'runtime';
@@ -194,7 +203,7 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                   if (session) {
                     touched = true;
                     requireLibrary(session.capabilities.extraDirs.supported && session.id === key);
-                    await session.setExtraDirs(extraDirsForRuntime(after), next, undefined, { assertCurrent: verify });
+                    await session.setExtraDirs(extraDirsForRuntime(after), libraryRootForRuntime(after), undefined, { assertCurrent: verify });
                   }
                   stage = 'persist';
                   if (changed) persist(after, verify);

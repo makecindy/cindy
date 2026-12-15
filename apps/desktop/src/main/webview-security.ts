@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from './webContentsEventHubCore.js';
 import path from 'node:path';
 import { trackNoopenerPopups } from './rsb-browser-bridge/noopener.js';
 import { installNativeTrackpad } from './nativeTrackpad';
@@ -797,9 +798,9 @@ export function installGhostMediaHandoverSource(
   guestContents.on('render-process-gone', revoke);
   guestContents.once('destroyed', () => {
     revoke();
-    hostContents.removeListener('destroyed', revoke);
+    offDestroyed();
   });
-  hostContents.once('destroyed', revoke);
+  const offDestroyed = onceWebContentsEvent(hostContents, 'destroyed', revoke);
 }
 
 const browserVideoReferrers = new WeakSet<Session>();

@@ -24,6 +24,8 @@ import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from '.
 
 interface RpcDispatch {
   op: string;
+  target?: string;
+  rawTarget?: string;
   enqueuedAt: number;
   dispatchedAt: number;
 }
@@ -59,6 +61,159 @@ interface QueuedRpc {
 }
 
 const SLEEP_DETECTION_SLACK_MS = 5_000;
+const RPC_SLOW_DEBUG_MS = 250;
+const RPC_SLOW_WARN_MS = 1_000;
+const MAX_SQL_INSPECT_CHARS = 16_384;
+const MAX_SQL_FINGERPRINT_CHARS = 240;
+const SAFE_TX_NAME_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+const SQL_OPS = new Set(['rawAll', 'rawGet', 'query', 'queryOne', 'run', 'exec']);
+const LOGGED_OPS = new Set([
+  'rawAll',
+  'rawGet',
+  'query',
+  'queryOne',
+  'run',
+  'exec',
+  'tx',
+  'closeDb',
+  'worktreeReferences',
+]);
+
+function normalizeLoggedOp(op: string): string {
+  return LOGGED_OPS.has(op) ? op : 'other';
+}
+
+function scanQuotedLiteral(sql: string, start: number): number {
+  let i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] === "'") {
+      if (sql[i + 1] === "'") {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return sql.length;
+}
+
+function scanQuotedIdentifier(sql: string, start: number, close: string): number {
+  let i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] === close) {
+      if (close !== ']' && sql[i + 1] === close) {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return sql.length;
+}
+
+const SQL_NUMERIC_LITERAL_RE = /(?:0[xX][0-9A-Fa-f_]*|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)[A-Za-z0-9_$]*/y;
+
+function scanNumericLiteral(sql: string, start: number): number {
+  SQL_NUMERIC_LITERAL_RE.lastIndex = start;
+  const match = SQL_NUMERIC_LITERAL_RE.exec(sql);
+  return match ? start + match[0].length : start + 1;
+}
+
+function maskSqlLiteralsAndComments(sql: string): string {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+    if (ch === "'") {
+      i = scanQuotedLiteral(sql, i);
+      out += '?';
+    } else if (ch === '/' && next === '*') {
+      const close = sql.indexOf('*/', i + 2);
+      i = close === -1 ? sql.length : close + 2;
+      out += ' ';
+    } else if (ch === '-' && next === '-') {
+      const newline = sql.indexOf('\n', i + 2);
+      i = newline === -1 ? sql.length : newline;
+      out += ' ';
+    } else if (ch === '"' || ch === '`' || ch === '[') {
+      const end = scanQuotedIdentifier(sql, i, ch === '[' ? ']' : ch);
+      out += sql.slice(i, end);
+      i = end;
+    } else if (ch === '.' && /\d/.test(next ?? '') && !/[A-Za-z0-9_$"`\]]/.test(sql[i - 1] ?? '')) {
+      i = scanNumericLiteral(sql, i);
+      out += '?';
+    } else if (/[A-Za-z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < sql.length && /[A-Za-z0-9_$]/.test(sql[end]!)) end += 1;
+      const word = sql.slice(i, end);
+      if (/^[xX]$/.test(word) && sql[end] === "'") {
+        i = scanQuotedLiteral(sql, end);
+        out += '?';
+      } else if (/^\d/.test(word)) {
+        i = scanNumericLiteral(sql, i);
+        out += '?';
+      } else {
+        out += word;
+        i = end;
+      }
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+export function sanitizeSqlFingerprint(rawSql: string): string | undefined {
+  const bounded = rawSql.length > MAX_SQL_INSPECT_CHARS
+    ? rawSql.slice(0, MAX_SQL_INSPECT_CHARS)
+    : rawSql;
+  const collapsed = maskSqlLiteralsAndComments(bounded)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(\?,\s*){3,}\?/g, '?, ...');
+  if (!collapsed) return undefined;
+  if (collapsed.length <= MAX_SQL_FINGERPRINT_CHARS) return collapsed;
+  return `${collapsed.slice(0, MAX_SQL_FINGERPRINT_CHARS - 3)}...`;
+}
+
+export function summarizeDbRpcTarget(op: string, args: unknown): string | undefined {
+  if (!args || typeof args !== 'object') return undefined;
+  if (op === 'tx') {
+    const name = (args as { name?: unknown }).name;
+    return typeof name === 'string' && SAFE_TX_NAME_RE.test(name) ? name : undefined;
+  }
+  if (SQL_OPS.has(op)) {
+    const sql = (args as { sql?: unknown }).sql;
+    return typeof sql === 'string' ? sanitizeSqlFingerprint(sql) : undefined;
+  }
+  return undefined;
+}
+
+function captureRawTarget(op: string, args: unknown): string | undefined {
+  if (!args || typeof args !== 'object') return undefined;
+  if (op === 'tx') {
+    const name = (args as { name?: unknown }).name;
+    return typeof name === 'string' && SAFE_TX_NAME_RE.test(name) ? name : undefined;
+  }
+  if (SQL_OPS.has(op)) {
+    const sql = (args as { sql?: unknown }).sql;
+    return typeof sql === 'string' ? sql : undefined;
+  }
+  return undefined;
+}
+
+function resolveDispatchTarget(rpc: RpcDispatch): string | undefined {
+  if (rpc.target !== undefined) return rpc.target;
+  if (rpc.rawTarget === undefined) return undefined;
+  const resolved = rpc.op === 'tx' ? rpc.rawTarget : sanitizeSqlFingerprint(rpc.rawTarget);
+  rpc.target = resolved;
+  rpc.rawTarget = undefined;
+  return resolved;
+}
 
 export type RpcTimeoutVerdict =
   { kind: 'reject'; wallElapsedMs: number } | { kind: 'rearm'; wallElapsedMs: number };
@@ -350,16 +505,25 @@ export class WorkerThreadTransport implements DbTransport {
         Atomics.exchange(startState, 0, 1) === 0;
       this.pending.delete(id);
       const { enqueuedAt, dispatchedAt } = pending;
+      const target = resolveDispatchTarget(pending);
       const timedOutAt = performance.timeOrigin + performance.now();
-      const dispatch = { op, enqueuedAt, dispatchedAt, timedOutAt };
+      const headOfLine = this.findHeadOfLine(id, dispatchedAt, timedOutAt);
+      const dispatch: TimedOutRpc = {
+        op,
+        ...(target ? { target } : {}),
+        enqueuedAt,
+        dispatchedAt,
+        timedOutAt,
+      };
       if (this.timedOut.size >= WorkerThreadTransport.MAX_TIMED_OUT_RPCS) {
         const oldest = this.timedOut.keys().next().value;
         if (oldest !== undefined) this.timedOut.delete(oldest);
       }
       this.timedOut.set(id, dispatch);
-      this.emitRpcDebug('rpc.timeout', id, dispatch, timedOutAt, {
+      this.emitRpcDiagnostic('rpc.timeout', id, dispatch, timedOutAt, {
         dispatchedMs: elapsedMs(dispatchedAt, timedOutAt),
         workerTiming: 'unknown',
+        ...(headOfLine ? { headOfLine } : {}),
         ...(cancelledBeforeStart ? { cancelledBeforeStart } : {}),
       });
       pending.reject(
@@ -394,6 +558,7 @@ export class WorkerThreadTransport implements DbTransport {
         Atomics.notify(state, 0);
       }),
       op,
+      rawTarget: captureRawTarget(op, item.req.args),
       enqueuedAt: item.enqueuedAt,
       dispatchedAt: performance.timeOrigin + performance.now(),
       resolve: item.resolve,
@@ -547,7 +712,7 @@ export class WorkerThreadTransport implements DbTransport {
         const timedOut = this.timedOut.get(msg.id);
         if (timedOut) {
           this.timedOut.delete(msg.id);
-          this.emitRpcDebug('rpc.lateReply', msg.id, timedOut, receivedAt, {
+          this.emitRpcDiagnostic('rpc.lateReply', msg.id, timedOut, receivedAt, {
             ...this.replyTiming(msg, timedOut, receivedAt),
             lateByMs: elapsedMs(timedOut.timedOutAt, receivedAt),
             ...(msg.timing ? { workerFinishedBeforeTimeout: msg.timing.finishedAt <= timedOut.timedOutAt } : {}),
@@ -557,8 +722,8 @@ export class WorkerThreadTransport implements DbTransport {
       }
       this.pending.delete(msg.id);
       clearTimeout(pending.timeout);
-      if (receivedAt - pending.enqueuedAt >= 250) {
-        this.emitRpcDebug('rpc.slow', msg.id, pending, receivedAt, this.replyTiming(msg, pending, receivedAt));
+      if (receivedAt - pending.enqueuedAt >= RPC_SLOW_DEBUG_MS) {
+        this.emitRpcDiagnostic('rpc.slow', msg.id, pending, receivedAt, this.replyTiming(msg, pending, receivedAt));
       }
       if (msg.ok) {
         pending.resolve(msg.result);
@@ -595,7 +760,43 @@ export class WorkerThreadTransport implements DbTransport {
     };
   }
 
-  private emitRpcDebug(
+  private findHeadOfLine(
+    excludeId: number,
+    excludeDispatchedAt: number,
+    observedAt: number,
+  ): { id: number; op: string; target?: string; dispatchedMs: number; alreadyTimedOut: boolean } | undefined {
+    let best: { id: number; rpc: RpcDispatch; alreadyTimedOut: boolean } | undefined;
+    const consider = (candidateId: number, candidate: RpcDispatch, alreadyTimedOut: boolean): void => {
+      const earlierThanExcluded =
+        candidate.dispatchedAt < excludeDispatchedAt
+        || (candidate.dispatchedAt === excludeDispatchedAt && candidateId < excludeId);
+      if (!earlierThanExcluded) return;
+      const earlierThanBest =
+        !best
+        || candidate.dispatchedAt < best.rpc.dispatchedAt
+        || (candidate.dispatchedAt === best.rpc.dispatchedAt && candidateId < best.id);
+      if (earlierThanBest) {
+        best = { id: candidateId, rpc: candidate, alreadyTimedOut };
+      }
+    };
+    for (const [candidateId, candidate] of this.timedOut) {
+      consider(candidateId, candidate, true);
+    }
+    for (const [candidateId, candidate] of this.pending) {
+      consider(candidateId, candidate, false);
+    }
+    if (!best) return undefined;
+    const target = resolveDispatchTarget(best.rpc);
+    return {
+      id: best.id,
+      op: normalizeLoggedOp(best.rpc.op),
+      ...(target ? { target } : {}),
+      dispatchedMs: elapsedMs(best.rpc.dispatchedAt, observedAt),
+      alreadyTimedOut: best.alreadyTimedOut,
+    };
+  }
+
+  private emitRpcDiagnostic(
     event: 'rpc.timeout' | 'rpc.lateReply' | 'rpc.slow',
     id: number,
     rpc: RpcDispatch,
@@ -603,11 +804,18 @@ export class WorkerThreadTransport implements DbTransport {
     fields: object,
   ): void {
     try {
-      this.emitClientLog('debug', {
+      const totalMs = elapsedMs(rpc.enqueuedAt, observedAt);
+      const level: LogEvent['level'] =
+        event === 'rpc.timeout' || event === 'rpc.lateReply' || totalMs >= RPC_SLOW_WARN_MS
+          ? 'warn'
+          : 'debug';
+      const target = resolveDispatchTarget(rpc);
+      this.emitClientLog(level, {
         event, id,
-        op: ['rawAll', 'rawGet', 'query', 'queryOne', 'run', 'exec', 'tx', 'closeDb', 'worktreeReferences'].includes(rpc.op) ? rpc.op : 'other',
+        op: normalizeLoggedOp(rpc.op),
+        ...(target ? { target } : {}),
         queueMs: elapsedMs(rpc.enqueuedAt, rpc.dispatchedAt),
-        totalMs: elapsedMs(rpc.enqueuedAt, observedAt),
+        totalMs,
         inFlight: this.pending.size,
         queued: this.queued.length,
         ...fields,
