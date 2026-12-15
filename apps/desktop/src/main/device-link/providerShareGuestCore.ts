@@ -144,6 +144,7 @@ interface ViewAnchor extends ProviderListTime {
   order: number;
   region: Region;
   expired?: true;
+  awakeView?: { id: string; order: number; suspendedMs: number; expired?: true };
 }
 
 export const PROVIDER_SHARE_UNAVAILABLE_MESSAGE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
@@ -218,6 +219,21 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     ));
     if (remainingMs === 0) anchor.expired = true;
     return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
+  }
+
+  function displayAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
+    const at = providerListTime(true);
+    if (anchor.suspendedMs === undefined || at.suspendedMs === undefined) return viewAnchorBudget(anchor);
+    const view = anchor.awakeView ??= { id: anchor.id, order: anchor.order, suspendedMs: anchor.suspendedMs };
+    const remainingMs = view.expired ? 0 : Math.max(0, PROVIDER_METADATA_TRUST_MS - providerListElapsed(anchor, at));
+    if (remainingMs === 0) {
+      view.expired = true;
+    } else if (at.suspendedMs > view.suspendedMs && !getPowerSleepTime(at.mono).suspended) {
+      view.order = ++viewAnchorSequence;
+      view.id = anchor.id + ':awake:' + view.order;
+      view.suspendedMs = at.suspendedMs;
+    }
+    return { id: view.id, order: view.order, remainingMs, generatedAt: at.wall };
   }
 
   function current(rt: Runtime): boolean {
@@ -607,12 +623,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         anchors.push(anchor);
       }
       const oldest = anchors.reduce((a, b) => (a.order <= b.order ? a : b));
-      const budget = viewAnchorBudget(oldest);
-      const remainingMs = Math.min(...anchors.map(anchor => viewAnchorBudget(anchor).remainingMs));
+      const budget = displayAnchorBudget(oldest);
+      const remainingMs = Math.min(...anchors.map(anchor => displayAnchorBudget(anchor).remainingMs));
       return { [activeRegion]: { ...budget, remainingMs } };
     }
     if (rt.viewAnchor && rt.viewAnchor.region === activeRegion) {
-      return { [activeRegion]: viewAnchorBudget(rt.viewAnchor) };
+      return { [activeRegion]: displayAnchorBudget(rt.viewAnchor) };
     }
     return {};
   }
