@@ -3646,8 +3646,21 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     authorizationEpoch: (sessionId, token, peer) => {
       const saved = savedNetworkRecoveryWaits.get(sessionId);
       if (saved?.token !== token) return null;
-      const read = saved.record.remoteRead ?? saved.record.endedRemoteRun;
-      if (!read?.shareIdentity || read.target !== peer) return null;
+      const { record } = saved;
+      const read = record.remoteRead ?? record.endedRemoteRun;
+      if (!read) {
+        if (record.kind !== 'queue-head' || record.reason !== 'remote-device' ||
+          record.undispatchedQueueHead !== true || record.startupInterruptedAt !== undefined ||
+          record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
+        const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
+        const target = parseProviderSharePeer(peer);
+        if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
+        const share = findReceivedShareForExecution(shareId);
+        return share?.status === 'active' && share.hostDeviceId === target.deviceId
+          ? providerShareAccessEpoch(shareId)
+          : null;
+      }
+      if (!read.shareIdentity || read.target !== peer) return null;
       const shareId = parseProviderShareAgentDeviceId(read.deviceId);
       const target = parseProviderSharePeer(peer);
       if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
