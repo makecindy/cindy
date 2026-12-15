@@ -1964,4 +1964,125 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       );
     });
   });
+
+  it('marks an eligible read session unread via notification:mark-session-unread and stores its completionToken', async () => {
+    mount('host');
+    const readSession = {
+      ...task,
+      id: 'manual-unread-1',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Finished review',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [readSession]);
+
+    mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'notification:mark-session-unread') {
+        expect(args).toEqual(['manual-unread-1']);
+        return { marked: true, completionToken: 'manual:tok-99' };
+      }
+      return undefined;
+    });
+
+    act(() => {
+      actions.showSessionOptions(readSession);
+    });
+    expect(actions.allowMenuMarkUnread).toBe(true);
+
+    act(() => {
+      actions.handleSessionSheetAction('markUnread');
+    });
+
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessionLiveActivity('manual-unread-1')).toMatchObject({
+        sessionId: 'manual-unread-1',
+        phase: 'completed',
+        attention: true,
+        completionToken: 'manual:tok-99',
+      });
+    });
+
+    act(() => {
+      actions.showSessionOptions(readSession);
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+  });
+
+  it('hides mark-as-unread when a session is running, offline, archived, empty draft, or guest-shared', async () => {
+    mount('host');
+    const baseSession = {
+      ...task,
+      id: 'elig-session',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Done task',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [baseSession]);
+
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'elig-session',
+      phase: 'running',
+      compactDetail: 'Working',
+      attention: false,
+    });
+    act(() => {
+      actions.showSessionOptions(baseSession);
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+
+    act(() => {
+      actions.showSessionOptions({ ...baseSession, id: 'elig-archived', status: 'archived' });
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+
+    act(() => {
+      actions.showSessionOptions({
+        ...baseSession,
+        id: 'elig-draft',
+        title: 'New Maker',
+        userSendAt: null,
+        lastTurnEndedAt: null,
+        _count: { messages: 0 },
+      });
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+
+    act(() => {
+      const guestPeer = sharedTaskHostPeer('task-1', 'host');
+      actions.showSessionOptions({
+        ...baseSession,
+        id: 'elig-guest',
+        deviceLinkDeviceId: guestPeer,
+        canonicalDeviceId: guestPeer,
+      });
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+  });
+
+  it('alerts with markUnreadUnsupported when an older host rejects notification:mark-session-unread', async () => {
+    mount('host');
+    const oldHostSession = {
+      ...task,
+      id: 'old-host-unread',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Old host task',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [oldHostSession]);
+    mocks.invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] notification:mark-session-unread'));
+
+    const ok = await actions.markSessionUnread(oldHostSession);
+    expect(ok).toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('old-host-unread')).toBeNull();
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'devices.list.alert.actionFailed',
+      'session.menu.markUnreadUnsupported',
+    );
+  });
 });

@@ -4510,6 +4510,47 @@ export const remoteSessionStore = {
     return sessionActivityIncomingEpochs.get(sessionId) ?? 0;
   },
 
+  applyManualSessionUnread(
+    deviceId: string | undefined,
+    sessionId: string,
+    completionToken?: string,
+    expectedIncomingEpoch?: number,
+  ): boolean {
+    if (!sessionId) return false;
+    if (
+      expectedIncomingEpoch !== undefined
+      && (sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch
+    ) {
+      return false;
+    }
+    const existing = this.getSessionLiveActivity(sessionId, deviceId);
+    const runStatus = readSessionRunStatus(sessionId);
+    if (
+      existing?.phase === 'running'
+      || existing?.phase === 'needs-interaction'
+      || runStatus.isRunning
+      || runStatus.sideTaskRunning
+    ) {
+      return false;
+    }
+    const normalizedToken =
+      typeof completionToken === 'string' && completionToken.length > 0 && completionToken.length <= 128
+        ? completionToken
+        : undefined;
+    suppressedSessionActivity.delete(sessionId);
+    markSessionMakerActivity(sessionId);
+    const changed = writeSessionLiveActivity(sessionId, {
+      sessionId,
+      phase: 'completed',
+      compactDetail: '',
+      attention: true,
+      ...(normalizedToken ? { completionToken: normalizedToken } : {}),
+    });
+    bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+    if (changed) emit();
+    return true;
+  },
+
   subscribeSessionActivitySuperseded(
     listener: (deviceId: string | undefined, sessionId: string) => void,
   ): () => void {
