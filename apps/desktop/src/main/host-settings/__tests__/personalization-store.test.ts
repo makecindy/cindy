@@ -26,6 +26,22 @@ describe('personalization storage', () => {
     expect((await store.migrate('stale legacy')).value.userPrompt).toBe('');
   });
 
+  it('skips the runtime mutation when a save repeats the stored prompt', async () => {
+    const store = create();
+    await store.migrate('original');
+    const snapshot = store.inspect();
+    if (snapshot.status !== 'ready') throw new Error('unreadable');
+    const first = await store.save('same prompt', { expectedRevision: snapshot.revision });
+    const changed = vi.fn();
+    store.onChanged(changed);
+    const second = await store.save('same prompt', { expectedRevision: first.revision });
+    expect(second.revision).toBe(first.revision);
+    expect(changed).not.toHaveBeenCalled();
+    const third = await store.save('different prompt', { expectedRevision: second.revision });
+    expect(third.revision).not.toBe(first.revision);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  });
+
   it('serializes competing migrations and rejects a stale revision', async () => {
     const a = create();
     const b = create();

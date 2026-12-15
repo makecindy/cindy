@@ -763,7 +763,8 @@ export class Maker {
     if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
       await runBeforeStartHook(startOpts.workingDir, opts.remoteHostId);
     }
-    if (opts.agentKind === 'codex' && this.voidedCodexHistoryMarkers.delete(id)) {
+    const voidedCodexMarkerOverride = opts.agentKind === 'codex' && this.voidedCodexHistoryMarkers.has(id);
+    if (voidedCodexMarkerOverride) {
       startOpts.codexHistoryHasProductPrompt = false;
     }
     if (
@@ -1186,8 +1187,8 @@ export class Maker {
     if (staleCauseBeforePublish) {
       return rejectStaleLocalPiAfterPersistence(staleCauseBeforePublish);
     }
-
     if (signal?.aborted) return rejectCancelledStartup();
+    if (voidedCodexMarkerOverride) this.voidedCodexHistoryMarkers.delete(id);
     const session = new Session({
       id: meta.id,
       sessionInstanceId,
@@ -1310,15 +1311,6 @@ export class Maker {
       && localUserPromptRevision !== startupPromptRevisionNow
       && !isolatedBotProfile(startOpts.botRuntimeProfile)
     ) {
-      if (opts.agentKind === 'codex') this.voidedCodexHistoryMarkers.add(meta.id);
-      try {
-        await this.onStaleStartupPromptRetired?.(session);
-      } catch (error) {
-        this.logger.warn('failed to clear the stale codex history marker', {
-          sessionId: meta.id,
-          error: String(error),
-        });
-      }
       void this.closeSessionIfCurrent(session, 'runtime-refresh', {
         afterCurrentTurn: true,
         soft: true,
@@ -1329,6 +1321,15 @@ export class Maker {
             error: String(error),
           });
         });
+      if (opts.agentKind === 'codex') this.voidedCodexHistoryMarkers.add(meta.id);
+      try {
+        await this.onStaleStartupPromptRetired?.(session);
+      } catch (error) {
+        this.logger.warn('failed to clear the stale codex history marker', {
+          sessionId: meta.id,
+          error: String(error),
+        });
+      }
     }
     return session;
   }

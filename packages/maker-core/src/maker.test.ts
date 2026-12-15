@@ -827,12 +827,16 @@ describe('Maker user prompt revision fence', () => {
   function createFencedMaker(
     startSession: Parameters<typeof createAgent>[0],
     revision: { current: string | null },
+    hooks?: { getCodexHistoryHasProductPrompt?: (sessionId: string) => boolean | undefined | Promise<boolean | undefined> },
   ) {
     return new Maker({
       agents: { codex: createAgent(startSession, 'codex') },
       storage: createStorage(),
       logger: createLogger(),
       startupPromptRevision: () => revision.current,
+      lifecycleHooks: hooks && hooks.getCodexHistoryHasProductPrompt
+        ? { getCodexHistoryHasProductPrompt: hooks.getCodexHistoryHasProductPrompt }
+        : undefined,
     });
   }
 
@@ -906,6 +910,85 @@ describe('Maker user prompt revision fence', () => {
       codexHistoryHasProductPrompt: true,
     });
     expect(startSession.mock.calls[1][0]).toMatchObject({ codexHistoryHasProductPrompt: false });
+  });
+
+  it('retires the stale runtime before awaiting the stale-marker cleanup', async () => {
+    const handle = createHandle({ id: 'cx-stale-order', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const revision = { current: 'rev-2' as string | null };
+    const maker = createFencedMaker(vi.fn(async () => handle), revision);
+    let releaseCleanup: () => void = () => {};
+    const cleanupGate = new Promise<void>(resolve => { releaseCleanup = resolve; });
+    const closeReasonAtCleanup = vi.fn();
+    maker.onStaleStartupPromptRetired = session => {
+      closeReasonAtCleanup(maker.getSessionCloseReason(session));
+      return cleanupGate;
+    };
+    const creating = maker.createSession({
+      id: 'local-cx-stale-order',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      startupUserPromptRevision: 'rev-1',
+    });
+    await vi.waitFor(() => expect(closeReasonAtCleanup).toHaveBeenCalledWith('runtime-refresh'));
+    releaseCleanup();
+    await creating;
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+  });
+
+  it('keeps the voided codex marker override across a failed replacement start', async () => {
+    const staleHandle = createHandle({ id: 'cx-stale-retry', agentKind: 'codex' });
+    staleHandle.close = vi.fn(async () => undefined);
+    const failedHandle = createHandle({ id: 'cx-stale-retry', agentKind: 'codex' });
+    const rebuiltHandle = createHandle({ id: 'cx-stale-retry', agentKind: 'codex' });
+    const startSession = vi.fn()
+      .mockResolvedValueOnce(staleHandle)
+      .mockRejectedValueOnce(new Error('transient codex failure'))
+      .mockResolvedValueOnce(rebuiltHandle)
+      .mockResolvedValueOnce(rebuiltHandle);
+    const revision = { current: 'rev-2' as string | null };
+    const marker = { persisted: true as boolean | undefined };
+    const maker = createFencedMaker(startSession, revision, {
+      getCodexHistoryHasProductPrompt: async () => marker.persisted,
+    });
+    maker.onStaleStartupPromptRetired = () => Promise.reject(new Error('marker clear failed'));
+    await maker.createSession({
+      id: 'local-cx-retry',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      startupUserPromptRevision: 'rev-1',
+    });
+    await vi.waitFor(() => expect(staleHandle.close).toHaveBeenCalled());
+    await vi.waitFor(() => expect(maker.getSession('local-cx-retry')).toBeUndefined());
+    await expect(maker.createSession({
+      id: 'local-cx-retry',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      resumeSessionId: 'cx-thread-retry',
+    })).rejects.toThrow('transient codex failure');
+    expect(startSession.mock.calls[1][0]).toMatchObject({ codexHistoryHasProductPrompt: false });
+    const rebuilt = await maker.createSession({
+      id: 'local-cx-retry',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      resumeSessionId: 'cx-thread-retry',
+    });
+    expect(startSession.mock.calls[2][0]).toMatchObject({ codexHistoryHasProductPrompt: false });
+    await maker.closeSession('local-cx-retry');
+    await vi.waitFor(() => expect(maker.getSession('local-cx-retry')).toBeUndefined());
+    void rebuilt;
+    await maker.createSession({
+      id: 'local-cx-retry',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      resumeSessionId: 'cx-thread-retry',
+    });
+    expect(startSession.mock.calls[3][0]).toMatchObject({ codexHistoryHasProductPrompt: true });
   });
 
   it('pins the revision current at creation for local starts that do not pass one explicitly', async () => {
