@@ -644,6 +644,93 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it.each(['config', 'config.worktree'] as const)(
+    'rejects restoring when the %s is symlinked to a tracked file with changed filter drivers',
+    async (configKind) => {
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-tracked-config-'));
+      try {
+        const cleanScript = path.join(probeDir, 'clean.cjs');
+        const smudgeScript = path.join(probeDir, 'smudge.cjs');
+        await fs.writeFile(
+          cleanScript,
+          'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+          'utf8',
+        );
+        await fs.writeFile(
+          smudgeScript,
+          'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+          'utf8',
+        );
+        const nodeBin = process.execPath.replace(/\\/g, '/');
+        const filterSection = [
+          '[filter "b64"]',
+          `\tclean = "${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`,
+          `\tsmudge = "${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`,
+          '',
+        ].join('\n');
+        const configFile = configKind === 'config' ? 'config/repo.gitconfig' : 'config/worktree.gitconfig';
+        let baseConfig = '';
+        if (configKind === 'config') {
+          const localConfig = await gitInternalPath('config');
+          baseConfig = await fs.readFile(localConfig, 'utf8');
+          await writeFile(configFile, `${baseConfig}${baseConfig.endsWith('\n') ? '' : '\n'}${filterSection}`);
+          await fs.rm(localConfig);
+          await fs.symlink(
+            path.relative(path.dirname(localConfig), path.join(repoPath, ...configFile.split('/'))),
+            localConfig,
+            process.platform === 'win32' ? 'file' : undefined,
+          );
+        } else {
+          await gitExec(['config', 'extensions.worktreeConfig', 'true'], repoPath);
+          await writeFile(configFile, filterSection);
+          const worktreeConfig = await gitInternalPath('config.worktree');
+          await fs.mkdir(path.dirname(worktreeConfig), { recursive: true });
+          await fs.symlink(
+            path.relative(path.dirname(worktreeConfig), path.join(repoPath, ...configFile.split('/'))),
+            worktreeConfig,
+            process.platform === 'win32' ? 'file' : undefined,
+          );
+        }
+
+        await writeFile('.gitattributes', '*.dat filter=b64\n');
+        await writeFile('secret.dat', 'original payload\n');
+        await commitAll('seed filtered asset and config');
+        expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe(
+          `${Buffer.from('original payload\n').toString('base64')}\n`,
+        );
+        expect(await readFile('secret.dat')).toBe('original payload\n');
+
+        const baselineCommit = await shadowSavepoint('turn-start');
+        await writeFile('secret.dat', 'edited payload\n');
+        await writeFile(configFile, baseConfig);
+        const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+        const currentHead = await head();
+        const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+        const commitThreadRollback = vi.fn();
+        const restoreCalls: string[][] = [];
+        const observeGitExec = (...args: Parameters<typeof isolatedGitExec>) => {
+          if (args[0][0] === 'restore') restoreCalls.push([...args[0]]);
+          return isolatedGitExec(...args);
+        };
+
+        await expect(executeCodexFileRestorePlanWithThreadRollback(
+          buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION,
+          { commitThreadRollback }, { gitExec: observeGitExec },
+        )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(configFile) });
+
+        expect(restoreCalls).toEqual([]);
+        expect(commitThreadRollback).not.toHaveBeenCalled();
+        expect(await readFile(configFile)).toBe(baseConfig);
+        expect(await readFile('secret.dat')).toBe('edited payload\n');
+        expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+        expect(await head()).toBe(currentHead);
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
   it('rejects scoped attribute changes before restoring with an active filter', async () => {
     await writeFile('.gitattributes', '*.dat filter=fixture\n');
     await writeFile('nested/.gitattributes', '*.dat -filter\n');

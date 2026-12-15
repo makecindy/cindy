@@ -81,6 +81,29 @@ function isMissingGitConfig(error: unknown): boolean {
   return error instanceof GitExecError && error.exitCode === 1 && !error.stderr && !error.stdout;
 }
 
+async function assertStablePrimaryGitConfig(
+  repoRoot: string,
+  paths: readonly string[],
+  gitExec: SnapshotCheckoutGitExec,
+): Promise<void> {
+  const realRoot = await fs.realpath(repoRoot);
+  const gitDir = async (option: '--git-common-dir' | '--git-dir'): Promise<string> => {
+    const { stdout } = await gitExec(['rev-parse', option], repoRoot);
+    const output = stdout.endsWith('\n') ? stdout.slice(0, -1).replace(/\r$/, '') : stdout;
+    if (!output || /[\0\uFFFD]/.test(output)) {
+      throw new Error('无法确认 Git 主配置文件路径');
+    }
+    return path.resolve(realRoot, output);
+  };
+  for (const configFile of [
+    path.join(await gitDir('--git-common-dir'), 'config'),
+    path.join(await gitDir('--git-dir'), 'config.worktree'),
+  ]) {
+    const changed = await findAffectedGitInputPath(configFile, realRoot, paths);
+    if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 主配置文件');
+  }
+}
+
 async function assertStableConfigIncludes(
   repoRoot: string,
   paths: readonly string[],
@@ -254,6 +277,7 @@ export async function assertSafeMaterializedCheckout(
   }
   if (allPaths.size === 0) return;
 
+  await assertStablePrimaryGitConfig(repoRoot, [...allPaths], gitExec);
   await assertStableConfigIncludes(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
   const activeFilters = configuredFilters ?? await readConfiguredFilterDrivers(repoRoot);
   if (activeFilters.size > 0) {
