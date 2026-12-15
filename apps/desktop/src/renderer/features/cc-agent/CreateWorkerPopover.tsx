@@ -156,6 +156,7 @@ import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavor
 import {
   buildWorkerRequest,
   canCreateWorker,
+  clearRemovedWorkerRole,
   createWorkerDraft,
   isAbsoluteRemoteDir,
   resolveWorkerDraftRole,
@@ -576,10 +577,8 @@ function CreateWorkerPopoverForm({
   }, []);
   const modelSelectionChosenRef = useRef(draft.modelSelectionChosen);
   const restoredModelSelectionRef = useRef(draft.restoredModelSelection);
-  if (teamMember) {
-    modelSelectionChosenRef.current = draft.modelSelectionChosen;
-    restoredModelSelectionRef.current = draft.restoredModelSelection;
-  }
+  modelSelectionChosenRef.current = draft.modelSelectionChosen;
+  restoredModelSelectionRef.current = draft.restoredModelSelection;
   const setModelSelectionStatus = useCallback((chosen: boolean, restored: boolean) => {
     modelSelectionChosenRef.current = chosen;
     restoredModelSelectionRef.current = restored;
@@ -1806,47 +1805,70 @@ function CreateWorkerPopoverForm({
     patchDraft(values);
     focusCustomRoleRef.current = next === null;
   };
-  const removeRole = useCallback(
-    async (role: string) => {
-      const confirmed = await confirmDialog({
-        title: t('orca.createWorker.removePresetConfirm.title', {
-          role: BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role,
-        }),
-        description: t('orca.createWorker.removePresetConfirm.description'),
-        confirmText: t('orca.createWorker.removePresetConfirm.confirm'),
-        cancelText: t('orca.createWorker.removePresetConfirm.cancel'),
+  const updateDraftsAfterRoleRemoval = (role: string, fromSingleEditor: boolean, remainingRoles: readonly string[]) => {
+    setTeamDraft((current) => {
+      const members = current.members.map((member) => {
+        const values = clearRemovedWorkerRole(member.values, role, builtinRoleName);
+        return values === member.values ? member : { ...member, values };
       });
-      if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return false;
-      if (leadDeviceId) {
-        const mutation: OrcaWorkerRolesMutation = { kind: 'forget', role };
-        try {
-          const result = await window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]) as { ok?: boolean } | null;
-          if (result?.ok !== true || !isDataOwnerGenerationCurrent(owner)) return false;
-        } catch {
-          setRemoteRolesRequest((value) => value + 1);
-          return false;
-        }
-        setRemoteRoles((current) =>
-          current?.deviceId === leadDeviceId && current.prefs
-            ? {
-                ...current,
-                prefs: {
-                  ...current.prefs,
-                  recentRoles: current.prefs.recentRoles.filter((item) => item !== role),
-                  removedBuiltinRoles: [...current.prefs.removedBuiltinRoles, role],
-                },
-              }
-            : current,
-        );
-        return true;
+      const customRoles = current.customRoles.filter((item) => item !== role);
+      return customRoles.length === current.customRoles.length && members.every((member, index) => member === current.members[index])
+        ? current : { ...current, members, customRoles };
+    });
+    const fallbackAllowed = fromSingleEditor && visibleSingle;
+    const nextRole = remainingRoles[0] ?? null;
+    if (fallbackAllowed && singleDraft.selectedRole === role) focusCustomRoleRef.current = nextRole === null;
+    setSingleDraft((current) => fallbackAllowed && current.selectedRole === role
+      ? draftForRoleChange(current, nextRole, true)
+      : clearRemovedWorkerRole(current, role, builtinRoleName));
+  };
+  const updateDraftsAfterRoleRemovalRef = useRef(updateDraftsAfterRoleRemoval);
+  updateDraftsAfterRoleRemovalRef.current = updateDraftsAfterRoleRemoval;
+  const removeRole = async (role: string, fromSingleEditor: boolean): Promise<void> => {
+    const confirmed = await confirmDialog({
+      title: t('orca.createWorker.removePresetConfirm.title', {
+        role: BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role,
+      }),
+      description: t('orca.createWorker.removePresetConfirm.description'),
+      confirmText: t('orca.createWorker.removePresetConfirm.confirm'),
+      cancelText: t('orca.createWorker.removePresetConfirm.cancel'),
+    });
+    if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
+    interactedRef.current = true;
+    let remainingRoles: readonly string[];
+    if (leadDeviceId) {
+      const mutation: OrcaWorkerRolesMutation = { kind: 'forget', role };
+      try {
+        const result = await window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]) as { ok?: boolean } | null;
+        if (result?.ok !== true || !isDataOwnerGenerationCurrent(owner)) return;
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) setRemoteRolesRequest((value) => value + 1);
+        return;
       }
+      const current = remoteRolesRef.current;
+      const currentPrefs = current?.deviceId === leadDeviceId ? current.prefs : null;
+      if (currentPrefs && current) {
+        const nextPrefs = {
+          ...currentPrefs,
+          recentRoles: currentPrefs.recentRoles.filter((item) => item !== role),
+          removedBuiltinRoles: [...currentPrefs.removedBuiltinRoles, role],
+        };
+        const next = { ...current, prefs: nextPrefs };
+        remoteRolesRef.current = next;
+        setRemoteRoles(next);
+        remainingRoles = listedWorkerRoles(nextPrefs);
+      } else {
+        remainingRoles = listedRoles.filter((item) => item !== role);
+      }
+    } else {
       const ownerId = owner.dataOwnerId;
-      if (!writeWorkerCreationPrefs(forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role))) return false;
+      const next = forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role);
+      if (!writeWorkerCreationPrefs(next)) return;
       setPrefs((current) => forgetWorkerRole(current, ownerId, role));
-      return true;
-    },
-    [builtinRoleName, confirmDialog, leadDeviceId, owner, t],
-  );
+      remainingRoles = listedWorkerRoles(readWorkerRolePrefs(next, ownerId));
+    }
+    updateDraftsAfterRoleRemovalRef.current(role, fromSingleEditor, remainingRoles);
+  };
   const selectedAgentDeviceId = activePluginEngine
     ? (activePluginEngine.engine.deviceId ?? null)
     : agentDeviceId;
@@ -2564,11 +2586,7 @@ function CreateWorkerPopoverForm({
             isSubmitting,
             roleInputRef,
             selectRole,
-            removeRole: async (role) => {
-              if (await removeRole(role) && selectedRole === role) {
-                selectRole(listedRoles.find((item) => item !== role) ?? null);
-              }
-            },
+            removeRole: (role) => removeRole(role, true),
             onCustomRoleChange: (customRole) => patchDraft({ customRole }),
           }}
           task={{
@@ -2621,7 +2639,7 @@ function CreateWorkerPopoverForm({
           devices={teamProgress?.canvas?.devices ?? teamDevices}
           devicesReady={teamProgress?.canvas !== undefined || !executionDevicesEnabled || executionOptions !== null}
           roles={listedRoles}
-          removeRole={rolesEditable ? removeRole : undefined}
+          removeRole={rolesEditable ? (role) => removeRole(role, false) : undefined}
           companions={eligibleCompanions}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}

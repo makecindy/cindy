@@ -103,7 +103,7 @@ export interface WorkerTeamViewProps {
   devices: readonly WorkerTeamDevice[];
   devicesReady?: boolean;
   roles: readonly string[];
-  removeRole?: (role: string) => Promise<boolean>;
+  removeRole?: (role: string) => Promise<void>;
   companions: readonly SelectableCompanion[];
   limits: WorkerTeamLimits | null;
   onOpenLimitSettings?: () => void;
@@ -492,24 +492,6 @@ export function WorkerTeamView({
     updateMember(selectedId, update);
   }, [selectedId, updateMember]);
 
-  const forgetRole = removeRole && (async (role: string) => {
-    if (!await removeRole(role)) return;
-    onDraftChange((current) => ({
-      ...current,
-      customRoles: current.customRoles.filter((item) => item !== role),
-      members: current.members.map((member) => {
-        const { values } = member;
-        if (values.selectedRole === role) {
-          return { ...member, values: { ...values, selectedRole: null, customRole: '' } };
-        }
-        if (resolveCustomWorkerRole(values.customRole, builtinRoleName) === role) {
-          return { ...member, values: { ...values, customRole: '' } };
-        }
-        return member;
-      }),
-    }));
-  });
-
   const replaceMemberRole = (id: string, role: string, customRole: boolean) => {
     const values = selected?.member.values;
     if (!values || (values.selectedRole ?? values.customRole) === role) return;
@@ -813,7 +795,7 @@ export function WorkerTeamView({
       blockedReason={blockedReason}
       roles={roleChoices}
       companions={companionsForDevice(deviceId)}
-      removeRole={forgetRole}
+      removeRole={removeRole}
       roleLabel={roleLabel}
       onAddRole={(role, customRole) => addMember({ kind: 'worker', role, executionDeviceId: deviceId }, customRole)}
       onAddCompanion={(companion) => addMember({ kind: 'companion', companion })}
@@ -1091,7 +1073,7 @@ export function WorkerTeamView({
                               currentRole={selected.member.values.selectedRole}
                               roles={roleChoices}
                               roleLabel={roleLabel}
-                              removeRole={forgetRole}
+                              removeRole={removeRole}
                               onChoose={(role, customRole) => replaceMemberRole(selected.member.id, role, customRole)}
                             />
                           )}

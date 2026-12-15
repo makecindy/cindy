@@ -918,6 +918,83 @@ describe('CreateWorkerPopover', () => {
     ], expect.anything(), expect.anything());
   });
 
+  it.each(['saved', 'cancelled', 'failed'] as const)('handles the parked single Worker draft when team role removal is %s', async (outcome) => {
+    setUpNewTaskFavorites('parked-single-worker-role');
+    const user = userEvent.setup();
+    const onCreate = vi.fn();
+    const onSubmit = vi.fn();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate} projectSelectionEnabled={false}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit }} />);
+    const reviewer = 'orca.createWorker.templates.reviewer.name';
+    const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    await user.click(screen.getByRole('radio', { name: reviewer }));
+    fireEvent.change(task(), { target: { value: 'Keep the single Worker task' } });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' }).disabled).toBe(false);
+
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const addMember = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    await user.click(addMember.getByRole('radio', { name: reviewer }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    await user.click(settings.getByRole('button', { name: 'orca.teamView.changeRole' }));
+    const picker = within(screen.getByRole('dialog', { name: 'orca.createWorker.roleLabel' }));
+    if (outcome === 'cancelled') mocks.confirm.mockResolvedValueOnce(false);
+    if (outcome === 'failed') {
+      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+        throw new Error('Storage unavailable');
+      });
+      onTestFinished(() => { setItem.mockRestore(); });
+    }
+    await user.click(within(picker.getByRole('radio', { name: reviewer }).parentElement!)
+      .getByRole('button', { name: 'orca.createWorker.removePreset' }));
+    const saved = outcome === 'saved';
+    expect(Boolean(canvas.queryByRole('button', { name: reviewer }))).toBe(!saved);
+    expect(Boolean(canvas.queryByRole('button', { name: 'orca.teamView.chooseRole' }))).toBe(saved);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' }).disabled).toBe(saved);
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
+    expect(task().value).toBe('Keep the single Worker task');
+    expect(Boolean(screen.queryByRole('radio', { name: reviewer, checked: true }))).toBe(!saved);
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+    expect(submit.disabled).toBe(saved);
+    if (saved) {
+      fireEvent.click(submit);
+      expect(onCreate).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+      expect(submit.disabled).toBe(false);
+      expect(task().value).toBe('Keep the single Worker task');
+    }
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('clears the parked team role while the visible single Worker picks the next role', async () => {
+    setUpNewTaskFavorites('parked-team-worker-role');
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit }} />);
+    const reviewer = 'orca.createWorker.templates.reviewer.name';
+    await user.click(screen.getByRole('radio', { name: reviewer }));
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const addMember = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    await user.click(addMember.getByRole('radio', { name: reviewer }));
+    const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    fireEvent.change(task(), { target: { value: 'Keep the team member task' } });
+
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
+    const selected = screen.getByRole('radio', { name: reviewer, checked: true });
+    await user.click(within(selected.parentElement!).getByRole('button', { name: 'orca.createWorker.removePreset' }));
+    expect(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name', checked: true })).toBeTruthy();
+
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    await user.click(canvas.getByRole('button', { name: 'orca.teamView.chooseRole' }));
+    expect(task().value).toBe('Keep the team member task');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' }).disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('keeps a companion draft intact while forgetting its former Worker role', async () => {
     const owner = 'remove-companion-worker-role';
     setUpNewTaskFavorites(owner);
@@ -4491,6 +4568,33 @@ describe('CreateWorkerPopover', () => {
       expect(task().value).toBe(instruction);
       expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
+    });
+
+    it.each(['kept', 'changed', 'failed', 'disconnected'] as const)('handles remote removal after the single Worker selection is %s', async (outcome) => {
+      const pendingRemoval = Promise.withResolvers<{ ok: boolean }>();
+      const invoke = vi.fn(async (_device: string, channel: string) => {
+        if (channel === 'maker:worker-roles:get') return { roles: [
+          { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
+        ] };
+        if (channel === 'maker:worker-roles:apply') return pendingRemoval.promise;
+        return { ok: true };
+      });
+      useRemote(invoke);
+      const user = userEvent.setup();
+      render(<CreateWorkerPopover open deviceId="device-a" projectSelectionEnabled={false} onClose={vi.fn()} onCreate={vi.fn()} />);
+      const reviewer = await screen.findByRole('radio', { name: builtin('reviewer'), checked: true });
+      fireEvent.change(task(), { target: { value: 'Keep the remote Worker task' } });
+      await user.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.createWorker.removePreset' }));
+      expect(invoke).toHaveBeenCalledWith('device-a', 'maker:worker-roles:apply', [{ kind: 'forget', role: 'reviewer' }]);
+      if (outcome === 'changed') await user.click(screen.getByRole('radio', { name: builtin('tester') }));
+      await act(async () => {
+        if (outcome === 'disconnected') pendingRemoval.reject(new Error('Remote device disconnected'));
+        else pendingRemoval.resolve({ ok: outcome !== 'failed' });
+      });
+      const selected = outcome === 'changed' ? 'tester' : outcome === 'kept' ? 'developer' : 'reviewer';
+      expect(screen.getByRole('radio', { name: builtin(selected), checked: true })).toBeTruthy();
+      expect(Boolean(screen.queryByRole('radio', { name: builtin('reviewer') }))).toBe(selected === 'reviewer');
+      expect(task().value).toBe('Keep the remote Worker task');
     });
 
     it('lists, restores, remembers and removes roles on the controlled computer only', async () => {
