@@ -36,7 +36,7 @@ export default {
     }
     await page.clock.install();
     for (const [from, to, expected] of [
-      [start, end, '早上'], [end, start, '早上'], [author, end, 'da\n周六早上'],
+      [start, end, '早上'], [end, start, '早上'], [author, end, 'da: 周六早上'],
     ]) {
       await page.mouse.move(...from);
       await page.mouse.down();
