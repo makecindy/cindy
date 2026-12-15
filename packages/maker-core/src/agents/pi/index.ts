@@ -5810,7 +5810,8 @@ export class PiAgent extends BaseAgent {
         const nonce = randomBytes(16).toString('hex');
         const prefix = `cindy:retry-history:${nonce}:`;
         const payload = encodeURIComponent(JSON.stringify({ nonce, entryId }));
-        let receipt: { leafId: string | null; branch: ReturnType<typeof piRetryBranch> } | undefined;
+        let receipt: { leafId: string | null; branch: ReturnType<typeof piRetryBranch>;
+          outputLimited?: boolean; contextUsage?: { tokens?: number | null; contextWindow?: number | null } } | undefined;
         let rejected: string | undefined;
         receiveRetryHistory = message => {
           if (!message.startsWith(prefix) || message.length > prefix.length + 2048) return;
@@ -5843,7 +5844,8 @@ export class PiAgent extends BaseAgent {
             : { diagnostic: 'pi-retry-history-unavailable', upstreamStatus: piUpstreamStatus(response.error) },
         );
       }
-      return { leafId: rawPiSessionTreeLeafId(response.data), branch: entryId ? piRetryBranch(response.data, entryId) : null };
+      return { leafId: rawPiSessionTreeLeafId(response.data), branch: entryId ? piRetryBranch(response.data, entryId) : null,
+        outputLimited: undefined, contextUsage: undefined };
     };
 
     const readPersistedPlanModeFromEntries = async (): Promise<boolean | null> => {
@@ -7573,6 +7575,45 @@ export class PiAgent extends BaseAgent {
               if (!managedPackageRoute.accepted) {
                 await applyRequestedPlanMode();
                 rejectIfCancelled(sendOpts, 'send');
+              }
+              if (!managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
+                  && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null) {
+                const commands = await proc.request({ type: 'get_commands' });
+                const catalog = (commands.data as { commands?: { name?: string; source?: string }[] })?.commands;
+                const hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(item =>
+                  item.name === 'cindy-retry-history' && item.source === 'extension');
+                const snapshot = hasRetryInspector ? await readRetryHistory(true) : undefined;
+                rejectIfCancelled(sendOpts, 'send');
+                if (snapshot?.outputLimited ?? ctx.finalAssistantStopReason === 'length') {
+                  const readUsage = async () => {
+                    const stats = await proc.request({ type: 'get_session_stats' });
+                    rejectIfCancelled(sendOpts, 'send');
+                    return stats.success ? (stats.data as { contextUsage?: {
+                      tokens?: number | null; contextWindow?: number | null;
+                    } } | undefined)?.contextUsage : undefined;
+                  };
+                  const before = snapshot?.contextUsage ?? await readUsage();
+                  const window = before?.contextWindow;
+                  const tokens = before?.tokens;
+                  if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0
+                      || typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) {
+                    throw new TurnDispatchRejectedError('Pi cannot verify context space before retrying the incomplete response');
+                  }
+                  const threshold = window - reserveForWindow(window, mutableProviderId, mutableModel);
+                  if (tokens >= threshold) {
+                    const result = await requestPiCompact();
+                    rejectIfCancelled(sendOpts, 'send');
+                    const after = await readUsage();
+                    const remaining = after?.tokens ?? result.estimatedTokensAfter;
+                    if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
+                        || remaining < 0 || remaining >= tokens || remaining >= threshold) {
+                      throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.');
+                    }
+                  }
+                }
+                if (closed || piProcessExited || proc.isClosed) {
+                  throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
+                }
               }
               const pendingTurnStartToken = markPiHostTurnStartPending(ctx);
               promptRequestStarted = true;
