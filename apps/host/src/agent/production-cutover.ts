@@ -276,7 +276,10 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
     const cleanRestart = async (fingerprint: string) => {
       if (!clean || clean.boot !== snapshot.boot.boot || clean.receipt !== snapshot.retired.id) return false;
       verifyReceipt();
-      if (clean.ledger !== ledgerId() || clean.fingerprint !== fingerprint || typeof clean.cohort !== 'string') throw new AdmissionError('WRITER_RESTART_REQUIRED');
+      if (clean.ledger !== ledgerId() || clean.fingerprint !== fingerprint || typeof clean.cohort !== 'string') {
+        db.exec('DELETE FROM clean_exit');
+        return false;
+      }
       await awaitQuiet(clean.revision === snapshot.revision ? snapshot.before : new Map(JSON.parse(clean.cohort)));
       return true;
     };

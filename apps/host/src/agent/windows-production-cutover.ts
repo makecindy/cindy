@@ -239,7 +239,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       target: profile, witness, readBoot: async () => boot,
       cleanRestart(fingerprint) {
         if (previous?.boot !== boot.boot || !previous.clean) return false;
-        if (previous.clean !== identity(ledger) || previous.fingerprint !== fingerprint) reboot();
+        if (previous.clean !== identity(ledger) || previous.fingerprint !== fingerprint) return false;
         return true;
       },
       barrier: {
