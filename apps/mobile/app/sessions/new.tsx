@@ -125,6 +125,7 @@ import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } f
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
 import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
+import { useModelPickerCapabilities } from '@/session/useModelPickerCapabilities';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -1496,7 +1497,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => availableNewSessionAgentOptions(availableAgentKinds).map((option) => option.kind),
     [availableAgentKinds],
   );
-  const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
+  const closeModelSheet = useCallback(() => {
+    runtimeActionSeqRef.current += 1;
+    setModelSheetOpen(false);
+  }, []);
+  const readNewSessionCapabilities = useCallback((agent: AgentKind, catalogDeviceId: string | null) =>
+    (catalogDeviceId && !isProviderShareAgentDeviceId(catalogDeviceId)
+      ? executionMakerForDevice(catalogDeviceId)
+      : maker).getCapabilities(agent), [executionMakerForDevice, maker]);
+  const capabilitiesForSelection = useModelPickerCapabilities(modelSheetOpen, selectedDeviceId, readNewSessionCapabilities);
   const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
     const targetDeviceId = selectedDeviceIdRef.current;
     if (targetDeviceId) {
@@ -2949,11 +2958,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const remoteDeviceId = source?.deviceId ?? null;
     const deviceAtStart = selectedDeviceId;
     const sequence = ++runtimeActionSeqRef.current;
-    const capabilitiesMaker = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
-      ? executionMakerForDevice(remoteDeviceId)
-      : maker;
-    const targetCapabilities = normalizeMobileAgentCapabilities(await capabilitiesMaker.getCapabilities(config.agent));
-    if (!targetCapabilities) return false;
+    const targetCapabilities = await capabilitiesForSelection(config.agent, remoteDeviceId);
+    if (!targetCapabilities || deviceAtStart !== selectedDeviceRef.current || sequence !== runtimeActionSeqRef.current) return false;
     const currentEffectivePermission = activePluginEngine?.permissionMode ?? draft.permissionMode;
     const preferredPermission =
       newSessionPreferences?.lastPermissionMode
@@ -3006,7 +3012,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
     });
     return true;
-  }, [creating, selectedDeviceId, maker, executionMakerForDevice, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
+  }, [creating, selectedDeviceId, capabilitiesForSelection, newSessionPreferences, activePluginEngine, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
 
   const selectPluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
