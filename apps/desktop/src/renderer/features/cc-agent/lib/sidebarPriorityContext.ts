@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
-import type { RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
+import { useRemoteRunningActivityAtByRow, type RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
+import { useLocalRunningActivityAtMap } from '@/state/agentIslandActivity';
 import { liveTaskPriorityRank } from '@cindy/maker-shared/live-task-priority';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import type { MainListPriorityContext } from './mainListModel';
@@ -12,6 +13,12 @@ export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
   const failedRuns = useRemoteFailedScheduleRows();
   const pendingQuestions = useRemoteOrcaQuestionLeadRows();
   return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
+}
+
+export function useSidebarRunningActivity(enabled: boolean): ReadonlyMap<string, number> | undefined {
+  const local = useLocalRunningActivityAtMap(enabled, 'first');
+  const remote = useRemoteRunningActivityAtByRow(enabled, 'first');
+  return useMemo(() => buildRunningActivityAtByRow(local, remote), [local, remote]);
 }
 
 export function buildRunningActivityAtByRow(
