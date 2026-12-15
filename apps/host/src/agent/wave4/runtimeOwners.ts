@@ -16,6 +16,7 @@ import { createHostPluginContribRuntime, type HostPluginContribPorts } from './p
 import { createHelpAskRuntime } from './helpAskRuntime.js';
 import { createUserIssuesRuntime } from './userIssuesRuntime.js';
 import { createSshPendingRuntime } from './sshPendingRuntime.js';
+import { createSshDirectoryLeaseCore, SSH_DRAFT_GIT_CHANNEL } from './sshDirectoryLeaseCore.js';
 import { createProjectOperationRuntime, type ProjectOperationPorts } from './projectOperationRuntime.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -1025,6 +1026,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   const identity = { admission, holdGeneration };
   const help = createHelpAskRuntime({ ...identity, ...input.help });
   const dismiss = createSshPendingRuntime(input.ssh);
+  const sshDirectoryLease = createSshDirectoryLeaseCore({
+    ...identity,
+    pool: () => input.ssh.remoteSsh.getSshRuntime()?.pool ?? null,
+  });
   let issues: ReturnType<typeof createUserIssuesRuntime> | undefined;
   let imports: ReturnType<typeof createHostSessionImportRuntime> | undefined;
   let project: ReturnType<typeof createProjectOperationRuntime> | undefined;
@@ -1210,8 +1215,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       if (name === 'maker:issues:list-mine') return value =>
         ((issues ??= createUserIssuesRuntime({ ...identity, ...input.issues }))(name, req, grant) ?? retired())(value);
     }
-    if (area === 'cloudSsh' && name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
-      return value => (dismiss(name, req, grant) ?? retired())(value);
+    if (area === 'cloudSsh') {
+      if (name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
+        return value => (dismiss(name, req, grant) ?? retired())(value);
+      if (name === SSH_DRAFT_GIT_CHANNEL)
+        return value => (sshDirectoryLease.bindDraftGit(name, req, grant) ?? retired())(value);
+    }
     if (area === 'records') {
       const job = z.object({ requestId: z.string().optional() }).nullish();
       switch (name) {
