@@ -2037,6 +2037,55 @@ describe('installation guard', () => {
     expect(t.local.host.createProfile).not.toHaveBeenCalled();
   });
 
+  it('does not let a late take-over claim response overwrite an already-settled ownership conflict', async () => {
+    const claimPost = Promise.withResolvers<{ revision: number }>();
+    let owner = 'install-b';
+    const background = fakeApi(() => [
+      { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk' }, revision: 3 },
+    ]);
+    const t = setup({
+      home: 'laptop',
+      installationId: 'install-a',
+      backgroundIdentityApi: background.api,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk' }, revision: 1 },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST' && (data as { key?: string }).key === 'companion.install.v1') {
+          return claimPost.promise;
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        if (method === 'PATCH') return {};
+        return {};
+      },
+    });
+
+    const taking = t.runtime.takeOver('bot_mia');
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string }).key === 'companion.install.v1')).toBe(true));
+
+    owner = 'install-b';
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+
+    claimPost.resolve({ revision: 2 });
+    expect(await taking).toEqual({ ok: false, code: 'FAILED' });
+    expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', expect.objectContaining({
+      action: 'takeOver',
+      botId: 'bot_mia',
+      code: 'INSTALL_CLAIM_LOST',
+      stage: 'install-claim',
+    }));
+    expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    expect(t.local.host.createProfile).not.toHaveBeenCalled();
+  });
+
   it('claims an unclaimed companion for this installation and then syncs it', async () => {
     const t = guarded(null);
     t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
@@ -2254,7 +2303,9 @@ describe('offline companion deletion and disposition convergence', () => {
 
   it('parses legacy string, object, disposition preference, and actor hint deletion markers', async () => {
     const apiFor = (prefs: Array<{ key: string; value: unknown }>) =>
-      fakeApi((route, method) => (route === '/preferences' && method === 'GET' ? prefs : {})).api;
+      fakeApi((route, method) => (route === '/preferences' && method === 'GET'
+        ? prefs.map((pref, index) => ({ revision: index + 1, ...pref }))
+        : {})).api;
 
     expect(await readCompanionDeletionMarker(
       apiFor([{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }]),
@@ -2299,7 +2350,7 @@ describe('offline companion deletion and disposition convergence', () => {
     const { api } = fakeApi((route, method) => {
       if (route !== '/preferences' || method !== 'GET') return {};
       if (++reads === 3) throw unavailable;
-      return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }];
+      return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1', revision: 1 }];
     });
     await expect(readCompanionDeletionMarker(api, 'actor-1')).rejects.toBe(unavailable);
   });

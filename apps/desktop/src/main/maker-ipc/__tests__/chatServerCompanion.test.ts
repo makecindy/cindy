@@ -67,6 +67,7 @@ import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { createCompanionHomeRegistry } from '../../companion-cloud/homes.js';
 import { createCompanionCloudState } from '../../companion-cloud/state.js';
 import { activeCompanionCloud, type CompanionCloudHost } from '../../companion-cloud/runtime.js';
+import { fakeLocal } from '../../companion-cloud/__tests__/fakes.js';
 import * as chatRoom from '../../companion-cloud/room.js';
 import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
@@ -752,5 +753,60 @@ describe('Chat Server cloud companions', () => {
       data: { homeDeviceId: null, disabled: true },
     })).toBe(true);
     expect(actors[0]).toMatchObject({ homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' });
+  });
+
+  it('aborts a 401-retried cloud clear write when installation ownership changes during token refresh', async () => {
+    service.dispose();
+    let owner = 'install-a';
+    let tombstoneAttempts = 0;
+    const state = createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write: () => undefined } });
+    state.update('local-bot', botActor, entry => { entry.roomId = roomId; entry.cloudClear = { stage: 'values' }; });
+    host = {
+      ...host,
+      homes: createCompanionHomeRegistry(),
+      openState: () => state,
+      materializer: fakeLocal().host,
+      installationId: () => 'install-a',
+      writeCloudSync: vi.fn(async () => undefined),
+    } as typeof host;
+    deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
+    home = 'desk-1';
+    claimed = true;
+    fixture.profiles = [];
+    fixture.refresh.mockImplementation(async () => {
+      owner = 'install-b';
+      await activeCompanionCloud()!.takeOver('local-bot');
+      fixture.token = 'refreshed-token';
+      return true;
+    });
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') {
+        return {
+          body: [
+            { key: 'companion.install.v1', value: { installationId: owner, deviceId: 'desk-1' }, revision: owner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' }, revision: 2 },
+          ],
+        };
+      }
+      if (route === '/preferences' && method === 'POST') {
+        const payload = body as { key?: string; value?: unknown };
+        if (payload.value === null) {
+          tombstoneAttempts += 1;
+          if (tombstoneAttempts === 1) {
+            return { status: 401, body: { error: { code: 'INVALID_TOKEN' } } };
+          }
+        }
+        return { body: { revision: 3 } };
+      }
+      return respond(route, method, body);
+    });
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.refresh).toHaveBeenCalledOnce();
+    expect(tombstoneAttempts).toBe(1);
+    const patches = calls(`/actors/${botActor}`, 'PATCH').map(([, , body]) => (body as { disabled?: boolean }).disabled);
+    expect(patches).not.toContain(true);
+    expect(state.bot('local-bot')?.cloudClear).toBeUndefined();
+    expect(host.homes.isShadowed('local-bot')).toBe(true);
   });
 });

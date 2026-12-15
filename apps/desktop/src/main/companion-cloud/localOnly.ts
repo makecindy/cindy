@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CompanionCloudState } from './state.js';
 import { readPreferences, type CompanionRow, type CompanionStore } from './store.js';
-import { chatRejection, type CompanionApi } from './types.js';
+import { chatRejection, withCompanionRequestGuard, type CompanionApi } from './types.js';
 import { readRoomPage } from './room.js';
 import { TOMBSTONE_HASH } from './uploader.js';
 
@@ -13,10 +13,8 @@ const operation = (prefix: string, ...parts: Array<string | number>) =>
 const guardApi = (api: CompanionApi, assertCurrent?: () => void): CompanionApi =>
   !assertCurrent
     ? api
-    : async <T>(route: string, method?: string, data?: unknown, targetActorId?: string) => {
-      assertCurrent();
-      return api<T>(route, method, data, targetActorId);
-    };
+    : <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+      withCompanionRequestGuard(assertCurrent, () => api<T>(route, method, data, targetActorId));
 
 export async function clearCompanionValues(input: {
   api: CompanionApi;

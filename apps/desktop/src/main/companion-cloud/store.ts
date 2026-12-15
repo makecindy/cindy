@@ -45,7 +45,7 @@ function assertPreferenceRows(rows: unknown): CompanionRow[] {
     }
     const candidate = row as { key?: unknown; revision?: unknown };
     if (typeof candidate.key !== 'string' || candidate.key.length === 0
-      || (candidate.revision !== undefined && (typeof candidate.revision !== 'number' || !Number.isFinite(candidate.revision)))) {
+      || typeof candidate.revision !== 'number' || !Number.isSafeInteger(candidate.revision) || candidate.revision < 0) {
       throw new Error('PREFERENCES_RESPONSE_INVALID');
     }
   }
