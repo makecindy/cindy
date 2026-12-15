@@ -229,6 +229,7 @@ import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/his
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
+import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
@@ -6203,7 +6204,7 @@ function startDeviceLink(): void {
     sshAccessMachine: nodeSshAccessMachine(),
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
-    schedules: hostScheduler.operations,
+    schedules: withScheduleTemplate(hostScheduler.operations, wiredMaintenance.capture),
     inboxCompletion: {
       patch: (id, patch, assertCommit, onWriteDispatched) => serverDeps.updateSession(id, patch, undefined, assertCommit, onWriteDispatched),
       waitForError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
