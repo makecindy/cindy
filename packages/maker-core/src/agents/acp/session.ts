@@ -1518,7 +1518,7 @@ export class AcpSession {
 
   private async selectModel(model: string): Promise<void> {
     const option = findModelOption(this.configOptions);
-    if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
+    if (model === 'default' && !option?.options.some(entry => entry.value === model)) {
       if (!option || !this.initialModel) return;
       model = this.initialModel;
     }

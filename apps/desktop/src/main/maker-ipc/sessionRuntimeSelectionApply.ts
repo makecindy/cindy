@@ -552,7 +552,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
           && target.model !== runtimeStatus.model;
         if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged) {
-          await live.setModel(target.model, effort ? { effort } : undefined);
+          if (target.model === PLUGIN_ENGINE_DEFAULT_MODEL && live.capabilities?.switchModel?.supported === false) {
+            if (effort && live.capabilities.effort?.supported) await live.setEffort(effort);
+          } else {
+            await live.setModel(target.model, effort ? { effort } : undefined);
+          }
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
         }

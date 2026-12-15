@@ -2442,8 +2442,15 @@ describe('AcpSession model and effort', () => {
   });
 
   it('switches model through set_config_option and adopts the state the agent returns', async () => {
-    const switched = configOptions.map((option) => option.id === 'model' ? { ...option, currentValue: 'v4-pro' } : option);
-    const agent = createFakeAgent({ configOptions, handlers: { 'session/set_config_option': () => ({ configOptions: switched }) } });
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) => ({
+          configOptions: configOptions.map((option) =>
+            option.id === params.configId ? { ...option, currentValue: String(params.value) } : option),
+        }),
+      },
+    });
     const { session } = await open(agent);
     const changes: string[] = [];
     session.onCapabilitiesChange((caps) => changes.push(caps.availableModels.find((model) => model.efforts.length > 0)?.id ?? ''));
@@ -2451,6 +2458,9 @@ describe('AcpSession model and effort', () => {
     expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
     expect(session.model).toBe('v4-pro');
     expect(changes).toEqual(['v4-pro']);
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-flash' } });
+    expect(session.model).toBe('v4-flash');
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
   });
 
