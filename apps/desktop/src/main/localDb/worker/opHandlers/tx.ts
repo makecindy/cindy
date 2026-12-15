@@ -13,6 +13,7 @@ import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activ
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
@@ -79,6 +80,7 @@ import type {
   BotsArchiveChannelLanesArgs,
   BotsCreateChannelLaneArgs,
   BotsCreateThreadLaneArgs,
+  BotsRestoreRotatedCanonicalSessionResult,
 } from '../../client/tx/types.js';
 
 const MAX_ATTEMPTS = 5;
@@ -779,14 +781,7 @@ function botsReplaceCanonicalSession(
 function botsRestoreRotatedCanonicalSession(
   db: Database.Database,
   args: unknown,
-): {
-  restored: boolean;
-  canonicalSessionId: string | null;
-  restoredMessageCount: number;
-  retargetedScheduleIds?: string[];
-  retargetedImBindings?: number;
-  retargetedDelegations?: number;
-} {
+): BotsRestoreRotatedCanonicalSessionResult {
   const p = asRecord(args, 'bots.restoreRotatedCanonicalSession args');
   const botId = expectString(p.botId, 'botId');
   const currentCanonicalSessionId = expectString(
@@ -830,40 +825,35 @@ function botsRestoreRotatedCanonicalSession(
         })();
   const now = expectNumber(p.now, 'now');
 
-  return db.transaction(() => {
-    const bot = db
-      .prepare('SELECT status FROM bot_profiles WHERE id = ?')
-      .get(botId) as { status: string } | undefined;
-    if (!bot || bot.status !== 'active') {
-      return { restored: false, canonicalSessionId: null, restoredMessageCount: 0 };
-    }
+  return db.transaction((): BotsRestoreRotatedCanonicalSessionResult => {
     const canonicalLink = db
       .prepare(
-        `SELECT session_id AS sessionId FROM bot_session_links
-         WHERE bot_id = ? AND role = 'canonical'`,
+        `SELECT l.session_id AS sessionId, l.profile_version AS profileVersion, s.permission_mode AS permissionMode
+         FROM bot_session_links l
+         JOIN bot_profiles p ON p.id = l.bot_id AND p.canonical_session_id = l.session_id
+         JOIN bot_profile_versions v ON v.bot_id = l.bot_id AND v.version = l.profile_version
+         JOIN sessions s ON s.id = l.session_id
+         WHERE l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
+           AND p.status = 'active' AND p.current_version = l.profile_version
+           AND s.source = 'bot' AND s.status = 'active'`,
       )
-      .get(botId) as { sessionId: string } | undefined;
-    if (!canonicalLink || canonicalLink.sessionId !== currentCanonicalSessionId) {
+      .get(botId) as { sessionId: string; profileVersion: number; permissionMode: string } | undefined;
+    if (!canonicalLink || canonicalLink.sessionId !== currentCanonicalSessionId
+      || !isSharedPermissionMode(canonicalLink.permissionMode)) {
       return {
         restored: false,
         canonicalSessionId: canonicalLink?.sessionId ?? null,
         restoredMessageCount: 0,
       };
     }
-    const targetLink = db
-      .prepare(
-        `SELECT session_id AS sessionId FROM bot_session_links
-         WHERE bot_id = ? AND session_id = ? AND role = 'history'`,
-      )
-      .get(botId, targetCanonicalSessionId) as { sessionId: string } | undefined;
-    const targetSession = db
-      .prepare('SELECT source, status FROM sessions WHERE id = ?')
-      .get(targetCanonicalSessionId) as { source: string; status: string } | undefined;
+    const archivedHistory = db.prepare(
+      `SELECT 1 FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+       WHERE l.bot_id = ? AND l.session_id = ? AND l.role = 'history'
+         AND s.source = 'bot' AND s.status = 'archived'`,
+    );
     if (
-      !targetLink
-      || !targetSession
-      || targetSession.source !== 'bot'
-      || targetSession.status !== 'archived'
+      !archivedHistory.get(botId, targetCanonicalSessionId)
+      || transientSessionIds.some(id => id !== currentCanonicalSessionId && !archivedHistory.get(botId, id))
     ) {
       return {
         restored: false,
@@ -917,12 +907,6 @@ function botsRestoreRotatedCanonicalSession(
     let retargetedDelegations = 0;
 
     for (const transientId of transientSessionIds) {
-      const transientSession = db
-        .prepare('SELECT source FROM sessions WHERE id = ?')
-        .get(transientId) as { source: string } | undefined;
-      if (!transientSession || transientSession.source !== 'bot') {
-        continue;
-      }
       if (hasLastActivity) {
         const transientActivity = db
           .prepare('SELECT last_activity_at AS lastActivityAt FROM sessions WHERE id = ?')
@@ -1032,9 +1016,9 @@ function botsRestoreRotatedCanonicalSession(
     }
 
     db.prepare(
-      `UPDATE bot_session_links SET role = 'canonical', archived_at = NULL
+      `UPDATE bot_session_links SET role = 'canonical', archived_at = NULL, profile_version = ?
        WHERE bot_id = ? AND session_id = ?`,
-    ).run(botId, targetCanonicalSessionId);
+    ).run(canonicalLink.profileVersion, botId, targetCanonicalSessionId);
     db.prepare('UPDATE bot_profiles SET canonical_session_id = ?, updated_at = ? WHERE id = ?').run(
       targetCanonicalSessionId,
       now,
@@ -1042,6 +1026,7 @@ function botsRestoreRotatedCanonicalSession(
     );
     const restoreSessionColumns = [
       "status = 'active'",
+      'permission_mode = ?',
       'sdk_session_id = NULL',
       'context_tokens = 0',
       ...(sessionCols.has('archived_at') ? ['archived_at = NULL'] : []),
@@ -1052,6 +1037,7 @@ function botsRestoreRotatedCanonicalSession(
       'updated_at = ?',
     ];
     const restoreSessionParams = [
+      canonicalLink.permissionMode,
       ...(hasLastActivity && maxLastActivityAt !== null ? [maxLastActivityAt] : []),
       now,
       targetCanonicalSessionId,
@@ -1096,6 +1082,7 @@ function botsRestoreRotatedCanonicalSession(
     return {
       restored: true,
       canonicalSessionId: targetCanonicalSessionId,
+      permissionMode: canonicalLink.permissionMode,
       restoredMessageCount,
       ...(retargetedScheduleIds.length > 0 ? { retargetedScheduleIds } : {}),
       ...(retargetedImBindings > 0 ? { retargetedImBindings } : {}),

@@ -2,6 +2,7 @@ import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/op
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { SharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
 
 export type DbTxName =
@@ -699,14 +700,19 @@ export interface BotsRestoreRotatedCanonicalSessionArgs {
   now: number;
 }
 
-export interface BotsRestoreRotatedCanonicalSessionResult {
-  restored: boolean;
+export type BotsRestoreRotatedCanonicalSessionResult = {
+  restored: false;
   canonicalSessionId: string | null;
+  restoredMessageCount: 0;
+} | {
+  restored: true;
+  canonicalSessionId: string;
+  permissionMode: SharedPermissionMode;
   restoredMessageCount: number;
   retargetedScheduleIds?: string[];
   retargetedImBindings?: number;
   retargetedDelegations?: number;
-}
+};
 
 export interface BotsPrepareRuntimeArgs {
   snapshot: {

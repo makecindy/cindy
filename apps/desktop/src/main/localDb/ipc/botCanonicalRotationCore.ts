@@ -1,5 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
+import type { SharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractIpcError } from '../../../shared/ipcError.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import type { DbClient } from '../client/DbClient.js';
@@ -94,6 +95,7 @@ export function evaluateBotCanonicalRotation(
 
 export type BotCanonicalRotationSessionPatch = {
   status?: 'active';
+  permissionMode?: SharedPermissionMode;
   sdkSessionId: null;
   contextTokens: 0;
   updatedAt: string;
@@ -388,6 +390,7 @@ export async function restoreRotatedBotCanonicalSessions(
           ports.assertCurrent();
           ports.onSessionPatched?.(txResult.canonicalSessionId, {
             status: 'active',
+            permissionMode: txResult.permissionMode,
             sdkSessionId: null,
             contextTokens: 0,
             updatedAt: new Date(now).toISOString(),
