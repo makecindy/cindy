@@ -495,6 +495,7 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
     freshInputClientId?: string,
+    continueAfterError?: boolean,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1412,18 +1413,27 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
       const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
-      const freshInputClientId = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
-        !isAutoResume && !isSharedTask && !requestedSendOpts.directSessionRecovery &&
+      const localInput = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
+        !isAutoResume && !sharedTaskGuestTurn && !requestedSendOpts.directSessionRecovery &&
         !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
         (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
-        requestedSendOpts.persistUserMessage?.delivery !== 'steer' &&
-        !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
+        requestedSendOpts.persistUserMessage?.delivery !== 'steer';
+      const freshInputClientId = localInput && !isSharedTask && !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
         ? clientId : undefined;
+      const receipt = requestedSendOpts.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
+      const manualContinuation = localInput && isContinueAfterErrorPrompt && !scheduled && !hasImages &&
+        !requestedSendOpts.fromDeviceLinkClient && !requestedSendOpts.fromMobileClient &&
+        !requestedSendOpts[QUEUED_TURN_BATCH] && typeof receipt === 'object' && receipt !== null &&
+        receipt.kind === 'delegated-continuation' && receipt.interrupted === true;
       try {
-        await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
-          userClientId: retrySource,
-          onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined, freshInputClientId);
+        if (manualContinuation) {
+          await deps.prepareUnhealthySession?.(sessionId, undefined, undefined, true);
+        } else {
+          await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
+            userClientId: retrySource,
+            onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
+          } : undefined, freshInputClientId);
+        }
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
