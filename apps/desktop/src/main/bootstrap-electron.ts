@@ -7477,7 +7477,7 @@ const registerIpcHandlers = () => {
   );
 
   const companyReporting = !hostClientMode ? createCompanyTokenReporting(onAnalyticsPermissionChange) : null;
-  if (companyReporting) onQuit('company-reporting', () => companyReporting.dispose());
+  if (companyReporting) onQuit('company-reporting', () => companyReporting.dispose(), 'post-async');
   ipcMain.handle('auth:initialize', async () => {
     try {
       let pendingCompletion: Promise<authManager.AuthState> | null = null;

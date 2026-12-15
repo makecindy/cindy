@@ -271,21 +271,25 @@ describe('runQuitDisposers', () => {
     },
   );
 
-  it.each([false, true])('keeps real bootstrap Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
+  it.each([false, true])('keeps real bootstrap usage reporting, Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
     vi.useFakeTimers();
     const { onQuit, runQuitDisposers } = await freshLifecycle();
     const source = ts.createSourceFile('bootstrap-electron.ts', readFileSync(join(__dirname, '../bootstrap-electron.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-    const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close']);
+    const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close', 'company-reporting']);
     const registrations: Array<{ name: string; phase: 'sync' | 'async' | 'post-async' }> = [];
-    for (const node of source.statements) {
-      if (!ts.isExpressionStatement(node) || !ts.isCallExpression(node.expression)) continue;
-      const call = node.expression;
-      if (!ts.isIdentifier(call.expression) || call.expression.text !== 'onQuit') continue;
-      const [name, , phase] = call.arguments;
-      if (!name || !phase || !ts.isStringLiteral(name) || !ts.isStringLiteral(phase) || !names.has(name.text)) continue;
-      if (phase.text !== 'sync' && phase.text !== 'async' && phase.text !== 'post-async') throw new Error('invalid quit phase');
-      registrations.push({ name: name.text, phase: phase.text });
+    const startupRegistrations: typeof registrations = [];
+    function collect(node: ts.Node): void {
+      ts.forEachChild(node, collect);
+      if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'onQuit') return;
+      const [name, , phase] = node.arguments;
+      if (!name || !ts.isStringLiteral(name) || !names.has(name.text)) return;
+      const value = phase ? (ts.isStringLiteral(phase) ? phase.text : null) : 'sync';
+      if (value !== 'sync' && value !== 'async' && value !== 'post-async') throw new Error('invalid quit phase');
+      const target = ts.isSourceFile(node.parent.parent) ? registrations : startupRegistrations;
+      target.push({ name: name.text, phase: value });
     }
+    collect(source);
+    registrations.push(...startupRegistrations);
     expect(registrations).toHaveLength(names.size);
     const events: string[] = [];
     let finish!: () => void;
@@ -301,7 +305,7 @@ describe('runQuitDisposers', () => {
     await quit;
     expect(events).toEqual([
       'lsp-pool', ...(timesOut ? [] : ['shutdown-maker']), 'pi-subagent-final-sweep',
-      'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close',
+      'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close', 'company-reporting',
     ]);
     finish();
   });
