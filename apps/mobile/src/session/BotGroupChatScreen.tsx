@@ -1250,8 +1250,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const loadOlderMessages = useCallback(() => {
     jumpingToBottom.current = false; stickToBottom.current = false;
     const fetchPage = chat.loadReadingPage;
-    const request = start !== null && fetchPage ? reading.loadBefore(before => fetchPage(before, 'before')) : chat.loadOlder?.();
-    void request?.catch(error => report(error, 'groupChat.loadFailedTitle'));
+    const source = start !== null && fetchPage ? reading : null;
+    const request = source && fetchPage ? source.loadBefore(before => fetchPage(before, 'before')) : chat.loadOlder?.();
+    void request?.catch(error => {
+      if (!source?.dismissed) report(error, 'groupChat.loadFailedTitle');
+    });
   }, [chat.loadOlder, chat.loadReadingPage, start, reading, report]);
 
   const topicMode = !direct && group?.chatMode === 'topic';
