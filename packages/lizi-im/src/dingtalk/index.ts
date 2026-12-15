@@ -612,7 +612,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       throw new Error("DINGTALK_CONNECTION_REPLACED");
     }
     try { lease?.assertCurrent(); } catch (error) { api.close(); throw error; }
-    const client = (this.options.clientFactory ?? defaultClientFactory)(
+    const client = (this.options.clientFactory ?? createDefaultDingTalkStreamClient)(
       credentials,
     );
     this.client = client;
@@ -1073,7 +1073,7 @@ class ClosingDWClient extends DWClient {
   }
 }
 
-function defaultClientFactory(credentials: Credentials): DingTalkStreamClient {
+export function createDefaultDingTalkStreamClient(credentials: Credentials): DingTalkStreamClient {
   return new ClosingDWClient({
     clientId: credentials.appKey,
     clientSecret: credentials.appSecret,

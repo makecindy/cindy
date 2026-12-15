@@ -25,7 +25,7 @@ import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteR
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult, type ChatOptimisticReadStore } from '@cindy/maker-shared/optimistic-read-state';
-import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatId, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatRoom, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
+import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupManager, chatGroupView, chatId, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatRoom, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
 import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -208,8 +208,17 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
         opened = (async () => {
           const url = await endpoint(); check();
           const { randomUUID } = await import('expo-crypto');
-          const created = createChatHistory({ api: request, current, newGeneration: randomUUID, coalesceWrites: true,
-            maxIdleMessages: IDLE_ROOM_MESSAGES, store: createMobileChatHistoryStore(userId, realm, url, human, current) });
+          let created: ChatHistory | undefined;
+          created = createChatHistory({
+            api: request,
+            current,
+            newGeneration: randomUUID,
+            coalesceWrites: true,
+            maxIdleMessages: IDLE_ROOM_MESSAGES,
+            store: createMobileChatHistoryStore(userId, realm, url, human, current, room => {
+              if (current()) created?.invalidate(room, true);
+            }),
+          });
           resolvedHistories.set(human, created);
           return created;
         })();
@@ -1411,6 +1420,19 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       const operationId = (await import('expo-crypto')).randomUUID();
       try {
         await api.client.manageGroup(groupId, undefined, { type: 'deleteMessage', messageId }, operationId);
+      } finally { if (valid()) reload(); }
+      return { effects: [] };
+    }
+    if (action === 'lockTopic') {
+      if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
+      const messageId = typeof input?.messageId === 'string' ? input.messageId : '';
+      const locked = input?.locked;
+      if (!messageId || typeof locked !== 'boolean') throw new Error('INVALID_PARAMS');
+      const latest = page.current;
+      const manager = latest && latest.identity === identity ? chatGroupManager(latest.page.snapshot, latest.self) : undefined;
+      const operationId = (await import('expo-crypto')).randomUUID();
+      try {
+        await api.client.manageGroup(groupId, manager?.id, { type: 'lockTopic', messageId, locked }, operationId);
       } finally { if (valid()) reload(); }
       return { effects: [] };
     }

@@ -136,6 +136,7 @@ export function useDeviceProviders(
       setReadyFor(null);
       if (reason === 'fresh-invalidate') {
         setStaleDeviceId(null);
+        setLoading(false);
         return;
       }
       if (reason === 'stale') {
@@ -275,7 +276,10 @@ export function useDeviceProviders(
       .finally(() => {
         if (!cancelled && getDeviceProvidersGen(deviceId) === requestGen) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setLoading(false);
+    };
   }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
 
   useEffect(() => {
