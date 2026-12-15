@@ -2578,6 +2578,22 @@
       "deviceUnavailable": "No disponible"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Color de burbuja de mi mensaje",
+        "presets": "Color",
+        "default": "Predeterminado",
+        "peach": "Primer borrador",
+        "yellow": "Amanecer",
+        "sage": "Chispa",
+        "blue": "Paisaje onírico",
+        "lavender": "Gato nocturno",
+        "red": "Collar rojo",
+        "custom": "Color personalizado",
+        "preview": "Vista previa del mensaje",
+        "sampleUser": "Ayúdame a organizar las ideas de hoy.",
+        "sampleAssistant": "Claro, trabajemos juntos en tus ideas.",
+        "hint": "Se ajusta al modo claro y oscuro para que el texto siga siendo legible. Guardado solo en este dispositivo."
+      },
       "chatLayout": {
         "label": "Diseño del chat",
         "standard": "Estándar",
