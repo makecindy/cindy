@@ -81,6 +81,7 @@ afterEach(async () => {
 it('hides the team status card and its progress actions in a production build with team mode disabled', async () => {
   const lead = 'disabled-lead';
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead,
     members: [members[0]!],
     enableFirst: async () => created(lead, 1, false),
