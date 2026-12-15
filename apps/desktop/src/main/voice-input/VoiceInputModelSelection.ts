@@ -17,15 +17,19 @@ import {
 } from '../../shared/voiceInputRefinerProfiles.js';
 import {
   validateVoiceInputCustomAsrConfig,
+  validateVoiceInputCustomTranscriptionRef,
   type VoiceInputCustomAsrConfig,
+  type VoiceInputCustomTranscriptionRef,
 } from '../../shared/voiceInputCustomAsr.js';
 import { getEffectiveAuxiliaryModelChain } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { mapAuxiliaryRefsToVoiceRefiners } from './mapAuxiliaryRefsToVoiceRefiners.js';
 
 export {
   validateVoiceInputCustomAsrConfig,
+  validateVoiceInputCustomTranscriptionRef,
   type VoiceInputCustomAsrConfig,
   type VoiceInputCustomAsrProtocol,
+  type VoiceInputCustomTranscriptionRef,
 } from '../../shared/voiceInputCustomAsr.js';
 
 import { inspectSettingsJson } from '../maker-host/inspect-settings-json.js';
@@ -96,6 +100,7 @@ export type VoiceInputModelSelectionValues = {
   asrProviderChain: VoiceInputProviderKind[];
   asrProviderChainSource: VoiceInputProviderChainSource;
   customAsr?: VoiceInputCustomAsrConfig;
+  customTranscription?: VoiceInputCustomTranscriptionRef;
   refinerProviderChain: VoiceInputRefinerProviderKind[];
   refinerProviderChainSource: VoiceInputProviderChainSource;
 };
@@ -108,13 +113,14 @@ export type VoiceInputModelSelectionPatch = {
   serviceMode?: VoiceInputServiceMode | null;
   asrProvider?: VoiceInputProviderKind | null;
   customAsr?: VoiceInputCustomAsrConfig | null;
+  customTranscription?: VoiceInputCustomTranscriptionRef | null;
   refinerProvider?: VoiceInputRefinerProviderKind | null;
   refinerModel?: string | null;
   refinerProviderChain?: VoiceInputRefinerProviderKind[] | null;
 };
 
 export type VoiceInputModelSelectionWarning = {
-  field: 'serviceMode' | 'asrProvider' | 'refinerProvider' | 'asrProviderChain' | 'refinerProviderChain' | 'customAsr';
+  field: 'serviceMode' | 'asrProvider' | 'refinerProvider' | 'asrProviderChain' | 'refinerProviderChain' | 'customAsr' | 'customTranscription';
   value: string;
   fallback: string;
 };
@@ -135,6 +141,7 @@ type RawVoiceInputModelSelectionFile = {
   asrProviderChain?: unknown;
   refinerProviderChain?: unknown;
   customAsr?: unknown;
+  customTranscription?: unknown;
 };
 
 let cachedConfig: VoiceInputModelSelection | null = null;
@@ -176,6 +183,7 @@ export function resolveVoiceInputModelSelectionValues(
     resolveAlias: resolveVoiceInputProviderKindAlias,
   });
   const customAsr = resolveVoiceInputCustomAsrConfig(raw?.customAsr);
+  const customTranscription = resolveVoiceInputCustomTranscriptionRef(raw?.customTranscription);
   const refinerChain = resolveProviderChain({
     field: 'refinerProviderChain',
     rawEntries: readConfigStringList(raw, 'utilityModelProviderChain')
@@ -196,6 +204,7 @@ export function resolveVoiceInputModelSelectionValues(
       asrProviderChain: asrChain.value,
       asrProviderChainSource: asrChain.source,
       ...(customAsr.value ? { customAsr: customAsr.value } : {}),
+      ...(customTranscription.value ? { customTranscription: customTranscription.value } : {}),
       refinerProviderChain: refinerChain.value,
       refinerProviderChainSource: refinerChain.source,
     },
@@ -205,6 +214,7 @@ export function resolveVoiceInputModelSelectionValues(
       ...(refinerProvider.warning ? [refinerProvider.warning] : []),
       ...asrChain.warnings,
       ...(customAsr.warning ? [customAsr.warning] : []),
+      ...(customTranscription.warning ? [customTranscription.warning] : []),
       ...refinerChain.warnings,
     ],
   };
@@ -291,6 +301,7 @@ export function setVoiceInputModelSelection(patch: VoiceInputModelSelectionPatch
   if ('serviceMode' in patch) next.serviceMode = patch.serviceMode ?? '';
   if ('asrProvider' in patch) next.asrProvider = patch.asrProvider ?? '';
   if ('customAsr' in patch) next.customAsr = patch.customAsr ?? undefined;
+  if ('customTranscription' in patch) next.customTranscription = patch.customTranscription ?? undefined;
   if ('refinerProvider' in patch) next.refinerProvider = patch.refinerProvider ?? '';
   if ('refinerModel' in patch) next.refinerModel = patch.refinerModel?.trim() ?? '';
   if ('refinerProviderChain' in patch) next.refinerProviderChain = patch.refinerProviderChain ?? [];
@@ -316,6 +327,7 @@ export function voiceInputModelSelectionSignature(config: VoiceInputModelSelecti
     asrProviderChain: config.asrProviderChain,
     asrProviderChainSource: config.asrProviderChainSource,
     customAsr: config.customAsr ?? null,
+    customTranscription: config.customTranscription ?? null,
     refinerProviderChain: config.refinerProviderChain,
     refinerProviderChainSource: config.refinerProviderChainSource,
   });
@@ -461,6 +473,21 @@ function resolveVoiceInputCustomAsrConfig(
   return {
     warning: {
       field: 'customAsr',
+      value: '<invalid>',
+      fallback: '<unset>',
+    },
+  };
+}
+
+function resolveVoiceInputCustomTranscriptionRef(
+  value: unknown,
+): { value?: VoiceInputCustomTranscriptionRef; warning?: VoiceInputModelSelectionWarning } {
+  if (value === undefined || value === null) return {};
+  const validated = validateVoiceInputCustomTranscriptionRef(value);
+  if (validated.ok) return { value: validated.value };
+  return {
+    warning: {
+      field: 'customTranscription',
       value: '<invalid>',
       fallback: '<unset>',
     },

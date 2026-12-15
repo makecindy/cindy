@@ -325,6 +325,7 @@ type VoiceInputModelSelectionResultData = {
       websocketUrl: string;
       model: string;
     };
+    customTranscription?: import('../shared/voiceInputCustomAsr').VoiceInputCustomTranscriptionRef;
     refinerProvider: VoiceInputRefinerProviderKindData;
     refinerModel?: string;
     /** Effective refiner chain, head first; length 1 = no fallback (BYOK default). */
@@ -359,6 +360,7 @@ type VoiceInputModelSelectionResultData = {
       'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
   };
   customAsrApiKeyConfigured: boolean;
+  customTranscriptionModels?: import('../shared/voiceInputCustomAsr').VoiceInputCustomTranscriptionModelOption[];
 };
 type LocalThemeOpenDirResult = import('../shared/local-themes').LocalThemeOpenDirResult;
 type LocalThemesResult = import('../shared/local-themes').LocalThemesResult;
@@ -2157,6 +2159,7 @@ interface ElectronAPI {
         model: string;
       } | null;
       customAsrApiKey?: string | null;
+      customTranscription?: import('../shared/voiceInputCustomAsr').VoiceInputCustomTranscriptionRef | null;
       /** BYOK fallback tail; null clears the override (primary runs alone). */
       refinerProviderChain?: string[] | null;
     }) => Promise<VoiceInputModelSelectionResultData>;

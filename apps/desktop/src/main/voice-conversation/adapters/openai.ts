@@ -22,12 +22,13 @@ export const openaiSpeechAdapter: SpeechAdapter = {
   declaredSampleRate,
   request(prefix, input) {
     const mp3 = openRouterSpeechRequiresMp3(prefix, input.modelId);
+    const voice = input.voice.trim();
     return {
       url: new URL(`${prefix}/audio/speech`),
       ...(mp3 ? { format: 'mp3' as const } : {}),
       body: JSON.stringify({
         model: input.modelId,
-        voice: input.voice,
+        ...(voice ? { voice } : {}),
         input: input.text,
         response_format: mp3 ? 'mp3' : 'pcm',
         ...(input.speed !== undefined ? { speed: input.speed } : {}),

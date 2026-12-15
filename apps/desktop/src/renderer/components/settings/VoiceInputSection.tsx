@@ -89,6 +89,7 @@ import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecov
 import { requestRendererMicrophonePermission } from '@/voice-input/startGuards';
 import {
   canReuseVoiceInputCustomAsrCredential,
+  formatCustomTranscriptionOptionKey,
   MAX_CUSTOM_ASR_API_KEY_CHARS,
   MAX_CUSTOM_ASR_MODEL_CHARS,
   MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS,
@@ -316,6 +317,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     asrProfiles,
     readiness,
     customAsrApiKeyConfigured,
+    customTranscriptionModels = [],
     saving,
     setServiceMode,
     setAsrProvider,
@@ -370,6 +372,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     selection?.customAsr?.model,
     selection?.customAsr?.protocol,
     selection?.customAsr?.websocketUrl,
+    selection?.customTranscription?.providerId,
+    selection?.customTranscription?.agent,
+    selection?.customTranscription?.modelId,
     customAsrApiKeyConfigured,
     customAsrProtocol,
     customAsrWebsocketUrl,
@@ -493,6 +498,41 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
       }
     }
 
+    const customTranscriptionOptions: VoiceInputSelectOption<string>[] = customTranscriptionModels.map((item) => ({
+      value: item.key,
+      label: [
+        item.modelName,
+        providerDisplayName({ id: item.providerId, name: item.providerName }, t),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      description: item.modelId,
+    }));
+    if (
+      selection?.asrProvider === 'custom-provider-transcription'
+      && selection.customTranscription
+    ) {
+      const savedKey = formatCustomTranscriptionOptionKey(selection.customTranscription);
+      if (!customTranscriptionOptions.some((option) => option.value === savedKey)) {
+        customTranscriptionOptions.unshift({
+          value: savedKey,
+          label: [
+            selection.customTranscription.modelId,
+            providerDisplayName(
+              { id: selection.customTranscription.providerId, name: selection.customTranscription.providerId },
+              t,
+            ),
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          description: selection.customTranscription.modelId,
+        });
+      }
+    }
+    for (const option of customTranscriptionOptions) {
+      byokOptions.push(option);
+    }
+
     const groups: VoiceInputSelectGroup<string>[] = [];
     if (cindyOptions.length > 0) {
       groups.push({
@@ -507,7 +547,20 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
       });
     }
     return groups;
-  }, [asrProfiles, credentialSourceLabel, isCindyAsrProfile, selection?.asrProvider, t]);
+  }, [
+    asrProfiles,
+    credentialSourceLabel,
+    customTranscriptionModels,
+    isCindyAsrProfile,
+    selection?.asrProvider,
+    selection?.customTranscription,
+    t,
+  ]);
+
+  const selectedAsrValue =
+    selection?.asrProvider === 'custom-provider-transcription' && selection.customTranscription
+      ? formatCustomTranscriptionOptionKey(selection.customTranscription)
+      : (selection?.asrProvider ?? '');
 
   const cannotRefineWithAuxiliary = Boolean(
     selection
@@ -654,7 +707,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
             hint={t(voiceInputSettings.asr.descriptionKey)}
             trailing={
               <VoiceInputSelect data-setting-id={voiceInputSettings.asr.id}
-                value={selection?.asrProvider ?? ''}
+                value={selectedAsrValue}
                 groups={asrGroups}
                 onChange={(value) => void setAsrProvider(value)}
                 ariaLabel={t('settings.voiceInput.serviceSource.asr.ariaLabel')}

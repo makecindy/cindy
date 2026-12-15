@@ -514,6 +514,7 @@ type VoiceInputModelSelectionWire = {
     websocketUrl: string;
     model: string;
   };
+  customTranscription?: import('../shared/voiceInputCustomAsr').VoiceInputCustomTranscriptionRef;
   refinerProviderChain: VoiceInputRefinerProviderKind[];
   refinerProviderChainSource: 'default' | 'configured';
   configPath: string;
@@ -538,6 +539,7 @@ type VoiceInputModelSelectionResultWire = {
   }>;
   readiness: VoiceInputReadinessWire;
   customAsrApiKeyConfigured: boolean;
+  customTranscriptionModels?: import('../shared/voiceInputCustomAsr').VoiceInputCustomTranscriptionModelOption[];
 };
 type VoiceInputModelSelectionPatchWire = {
   serviceMode?: 'cindy' | 'byok' | null;
@@ -550,6 +552,7 @@ type VoiceInputModelSelectionPatchWire = {
     model: string;
   } | null;
   customAsrApiKey?: string | null;
+  customTranscription?: import('../shared/voiceInputCustomAsr').VoiceInputCustomTranscriptionRef | null;
   refinerProviderChain?: string[] | null;
 };
 type DiscordBotChannelAccessWire = import('../shared/botImConnection').BotImDiscordChannelAccess;

@@ -139,4 +139,20 @@ describe('LiteLlmTranscriptionProvider', () => {
     const form = requestInit?.body as FormData;
     expect(form.get('prompt')).toBe('PostgreSQL, LiteLLM');
   });
+
+  it('supports custom OpenAI-compatible no-auth endpoints without rejecting Cindy gateway key on 401', async () => {
+    outboundFetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'denied' } }), { status: 401 }));
+
+    await expect(transcribeLiteLlmAudioFile({
+      allowNoAuth: true,
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      endpointPath: '/audio/transcriptions',
+      languageFormat: 'openai',
+      isCindyGateway: false,
+      model: 'whisper-large-v3',
+      sourceLanguage: 'zh-CN',
+      bytes: Buffer.from('wav-bytes'),
+    })).rejects.toThrow('denied');
+    expect(reportKeyRejectedMock).not.toHaveBeenCalled();
+  });
 });
