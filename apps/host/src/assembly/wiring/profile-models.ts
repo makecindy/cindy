@@ -94,6 +94,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
         return readHostProviderAccountUsage(
           () => ports.providerConfig?.publicViewsReadOnly(Boolean(ports.currentGateway())) ?? Promise.resolve([]),
           ports.hostUsageService,
+          id => ports.providerConfig?.codexAccounts.codexAccountState(id).authenticated === true,
           providerId,
           () => !ports.inputQueue.isHeldForDesktop() && ports.inputQueue.profileHoldGeneration() === generation,
         );

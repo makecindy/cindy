@@ -141,6 +141,7 @@ const responsibility = (responsible = true) => ({ responsible, created: true, up
 
 import { createHostProviderConfig, isProviderProjectionBoundaryError } from '../agent/provider-config.ts';
 import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
+import { buildUserProvider } from '@cindy/model-providers';
 import { hostOutbound } from '../outbound.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { getBaseOfficialCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
@@ -152,6 +153,24 @@ import { accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscr
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
+
+test('Host rechecks standalone Codex access for both list and targeted quota queries', async t => {
+  await fixture(t);
+  const provider = buildUserProvider({ id: 'codex-extra', name: 'Extra', auth: { method: 'oauth', native: 'codex' }, runtimes: {} });
+  const updatedAt = Date.now(), resetsAt = Math.floor(updatedAt / 1000) + 3600;
+  const reading = { limitId: 'codex', updatedAt, primary: { usedPercent: 23, windowMinutes: 300, resetsAt } };
+  await writeStoredAccountUsage('openai', provider.id, { ...reading, webSnapshot: null, appServerBuckets: { codex: reading } });
+  let connected = true;
+  const list = async () => [{ ...provider, connected: true }];
+  const authorized = id => connected && id === provider.id;
+  const read = id => readHostProviderAccountUsage(list, null, authorized, id);
+  const all = await read();
+  assert.partialDeepStrictEqual(all.accounts, [{ providerId: provider.id, windows: [{ usedPercent: 23, resetsAtMs: resetsAt * 1000 }] }]);
+  assert.deepEqual(await read(provider.id), all);
+  connected = false;
+  assert.deepEqual(await read(), { status: 'unavailable', accounts: [] });
+  assert.deepEqual(await read(provider.id), { status: 'unavailable', accounts: [] });
+});
 
 test('Host quota queries return named Claude and Codex pools from the read-only catalog', async t => {
   const h = await fixture(t);
@@ -179,7 +198,7 @@ test('Host quota queries return named Claude and Codex pools from the read-only 
   }
   const keyOnly = await createSubscriptionProvider('openai', accountPrefix + '3', 'API key only', () => 'aabbccdd');
   await saveApiKeyPoolMembers(keyOnly, [{ connectionId: 'fixture-openai-key' }], () => {});
-  const read = providerId => readHostProviderAccountUsage(() => config.publicViewsReadOnly(false), null, providerId);
+  const read = providerId => readHostProviderAccountUsage(() => config.publicViewsReadOnly(false), null, assert.fail, providerId);
   const before = h.profileFacts();
   const all = await read();
   assert.deepEqual(all.accounts.map(row => row.providerId).sort(), expected.map(row => row.providerId).sort());
@@ -253,7 +272,7 @@ test('Host quota queries share an owner-scoped Kimi request and expose only quot
       assert.equal(init.headers.Authorization, 'Bearer ' + secret);
       return Response.json({ usages: { limit_5h: { used_ratio: '0.23', reset_time: new Date(resetsAtMs).toISOString() } } });
     });
-    const read = providerId => readHostProviderAccountUsage(async () => selected, null, providerId);
+    const read = providerId => readHostProviderAccountUsage(async () => selected, null, assert.fail, providerId);
     assert.equal((await read(id)).status, 'unavailable');
     assert.equal(send.mock.callCount(), 0);
     held = false;
@@ -266,7 +285,7 @@ test('Host quota queries share an owner-scoped Kimi request and expose only quot
     assert.equal(JSON.stringify(filtered).includes(name), false);
     assert.deepEqual(await read(id), filtered);
     assert.equal(send.mock.callCount(), 1);
-    const changed = await readHostProviderAccountUsage(async () => { h.changeOwner(); return selected; }, null, id);
+    const changed = await readHostProviderAccountUsage(async () => { h.changeOwner(); return selected; }, null, assert.fail, id);
     assert.deepEqual(changed, { status: 'unavailable', accounts: [] });
     assert.equal(send.mock.callCount(), 1);
   } finally {

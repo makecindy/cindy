@@ -384,7 +384,7 @@ test('plugin pool and bound session reads never start account or quota probes', 
   assert.deepEqual(probes, [], 'a published engine must not receive status or usage calls');
   assert.equal(pool.pluginEngine.statusReadOnly, true);
   assert.equal(pool.accounts[0].status, 'unavailable');
-  const readQuota = () => readHostProviderAccountUsage(async () => [], null, providerId);
+  const readQuota = () => readHostProviderAccountUsage(async () => [], null, assert.fail, providerId);
   assert.deepEqual(await readQuota(), { status: 'unavailable', accounts: [] });
   assert.equal(probes.some(probe => probe === 'accountStatus' || probe === 'usage'), false);
   probes.length = 0;

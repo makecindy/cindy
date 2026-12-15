@@ -17,6 +17,7 @@ import { readDefaultSubscriptionPoolView } from './device-link-usage-plugins.js'
 export async function readHostProviderAccountUsage(
   listProviders: () => Promise<ProviderView[]>,
   usage: Pick<HostUsageService, 'readClaudeSubscription' | 'readXaiSubscription'> | null,
+  codexAccountConnected: (id: string) => boolean,
   providerId?: string,
   profileCurrent = () => true,
 ): Promise<ProviderAccountQuotaResult> {
@@ -57,6 +58,6 @@ export async function readHostProviderAccountUsage(
     readBalance: async () => null, readUsage: async () => null, activities: () => [], sessionRow: async () => null, selfDeviceName: '',
   });
   if (!current()) return unavailable;
-  const sources = collected.localSubscriptions.filter(isReadableProviderQuotaSource);
+  const sources = collected.localSubscriptions.filter(source => isReadableProviderQuotaSource(source, codexAccountConnected));
   return projectProviderAccountUsage(sources, providerId, Date.now(), false, collected.staleProviderIds);
 }

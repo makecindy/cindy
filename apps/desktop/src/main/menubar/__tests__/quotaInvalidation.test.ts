@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   usageListeners: new Set<() => void>(),
   sharedRead: vi.fn(), sharedChanged: null as null | (() => void), sharedAccessEpoch: 0, sharedProviderId: 'anthropic',
   balanceFetch: vi.fn(),
+  codexAccountState: vi.fn(),
   revision: 0, listeners: new Set<() => void>(), refresh: vi.fn(), collect: vi.fn(),
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
@@ -73,6 +74,7 @@ vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'Fixture' 
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'en', mainStringKeysUnder: () => [], rawMainString: (key: string) => key }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../maker-host/codex-account-auth.desktop.js', () => ({ codexAccountState: mocks.codexAccountState }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => mocks.pool ? [{
   id: mocks.pool.providerId, name: mocks.providerName, source: 'builtin', ...(mocks.providerCustomName ? { customName: true as const } : {}), subscriptionAccountPool: mocks.pool.kind, connected: true, auth: { method: 'oauth', native: 'codex' },
 }] : [] }) }));
@@ -818,6 +820,40 @@ it('rebuilds when finite quota arrives after invalidation cached a temporary nul
   expect(schedule).toHaveBeenCalledWith(0);
   expect((await overview['readBalance'](false, Date.now()))?.available).toBe(17);
   service.stop();
+});
+
+it('rechecks standalone Codex auth on cached menu readings without falling back to the default account', async () => {
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const placement = await import('../../subscription-accounts/placement');
+  const provider = buildUserProvider({ id: 'codex-extra', name: 'Extra', auth: { method: 'oauth', native: 'codex' }, runtimes: {} });
+  const now = Date.now(), resetsAt = Math.floor(now / 1000) + 3600;
+  const readCodex = vi.fn(async () => ({ updatedAt: now, primary: { usedPercent: 23, windowMinutes: 300, resetsAt } }));
+  const resolve = vi.spyOn(placement, 'resolveSubscriptionPoolProvider').mockReturnValue(null);
+  mocks.codexAccountState.mockImplementation((id: string) => ({ authenticated: id === provider.id }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({
+    ...deps, listProviders: async () => [{ ...provider, connected: true }], readCodex,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const stop = getQuotaOverviewService().acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getQuotaOverviewService().latest()?.view.sources).toHaveLength(1);
+    const all = await readLocalProviderAccountUsage();
+    expect(all.accounts).toMatchObject([{ providerId: provider.id, windows: [{ usedPercent: 23, resetsAtMs: resetsAt * 1000 }] }]);
+    expect(await readLocalProviderAccountUsage(provider.id)).toEqual(all);
+    resolve.mockReturnValue({ kind: 'openai', providerId: provider.id, ownAccount: 'moved' });
+    expect((await readLocalProviderAccountUsage(provider.id)).accounts).toEqual([]);
+    resolve.mockReturnValue(null);
+    mocks.codexAccountState.mockReturnValue({ authenticated: false });
+    expect(await readLocalProviderAccountUsage(provider.id)).toEqual({ status: 'unavailable', accounts: [] });
+    expect((await readLocalProviderAccountUsage()).accounts).toEqual([]);
+    expect(readCodex).toHaveBeenCalledTimes(1);
+  } finally {
+    resolve.mockRestore();
+    mocks.codexAccountState.mockReset();
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
 });
 
 it('keeps each provider queryable when the menu combines profiles for the same Claude account', async () => {

@@ -60,6 +60,7 @@ import {
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
 import { isReadableProviderQuotaSource } from '../subscription-accounts/quotaEligibility.js';
+import { codexAccountState } from '../maker-host/codex-account-auth.desktop.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
@@ -1064,7 +1065,8 @@ export async function readLocalProviderAccountUsage(providerId?: string) {
     || isAppSessionBoundaryPending() || getActiveAppSession().generation !== owner.generation) {
     return projectProviderAccountUsage([], providerId, now);
   }
-  const sources = build.localSubscriptions.filter(isReadableProviderQuotaSource);
+  const codexAccountConnected = (id: string) => codexAccountState(id).authenticated;
+  const sources = build.localSubscriptions.filter(source => isReadableProviderQuotaSource(source, codexAccountConnected));
   return projectProviderAccountUsage(sources, providerId, now, now - build.builtAtMs >= FRESH_BUILD_MS, build.staleProviderIds);
 }
 
