@@ -9,11 +9,16 @@ import {
   isDataOwnerGenerationCurrent,
   isDataOwnerPushStampCurrent,
   subscribeDataOwnerGeneration,
-  type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { recentWorkdirsStore, type RecentWorkdirEntry } from '@/lib/recentWorkdirsStore';
 import { toast } from '@/lib/toast';
+import {
+  getProjectFolderRegistration,
+  setProjectFolderRegistration,
+  useProjectFolderRegistration,
+} from '@/state/headerProjectMenu';
+import { extractIpcError } from '@/utils/ipcError';
 import { getManagedWorktreeBasePath } from '../../../../shared/managedWorktreePaths';
 import { projectKeyComparisonKey } from '../../../../shared/projectKeys';
 import {
@@ -27,29 +32,14 @@ import { ProjectSettingsDialog } from './ProjectSettingsDialog';
 
 const log = createLogger('AddFolderAsProject');
 
-interface FolderRegistrationRequest {
-  directory: string;
-  projectGrantScope: string;
-  owner: DataOwnerGeneration;
-}
+const PICKER_FAILURE_ERRNOS = ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG', 'EBUSY', 'EIO'];
+const PICKER_FAILURE_ERRNO_RE = new RegExp(`\\b(${PICKER_FAILURE_ERRNOS.join('|')})\\b`);
 
-let request: FolderRegistrationRequest | null = null;
-const listeners = new Set<() => void>();
-
-function subscribeRequest(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function readRequest(): FolderRegistrationRequest | null {
-  return request;
-}
-
-function setRequest(next: FolderRegistrationRequest | null): void {
-  request = next;
-  for (const listener of listeners) listener();
+function pickerFailureCode(error: unknown): string {
+  const controlled = extractIpcError(error);
+  if (controlled) return controlled.code;
+  const message = error instanceof Error ? error.message : '';
+  return PICKER_FAILURE_ERRNO_RE.exec(message)?.[1] ?? 'UNKNOWN';
 }
 
 function registrableLocalFolder(
@@ -99,9 +89,9 @@ export function AddFolderAsProjectMenuItem({ project }: { project: ProjectNode }
         projectGrantScope,
       });
       if (!picked.success || !picked.path || !isDataOwnerGenerationCurrent(owner)) return;
-      setRequest({ directory: picked.path, projectGrantScope, owner });
+      setProjectFolderRegistration({ directory: picked.path, projectGrantScope, owner });
     } catch (error) {
-      log.warn('Could not open the folder picker', error);
+      log.warn('Could not open the folder picker', { stage: 'pick', code: pickerFailureCode(error) });
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.newProjectDialog.failed'));
     }
   };
@@ -115,16 +105,23 @@ export function AddFolderAsProjectMenuItem({ project }: { project: ProjectNode }
 }
 
 export function AddFolderAsProjectDialog({ navigate }: { navigate: (path: string) => void | Promise<void> }) {
-  const pending = useSyncExternalStore(subscribeRequest, readRequest);
+  const pending = useProjectFolderRegistration();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  useEffect(() => () => setRequest(null), []);
-  if (
-    !pending ||
-    pending.owner.dataOwnerId !== owner.dataOwnerId ||
-    pending.owner.generation !== owner.generation
-  ) {
-    return null;
-  }
+  const stale =
+    !!pending &&
+    (pending.owner.dataOwnerId !== owner.dataOwnerId || pending.owner.generation !== owner.generation);
+  useEffect(() => {
+    if (!pending) return;
+    const release = () => {
+      if (getProjectFolderRegistration() === pending) setProjectFolderRegistration(null);
+    };
+    if (stale) {
+      release();
+      return;
+    }
+    return release;
+  }, [stale, pending]);
+  if (!pending || stale) return null;
   return (
     <ProjectSettingsDialog
       key={pending.projectGrantScope}
@@ -145,7 +142,7 @@ export function AddFolderAsProjectDialog({ navigate }: { navigate: (path: string
         latestActivityAt: '',
       }}
       onClose={() => {
-        if (readRequest() === pending) setRequest(null);
+        if (getProjectFolderRegistration() === pending) setProjectFolderRegistration(null);
       }}
       onCreated={() => {
         void recentWorkdirsStore.forceRefresh().catch(() => undefined);

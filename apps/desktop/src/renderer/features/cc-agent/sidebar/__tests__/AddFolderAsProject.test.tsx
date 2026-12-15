@@ -12,6 +12,7 @@ import type { ProjectNode } from '../../lib/projectGrouping';
 import { AddFolderAsProjectDialog, AddFolderAsProjectMenuItem } from '../AddFolderAsProject';
 import { ProjectMenuItems } from '../sections/ProjectNode';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { getProjectFolderRegistration, setProjectFolderRegistration } from '@/state/headerProjectMenu';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -103,9 +104,11 @@ function installHost({
     return { ...snapshot, createdProjectKey: `local:${path}` };
   });
   const list = vi.fn(async () => recent.map((entry) => ({ ...entry })));
+  const logToMain = vi.fn();
   Object.assign(window, {
     electronAPI: {
       platform,
+      logToMain,
       ...(browserClient ? { hostConnection: { client: 'browser' } } : {}),
       deviceLink: { invoke: vi.fn() },
       dialog: { showOpenDirectory },
@@ -131,7 +134,7 @@ function installHost({
       },
     },
   });
-  return { recent, grants, list, showOpenDirectory, updateInfo };
+  return { recent, grants, list, logToMain, showOpenDirectory, updateInfo };
 }
 
 async function renderMenu(project: ProjectNode) {
@@ -160,6 +163,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setProjectFolderRegistration(null);
   vi.unstubAllGlobals();
   recentWorkdirsStore.reset();
   ownerTesting.reset();
@@ -222,6 +226,20 @@ describe('adding an unregistered local folder group as a project', () => {
     expect(host.recent).toEqual([]);
   });
 
+  it('releases an open form when its host unmounts', async () => {
+    const host = installHost();
+    const view = await renderMenu(folderGroup());
+
+    fireEvent.click(screen.getByRole('menuitem', { name: ITEM }));
+    await screen.findByText('projectSettings.createTitle');
+    expect(getProjectFolderRegistration()?.directory).toBe(FOLDER);
+
+    view.unmount();
+
+    expect(getProjectFolderRegistration()).toBeNull();
+    expect(host.updateInfo).not.toHaveBeenCalled();
+  });
+
   it('opens nothing when the system picker is cancelled', async () => {
     const host = installHost({ picked: null });
     await renderMenu(folderGroup());
@@ -233,6 +251,42 @@ describe('adding an unregistered local folder group as a project', () => {
     expect(host.showOpenDirectory).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('projectSettings.createTitle')).toBeNull();
     expect(host.updateInfo).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'a filesystem failure',
+      `Error invoking remote method 'dialog:openDirectory': Error: ENOENT: no such file or directory, realpath '${FOLDER}/Client Secret'`,
+      'ENOENT',
+    ],
+    [
+      'a controlled IPC failure',
+      `Error invoking remote method 'dialog:openDirectory': Error: [PRECONDITION_FAILED] Project account changed at ${FOLDER}`,
+      'PRECONDITION_FAILED',
+    ],
+    ['an unexpected failure', `Cannot read ${FOLDER}/Client Secret`, 'UNKNOWN'],
+  ])('logs only a fixed failure code without the folder path or stack for %s', async (_label, message, code) => {
+    const failure = new Error(message);
+    failure.stack = `${message}\n    at showOpenDirectory (${FOLDER}/app.js:1:1)`;
+    const host = installHost({ pickerError: failure });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await renderMenu(folderGroup());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: ITEM }));
+    });
+
+    expect(host.logToMain).toHaveBeenCalledTimes(1);
+    const [level, scope, line] = host.logToMain.mock.calls[0]!;
+    expect(level).toBe('warn');
+    expect(scope).toBe('AddFolderAsProject');
+    expect(line).toContain(`"code":"${code}"`);
+    expect(line).not.toContain('/Users');
+    expect(line).not.toContain('Client Secret');
+    expect(line).not.toContain('\n');
+    expect(line).not.toContain(' at ');
+    expect(screen.queryByText('projectSettings.createTitle')).toBeNull();
+    warn.mockRestore();
   });
 
   it('opens nothing for an account that changed while the picker was open', async () => {
