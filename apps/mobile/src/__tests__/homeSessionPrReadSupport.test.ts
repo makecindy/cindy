@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -18,6 +19,7 @@ import {
   expireHomeSessionPr,
   guardPrReads,
   homeSessionPrCacheKey,
+  hydrateHomeSessionPr,
   loadHomeSessionPr,
   prReadLinkGeneration,
   readHomeSessionPr,
@@ -50,6 +52,48 @@ function refusal(channel: string): Error {
 
 afterEach(() => {
   __testing.reset();
+});
+
+it('updates loaded and hydrated PR rows in their scope without reparsing resident keys', async () => {
+  const scope = 'account:"first"';
+  const deviceId = 'device:near';
+  const otherScope = 'account:second';
+  const otherDevice = 'device:far';
+  const related = homeSessionPrCacheKey(scope, deviceId, 'hydrated', true);
+  const single = homeSessionPrCacheKey(scope, deviceId, 'visible');
+  const fallback = homeSessionPrCacheKey(scope, otherDevice, 'visible');
+  const strip = homeSessionPrCacheKey(scope, deviceId, 'visible') + ':strip';
+  const other = homeSessionPrCacheKey(otherScope, deviceId, 'visible');
+  const opaque = 'legacy-opaque-key';
+  const keys = new Set([single, fallback, other, opaque, related.slice(0, -':related'.length)]);
+  const before = { ref, status: null };
+  const readStorage = vi.spyOn(AsyncStorage, 'getItem').mockResolvedValueOnce(JSON.stringify({
+    version: 1,
+    rows: [{ deviceId, sessionId: 'hydrated', related: true, value: before }],
+  }));
+  try {
+    await hydrateHomeSessionPr(scope, 'the-user');
+    for (const key of [single, fallback, strip, other, opaque]) {
+      refreshHomeSessionPr(key, async () => before, { now: 1 });
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const status: PrStatusResult = { ...ref, ok: true, status: 'open', title: 'Reviewed',
+        htmlUrl: ref.url, branch: 'main', unresolvedCount: 2, observedAt: 50 };
+      expect(applyHomeSessionPrStatus(scope, deviceId, status, { source: 'card' })).toBe(true);
+      for (const key of [related, single, strip]) {
+        expect(readHomeSessionPr(key)?.status).toMatchObject({ title: 'Reviewed', observedAt: 50 });
+      }
+      for (const key of [other, fallback, opaque]) expect(readHomeSessionPr(key)?.status).toBeNull();
+      expect(parseSpy.mock.calls.filter(([raw]) => keys.has(raw))).toHaveLength(0);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  } finally {
+    readStorage.mockRestore();
+  }
 });
 
 describe('home row PR reads from a computer that does not offer them', () => {

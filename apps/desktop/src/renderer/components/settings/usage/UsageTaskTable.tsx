@@ -13,7 +13,7 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { formatUsagePercent } from './formatUsagePercent';
-import { isUsageDayInRange, type UsageHistoryRange } from './usageHistoryStats';
+import { createUsageDayRangeMatcher, isUsageDayInRange, type UsageHistoryRange } from './usageHistoryStats';
 
 const TOP_TASKS = 8;
 const UNKNOWN_VALUE = '—';
@@ -44,9 +44,10 @@ export function buildUsageTaskRows(
   range: UsageHistoryRange,
 ): UsageTaskRow[] {
   if (!history?.taskDaily || !history.tasks || !history.todayKey) return [];
+  const matchesDay = createUsageDayRangeMatcher(history.todayKey, range);
   const tokensByTask = new Map<string, number>();
   for (const row of history.taskDaily) {
-    if (!isUsageDayInRange(row.day, history.todayKey, range)) continue;
+    if (!matchesDay(row.day)) continue;
     tokensByTask.set(row.taskKey, (tokensByTask.get(row.taskKey) ?? 0) + row.tokens);
   }
   const rows: UsageTaskRow[] = [];

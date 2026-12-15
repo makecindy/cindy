@@ -1,3 +1,4 @@
+import { assertMcpAppOwnerCapability, assertMcpAppSessionOpen } from './viewSessionCore.js';
 import { createHash } from 'node:crypto';
 import { MCP_APP_CINDY_LINKS, MCP_APP_VIEW_PACKAGE_BLOCK_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppSdkCacheText } from '../../shared/mcpApps.js';
 import { z } from 'zod';
@@ -93,14 +94,13 @@ export async function handleMcpAppOperation(
   switch (input.op) {
     case 'open-session':
     case 'open': {
-      if (sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+      assertMcpAppSessionOpen(sessionId, input.op === 'open' || !!sessionPage);
       const { [MCP_APP_CINDY_LINKS]: cindyLinks, ...context } = input.context;
       const resolveSdkRef = !local && input.sdkCacheHashes?.length
         ? (sdk: NonNullable<McpAppDocument['sdk']>) => {
           const hash = createHash('sha256').update(mcpAppSdkCacheText(sdk)).digest('hex');
           return input.sdkCacheHashes!.includes(hash) ? hash : undefined;
         } : undefined;
-      if (input.op === 'open-session' && !sessionPage) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
       const acceptsViewPackage = sameAccountRemote && input.viewPackage === 1;
       const document = input.op === 'open-session'
         ? await host.openResource(caller, sessionId, await sessionPage!(sessionId), context, input.openId, resolveSdkRef, acceptsViewPackage)
@@ -114,7 +114,7 @@ export async function handleMcpAppOperation(
     }
     case 'package-read':
     case 'package-ready':
-      if (!sameAccountRemote || sessionId === null) throw new Error('MCP_APP_OWNER_ONLY');
+      assertMcpAppOwnerCapability(sameAccountRemote && sessionId !== null);
       return host.viewPackageOperation(caller, sessionId, input.viewId, input.ticket,
         input.op === 'package-read' ? input.offset : undefined);
     case 'open-resource': {
@@ -146,14 +146,14 @@ export async function handleMcpAppOperation(
       await host.teardown(caller, sessionId, input.viewId, input.alreadyNotified, ...(input.retentionRelease ? [true] as const : []));
       return {};
     case 'suspend':
-      if (!local) throw new Error('MCP_APP_OWNER_ONLY');
+      assertMcpAppOwnerCapability(!!local);
       await host.setSuspended(caller, sessionId, input.viewId, true, ...(input.windowHidden ? [true] as const : []));
       return {};
     case 'wait-for-retention-release':
-      if (!local) throw new Error('MCP_APP_OWNER_ONLY');
+      assertMcpAppOwnerCapability(!!local);
       return host.waitForRetentionRelease(caller, sessionId, input.viewId, input.offscreenSince, input.windowHidden, input.lastInteractionAt);
     case 'resume':
-      if (!local) throw new Error('MCP_APP_OWNER_ONLY');
+      assertMcpAppOwnerCapability(!!local);
       await host.setSuspended(caller, sessionId, input.viewId, false);
       return {};
     case 'display-mode':
@@ -173,4 +173,17 @@ export async function handleMcpAppOperation(
       break;
   }
   throw new Error('MCP_APP_INVALID_REQUEST');
+}
+
+export function createNodeMcpAppInvoker(
+  host: McpAppsHost,
+  assertCurrent: () => void,
+  isSameAccount: () => boolean,
+) {
+  return async (caller: string, sessionId: string, input: unknown): Promise<unknown> => {
+    assertCurrent();
+    const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, undefined, undefined, isSameAccount());
+    assertCurrent();
+    return result;
+  };
 }

@@ -35,8 +35,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-14
-verifiedRevision: 1d3fd0eba6429e1594d103532194b629110fa36d
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-15
+verifiedRevision: 94cc38f984a3d0953985bda575f067a9a1a29a76
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -79,6 +80,8 @@ verifiedRevision: 1d3fd0eba6429e1594d103532194b629110fa36d
 ## 在同一任务里切换模型
 
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
+
+如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。要保留当前登录，请新建任务。Cindy 不会把这条消息自动转发给其他账号。
 
 ## 恢复已归档任务的 worktree
 

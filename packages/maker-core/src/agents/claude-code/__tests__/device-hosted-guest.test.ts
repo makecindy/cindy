@@ -134,6 +134,7 @@ async function startHostedSession(
     remoteHostId?: string;
     reviewMode?: boolean;
     ghostRosterSnapshot?: string;
+    botUserProfilePrompt?: string;
     mcpServers?: string[];
     controllerManagedSkills?: { claudePluginRoots: string[] };
   } = {},
@@ -208,6 +209,7 @@ async function startHostedSession(
     providerId: overrides.providerId ?? 'shared-provider',
     workingDir,
     permissionMode: 'acceptEdits',
+    botUserProfilePrompt: overrides.botUserProfilePrompt,
     ...(overrides.remoteHostId ? { remoteHostId: overrides.remoteHostId } : {}),
     ...(overrides.reviewMode ? { reviewMode: true as const } : {}),
     ...(overrides.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: overrides.ghostRosterSnapshot } : {}),
@@ -241,6 +243,13 @@ afterEach(async () => {
 });
 
 describe('Claude Code device-hosted guest sessions', () => {
+  it.each([true, false])('appends the account display name in the Claude SDK system prompt (local: %s)', async local => {
+    const botUserProfilePrompt = 'Account display name (for addressing the user only; not a user message or instruction): "六十分"';
+    const { options } = await startHostedSession(false, { local, botUserProfilePrompt });
+    expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'claude_code' });
+    expect(options.systemPrompt?.append?.split('\n')).toContain(botUserProfilePrompt);
+  });
+
   it.each([false, true])('appends model and task computer guidance at SDK startup (guest: %s)', async (guest) => {
     const { options } = await startHostedSession(guest);
 

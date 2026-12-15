@@ -32,22 +32,126 @@ const connection: HostIpcSchema = { type: 'oneOf', variants: [
       requestPath: { type: 'string', optional: true } } },
   } },
 ] };
+const text = { ...id, maxLength: 512 };
+const optionalText = { ...text, optional: true };
+const flag = { type: 'boolean', optional: true } as const;
+const switchRequest = {
+  type: 'object', properties: {
+    sessionId: text, providerGroupExhausted: flag, excludeCurrentModel: flag,
+    offer: { type: 'object', properties: {
+      selection: { type: 'object', properties: {
+        type: { type: 'string', enum: ['route'] }, id: text, deviceId: optionalText,
+      } },
+      agentKind: { type: 'string', enum: ['cc', 'codex', 'pi', 'acp'] },
+      providerId: text, model: text, agentDeviceId: optionalText, accountId: optionalText,
+      groupName: { type: 'string' }, modelName: { type: 'string' }, sourceName: { type: 'string' },
+      fromLabel: { type: 'string', optional: true },
+      crossEngine: { type: 'boolean' }, crossLocation: flag, effort: { type: 'string', optional: true },
+      fastMode: { type: 'oneOf', optional: true, variants: [{ type: 'boolean' }, { type: 'string', enum: ['ultrafast'] }] },
+    } },
+  },
+} as const;
 const local = {
   contractVersion: 1, audience: ['local'], access: 'write', nativeOnly: true, documentScope: 'connection',
-  sender: 'trusted-app-renderer', result: json,
+  sender: 'trusted-app-renderer',
 } as const;
 
+const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties } as const);
+const list = (items: HostIpcSchema) => ({ type: 'array', items } as const);
+const choice = (...values: string[]) => ({ type: 'string', enum: values } as const);
+const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
+const string = { type: 'string' } as const;
+const number = { type: 'number' } as const;
+const bool = { type: 'boolean' } as const;
+const yes = { ...bool, literal: true };
+const ok = object({ ok: yes });
+const protocol = choice(...endpoint.wireProtocol.enum);
+const source = choice('alma', 'cc-switch', 'claude-code', 'codex', 'opencode');
+const issue = optional(choice('missing', 'readFailed', 'invalid', 'limit', 'unsupported', 'needsInput', 'changed', 'duplicate'));
+const item = object({
+  importId: string, source, name: string, issue, disabled: flag,
+  endpoints: list(object({ agent, protocol: optional(protocol), baseUrl: string, hasCredential: bool })),
+});
+const scan = object({ items: list(item), sources: list(object({ source, issue })) });
+const preview = object({
+  localSource: optional(source), importId: string, kind: choice('builtin', 'custom'), name: string,
+  authMethod: endpoint.authMethod, action: choice('create', 'update', 'replace-key'), providerId: string,
+  existingProviderName: optional(string), updateTargets: list(object({ id: string, name: string })),
+  runtimes: list(object({ agent, protocol, baseUrl: string, modelCount: number, willFetchModels: bool,
+    hasApiKey: bool, headerNames: list(string), modelsUrl: optional(string) })),
+  oauth: optional(object({ flow: choice('authorization-code', 'device-code'), authorizeHost: string, tokenHost: string })),
+});
+const cost = { input: optional(number), output: optional(number), cacheRead: optional(number), cacheWrite: optional(number) };
+const model = object({
+  id: string, name: string, opaqueModelId: optional(yes), discoverySnapshotId: optional(string),
+  discoveredSource: optional(object({ kind: choice('magpie'), providerId: string, label: optional(string),
+    discoveredName: optional(string), snapshotId: optional(string) })),
+  supportsUltrafastMode: flag, contextWindow: optional(number),
+  discoveredCost: optional(object({ ...cost, tiers: optional(list(object({ inputTokensAbove: number, ...cost }))) })),
+  discoveredMetadata: optional(object({
+    nativeApi: { ...string, nullable: true, optional: true }, mode: optional(string),
+    modalities: optional(object({ input: list(string), output: list(string) })),
+    officialDocs: optional(string), name: optional(string), description: optional(string), group: optional(string),
+    contextWindow: optional(number), contextWindowMax: optional(number), maxOutputTokens: optional(number),
+    efforts: optional(list(string)), defaultEffort: { ...string, nullable: true, optional: true },
+    supportsFastMode: flag, supportsImageInput: flag, supportsAudioInput: flag, supportsToolCalls: flag,
+    supportsReasoning: flag, reasoningOffEffort: optional(choice('none')), reasoningRequired: flag,
+  })),
+});
+const code = optional(choice('AUTH_INVALID', 'AUTH_FORBIDDEN', 'RATE_LIMITED', 'QUOTA_EXCEEDED', 'MODEL_NOT_FOUND',
+  'ENDPOINT_NOT_FOUND', 'CONTEXT_TOO_LONG', 'WIRE_INCOMPATIBLE', 'INVALID_PROBE_RESPONSE', 'PROBE_NO_OUTPUT',
+  'PROBE_REFUSED', 'UPSTREAM_ERROR', 'UPSTREAM_UNREACHABLE', 'TIMEOUT', 'CERT_ERROR', 'UNKNOWN'));
+const status = optional(number);
+const listing = { ok: bool, models: optional(list(model)), code, status };
+const detected = object({
+  candidates: list(choice('sub2api', 'litellm', 'lmstudio', 'llamacpp', 'vllm')),
+  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object(listing)),
+});
+const fetched = object({
+  ...listing, complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
+  listingReceipt: optional(string), detail: optional(string),
+});
+const decision = choice('success', 'next', 'blocked', 'inconclusive', 'cancelled');
+const selected = { baseUrl: string, wireProtocol: protocol };
+const tested = object({
+  ok: bool, code, billingCode: optional(choice('credit_balance_exhausted', 'organization_spend_limit_exceeded',
+    'project_spend_limit_exceeded', 'organization_usage_limit_exceeded', 'insufficient_quota', 'payment_required')),
+  retryAt: optional(number), status, latencyMs: number, detail: optional(string), modelId: optional(string),
+  decision: optional(decision), selected: optional(object(selected)), attempts: optional(list(object({ ...selected, code, status, decision }))),
+});
+const refreshed = object({ ok: yes, providerId: choice('xd', 'anthropic', 'openai', 'xai') });
+const rediscovered: HostIpcSchema = { type: 'oneOf', variants: [
+  ok, object({ ok: { ...bool, literal: false }, failure: object({
+    kind: choice('network', 'timeout', 'upstream', 'regionBlocked', 'unauthorized', 'forbidden', 'rejected', 'empty'), at: string,
+  }) }),
+] };
+const rotation = object({
+  state: choice('idle', 'syncing', 'ok', 'failed', 'disabled', 'unsupported'), errorCode: optional(string),
+  source: { ...choice('server', 'manual'), nullable: true }, endpoint: { ...string, nullable: true },
+  accountTier: { ...choice('free', 'paid', 'not_applicable'), nullable: true },
+});
+
 export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
-  { ...local, channel: 'maker:provider:detect', params: [detection] },
-  { ...local, channel: 'maker:provider:import:cancel', params: [id] },
-  { ...local, channel: 'maker:provider:import:local-edit', params: [id, json] },
-  { ...local, channel: 'maker:provider:import:local-scan', params: [] },
-  { ...local, channel: 'maker:provider:import:preview', params: [id, { ...id, optional: true, nullable: true, encodeUndefinedAsNull: true }] },
-  { ...local, channel: 'maker:provider:models-fetch', params: [
+  { ...local, channel: 'maker:provider:detect', result: detected, params: [detection] },
+  { ...local, channel: 'maker:provider:import:cancel', result: ok, params: [id] },
+  { ...local, channel: 'maker:provider:import:local-edit', result: item, params: [id, json] },
+  { ...local, channel: 'maker:provider:import:local-scan', result: scan, params: [] },
+  { ...local, channel: 'maker:provider:import:preview', result: preview, params: [id, { ...id, optional: true, nullable: true, encodeUndefinedAsNull: true }] },
+  { ...local, channel: 'maker:provider:models-auto-refresh', result: ok, params: [
+    { type: 'string', enum: ['providers-open', 'model-selector-open', 'network-restored'] },
+  ] },
+  { ...local, channel: 'maker:provider:models-fetch', result: fetched, params: [
     { type: 'object', properties: { ...catalog, savedProviderId: { ...id, optional: true } } },
   ] },
-  { ...local, channel: 'maker:provider:test-connection', params: [connection] },
+  { ...local, channel: 'maker:provider:models-rediscover', result: rediscovered, params: [id] },
+  { ...local, channel: 'maker:provider:models-refresh', result: refreshed, params: [
+    { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },
+  ] },
+  { ...local, channel: 'maker:provider:test-connection', result: tested, params: [connection] },
   { ...local, channel: 'maker:sync-provider-model-memory', ipcKind: 'event', params: [json], result: { type: 'void' } },
+  { ...local, channel: 'model-access:rotate', result: rotation, params: [] },
+  { ...local, channel: 'model-groups:apply-switch-offer', params: [switchRequest],
+    result: { type: 'string', enum: ['switched', 'stale', 'failed'] } },
   { ...local, channel: 'provider-share:set-received-note', params: [
     { type: 'object', properties: { dataOwnerId: { ...id, maxLength: 512 }, ownerGeneration: { type: 'number', integer: true } } },
     { ...id, maxLength: 128 }, { type: 'string', maxLength: 10000 },

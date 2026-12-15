@@ -34,8 +34,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
     agentKind === 'acp'
       ? ''
       : ghostTaskSystemPrompt(sessionId, agentKind === 'claude-code' ? 'cc' : agentKind, !(agentKind === 'pi' && agentDeviceId));
-  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, assertStartCurrent?: () => void) => {
-    const observer = assertStartCurrent ? { assertStartCurrent } : undefined;
+  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, observer?: Parameters<Maker['createSession']>[2]) => {
     if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal, observer);
     const taskPrompt = o.id ? readTaskPrompt(o.id, o.agentKind, o.agentDeviceId) : '';
     if (!taskPrompt) return maker.createSession(o, signal, observer);

@@ -180,7 +180,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
       throwIpcError('INVALID_PARAMS', 'routeId is required');
     }
-    return { routeId: request.routeId, planId: request.planId };
+    return { routeId: request.routeId, planId: request.planId, activityWindow: request.activityWindow };
+  }
+
+  function alignmentActivityWindow(value: unknown) {
+    if (value === undefined || value === '1' || value === '3' || value === '7') return value;
+    throwIpcError('INVALID_PARAMS', 'activityWindow must be 1, 3 or 7 days');
   }
 
   function alignmentPlanId(value: unknown): string {
@@ -472,13 +477,13 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     },
 
     alignmentPlan(raw: unknown, assertLocal?: () => void) {
-      const { routeId } = alignmentRequest(raw, assertLocal);
-      return alignment().plan(routeId);
+      const { routeId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().plan(routeId, alignmentActivityWindow(activityWindow));
     },
 
     alignmentApply(raw: unknown, assertLocal?: () => void) {
-      const { routeId, planId } = alignmentRequest(raw, assertLocal);
-      return alignment().apply(routeId, alignmentPlanId(planId));
+      const { routeId, planId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().apply(routeId, alignmentPlanId(planId), alignmentActivityWindow(activityWindow));
     },
 
     alignmentUndo(raw: unknown, assertLocal?: () => void) {

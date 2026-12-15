@@ -1327,8 +1327,7 @@ export class AcpSession {
     const toolsDisabled = opts?.toolsDisabled === true;
     if (!policy && !toolsDisabled) return null;
     if (!this.initializeResult.permissionGate) {
-      if (policy) throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
-      return null;
+      throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
     }
     if (policy && this.permissionMode === 'bypassPermissions') {
       throw new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions');
@@ -2606,6 +2605,14 @@ export class AcpSession {
           : 'The plugin engine service is currently overloaded.'),
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: acpCindyErrorSignals(classified),
+      };
+    }
+    if (error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
+      return {
+        error: error.message,
+        reason: 'acp-request-failed',
+        signals: { sdkError: 'invalid_request', usageLimit: false },
       };
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };

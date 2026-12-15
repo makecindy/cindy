@@ -35,8 +35,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-14
-verifiedRevision: 1d3fd0eba6429e1594d103532194b629110fa36d
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-15
+verifiedRevision: 94cc38f984a3d0953985bda575f067a9a1a29a76
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -79,6 +80,8 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 ## Switch models within a task
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
+
+If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. To keep the current sign-in, start a new task. Cindy won’t automatically forward the message to another account.
 
 ## Restore an archived task’s worktree
 
