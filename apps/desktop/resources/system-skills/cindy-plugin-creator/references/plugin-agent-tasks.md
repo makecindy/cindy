@@ -679,7 +679,7 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   - 允许：`{kind:'permission', decision:'allow'}` / `{kind:'plan', decision:'allow'}` 只用于 `allowHere` 为 true 的请求，会弹出 Cindy 自己的确认框，完整显示真实请求；用户在框里点允许才生效，取消时返回 `{answered:false}`。`allowHere` 为 false 时返回 `ALLOW_IN_CINDY`，请用 `open` 让用户在 Cindy 里允许。插件页面画不出、也点不到这个框，不要自己再做一层「确认允许」。同一时间只开一个框，再请求返回 `TASK_BUSY`；框打开期间请求变了或已在别处处理，返回 `TARGET_UNAVAILABLE`。
   - 只能回答 `interaction` 给出的内容，不能改写工具输入，也不能「本会话一直允许」。其他电脑上的伙伴经它的主力电脑作答（需那台电脑在线并开启远程控制）。
   - 回答后请求会从 `interactions` 里消失；用户在 Cindy、手机或其他插件里先处理了，同样消失，插件据此关掉自己的界面。
-- `watch()` / `unwatch({subscriptionId})`：每插件一个订阅，再次 `watch` 会替换旧订阅。伙伴活动、新回复和用户阅读后提交的已读变化沿用 `cindy.onHostMessage` 的 `{type:'companions-changed', subscriptionId, seq}` 通知。插件收到后重新 `list` 即可读取 `unread`。其他电脑上伙伴的变化也会通知。每插件最快 1 秒一次，订阅期间另有约 5 秒一次的心跳。逻辑页关闭、撤权或卸载后订阅自动结束。
+- `watch()` / `unwatch({subscriptionId})`：每插件一个订阅，再次 `watch` 会替换旧订阅。伙伴活动、新回复和用户阅读后提交的已读变化沿用 `cindy.onHostMessage` 的 `{type:'companions-changed', subscriptionId, seq}` 通知。插件收到后重新 `list` 即可读取 `unread`。其他电脑上伙伴的变化也会通知。每插件最快 1 秒一次，订阅期间另有约 5 秒一次的心跳；纯心跳带 `reason:'heartbeat'`，窗口内若合并了真实变化则不带该字段。插件可把心跳后的读取延后并合并，但仍应保留周期性读取，以便发现漏掉的变化通知。逻辑页关闭、撤权或卸载后订阅自动结束。
 - 不存在、已归档、不可见、请求已不在等待，或主力电脑当前连不上的伙伴返回 `TARGET_UNAVAILABLE`；参数或回答不对返回 `INVALID_PARAMS`；要允许确认框显示不全的请求返回 `ALLOW_IN_CINDY`；宿主未就绪返回 `HOST_NOT_READY`。不能发消息、改伙伴设置或停止伙伴；派活请改用 `cindy.targets` 并声明对应权限。
 
 ```js
@@ -697,8 +697,21 @@ if (typeof cindy.companions?.list === 'function') {
     }
     draw(companions);
   };
+  let heartbeatReconciliation = null;
   const { subscriptionId } = await cindy.companions.watch();
-  cindy.onHostMessage(msg => { if (msg?.type === 'companions-changed' && msg.subscriptionId === subscriptionId) render(); });
+  cindy.onHostMessage(msg => {
+    if (msg?.type !== 'companions-changed' || msg.subscriptionId !== subscriptionId) return;
+    if (msg.reason === 'heartbeat') {
+      if (heartbeatReconciliation === null) heartbeatReconciliation = setTimeout(() => {
+        heartbeatReconciliation = null;
+        render();
+      }, 30_000);
+      return;
+    }
+    if (heartbeatReconciliation !== null) clearTimeout(heartbeatReconciliation);
+    heartbeatReconciliation = null;
+    render();
+  });
   await render();
 }
 
