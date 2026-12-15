@@ -96,7 +96,7 @@
 
 界面上的关闭控件仍是图标，读屏名称不单独显示成文字。三条文案各用一个翻译键，写入全部现有语言包。其他语言保持同样的信息：不插入名称、数量或版本，不写成「有可用更新」或「新增权限」。不要只留中文和英文。
 
-建议键名：`settings.ghosts.updateAttention.message`、`settings.ghosts.updateAttention.view`、`settings.ghosts.updateAttention.dismiss`。
+键名：`settings.ghosts.page.updateAttention`、`settings.ghosts.page.updateAttentionView`、`settings.ghosts.page.updateAttentionDismiss`。
 
 ## 5. 明确不做
 

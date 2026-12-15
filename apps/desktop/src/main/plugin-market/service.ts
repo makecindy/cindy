@@ -80,6 +80,7 @@ import type {
   PluginRemovalUserNotice,
   PluginMarketSourceIdentity,
 } from '../../shared/pluginMarket.js';
+import { visibleAttentionHolds } from '../../shared/pluginUpdateAttention.js';
 import {
   customMarketPluginId,
   customMarketReleaseId,
@@ -991,6 +992,7 @@ const EMPTY_LOCAL_INSTALL_SNAPSHOT: LocalInstallSnapshot = {
 };
 
 const itemInstallSnapshots = new WeakMap<object, LocalInstallSnapshot>();
+const customAttentionContentKeys = new WeakMap<object, string>();
 
 function withInstallSnapshot<T extends object>(item: T, local: LocalInstallSnapshot): T {
   itemInstallSnapshots.set(item, local);
@@ -1135,6 +1137,8 @@ export class PluginMarketService {
     { releaseKey: string; contentKey: string }
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
+  private unavailableCustomSourceNames = new Set<string>();
+  private serverCatalogUnavailable = false;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
   private readonly deferredManualUpgrades = new Map<string, DeferredManualUpgradeEntry>();
   private readonly deferredManualUpgradeInFlight = new Map<string, DeferredManualUpgradeEntry>();
@@ -1508,6 +1512,7 @@ export class PluginMarketService {
     if (held === undefined) return false;
     if (held.releaseKey === releaseKey && held.contentKey === contentKey) return true;
     this.automaticUpgradeConsentHolds.delete(retryKey);
+    this.consentHoldsChangedListener?.();
     return false;
   }
 
@@ -1577,14 +1582,57 @@ export class PluginMarketService {
         this.deferredManualUpgradeKey(owner, item.pluginId),
       );
       const needsConsent = held?.releaseKey === item.releaseId;
+      const contentKey = item.sourceType === 'server'
+        ? item.releaseId
+        : customAttentionContentKeys.get(item);
+      const automaticConsent = held !== undefined
+        && contentKey !== undefined
+        && held.releaseKey === item.releaseId
+        && held.contentKey === contentKey;
       const isScheduled = scheduled?.releaseId === item.releaseId;
-      if (!needsConsent && !isScheduled) return item;
+      if (!needsConsent && !isScheduled && !automaticConsent) return item;
       return carryInstallSnapshot(item, {
         ...item,
         ...(needsConsent ? { updateRequiresConsent: true as const } : {}),
+        ...(automaticConsent ? { automaticUpdateRequiresConsent: true as const } : {}),
         ...(isScheduled ? { updateScheduled: true as const } : {}),
       });
     });
+  }
+
+  listAutomaticUpdateAttention(): import('../../shared/pluginUpdateAttention').PluginUpdateAttentionHold[] {
+    if (!canCaptureMarketOwner()) return [];
+    const owner = getActiveAppSession();
+    const prefix = [owner.mode, owner.dataOwnerId].join('\u0000') + '\u0000';
+    const holds: import('../../shared/pluginUpdateAttention').PluginUpdateAttentionHold[] = [];
+    for (const [key, held] of this.automaticUpgradeConsentHolds) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length).split('\u0000');
+      const source = rest[0];
+      const pluginId = rest.slice(1).join('\u0000');
+      if (source !== 'server' && source !== 'custom') continue;
+      const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
+      if (scheduled?.releaseId === held.releaseKey) continue;
+      holds.push({ source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey });
+    }
+    return visibleAttentionHolds(holds, {
+      server: this.serverCatalogUnavailable,
+      customSourceNames: [...this.unavailableCustomSourceNames],
+    });
+  }
+
+  private noteAttentionAvailability(input: {
+    unavailableCustomSourceNames?: readonly string[];
+    serverUnavailable?: boolean;
+  }): void {
+    const nextCustom = new Set(input.unavailableCustomSourceNames ?? []);
+    const nextServer = input.serverUnavailable === true;
+    const sameCustom = nextCustom.size === this.unavailableCustomSourceNames.size
+      && [...nextCustom].every((name) => this.unavailableCustomSourceNames.has(name));
+    if (sameCustom && nextServer === this.serverCatalogUnavailable) return;
+    this.unavailableCustomSourceNames = nextCustom;
+    this.serverCatalogUnavailable = nextServer;
+    this.consentHoldsChangedListener?.();
   }
 
   snapshot(options: PluginMarketSnapshotOptions = {}): Promise<PluginMarketSnapshot> {
@@ -1890,6 +1938,10 @@ export class PluginMarketService {
     const moreCustom = (scope === 'all' || scope === 'custom') && state.customOffset < custom.length;
     const customCounts = new Map<string, number>();
     for (const item of custom) if (item.sourceMarketName) customCounts.set(item.sourceMarketName, (customCounts.get(item.sourceMarketName) ?? 0) + 1);
+    this.noteAttentionAvailability({
+      unavailableCustomSourceNames: discovery.unavailableSourceNames,
+      serverUnavailable: unavailableReason != null,
+    });
     return { items: this.withUpdateConsentHolds(items, owner ?? getActiveAppSession()),
       ...(!unavailableReason ? sortFields : {}),
       nextCursor: !state.serverDone || moreCustom ? Buffer.from(JSON.stringify(state)).toString('base64url') : null,
@@ -1992,6 +2044,10 @@ export class PluginMarketService {
       : { entries: [], unavailableSourceNames: [] };
     check();
     items.push(...this.projectCustomItems(custom.entries, local).filter(item => ghostIds.includes(item.ghostId)));
+    this.noteAttentionAvailability({
+      unavailableCustomSourceNames: custom.unavailableSourceNames,
+      serverUnavailable: unavailableReason != null,
+    });
     return { items, unavailableReason, organizationAccessError, customSourceNames, unavailableCustomSourceNames: custom.unavailableSourceNames };
   }
 
@@ -2162,6 +2218,10 @@ export class PluginMarketService {
         customSourceNames,
         unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       };
+      this.noteAttentionAvailability({
+        unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
+        serverUnavailable: unavailableReason != null,
+      });
       if (!options.discoveryOnly && options.deferReconciliation) {
         onDeferredStarted?.();
         void Promise.resolve()
@@ -2370,6 +2430,10 @@ export class PluginMarketService {
       unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       organizationAccessError,
     };
+    this.noteAttentionAvailability({
+      unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
+      serverUnavailable: false,
+    });
     if (!options.discoveryOnly && options.deferReconciliation) {
       onDeferredStarted?.();
       void Promise.resolve()
@@ -4031,7 +4095,7 @@ export class PluginMarketService {
         : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
-    return withInstallSnapshot({
+    const projected: PluginMarketItem = withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
       namespace: null,
@@ -4058,6 +4122,8 @@ export class PluginMarketService {
       ...(installedSourceId ? { installedSourceId } : {}),
       ...(installState === 'update-available' && sourceSwitch ? { updateRequiresConsent: true as const } : {}),
     }, local);
+    customAttentionContentKeys.set(projected, ghostManifestDigest(plugin.manifest));
+    return projected;
   }
 
   private async runForOwner<T>(operation: (owner: ActiveAppSession) => Promise<T>): Promise<T> {

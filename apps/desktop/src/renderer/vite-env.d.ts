@@ -2020,6 +2020,7 @@ interface ElectronAPI {
       import('../shared/pluginMarket').PluginRemovalUserNotice | null
     >;
     onRemovalNoticeAvailable: (callback: () => void) => () => void;
+    listUpdateAttention: () => Promise<import('../shared/pluginUpdateAttention').PluginUpdateAttentionHold[]>;
     onUpdateConsentHoldsChanged: (callback: () => void) => () => void;
     /** `ownerStamp` names the data owner that started the install (shared/dataOwnerPush.ts). */
     onInstallProgress: (

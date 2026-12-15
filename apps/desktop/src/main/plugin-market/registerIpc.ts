@@ -252,6 +252,9 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   setGhostUninstallLedgerPreparer((ghostId) =>
     service().prepareLocalUninstallTracking(ghostId),
   );
+  ipcMain.handle('plugin-market:list-update-attention', scoped(() => {
+    return invokePluginMarket(() => Promise.resolve(service().listAutomaticUpdateAttention()));
+  }));
   ipcMain.handle('plugin-market:snapshot', scoped((event) => {
     return invokePluginMarket(() =>
       snapshotAndSignalRemovalNotice({

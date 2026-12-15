@@ -16,6 +16,7 @@ import { RetiredFeatureDetail } from './RetiredFeatureDetail';
 import { Button } from '@/components/ui/button';
 import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBrowser';
 import { usePluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
+import { setPluginInstalledTabVisible } from './lib/pluginInstalledTab';
 import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from './lib/PluginRecommendationSlots';
 import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
 
@@ -566,6 +567,14 @@ function LocalPluginCatalogSource({
   catalogMemoryRef.current = catalogMemory;
   const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
   const [catalogTab, setCatalogTab] = usePluginCatalogState(catalogMemory, 'catalogTab');
+  useEffect(() => {
+    const requested = (location.state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab;
+    if (requested === 'installed') setCatalogTab('installed');
+  }, [location.state, setCatalogTab]);
+  useLayoutEffect(() => {
+    setPluginInstalledTabVisible(catalogTab === 'installed');
+    return () => setPluginInstalledTabVisible(false);
+  }, [catalogTab]);
   const [installedLimit, setInstalledLimit] = usePluginCatalogState(catalogMemory, 'installedLimit');
   const [marketTotal, setMarketTotal] = usePluginCatalogState(catalogMemory, 'marketTotal');
   const [catalogRevision, setCatalogRevision] = usePluginCatalogState(catalogMemory, 'catalogRevision');
