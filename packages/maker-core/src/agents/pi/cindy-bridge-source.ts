@@ -5733,6 +5733,16 @@ export default async function cindyBridge(piApi: any) {
       const kept = keptEntries(message.parts);
       return kept.length > 0 && kept.every((part: any) => part?.functionResponse);
     };
+    const toolImageUserMessage = (message: any): boolean => {
+      if (message?.role !== 'user' || !Array.isArray(message.content)) return false;
+      const hasMedia = message.content.some((block: any) =>
+        block?.type === 'image_url' || block?.type === 'image');
+      if (!hasMedia) return false;
+      return message.content.every((block: any) =>
+        block?.type === 'image_url' || block?.type === 'image'
+        || (block?.type === 'text' && typeof block.text === 'string'
+          && block.text.startsWith('Attached image(s) from tool result:')));
+    };
     const hasResolvingUserContentInEntry = (index: number): boolean => {
       if (topLevel?.has(index)) return false;
       const message = payload[key][index];
@@ -5768,6 +5778,7 @@ export default async function cindyBridge(piApi: any) {
         }
         if (message.role === 'tool') continue;
         if (message.role === 'user' && onlyToolResults(message)) continue;
+        if (message.role === 'user' && toolImageUserMessage(message)) continue;
         return true;
       }
       return false;

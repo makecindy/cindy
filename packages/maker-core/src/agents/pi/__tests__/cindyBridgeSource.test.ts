@@ -2492,6 +2492,53 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages[2].content).toBe(quoted);
   });
 
+  it('keeps recovery feedback when a Chat sibling ships its screenshot as a user message (codex P2)', async () => {
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_bad', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: validation }] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+        { id: 'call_shot', type: 'function', function: { name: 'screenshot' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: validation },
+      { role: 'tool', tool_call_id: 'call_shot', content: 'captured' },
+      { role: 'user', content: [
+        { type: 'text', text: 'Attached image(s) from tool result:' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      ] },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain('call_bad');
+    expect(wire).toContain('data:image/png;base64,AAAA');
+    expect(wire).toContain('The previous codemode call was rejected');
+  });
+
+  it('still treats a real user message after the rejection as resolving (codex P2)', async () => {
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_bad', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: validation }] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: validation },
+      { role: 'user', content: 'nevermind, do something else' },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expect(out.messages.map((message: any) => message.content)).toEqual(['go', 'nevermind, do something else']);
+    expect(JSON.stringify(out)).not.toContain('The previous');
+  });
+
   it('keeps Chat outcome positions when a malformed later call is removed (codex P2)', async () => {
     const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
     const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
