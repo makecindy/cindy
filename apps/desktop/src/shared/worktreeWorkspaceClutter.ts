@@ -6,6 +6,8 @@ export interface WorkspaceClutterRequest {
 
 export interface WorkspaceClutterSummary {
   sizeMeasuredAt?: number;
+  countsPartial?: boolean;
+  measuredCount?: number;
   localBranchCount: number;
   cindyBranchCount: number;
   worktreeCount: number;
@@ -23,9 +25,11 @@ export interface WorktreeCleanupCandidate {
   path: string;
   name: string;
   branch?: string;
+  unchecked?: boolean;
   managed: boolean;
   category: WorktreeCleanupCategory;
   sizeBytes?: number;
+  sizeMeasuredAt?: number;
   sizeApproximate?: boolean;
   dirtyFiles: number;
   unpushedCommits: number;
@@ -42,6 +46,10 @@ export interface WorktreeCleanupCandidatesRequest {
 
 export interface WorktreeCleanupCandidatesResponse {
   probesPending?: boolean;
+  measuredCount?: number;
+  candidateCount?: number;
+  nextCursor?: string;
+  retryLater?: boolean;
   sizeMeasuredAt?: number;
   baseRepo: string;
   items: WorktreeCleanupCandidate[];
@@ -132,6 +140,10 @@ export interface WorktreeRepoStorageOverview {
   totalIdleBytes: number;
   safeReclaimableBytes: number;
   safePaths: string[];
+  measuredCount?: number;
+  candidateCount?: number;
+  nextCursor?: string;
+  retryLater?: boolean;
 }
 
 export interface WorktreeStorageOverviewResponse {
@@ -183,4 +195,10 @@ export function computeWorkspaceClutterTier(counts: WorkspaceClutterCounts): Wor
     return 'suggest';
   }
   return 'healthy';
+}
+
+export interface WorktreeStoragePageRequest {
+  cursor?: string;
+  currentPath?: string;
+  forceRefresh?: boolean;
 }

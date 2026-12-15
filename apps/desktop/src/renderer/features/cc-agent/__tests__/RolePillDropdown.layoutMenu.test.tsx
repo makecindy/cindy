@@ -286,8 +286,8 @@ describe('Worker list task attention', () => {
 
       expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
       openList();
-      const row = screen.getAllByRole('button', { name: /审查.*gpt-5.4/ })[0];
-      const ordinaryRow = screen.getByRole('button', { name: /开发.*gpt-5.4/ });
+      const row = screen.getAllByRole('button', { name: /审查.*GPT-5\.4/ })[0];
+      const ordinaryRow = screen.getByRole('button', { name: /开发.*GPT-5\.4/ });
       expect(row.className).toBe(ordinaryRow.className);
       const errorDot = within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' });
       expect(errorDot.textContent).toBe('');
@@ -327,7 +327,7 @@ describe('Worker list task attention', () => {
         expect(screen.getByRole('img', unreadDot).textContent).toBe('');
       }
       openList();
-      const unreadRow = screen.getByRole('button', { name: /审查.*gpt-5.4/ });
+      const unreadRow = screen.getByRole('button', { name: /审查.*GPT-5\.4/ });
       expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
       view.rerender(
         <WorkerListToolbar
@@ -357,8 +357,8 @@ describe('Worker list task attention', () => {
     const onSwitchFocus = vi.fn();
     addSessionAttention(selected.sessionId, 'error');
     renderToolbar({ onEditWorker, onSwitchFocus });
-    fireEvent.click(screen.getByRole('button', { name: /^(?!.*gpt-5\.4)开发/ }));
-    const row = screen.getByRole('button', { name: /^开发.*gpt-5\.4/ });
+    fireEvent.click(screen.getByRole('button', { name: /^(?!.*GPT-5\.4)开发/ }));
+    const row = screen.getByRole('button', { name: /^开发.*GPT-5\.4/ });
     expect(row.getAttribute('aria-current')).toBe('true');
     expect(within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
     const edit = screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });

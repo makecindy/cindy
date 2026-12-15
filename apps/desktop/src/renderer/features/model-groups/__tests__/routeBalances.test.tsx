@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ProviderView } from '@cindy/model-providers';
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1781,9 +1782,21 @@ describe('credits left on spent OpenAI subscriptions', () => {
       remotePools: new Map(remote ? [['laptop\u0000openai', remote]] : []),
       shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
       decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
-      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+      namesOf: () => ({ provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' } } as ProviderView, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
     });
   };
+
+  it('keeps the tighter remote subscription window visible with zero credits', () => {
+    const remote = spent('remote', { hasCredits: false, unlimited: false, balance: '0' });
+    const bucket = remote.usage!.codex!.buckets.codex!;
+    bucket.primary!.usedPercent = 86;
+    bucket.secondary!.usedPercent = 50;
+    const graph = graphOf(pool(spent('local', null)), pool(remote));
+    const source = graph.groups.flatMap(group => group.sources).find(node => node.candidate?.agentDeviceId === 'laptop');
+    expect(source?.subscriptionQuota?.left).toBe(14);
+    expect(source?.remoteCredits).toBeNull();
+    expect(graph.accounts.find(node => node.id === 'account:laptop\u0000openai\u0000remote')?.subscriptionQuota?.left).toBe(14);
+  });
 
   it('marks a single local account source with its remaining credits', () => {
     const source = graphOf(pool(spent('only', { hasCredits: true, unlimited: false, balance: '33,804.31' }))).groups.flatMap((group) => group.sources)[0]!;
