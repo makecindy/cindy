@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "telegramBot:list-groups",
+  "row": "| `telegramBot:list-groups` | invoke | contract | — | 0 | `im/host.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}
