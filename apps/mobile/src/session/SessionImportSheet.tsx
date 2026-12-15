@@ -116,27 +116,34 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map(c => [c.key, c])), [scan]);
   const picked = [...selected].map(k => byKey.get(k)).filter((c): c is Candidate => !!c);
   const pickedBytes = picked.reduce((acc, c) => acc + c.sizeBytes, 0);
+  const overLimit = picked.length > MAX_KEYS;
+  const importDisabled = !online || busy || picked.length === 0 || overLimit;
   const formatSize = (bytes: number) => {
     const gb = bytes >= CONFIRM_BYTES;
     const nf = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: gb ? 1 : 0 });
     return gb ? `${nf.format(bytes / CONFIRM_BYTES)} GB` : `${nf.format(Math.max(1, bytes / 1048576))} MB`;
   };
 
-  const toggle = (key: string) => setSelected(prev => {
-    const next = new Set(prev);
+  const latestSelection = useRef(selected);
+  const updateSelection = (next: Set<string>) => {
+    latestSelection.current = next;
+    setSelected(next);
+  };
+  const toggle = (key: string) => {
+    const next = new Set(latestSelection.current);
     if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
+    updateSelection(next);
+  };
 
   const start = async () => {
-    if (busy || !online || picked.length === 0) return;
+    if (importDisabled || latestSelection.current !== selected) return;
     if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) { setConfirming(true); return; }
     setBusy(true); setError(false);
     try {
-      const keys = picked.map(c => c.key).slice(0, MAX_KEYS);
+      const keys = picked.map(c => c.key);
       const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, { collectionId: COLLECTION, actionId: 'import', input: { keys } }, i18n.language);
       const data = response.result as JobData | undefined;
-      if (alive.current && data?.kind === 'job') { setJob(data); setSelected(new Set()); setConfirming(false); }
+      if (alive.current && data?.kind === 'job') { setJob(data); updateSelection(new Set()); setConfirming(false); }
     } catch {
       if (alive.current) setError(true);
     } finally {
@@ -167,8 +174,11 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     {running ? <Text style={styles.note}>{tr('background')}</Text> : null}
     <MainWindowActionButton grow action={running ? { label: tr('stop'), onPress: stop, testID: 'sessionImport.stop' } : { label: tr('done'), tone: 'primary', onPress: done, testID: 'sessionImport.done' }} />
   </View> : scan && scan.candidates.length > 0 ? <View style={styles.footer}>
-    {confirming ? <Text style={styles.note}>{tr('confirmBody', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : picked.length > 0 ? <Text style={styles.note}>{tr('selected', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : null}
-    <MainWindowActionButton grow action={{ label: picked.length ? tr('importCount', { count: picked.length }) : tr('import'), tone: 'primary', busy, disabled: !online || busy || picked.length === 0, onPress: () => void start(), testID: 'sessionImport.start' }} />
+    {!overLimit && confirming ? <Text style={styles.note}>{tr('confirmBody', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : picked.length > 0 ? <Text style={styles.note}>{tr('selected', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : null}
+    {overLimit ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.warn}>
+      {t('interaction.contextSheet.goalStatus.budgetLimited')} · {tr('groupTasks', { count: MAX_KEYS })}
+    </Text> : null}
+    <MainWindowActionButton grow action={{ label: picked.length && !overLimit ? tr('importCount', { count: picked.length }) : tr('import'), tone: 'primary', busy, disabled: importDisabled, onPress: () => void start(), testID: 'sessionImport.start' }} />
   </View> : undefined;
 
   return <CompanionSheet visible={visible} title={tr('title')} contentScrolls onClose={onClose} onClosed={onClosed} footer={footer} testID="sessionImport.sheet">
