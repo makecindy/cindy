@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { GitExecError, type GitExecOpts, type GitExecResult } from '../worktree/gitExec';
 import { chunkPathspecArgs, withSnapshotTreeIndex } from './gitSnapshotService';
@@ -124,25 +125,44 @@ async function assertStableFilterAttributes(
   const worktreeAttributes = paths.find((filePath) => path.posix.basename(filePath).toLowerCase() === '.gitattributes');
   if (worktreeAttributes) throw reject(worktreeAttributes);
 
-  let stdout: string;
+  const { stdout: infoAttributesOutput } = await gitExec(['rev-parse', '--git-path', 'info/attributes'], repoRoot);
+  const infoAttributesPath = infoAttributesOutput.endsWith('\n')
+    ? infoAttributesOutput.slice(0, -1).replace(/\r$/, '')
+    : infoAttributesOutput;
+  if (!infoAttributesPath || /[\0\uFFFD]/.test(infoAttributesPath)) {
+    throw new Error('无法确认 Git info/attributes 属性文件路径');
+  }
+
+  let stdout: string | undefined;
   try {
     ({ stdout } = await gitExec([
       'config', '--includes', '--null', '--type=path', '--get', 'core.attributesFile',
     ], repoRoot));
   } catch (error) {
-    if (isMissingGitConfig(error)) return;
-    throw error;
+    if (!isMissingGitConfig(error)) throw error;
   }
-  const attributesPath = stdout.slice(0, -1);
-  if (!stdout.endsWith('\0') || /[\0\uFFFD]/.test(attributesPath)) {
-    throw new Error('无法确认 core.attributesFile 配置的 Git 属性文件');
-  }
-  if (!attributesPath) return;
 
   const realRoot = await fs.realpath(repoRoot);
-  const absolutePath = path.isAbsolute(attributesPath) ? attributesPath : realRoot + path.sep + attributesPath;
-  const changed = await findAffectedGitInputPath(absolutePath, realRoot, paths);
-  if (changed) throw reject(changed);
+  const attributesFiles = [path.isAbsolute(infoAttributesPath)
+    ? infoAttributesPath
+    : path.resolve(realRoot, infoAttributesPath)];
+  if (stdout === undefined) {
+    const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    attributesFiles.push(path.resolve(configHome, 'git', 'attributes'));
+  } else {
+    const attributesPath = stdout.slice(0, -1);
+    if (!stdout.endsWith('\0') || /[\0\uFFFD]/.test(attributesPath)) {
+      throw new Error('无法确认 core.attributesFile 配置的 Git 属性文件');
+    }
+    if (attributesPath) {
+      attributesFiles.push(path.isAbsolute(attributesPath) ? attributesPath : path.resolve(realRoot, attributesPath));
+    }
+  }
+
+  for (const attributesFile of attributesFiles) {
+    const changed = await findAffectedGitInputPath(attributesFile, realRoot, paths);
+    if (changed) throw reject(changed);
+  }
 }
 
 async function assertNoActiveFilterAttributes(

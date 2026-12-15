@@ -609,6 +609,41 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('rejects restoring a tracked implicit attribute source through the info attributes symlink', async () => {
+    const attributesFile = 'config/attributes';
+    await writeFile(attributesFile, '*.dat filter=fixture\n');
+    await writeFile('asset.dat', 'baseline\n');
+    await commitAll('seed implicit attributes');
+    const infoAttributes = await gitInternalPath('info/attributes');
+    await fs.mkdir(path.dirname(infoAttributes), { recursive: true });
+    await fs.symlink(path.relative(path.dirname(infoAttributes), path.join(repoPath, attributesFile)), infoAttributes);
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile(attributesFile, '# cleared\n');
+    await writeFile('asset.dat', 'edited\n');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    const currentHead = await head();
+    await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const restoreCalls: string[][] = [];
+    const observeGitExec = (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'restore') restoreCalls.push([...args[0]]);
+      return isolatedGitExec(...args);
+    };
+
+    await expect(executeCodexFileRestorePlanWithThreadRollback(
+      buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION,
+      { commitThreadRollback }, { gitExec: observeGitExec },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(attributesFile) });
+
+    expect(restoreCalls).toEqual([]);
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await readFile(attributesFile)).toBe('# cleared\n');
+    expect(await readFile('asset.dat')).toBe('edited\n');
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await head()).toBe(currentHead);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('rejects scoped attribute changes before restoring with an active filter', async () => {
     await writeFile('.gitattributes', '*.dat filter=fixture\n');
     await writeFile('nested/.gitattributes', '*.dat -filter\n');
