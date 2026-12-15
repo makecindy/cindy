@@ -24339,6 +24339,7 @@
         },
         "blank": "빈 팀",
         "modified": "미저장",
+        "adjustedForThisRun": "이번에만 적용",
         "restore": "저장한 팀으로 복원",
         "removeConfirmTitle": "저장한 팀을 제거할까요?",
         "removeConfirmBody": "“{{name}}” 팀이 저장한 팀 목록에서 제거돼요. 이미 만든 팀과 멤버에는 영향이 없어요.",

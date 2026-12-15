@@ -478,7 +478,7 @@ export function TeamFavoriteRows({
                 <Star size={13} className="shrink-0 fill-current text-[var(--favorite-star)]" aria-hidden />
                 <span className="truncate" title={favorite.name}>{favorite.name}</span>
                 {modified && <span id={badge} className="shrink-0 text-11 text-[var(--text-secondary)]">
-                  {t('orca.teamView.favorites.modified')}
+                  {t(onSaveCurrent ? 'orca.teamView.favorites.modified' : 'orca.teamView.favorites.adjustedForThisRun')}
                 </span>}
                 {invalid && <TriangleAlert id={warning} size={13} className="shrink-0 text-[var(--warning-fg)]"
                   role="img" aria-label={t('orca.teamView.favorites.invalid')} />}

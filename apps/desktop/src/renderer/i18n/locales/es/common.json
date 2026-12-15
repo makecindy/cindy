@@ -24760,6 +24760,7 @@
         },
         "blank": "Equipo vacío",
         "modified": "Sin guardar",
+        "adjustedForThisRun": "Solo esta vez",
         "restore": "Restaurar el equipo guardado",
         "removeConfirmTitle": "¿Quitar el equipo guardado?",
         "removeConfirmBody": "Se quitará «{{name}}» de los equipos guardados. Los equipos y miembros ya creados no se verán afectados.",

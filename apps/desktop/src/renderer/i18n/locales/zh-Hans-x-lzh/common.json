@@ -24339,6 +24339,7 @@
         },
         "blank": "空白团队",
         "modified": "有改未存",
+        "adjustedForThisRun": "仅此番调整",
         "restore": "复所存团队之旧",
         "removeConfirmTitle": "移常用团队乎？",
         "removeConfirmBody": "「{{name}}」将移出常用团队，已立之团队与成员无碍。",
