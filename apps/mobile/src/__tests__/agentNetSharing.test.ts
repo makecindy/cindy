@@ -7,7 +7,7 @@ import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGenerati
 import type { SelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 const fake = vi.hoisted(() => ({ storage: new Map<string, string>(), secure: new Map<string, string>(), http: vi.fn(), card: vi.fn(), member: vi.fn(),
   preferences: { ready: true, enabled: true, onlyEncrypted: false }, nativeAvailable: true, allowsLegacy: false,
-  relay: null as Partial<SelfHostedRelayRoute> | null }));
+  relay: null as Partial<SelfHostedRelayRoute> | null, liveEngines: 0, engineLimit: null as number | null }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => fake.storage.get(key) ?? null, setItem: async (key: string, value: string) => { fake.storage.set(key, value); },
 } }));
@@ -21,13 +21,18 @@ vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferenc
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.relay,
   isAgentNetOnlyRoute: (route: { agentNetOnly?: boolean } | null) => route?.agentNetOnly === true }));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: class {
-  identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void;
+  identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void; destroyed = false;
   constructor(options: { context: string; seed: string; deviceId: string }, guard: () => void) { this.identity = identityFromSeed(options.context, options.seed, options.deviceId); this.assertCurrent = guard; }
   static available() { return fake.nativeAvailable; }
-  static async create(options: any, guard: () => void) { guard(); return new this(options, guard); }
+  static async create(options: any, guard: () => void) {
+    guard();
+    if (fake.engineLimit !== null && fake.liveEngines >= fake.engineLimit) throw new Error('AGENT_NET_ENGINE_LIMIT');
+    fake.liveEngines += 1;
+    return new this(options, guard);
+  }
   async sign(text: string) { this.assertCurrent(); return signature(this.identity.signingPrivateKey, text); }
   async random() { this.assertCurrent(); return randomBytes(18).toString('base64url'); }
-  async destroy() {}
+  async destroy() { if (!this.destroyed) { this.destroyed = true; fake.liveEngines = Math.max(0, fake.liveEngines - 1); } }
 } }));
 import { bindMobileAgentNetSharing, joinMobileAgentNetSharedTask, markMobileAgentNetOrdinaryOwnedTaskClosed, mobileAgentNetSharedTaskTransportBlocker, mobileAgentNetSharedTaskTransportPolicy, requestMobileAgentNetSharedTask,
   setMobileAgentNetPrivateSharingSupport, stopMobileAgentNetSharing } from '@/device-link/agentNetSharing';
@@ -46,6 +51,8 @@ beforeEach(() => {
   fake.nativeAvailable = true;
   fake.allowsLegacy = false;
   fake.relay = null;
+  fake.liveEngines = 0;
+  fake.engineLimit = null;
   setMobileAgentNetPrivateSharingSupport('', '', false);
   fake.card.mockImplementation(async () => unitIdentityCard());
   const { bootstrap } = createPrivateNetwork('Fixture', generateIdentity('host'));
@@ -670,4 +677,74 @@ it('reports transport channel blockers for Agent-Net and legacy shared tasks', a
   expect(mobileAgentNetSharedTaskTransportPolicy()).toEqual({ relayEnforcesAgentNet: true, onlyEncrypted: false });
   fake.preferences = { ready: true, enabled: true, onlyEncrypted: true };
   expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task')).toBe('relay-blocks-legacy');
+});
+
+it('releases stored-origin close native engines so closing across 8 remembered origins stays within the 16-engine cap', async () => {
+  fake.engineLimit = 16;
+  const owner = getMobileAuthOwner();
+  const originsByServer = new Map<string, { rootPublicKey: string; networkId: string; task: { sharedTaskId: string; sessionId: string; hostDeviceId: string; ownerAccountId: string } }>();
+  const savedOrigins: Array<{ server: string; networkId: string; rootPublicKey: string; region: 'global' }> = [];
+
+  for (let i = 0; i < 8; i++) {
+    const server = `https://origin-${i}.example.test`;
+    const rootKey = generateKeyPairSync('ed25519').privateKey;
+    const rootPublicKey = publicBytes(rootKey);
+    const networkId = `account:guest-${i}`;
+    const seed = randomBytes(32).toString('base64url');
+    const slot = createHash('sha256')
+      .update(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, server]))
+      .digest('hex');
+    const identity = identityFromSeed(slot, seed, context.deviceId);
+    const cert = issueCertificate(rootKey, { networkId, subject: 'guest', identity, role: 'member' });
+    fake.secure.set(
+      'cindy.agent-net.official.v2.' + slot,
+      JSON.stringify({ version: 2, seed, rootPublicKey, certificate: cert }),
+    );
+    savedOrigins.push({ server, networkId, rootPublicKey, region: 'global' });
+    originsByServer.set(server, {
+      rootPublicKey,
+      networkId,
+      task: { sharedTaskId: `origin-task-${i}`, sessionId: `session-${i}`, hostDeviceId: `host-${i}`, ownerAccountId: 'guest' },
+    });
+  }
+
+  const suffix = createHash('sha256').update(JSON.stringify([owner.accountKey, context.deviceId])).digest('hex');
+  fake.storage.set('cindy.agent-net.sharing.v2.' + suffix, JSON.stringify({ version: 2, routes: [], origins: savedOrigins }));
+
+  const closedIds: string[] = [];
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url);
+    const entry = originsByServer.get(parsed.origin);
+    expect(entry).toBeDefined();
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks') {
+      return Response.json({ sharedTasks: [entry!.task] });
+    }
+    const verified = verifyCertifiedCloseRequest(url, init, {
+      networkId: entry!.networkId,
+      rootPublicKey: entry!.rootPublicKey,
+      accountId: 'guest',
+      deviceId: context.deviceId,
+    });
+    expect(verified.status).toBe(200);
+    closedIds.push(entry!.task.sharedTaskId);
+    return verified;
+  });
+
+  const listPath = '/api/device-link/shared-tasks';
+  const legacy = vi.fn();
+  const listed = await requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy) as { sharedTasks: Array<{ sharedTaskId: string }> };
+  expect(listed.sharedTasks).toHaveLength(8);
+  const enginesAfterList = fake.liveEngines;
+  expect(enginesAfterList).toBe(8);
+
+  for (let i = 0; i < 8; i++) {
+    await expect(
+      requestMobileAgentNetSharedTask(`${listPath}/origin-task-${i}/close`, { method: 'POST', body: {} }, context, legacy),
+    ).resolves.toEqual({ sharedTaskId: `origin-task-${i}`, status: 'closed' });
+    expect(fake.liveEngines).toBe(enginesAfterList);
+  }
+  expect(closedIds).toHaveLength(8);
+  expect(legacy).not.toHaveBeenCalled();
+  stopMobileAgentNetSharing();
+  expect(fake.liveEngines).toBe(0);
 });
