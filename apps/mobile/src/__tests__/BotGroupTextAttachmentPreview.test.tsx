@@ -99,7 +99,6 @@ vi.mock('react-native', async () => {
       onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
         const field = event.currentTarget;
         if (event.key !== 'Enter' || field !== document.activeElement || !onSubmitEditing) return;
-        // React Native's single-line input defaults to blurAndSubmit unless submit is explicit.
         onSubmitEditing({ nativeEvent: { text: field.value } });
         if (submitBehavior !== 'submit') field.blur();
       },

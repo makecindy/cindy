@@ -29,7 +29,6 @@ export function TextDocumentPreview({
   const { t } = useTranslation();
   const [find, setFind] = useState(false);
   const screen = find && Platform.OS === "android" ? Dimensions.get("screen") : null;
-  // RN's single-line default blurs after Return; a tablet keyboard should be able to step through the hits.
   const keepFindFocusOnSubmit = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const [query, setQuery] = useState("");
   const [match, setMatch] = useState(0);
