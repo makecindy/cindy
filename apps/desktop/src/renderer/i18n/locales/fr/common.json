@@ -16096,6 +16096,7 @@
         "remoteUnsupported": "{{device}} nécessite une version plus récente de Cindy pour copier une configuration.",
         "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
         "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
+        "remoteMainTaskUnavailable": "La tâche principale de l’ami sélectionné est indisponible. Ouvrez {{target}} sur {{device}}, puis réessayez.",
         "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
         "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
         "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",

@@ -15953,6 +15953,7 @@
         "remoteUnsupported": "{{device}} benötigt eine neuere Cindy-Version zum Kopieren von Konfigurationen.",
         "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
+        "remoteMainTaskUnavailable": "Die Hauptaufgabe des ausgewählten Freundes ist nicht verfügbar. Öffne {{target}} auf {{device}} und versuche es erneut.",
         "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
         "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",

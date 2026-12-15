@@ -1283,6 +1283,88 @@ describe('syncBotConfigAcrossDevices', () => {
     }
   });
 
+  describe('remote updates while a ready buddy has no main task', () => {
+    const sync = () => syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot: makeLocalBot() },
+      target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'update', botId: 'peer', botName: 'Editor' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    const operations = () => mocks.invokeBotSettings.mock.calls.map(([, op]) => op);
+    const missing = makeLocalBot({ id: 'peer', invitation: { stage: 'ready' }, canonicalSessionId: undefined });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
+      mocks.readBotSettingsCaps.mockResolvedValueOnce({
+        version: 1,
+        ops: ['profile.get', 'profile.update', 'profile.retryInvitation', 'capabilities.catalog', 'skills.save', 'skills.delete'],
+      });
+      mocks.invokeBotSettings.mockResolvedValue({ profile: missing });
+    });
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('stops after two rechecks, before catalog, invitation retry or any writes', async () => {
+      const result = expect(sync()).rejects.toMatchObject({ code: 'REMOTE_MAIN_TASK_UNAVAILABLE' });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(operations()).toEqual(['profile.get', 'profile.get']);
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(operations()).toEqual(['profile.get', 'profile.get', 'profile.get']);
+    });
+
+    it('allows a transient gap and resets the recheck count while preparation is still running', async () => {
+      mocks.invokeBotSettings
+        .mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: { ...missing, invitation: { stage: 'welcome' } } })
+        .mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: { ...missing, canonicalSessionId: 'restored' } });
+      const result = sync();
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(result).resolves.toMatchObject({ botId: 'peer' });
+      expect(operations().slice(0, 7)).toEqual([
+        'profile.get', 'profile.get', 'profile.get', 'profile.get', 'profile.get', 'capabilities.catalog', 'profile.update',
+      ]);
+    });
+
+    it('does not fall through to writes if a recheck returns no profile', async () => {
+      mocks.invokeBotSettings.mockResolvedValueOnce({ profile: missing }).mockResolvedValueOnce({});
+      const result = expect(sync()).rejects.toMatchObject({ code: 'REMOTE_MAIN_TASK_UNAVAILABLE' });
+      await vi.advanceTimersByTimeAsync(250);
+      await result;
+      expect(operations()).toEqual(['profile.get', 'profile.get']);
+    });
+
+    it('aborts before the next read when the account changes', async () => {
+      const result = expect(sync()).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      await vi.advanceTimersByTimeAsync(1);
+      setDataOwnerGeneration('owner-b');
+      await vi.advanceTimersByTimeAsync(250);
+      await result;
+      expect(operations()).toEqual(['profile.get']);
+    });
+
+    it('keeps waiting for a newly created buddy to get its main task', async () => {
+      mocks.createRemoteBuddy.mockResolvedValueOnce('peer');
+      let reads = 0;
+      mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+        if (op !== 'profile.get') return {};
+        return { profile: ++reads <= 3 ? missing : { ...missing, canonicalSessionId: 'created' } };
+      });
+      const result = syncBotConfigAcrossDevices({
+        source: { kind: 'local', bot: makeLocalBot() },
+        target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'create', name: 'Editor' },
+        locale: 'en',
+        localProfiles: mocks.localProfiles,
+      });
+      await vi.advanceTimersByTimeAsync(750);
+      await expect(result).resolves.toMatchObject({ botId: 'peer' });
+      expect(reads).toBe(4);
+    });
+  });
+
   it('waits during remote update if preparing, aborts on OWNER_CHANGED, and proceeds for legacy peers without invitation', async () => {
     vi.useFakeTimers();
     try {
@@ -1405,6 +1487,41 @@ describe('syncBotConfigAcrossDevices', () => {
 });
 
 describe('BotConfigSyncDialog', () => {
+  it('identifies the destination for main task recovery and lets the user retry', async () => {
+    setRemoteBotsSnapshot([{
+      id: 'peer', deviceId: 'desk-b', deviceName: 'Studio Mac', name: 'Editor', avatar: '', avatarColor: '',
+      description: '', preview: '', activityAt: 0, sessionId: null, online: true,
+    }]);
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({ version: 1, ops: ['profile.get', 'profile.update'] });
+    const profile = makeLocalBot({ id: 'peer', invitation: { stage: 'ready' }, canonicalSessionId: undefined });
+    mocks.invokeBotSettings.mockResolvedValue({ profile });
+    const onOpenChange = vi.fn();
+    render(<BotConfigSyncDialog open onOpenChange={onOpenChange} source={{ kind: 'local', bot: makeLocalBot() }} />);
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'bots.configSync.modeLabel' }), { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: 'bots.configSync.modeUpdate' }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    const submit = screen.getByRole('button', { name: 'bots.configSync.submitUpdate' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(submit);
+        await vi.advanceTimersByTimeAsync(500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('bots.configSync.errors.remoteMainTaskUnavailable');
+    expect(alert.textContent).toContain('Studio Mac');
+    expect(alert.textContent).toContain('Editor');
+    expect(onOpenChange).not.toHaveBeenCalled();
+    mocks.invokeBotSettings.mockResolvedValue({ profile: { ...profile, canonicalSessionId: 'restored' } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce();
+  });
+
   it('requires explicit overwrite confirmation before updating an existing target buddy', async () => {
     mocks.localProfiles = [makeLocalBot({ id: 'bot_existing', name: 'Existing Local' })];
     render(

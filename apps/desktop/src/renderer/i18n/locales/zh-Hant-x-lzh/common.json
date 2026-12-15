@@ -15875,6 +15875,7 @@
         "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚舊，未能跨機錄置，請更版本後再試。",
         "remoteOffline": "「{{device}}」已離網，請俟在網後再試。",
         "remoteControlOff": "「{{device}}」未開遙馭。",
+        "remoteMainTaskUnavailable": "此同伴之主差事暫不可用。請於「{{device}}」啟「{{target}}」後再試。",
         "remoteModelUnavailable": "請先於「{{device}}」定可用之常模，再試。",
         "cindyBlocked": "常設 Cindy 本身不可跨機複錄。",
         "failed": "未能錄「{{name}}」之置至「{{device}}」，請再試。",

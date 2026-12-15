@@ -15875,6 +15875,7 @@
         "remoteUnsupported": "「{{device}}」的 Cindy 版本暫不支援跨裝置複製設定，請更新後重試。",
         "remoteOffline": "「{{device}}」已離線，請上線後重試。",
         "remoteControlOff": "「{{device}}」未開放遠端控制。",
+        "remoteMainTaskUnavailable": "目標夥伴的主任務暫時無法使用。請在「{{device}}」上開啟「{{target}}」後再試。",
         "remoteModelUnavailable": "請先在「{{device}}」設定可用的夥伴預設模型，再重試。",
         "cindyBlocked": "不能跨裝置複製預設 Cindy 身分。",
         "failed": "未能將「{{name}}」的設定複製到「{{device}}」，請重試。",
