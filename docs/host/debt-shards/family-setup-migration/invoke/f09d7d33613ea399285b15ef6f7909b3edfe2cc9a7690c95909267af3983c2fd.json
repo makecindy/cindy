@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "setup-migration:dismiss",
+  "row": "| `setup-migration:dismiss` | invoke | contract | — | 0 | `setup-migration/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

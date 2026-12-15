@@ -21,6 +21,9 @@ vi.stubGlobal(
     observe(element: Element) {
       resizeCallbacks.set(element, this.notify);
     }
+    unobserve(element: Element) {
+      if (resizeCallbacks.get(element) === this.notify) resizeCallbacks.delete(element);
+    }
     disconnect() {
       for (const [element, notify] of resizeCallbacks) {
         if (notify === this.notify) resizeCallbacks.delete(element);
@@ -318,6 +321,19 @@ it('renders model styling and vector geometry and applies a local visual patch',
   view.rerender(<RichAnswer {...props} source={updated} complete />);
   expect(screen.getByText('自由排版').style.fontSize).toBe('24px');
   expect(screen.getByText('自由排版').style.color).toBe('var(--error-fg)');
+});
+
+it('keeps range styling and updates the displayed value and suffix with the keyboard', () => {
+  const source = line(1, {
+    op: 'create', id: 'volume', kind: 'range',
+    props: { label: 'Volume', min: 10, step: 5, suffix: '%', style: { fontSize: 18 } },
+  });
+  render(<RichAnswer source={source} complete stateKey="volume" renderMarkdown={(text) => <span>{text}</span>} />);
+
+  const slider = screen.getByRole('slider', { name: 'Volume' });
+  expect(screen.getByText('10%').closest<HTMLElement>('[style*="font-size"]')?.style.fontSize).toBe('18px');
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(screen.getByText('15%')).toBeTruthy();
 });
 
 it('renders markdown with an empty style string without reporting incomplete content', () => {

@@ -390,6 +390,7 @@ it.each(['new error', 'same error after syncing'])('locks an error-card retry un
   const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!.textContent;
   const send = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:send:${mail.key}"]`)!;
   const body = () => screen.getByLabelText('body') as HTMLInputElement;
+  const sendContent = send().innerHTML;
 
   fireEvent.click(send());
   expect(send().getAttribute('aria-busy')).toBe('true');
@@ -416,6 +417,7 @@ it.each(['new error', 'same error after syncing'])('locks an error-card retry un
   expect(send().getAttribute('aria-busy')).toBeNull();
   expect(send().getAttribute('aria-disabled')).toBeNull();
   expect(send().textContent).toBe('Send');
+  expect(send().innerHTML).toBe(sendContent);
   expect(body().disabled).toBe(false);
 });
 
@@ -495,12 +497,62 @@ it('keeps Send and Send now processing past the short lock until the host report
 
     act(() => ingestCardPending(props.callId, { clickId: 'smoothnow1', actionId: nowAction, label: 'Sending…', phase: 'unconfirmed' }));
     expect(nowBtn().getAttribute('aria-busy')).toBeNull();
+    expect(nowBtn().textContent).toBe(countdown.pendingSend?.sendNowLabel);
+    const progress = nowBtn().querySelector<HTMLElement>('[data-mail-progress] > span');
+    expect(progress?.style.transform).toBe('scaleX(0.9)');
+    expect(nowBtn().querySelector('[data-xdt-busy-spinner]')).toBeNull();
     expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
     expect(notice()).toBe('chat.ghostCall.actionUnconfirmed');
   } finally {
     vi.useRealTimers();
   }
 });
+
+it.each(['done', 'rejected', 'unconfirmed'] as const)(
+  'restores a nested plugin button label in place after %s',
+  async outcome => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const dispatch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+    const callId = `nested-card-${outcome}`;
+    const actionId = 'demo:run';
+    const label = 'Processing…';
+    const contents = '<span><strong>Run demo</strong></span>';
+    render(<GhostToolCard callId={callId} ghostId="xd-sites" toolName="demo" toolInput={{}}
+      height={80} running={false} sessionId={callId}
+      html={`<button data-ghost-action="${actionId}" data-ghost-pending-label="${label}">${contents}</button>` +
+        '<button data-ghost-action="demo:other">Other action</button>'} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    const card = frame.contentDocument!;
+    card.open();
+    card.write(frame.srcdoc);
+    card.close();
+    fireEvent.load(frame);
+    const button = () => card.querySelector<HTMLButtonElement>('[data-ghost-action="demo:run"]')!;
+    const otherButton = card.querySelector<HTMLButtonElement>('[data-ghost-action="demo:other"]')!;
+    const originalButton = button();
+
+    await act(async () => { fireEvent.click(originalButton); });
+    const pending = { clickId: 'nestedclick1', actionId, label };
+    act(() => ingestCardPending(callId, { ...pending, phase: 'pending' }));
+    expect(originalButton.textContent).toBe(label);
+    expect(originalButton.querySelector('[data-xdt-busy-spinner]')).not.toBeNull();
+    expect(otherButton.getAttribute('aria-disabled')).toBe('true');
+
+    const note = 'Action declined';
+    act(() => ingestCardPending(callId, outcome === 'done' ? null : { ...pending, phase: outcome, note }));
+    expect(button()).toBe(originalButton);
+    expect(originalButton.innerHTML).toBe(contents);
+    expect(originalButton.hasAttribute('aria-busy')).toBe(false);
+    expect(originalButton.hasAttribute('aria-disabled')).toBe(false);
+    expect(otherButton.hasAttribute('aria-disabled')).toBe(false);
+    const expectedNotice = { done: null, rejected: note, unconfirmed: 'chat.ghostCall.actionUnconfirmed' }[outcome];
+    expect(screen.queryByRole('status')?.textContent ?? null).toBe(expectedNotice);
+
+    await act(async () => { fireEvent.click(originalButton); });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('keeps a click busy while it is still on its way, and counts the short lock from delivery', async () => {
   vi.useFakeTimers();

@@ -3,7 +3,7 @@ import { bindHistoryDirectory, claimSideChat, forkError, type ForkErrorCode } fr
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { randomUUID } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
-import { eq, and, lt, gt, asc, desc, isNull, or, sql, count } from 'drizzle-orm';
+import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
@@ -24,6 +24,7 @@ import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/curre
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
+import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
@@ -64,6 +65,33 @@ const STRIP_FORK_TITLE_PREFIX = '[Fork·已剥离]';
 export { listSideChats } from './side-chat-list.js';
 
 const sideChatsInFlight = new Set<string>();
+
+async function findCodexSideChatAnchor(db: DbClient['drizzle'], eligible: SQL | undefined) {
+  const pageSize = 16;
+  let before: MessagePosition | undefined;
+  for (;;) {
+    const rows = await db.select({
+      clientId: messages.clientId,
+      createdAt: messages.createdAt,
+      rowid: messageRowid,
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    }).from(messages)
+      .where(and(eligible, before ? beforePosition(before) : undefined))
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
+      .limit(pageSize);
+    const anchor = rows.find(row => {
+      if (!row.clientId || isSyntheticCodexAssistantRow(row)) return false;
+      const meta = parseAgentMetaRecord(row.agentMeta);
+      const pending = meta?.samplingAttemptPending;
+      if (meta?.failedSamplingAttempt || (pending !== undefined && pending !== false)) return false;
+      return meta?.turnCompleted === true ||
+        (meta?.turnCompleted !== false && meta?.assistantPhase !== 'commentary');
+    });
+    if (anchor || rows.length < pageSize) return anchor;
+    before = rows.at(-1);
+  }
+}
 
 async function createSideChat(ports: ForkOrchestrationPorts, sourceSessionId: string, childId?: string, writer?: () => void): Promise<Session> {
   writer?.();
@@ -117,13 +145,17 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   const completedBefore = source.lastTurnEndedAt
     ? source.lastTurnEndedAt + 1
     : inFlight ? source.activeTurnStartedAt : undefined;
-  const [anchor] = await db.select({ clientId: messages.clientId }).from(messages).where(and(
+  const eligibleAnchors = and(
     eq(messages.sessionId, sourceSessionId),
     eq(messages.role, 'assistant'),
     isNull(messages.rewindAt),
     source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
     completedBefore ? lt(messages.createdAt, completedBefore) : undefined,
-  )).orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1);
+  );
+  const anchor = source.agentKind === 'codex'
+    ? await findCodexSideChatAnchor(db, eligibleAnchors)
+    : (await db.select({ clientId: messages.clientId }).from(messages).where(eligibleAnchors)
+      .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1))[0];
   if (!anchor?.clientId) throw forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
   let claim: ReturnType<typeof claimSideChat> | undefined;
   let canRetry = true;
