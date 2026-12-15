@@ -1,11 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
 
-const userDataDir = '/tmp/native-provider-auth-binding-test';
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-provider-auth-binding-'));
 const session = { dataOwnerId: 'owner-a' as string | null, boundaryPending: false };
 
 vi.mock('../../userDataPath.js', () => ({ userDataPath: (...parts: string[]) => path.join(userDataDir, ...parts) }));
@@ -30,7 +31,7 @@ import {
   markNativeProviderAuthSharedSystemCredential,
   migrateLocalNativeProviderAuthBindings,
   migrateLegacyNativeProviderAuthBindings,
-  readExplicitNativeProviderAuthOwner,
+  readNativeProviderCredentialProvenance,
   readLegacyNativeProviderAuthOwner,
   recoverPendingLegacyNativeProviderAuthOwner,
   reserveCommittedLegacyNativeProviderAuthOwner,
@@ -938,16 +939,60 @@ describe('凭证来路(selfAuthorized)—— 显式授权 vs 自动继承', () =
       }),
     );
 
-    expect(readExplicitNativeProviderAuthOwner('openai')).toBeNull();
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind: 'legacy-explicit', owner: 'owner-a' });
 
     bindNativeProviderAuth('openai', { instanceIsolated: true });
-    expect(readExplicitNativeProviderAuthOwner('openai')).toBe('owner-a');
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind: 'instance-isolated', owner: 'owner-a' });
     expect(JSON.parse(fs.readFileSync(bindingFile, 'utf8'))).toMatchObject({
       instanceIsolatedCredential: { openai: 'owner-a' },
     });
 
     expect(markNativeProviderAuthSharedSystemCredential('openai')).toBe(true);
-    expect(readExplicitNativeProviderAuthOwner('openai')).toBeNull();
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind: 'system-shared' });
+  });
+
+  it('只读检查不修复备份，对账沿用加锁恢复，归属冲突时共享优先', () => {
+    bindNativeProviderAuth('openai', { instanceIsolated: true });
+    const raw = JSON.stringify({
+      ...JSON.parse(fs.readFileSync(bindingFile, 'utf8')),
+      sharedSystemCredential: { openai: ' owner-a ' },
+    });
+    fs.writeFileSync(bindingFile, raw);
+    fs.renameSync(bindingFile, `${bindingFile}.bak`);
+
+    expect(isNativeProviderAuthSharedSystemCredential('openai', { repair: false })).toBe(true);
+    expect(fs.existsSync(bindingFile)).toBe(false);
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind: 'system-shared' });
+    expect(fs.readFileSync(bindingFile, 'utf8')).toBe(raw);
+    expect(fs.existsSync(`${bindingFile}.bak`)).toBe(false);
+  });
+
+  it.each([
+    { failures: 1, kind: 'instance-isolated' },
+    { failures: 2, kind: 'legacy-explicit' },
+  ])('临时读取失败后仍能识别 $kind，避免误修复独立文件', ({ failures, kind }) => {
+    bindNativeProviderAuth('openai', { instanceIsolated: kind === 'instance-isolated' });
+    const reads = vi.spyOn(fs, 'readFileSync');
+    for (let index = 0; index < failures; index++) {
+      reads.mockImplementationOnce(() => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    }
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind, owner: 'owner-a' });
+    expect(reads).toHaveBeenCalledTimes(failures + 1);
+  });
+
+  it.each([
+    { instanceIsolatedCredential: { openai: 'owner-b' } },
+    { sharedSystemCredential: { openai: 'owner-b' } },
+    { selfAuthorized: { openai: 'owner-b' } },
+    { sources: { openai: 'native-harness-inherited' } },
+    { revoked: [] },
+    { rejectedCredentialDigests: { openai: 'invalid' } },
+  ])('不将冲突或损坏的来路误判为旧版显式授权 %j', (fields) => {
+    fs.mkdirSync(userDataDir, { recursive: true });
+    const raw = JSON.stringify({ openai: 'owner-a', selfAuthorized: { openai: 'owner-a' }, ...fields });
+    fs.writeFileSync(bindingFile, raw);
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind: 'unproven' });
+    expect(fs.readFileSync(bindingFile, 'utf8')).toBe(raw);
   });
 
   it('从没绑定过的 provider 不算自己授权过', () => {
@@ -972,8 +1017,7 @@ describe('凭证来路(selfAuthorized)—— 显式授权 vs 自动继承', () =
     fs.writeFileSync(bindingFile, JSON.stringify(value));
     const before = fs.readFileSync(bindingFile);
 
-    expect(() => readExplicitNativeProviderAuthOwner('openai')).not.toThrow();
-    expect(readExplicitNativeProviderAuthOwner('openai')).toBeNull();
+    expect(readNativeProviderCredentialProvenance('openai')).toEqual({ kind: 'unproven' });
     expect(isNativeProviderAuthBound('openai')).toBe(false);
     expect(claimDetectedNativeProviderAuth('openai', () => true)).toBe(false);
     expect(fs.readFileSync(bindingFile)).toEqual(before);

@@ -109,8 +109,7 @@ import {
   isNativeProviderAuthSharedSystemCredential,
   markNativeProviderAuthSharedSystemCredential,
   migrateLegacyExplicitNativeProviderAuthToInstanceIsolated,
-  readExplicitNativeProviderAuthOwner,
-  readLegacyExplicitNativeProviderAuthOwner,
+  readNativeProviderCredentialProvenance,
   restoreNativeProviderAuthForRecovery,
   unbindNativeProviderAuth,
 } from './nativeProviderAuthBinding.js';
@@ -568,6 +567,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private readonly listingSkillsPrep = new PreparationCache(60_000);
 
   private pendingReconcile: Promise<void> | null = null;
+  private lastLoggedIsolatedOwnerMatch: boolean | undefined;
 
   private pendingReconcileIgnoresBackoff = false;
 
@@ -758,6 +758,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private async runReconcileWithSystemCodex(options?: { ignoreBackoff?: boolean }): Promise<boolean> {
     const previous = this.linkBackoff;
     this.linkBackoff = undefined;
+    const previousOwnerMatch = this.lastLoggedIsolatedOwnerMatch;
+    this.lastLoggedIsolatedOwnerMatch = undefined;
     this.sharedAuthLinkUnavailable = false;
     if (!app.isPackaged && process.env.XDT_ISOLATED_AUTH === '1') {
       if (!this.trustedDevOAuthWriteOverride()) {
@@ -835,23 +837,16 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
 
     const hasLocalEntry = topology.linkType !== 'missing';
-    const wasSharedLegacyCredential =
-      topology.linkType === 'file' &&
-      isNativeProviderAuthSharedSystemCredential('openai');
-    const explicitIsolatedOwner =
-      topology.linkType === 'file' && !wasSharedLegacyCredential
-        ? readExplicitNativeProviderAuthOwner('openai')
-        : null;
-    const legacyExplicitOwner =
-      topology.linkType === 'file' && !wasSharedLegacyCredential && !explicitIsolatedOwner
-        ? readLegacyExplicitNativeProviderAuthOwner('openai')
-        : null;
-    if (explicitIsolatedOwner) {
-      log.info('keeping explicitly authorized instance-isolated Codex auth', {
-        ownerMatchesActive: explicitIsolatedOwner === getActiveAppSession().dataOwnerId,
-      });
+    const provenance = topology.linkType === 'file' ? readNativeProviderCredentialProvenance('openai') : null;
+    if (provenance?.kind === 'instance-isolated') {
+      const ownerMatchesActive = provenance.owner === getActiveAppSession().dataOwnerId;
+      if (ownerMatchesActive !== previousOwnerMatch) {
+        log.info('keeping explicitly authorized instance-isolated Codex auth', { ownerMatchesActive });
+      }
+      this.lastLoggedIsolatedOwnerMatch = ownerMatchesActive;
       return false;
     }
+    const legacyExplicitOwner = provenance?.kind === 'legacy-explicit' ? provenance.owner : null;
 
     const sysAccount = await readCodexAccountId(systemAuth);
     if (!sysAccount && topology.linkType !== 'hardlink') return false;
@@ -915,7 +910,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       const unprovenOrphanReplacement =
         hasLocalEntry &&
         !topology.healthy &&
-        !wasSharedLegacyCredential &&
+        provenance?.kind !== 'system-shared' &&
         !authorizationChanged &&
         !snapshot.unchanged;
       if (unprovenOrphanReplacement) {
