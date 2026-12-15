@@ -7183,10 +7183,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    if (!independent && !options.messageEditResend) {
-      collapseComposerAfterSend();
-    }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
+    if (!independent && !options.messageEditResend) {
+      const keepKeyboard = useDurableOutbox && resourceRefAtSend?.collectionId === 'teammates'
+        && Platform.OS === 'ios' && !!text && !willHaveAttachments && !hasPastePlaceholders()
+        && !voiceDictationAtSend && !replyQuoteAtSend
+        && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
+        && documentAtSend.nodes.every((node) => node.type === 'text');
+      if (keepKeyboard) setComposerVoiceHoldArmed(false);
+      else collapseComposerAfterSend();
+    }
     if (!useDurableOutbox && finishHandoff) {
       if (finishHandoff()) return;
       finishHandoff = undefined;

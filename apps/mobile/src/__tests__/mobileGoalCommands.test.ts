@@ -127,6 +127,7 @@ function existingHarness(args = 'target') {
     composerInputRef: { current: { blur: vi.fn() } },
     setComposerVoiceHoldArmed: vi.fn(),
     Keyboard: { dismiss: vi.fn() },
+    Platform: { OS: 'android' },
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
     voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
@@ -420,6 +421,24 @@ describe('existing task /goal send boundary', () => {
     expect(harness.bindings.applyComposerDocument).toHaveBeenCalledWith(emptyComposerDocument());
     expect(harness.bindings.composerInputRef.current.blur).toHaveBeenCalledOnce();
     expect(harness.bindings.Keyboard.dismiss).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the iOS keyboard available while plain teammate text waits for delivery', async () => {
+    const h = existingHarness();
+    const draft = textComposerDocument('first teammate message');
+    h.bindings.composerDocumentRef.current = draft;
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    await expect(h.run()).resolves.toBe(true);
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      state: 'queued',
+      resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+      item: expect.objectContaining({ text: 'first teammate message', clientId: 'ordinary-message' }),
+    }));
+    expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
+    expect(h.bindings.composerInputRef.current.blur).not.toHaveBeenCalled();
+    expect(h.bindings.Keyboard.dismiss).not.toHaveBeenCalled();
   });
 
   it('holds the background connection before the native input read and saves the confirmed companion text before returning', async () => {
