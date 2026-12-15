@@ -5313,6 +5313,7 @@ export default async function cindyBridge(piApi: any) {
   };
   const substantiveAssistantEntry = (message: any): boolean => {
     if (message?.role !== 'assistant') return false;
+    if (message.stopReason === 'error' || message.stopReason === 'aborted') return false;
     if (typeof message.content === 'string') return message.content.trim().length > 0;
     if (!Array.isArray(message.content)) return false;
     return message.content.some((block: any) =>

@@ -2570,6 +2570,48 @@ describe('cindy-bridge extension source', () => {
     expect(wire).toContain('The previous codemode call was rejected');
   });
 
+  it('keeps rejection feedback across a failed thinking-only assistant response (codex P2)', async () => {
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_bad', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: validation }] } }, ctx);
+    await live.fire('message_end', { message: { role: 'assistant', stopReason: 'error', content: [
+      { type: 'thinking', thinking: 'planning a retry' }] } }, ctx);
+    await live.fire('message_end', { message: { role: 'assistant', stopReason: 'aborted', content: [] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: validation },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expectRejectedToolCallRecovery(out.messages[0]);
+    expect(JSON.stringify(out)).not.toContain('call_bad');
+  });
+
+  it('still resolves after a completed assistant response (codex P2)', async () => {
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_bad', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: validation }] } }, ctx);
+    await live.fire('message_end', { message: { role: 'assistant', stopReason: 'stop', content: [
+      { type: 'text', text: 'handled differently' }] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: validation },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expect(JSON.stringify(out)).not.toContain('The previous');
+  });
+
   it('keeps recovery feedback when a payload plugin appends reference material (codex P2)', async () => {
     const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
     const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
