@@ -625,7 +625,9 @@ export class WorktreeRecycleMaintenance {
       for (const record of records) this.chargeAttempt(record);
       log.warn('worktree references postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
     }
-    if (attempted && !this.stopped) await this.options.onAttemptComplete?.();
+    if (!this.stopped && (attempted || records.some(record => this.isRetrySuspended(record)))) {
+      await this.options.onAttemptComplete?.();
+    }
   }
 
   private async finishReleasedReservation(candidate: WorktreeRecycleRecord, db: ReturnType<typeof getDbClient>): Promise<boolean> {
