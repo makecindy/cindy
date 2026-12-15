@@ -408,7 +408,7 @@ import { i18n } from "@/i18n";
 import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
 import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
-import { buildDiffPayload, buildMediaPayload, buildTextPayload } from "@/session/messagePayload";
+import { buildDiffPayload, buildMediaPayload, buildTextPayload, type MessagePayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
@@ -2068,7 +2068,7 @@ function mountTextPayloadViewport() {
   const text = buildTextPayload('Command output', body);
   const diff = buildDiffPayload({ filePath: 'readme.txt', insertions: 1, deletions: 0,
     segments: [{ key: 'change', oldString: '', newString: 'Added' }] });
-  const render = (os: 'android' | 'ios', hingeX: number | undefined, payload = text, hingeWidth = 24) => {
+  const render = (os: 'android' | 'ios', hingeX: number | undefined, payload: MessagePayload = text, hingeWidth = 24) => {
     Platform.OS = os;
     const insets = { top: 24, bottom: 16, left: 4, right: 8 };
     const width = hingeX === undefined ? 390 : 760;
