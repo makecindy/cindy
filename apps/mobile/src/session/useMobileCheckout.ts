@@ -277,7 +277,7 @@ export function useMobileCheckout(input: {
       const cacheScope = captureWorktreeRepoCacheScope();
       try {
         const reply = await call({ action: 'status', baseRepo, branch });
-        if ('status' in reply) {
+        if ('status' in reply && reqId === serialRef.current) {
           putCachedCheckoutStatus(cacheScope, deviceId, baseRepo, reply.status);
         }
         if ('status' in reply && isCurrent() && reqId === serialRef.current) {

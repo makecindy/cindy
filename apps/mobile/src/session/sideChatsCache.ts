@@ -225,9 +225,9 @@ export function upsertCachedSideChatRow(
   deviceId: string | null | undefined,
   parentSessionId: string | null | undefined,
   row: RemoteSession,
+  scope: SideChatsCacheScope | null = captureSideChatsCacheScope(),
 ): void {
-  const scope = captureSideChatsCacheScope();
-  if (!scope) return;
+  if (!isSideChatsCacheScopeCurrent(scope)) return;
   const normalizedDevice = deviceId?.trim() ?? '';
   const normalizedParent = parentSessionId?.trim() ?? '';
   if (!normalizedDevice || !normalizedParent) return;
@@ -252,9 +252,9 @@ export function removeCachedSideChatRow(
   deviceId: string | null | undefined,
   parentSessionId: string | null | undefined,
   rowId: string,
+  scope: SideChatsCacheScope | null = captureSideChatsCacheScope(),
 ): void {
-  const scope = captureSideChatsCacheScope();
-  if (!scope) return;
+  if (!isSideChatsCacheScopeCurrent(scope)) return;
   const normalizedDevice = deviceId?.trim() ?? '';
   const normalizedParent = parentSessionId?.trim() ?? '';
   if (!normalizedDevice || !normalizedParent) return;

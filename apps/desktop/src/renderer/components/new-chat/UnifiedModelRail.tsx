@@ -351,8 +351,8 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
   const usageDeviceId = props.pluginEngine.deviceId && props.pluginEngine.deviceId === selfDeviceId
     ? null
     : props.pluginEngine.deviceId;
-  const targetKey = `${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
   const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
   const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
     const cached = peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
     return cached ? { targetKey, usage: cached } : null;

@@ -270,8 +270,8 @@ function RemoteAccessRow({
 
 export function PluginEngineUsage({ deviceId, engineKey }: { deviceId: string | null; engineKey: string }) {
   const { t, i18n } = useTranslation();
-  const targetKey = `${deviceId ?? ''}:${engineKey}`;
   const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${deviceId ?? ''}:${engineKey}`;
   const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage; now: number } | null>(() => {
     const cached = peekPluginEngineUsage(ownerForPeek, deviceId, engineKey);
     return cached ? { targetKey, usage: cached, now: Date.now() } : null;

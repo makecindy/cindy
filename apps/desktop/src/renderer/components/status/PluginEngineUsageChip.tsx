@@ -136,7 +136,7 @@ export function PluginEngineUsageChip({
     ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
   } : undefined;
   const ownerForPeek = getDataOwnerGeneration();
-  const targetKey = `${deviceId ?? ''}:${engineKey}:${sessionId ?? ''}:${hosted ? '1' : '0'}:${hostedForDeviceId ?? ''}`;
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${deviceId ?? ''}:${engineKey}:${sessionId ?? ''}:${hosted ? '1' : '0'}:${hostedForDeviceId ?? ''}`;
   const [usageState, setUsageState] = useState<{ targetKey: string; usage: GhostHarnessUsage | null }>(() => ({
     targetKey,
     usage: peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask),
@@ -202,7 +202,7 @@ export function PluginEngineUsageChip({
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey]);
 
   const wasRunning = useRef(running);
   useEffect(() => {

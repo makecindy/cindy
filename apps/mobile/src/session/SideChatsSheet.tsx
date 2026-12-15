@@ -161,6 +161,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     if (creatingRef.current || closingRef.current || selected.current || !parent) return;
     creatingRef.current = true;
     const epoch = generation.current;
+    const cacheScope = typeof sideChatsCache !== 'undefined' ? sideChatsCache.captureScope() : null;
     setCreating(true);
     const row = await onCreate(parent).catch(() => null);
     if (generation.current !== epoch) return;
@@ -169,7 +170,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     if (row) {
       if (parentId) {
         setRows(prev => (prev.some(item => item.id === row.id) ? prev : [...prev, row]));
-        if (typeof sideChatsCache !== 'undefined') sideChatsCache.upsertRow(cacheDeviceId, parentId, row);
+        if (typeof sideChatsCache !== 'undefined') sideChatsCache.upsertRow(cacheDeviceId, parentId, row, cacheScope);
       }
       choose(row);
     }
@@ -179,6 +180,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     if (!onCloseSideChat || creatingRef.current || closingRef.current || selected.current) return;
     closingRef.current = true;
     const epoch = generation.current;
+    const cacheScope = typeof sideChatsCache !== 'undefined' ? sideChatsCache.captureScope() : null;
     setClosingId(row.id);
     setError(null);
     const deferred: { commit: (() => void) | null } = { commit: null };
@@ -196,7 +198,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
       if (outcome === 'closed') {
         setRows(prev => prev.filter(item => item.id !== row.id));
         if (parentId && typeof sideChatsCache !== 'undefined') {
-          sideChatsCache.removeRow(cacheDeviceId, parentId, row.id);
+          sideChatsCache.removeRow(cacheDeviceId, parentId, row.id, cacheScope);
         }
         if (row.id === session.id) {
           pendingCloseCommit.current = deferred.commit;

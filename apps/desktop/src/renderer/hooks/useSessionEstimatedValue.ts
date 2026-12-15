@@ -219,6 +219,7 @@ export function useSessionEstimatedAmounts(
     if (isAuthoritativeEmptyTranscript(storeSnapshot)) {
       transcriptClearedRef.current = true;
       sessionEstimatedValueCache.delete(sessionId);
+      setValueMoney((previous) => (previous.length > 0 ? [] : previous));
     }
     const result = syncEstimatedValueCostsFromStoreSnapshot(
       costsRef.current,

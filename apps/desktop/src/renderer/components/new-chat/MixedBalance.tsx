@@ -68,22 +68,24 @@ export function MixedBalanceProvider({ config, enabled, children }: {
   const owner = getDataOwnerGeneration();
   const [balanceState, setBalanceState] = useState<{
     key: string;
+    owner: typeof owner;
     balances: ReadonlyMap<string, RouteBalance>;
   }>(() => ({
     key: cacheKey,
+    owner,
     balances: (cacheKey ? mixedBalancesCache.get(cacheKey, owner) : undefined) ?? NO_BALANCES,
   }));
   const handleBalancesChange = useMemo(
     () => (next: ReadonlyMap<string, RouteBalance>) => {
-      setBalanceState({ key: cacheKey, balances: next });
+      setBalanceState({ key: cacheKey, owner, balances: next });
     },
-    [cacheKey],
+    [cacheKey, owner],
   );
   const balances = !on
     ? NO_BALANCES
-    : balanceState.key === cacheKey && balanceState.balances.size > 0
+    : balanceState.key === cacheKey && balanceState.owner === owner && balanceState.balances.size > 0
       ? balanceState.balances
-      : (mixedBalancesCache.get(cacheKey, owner) ?? balanceState.balances);
+      : (mixedBalancesCache.get(cacheKey, owner) ?? (balanceState.owner === owner ? balanceState.balances : NO_BALANCES));
   const lookup = useMemo<Lookup>(() => (on ? (providerId) => balanceOf(balances, providerId) : NONE), [balances, on]);
   return (
     <Context.Provider value={lookup}>

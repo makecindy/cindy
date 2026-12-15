@@ -138,14 +138,12 @@ export function SessionPrLinks({
         "git-context:pr-refs:manage",
         [{ sessionId, ...action }],
       );
-      if (
-        isMobileAuthOwnerCurrent(ownerAtStart)
+      const scopeCurrent = isMobileAuthOwnerCurrent(ownerAtStart)
         && !ownerAtStart.switching
         && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
-        && getSelfHostedRelayRouteGeneration() === relayGenAtStart
-      ) {
-        putCachedPrLinks(cacheKey, result);
-      }
+        && getSelfHostedRelayRouteGeneration() === relayGenAtStart;
+      if (!scopeCurrent) return;
+      putCachedPrLinks(cacheKey, result);
       if (action.action !== "list") notifySessionPrStripEdit(String(accountGeneration), deviceId, sessionId);
       if (gen !== generation.current) return;
       setRows(result);

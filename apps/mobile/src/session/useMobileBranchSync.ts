@@ -131,7 +131,7 @@ export function useMobileBranchSync(input: {
     const cacheScope = captureWorktreeRepoCacheScope();
     try {
       const status = (await call(false)) as MobileBranchSyncStatus;
-      putCachedBranchSyncStatus(cacheScope, deviceId, baseRepo, branch, status);
+      if (id === requestRef.current) putCachedBranchSyncStatus(cacheScope, deviceId, baseRepo, branch, status);
       if (currentKey.current === key && id === requestRef.current) {
         unsupportedScopeRef.current = null;
         setSnapshot((old) => ({

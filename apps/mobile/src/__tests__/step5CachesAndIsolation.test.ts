@@ -582,6 +582,27 @@ describe('Step 5 caches and account/relay isolation', () => {
     });
   });
 
+  describe('sideChatsCache scope fencing', () => {
+    it('does not write a row captured under the previous owner into the new owner scope', () => {
+      const parent = makeSession({ id: 'parent-1', deviceLinkDeviceId: 'dev-1', title: 'Main Task' });
+      const existing = makeSession({ id: 'side-1', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: 'parent-1' });
+      const created = makeSession({ id: 'side-2', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: 'parent-1' });
+      const scope = captureSideChatsCacheScope();
+      putCachedSideChats(scope, 'dev-1', 'parent-1', { rows: [existing], parent, confirmedHostIds: ['side-1'], count: 1 });
+
+      setMobileAuthOwner('user-b', 'cn');
+      const nextScope = captureSideChatsCacheScope();
+      putCachedSideChats(nextScope, 'dev-1', 'parent-1', { rows: [existing], parent, confirmedHostIds: ['side-1'], count: 1 });
+
+      upsertCachedSideChatRow('dev-1', 'parent-1', created, scope);
+      removeCachedSideChatRow('dev-1', 'parent-1', 'side-1', scope);
+      expect(getCachedSideChats('dev-1', 'parent-1')?.rows.map((r) => r.id)).toEqual(['side-1']);
+
+      upsertCachedSideChatRow('dev-1', 'parent-1', created, nextScope);
+      expect(getCachedSideChats('dev-1', 'parent-1')?.rows.map((r) => r.id)).toEqual(['side-1', 'side-2']);
+    });
+  });
+
   describe('relay-switch isolation across hardened mobile stores', () => {
     it('isolates mobileHomeListCache storage keys and clears memory on relay switch', async () => {
       expect(homeListTesting.storageKeyForUser('user-a')).toBe('xdt.mobileHomeListCache.v2.user-a');

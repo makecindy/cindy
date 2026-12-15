@@ -232,8 +232,8 @@ function usePluginEngineUsage(
     !!engine.reportsUsage &&
     usageScope !== null &&
     !isProviderShareAgentDeviceId(targetDeviceId);
-  const targetKey = enabled ? `${targetDeviceId ?? ''}:${engine.key}` : '';
   const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = enabled ? `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${targetDeviceId ?? ''}:${engine.key}` : '';
   const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
     if (!enabled) return null;
     const cached = peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key);
