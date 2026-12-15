@@ -3354,6 +3354,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const [answerGestureLock, setAnswerGestureLock] = useState(false);
   const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock;
+  const drawerFocusSequence = useRef(0);
   const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {
     const targetSession = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
@@ -3373,8 +3374,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardSessionComposerAttachmentStateRef.current();
       switchDrawerSessionInPlace(navigation, destination);
     });
+    if (Platform.OS === 'android' && focusClientId
+      && destination.sessionId === sessionId && destination.deviceId === deviceId
+      && readRouteParam(params.sessionId) === sessionId && readRouteParam(params.deviceId) === deviceId) {
+      const locate = () => {
+        if (!navigation.isFocused() || outboxSessionAliveRef.current !== sessionId || deviceIdRef.current !== deviceId) return;
+        router.setParams({ focusClientId, focusRequestKey: `drawer-${Date.now()}-${++drawerFocusSequence.current}` });
+      };
+      queueDrawerNavigation(() => {
+        if (!deferSendNavigation(locate)) locate();
+      });
+      return;
+    }
     if (!deferSendNavigation(switchSession)) switchSession();
-  }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
+  }, [closeSessionListDrawer, deferSendNavigation, deviceId, navigation, params.deviceId, params.sessionId, queueDrawerNavigation, router, sessionId, t]);
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const taskLiveScreens = useTaskLiveScreens(
