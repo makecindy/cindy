@@ -3647,6 +3647,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       const read = record.remoteRead ?? record.endedRemoteRun;
       if (!read) {
         if (record.kind !== 'queue-head' || record.reason !== 'remote-device' ||
+          record.undispatchedQueueHead !== true || record.startupInterruptedAt !== undefined ||
           record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
         const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
         const target = parseProviderSharePeer(peer);

@@ -745,7 +745,7 @@ describe('NetworkRecoveryAutoResume', () => {
   it('authorizes a read-only probe only for the current undelivered queue head on its active share host', () => {
     const shareId = 'provider-a';
     const peer = providerShareHostPeer(shareId, 'host-a');
-    const record = { kind: 'queue-head', reason: 'remote-device', agentDeviceId: `share:${shareId}` };
+    const record = { kind: 'queue-head', reason: 'remote-device', agentDeviceId: `share:${shareId}`, undispatchedQueueHead: true };
     const saved = new Map([['shared', { token: 1, record }]]);
     const share: Pick<ProviderShareReceived, 'shareId' | 'hostDeviceId' | 'status'> = { shareId, hostDeviceId: 'host-a', status: 'active' };
     const findShare = vi.fn().mockReturnValue(share);
@@ -770,7 +770,7 @@ describe('NetworkRecoveryAutoResume', () => {
     findShare.mockReturnValue(share);
     for (const changes of [
       { kind: 'active-turn' }, { reason: 'network' }, { agentDeviceId: 'ordinary' },
-      { errorReason: REMOTE_RUN_ENDED_REASON },
+      { errorReason: REMOTE_RUN_ENDED_REASON }, { undispatchedQueueHead: undefined }, { startupInterruptedAt: 50 },
     ]) {
       saved.set('shared', { token: 1, record: { ...record, ...changes } });
       expect(epoch('shared', 1, peer)).toBeNull();
@@ -785,11 +785,42 @@ describe('NetworkRecoveryAutoResume', () => {
     }
   });
 
+  it.each([
+    ['startup interruption', { startupInterruptedAt: 900_000 }],
+    ['unmarked queue head', {}],
+  ] as const)('does not probe or dispatch a continuation for a %s', async (_source, fields) => {
+    const sessionId = 'shared';
+    const agentDeviceId = 'share:provider-a';
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    const probe = vi.fn(async () => true);
+    const readShare = vi.fn(() => ({ status: 'active', hostDeviceId: 'host-a' }));
+    const h = createHarness({
+      resolveRemoteDevicePeer: () => peer,
+      isRemoteDeviceReachable: () => false,
+      remoteDeviceProbe: { authorizationEpoch: loadRemoteProbeAuthorization({
+        savedNetworkRecoveryWaits: new Map([[sessionId, { token: 1, record: {
+          kind: 'queue-head', reason: 'remote-device', agentDeviceId, ...fields,
+        } }]]),
+        findReceivedShareForExecution: readShare,
+        providerShareAccessEpoch: () => 7,
+      }), probe },
+    });
+    h.service.restore(sessionId, h.nextToken(), {
+      reason: 'remote-device', agentDeviceId, firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(readShare).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.hasWaitingSession(sessionId)).toBe(true);
+  });
+
   it('shares one live probe across waits on the same fixed share host and resumes each once', async () => {
     const peer = providerShareHostPeer('provider-a', 'host-a');
     const pending = Promise.withResolvers<boolean>();
     const probe = vi.fn(() => pending.promise);
-    const record = { kind: 'queue-head', reason: 'remote-device', agentDeviceId: 'share:provider-a' };
+    const record = { kind: 'queue-head', reason: 'remote-device', agentDeviceId: 'share:provider-a', undispatchedQueueHead: true };
     const h = createHarness({
       isRemoteDeviceReachable: () => false,
       remoteDeviceProbe: { authorizationEpoch: loadRemoteProbeAuthorization({
@@ -1025,6 +1056,7 @@ describe('createNetworkRecoveryStore', () => {
       savedAt: 1000,
       route: '["codex","openai","gpt-5",null,null]',
       kind: 'queue-head',
+      undispatchedQueueHead: true,
       error: 'ECONNREFUSED',
       item: {
         clientId: 'input-1',
@@ -2219,7 +2251,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
   });
 
-  it('arms networkRecoveryWait on pre-accept remote-device unreachable failure and clears on user cancel', async () => {
+  it.each(['pre-accept', 'not-dispatched', 'delivery-unknown'] as const)(
+    'records queue-head provenance for a %s failure and clears the wait on user cancel', async (failure) => {
     const projections: AgentInputProjection[] = [];
     const onNetworkRecoverableError = vi.fn();
     let sendCalls = 0;
@@ -2230,9 +2263,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         sendToAgent: async (_sid, _wireMsg, _createOpts, sendOpts) => {
           sendCalls += 1;
           if (sendCalls === 1) {
-            throw new Error(
-              '[REMOTE_AGENT_DEVICE_UNREACHABLE] The computer that would run the agent is not reachable.',
-            );
+            const message = '[REMOTE_AGENT_DEVICE_UNREACHABLE] The computer that would run the agent is not reachable.';
+            if (failure === 'not-dispatched') {
+              return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message };
+            }
+            const error = new Error(message);
+            if (failure === 'delivery-unknown') Object.assign(error, { code: 'TURN_DISPATCH_UNCONFIRMED' });
+            throw error;
           }
           await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
           return { kind: 'session-dispatch', source: 'test', dispatched: true };
@@ -2247,6 +2284,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const [sid, signals, _item, token] = onNetworkRecoverableError.mock.calls[0];
     expect(sid).toBe('s-remote');
     expect(signals.code).toBe('REMOTE_AGENT_DEVICE_UNREACHABLE');
+    const snapshot = coordinator.snapshotNetworkRecovery(sid, token)!;
+    expect(snapshot.undispatchedQueueHead).toBe(failure === 'delivery-unknown' ? undefined : true);
+    const restored = new AgentInputCoordinator(createCoordinatorDeps());
+    const restoredToken = restored.restoreNetworkRecovery(sid, snapshot, restored.getGeneration(sid))!;
+    expect(restored.snapshotNetworkRecovery(sid, restoredToken)?.undispatchedQueueHead).toBe(snapshot.undispatchedQueueHead);
 
     const expiresAt = Date.now() + NETWORK_RECOVERY_MAX_WAIT_MS;
     expect(coordinator.armNetworkRecoveryWait('s-remote', token, expiresAt, 'remote-device')).toBe(
