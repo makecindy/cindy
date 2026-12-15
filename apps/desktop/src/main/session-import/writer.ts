@@ -1,9 +1,9 @@
-import { promises as fsp } from 'node:fs';
+import { constants, lstatSync, promises as fsp } from 'node:fs';
+import { readToLength } from '../utils/readBoundedFile.js';
 
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionImportTransactionArgs } from '../localDb/client/tx/types.js';
-import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
-import { ingestMedia } from '../cindy-media/ingest.js';
+import { bindImportAttachment, currentImportRequest, importRuntime } from './sessionImportOwnership.js';
 import { createLogger } from '../logger.js';
 import { capImportedToolResultContent } from '../../shared/toolResultPersistCap.js';
 import type { NormalizedImage, NormalizedMessage } from './types.js';
@@ -22,7 +22,10 @@ export function importClientIdPrefix(sessionId: string): string {
 }
 
 export async function runImportTx(args: SessionImportTransactionArgs): Promise<unknown> {
-  return getDbClient().tx('sessionImport.execute', args);
+  const request = currentImportRequest();
+  if (!request) return getDbClient().tx('sessionImport.execute', args);
+  request.preSend();
+  return request.dbClient.tx('sessionImport.execute', args, undefined, request.preSend);
 }
 
 function normalizeMime(raw: string): string | null {
@@ -34,30 +37,46 @@ function normalizeMime(raw: string): string | null {
 async function ingestImage(image: NormalizedImage, sessionId: string, name: string): Promise<{ url: string; mimeType: string; originalName: string } | null> {
   const mimeType = normalizeMime(image.mimeType);
   if (!mimeType) return null;
+  const attachment = !image.base64Data && image.filePath ? bindImportAttachment(image.filePath) : undefined;
   try {
     let buffer: Buffer;
     if (image.base64Data) {
       const data = image.base64Data.replace(/\s/g, '');
       if (Math.floor((data.length * 3) / 4) > MAX_IMAGE_BYTES) return null;
       buffer = Buffer.from(data, 'base64');
-    } else if (image.filePath) {
-      const stat = await fsp.stat(image.filePath);
-      if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES) return null;
-      buffer = await fsp.readFile(image.filePath);
+    } else if (attachment) {
+      currentImportRequest()?.preSend();
+      const file = await fsp.open(attachment.path(), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const opened = await file.stat({ bigint: true });
+        currentImportRequest()?.preSend();
+        const named = lstatSync(attachment.path(), { bigint: true });
+        if (!named.isFile() || !opened.ino || named.dev !== opened.dev || named.ino !== opened.ino || opened.size > MAX_IMAGE_BYTES) return null;
+        buffer = await readToLength(file, Number(opened.size));
+        if (buffer.length !== Number(opened.size)) return null;
+      } finally { await file.close(); }
+      attachment.path();
     } else {
       return null;
     }
     if (buffer.byteLength === 0) return null;
-    const written = await ingestMedia({
+    const media = await (await importRuntime()).media();
+    const request = currentImportRequest();
+    request?.preSend();
+    const db = request?.dbClient;
+    const written = await media.ingest({
       buffer,
       mimeType,
       refs: [{ refKind: 'import', refId: sessionId, originKind: 'user' }],
-    });
+      ...(request && { assertStillValid: request.preSend, refCompensationScope: media.capture(request.owner) }),
+    }, request && (db?.drizzleWithPreSend?.(request.preSend) ?? db?.drizzle), db?.drizzle);
     return { url: written.url, mimeType, originalName: `${name}${IMAGE_EXT[mimeType]}` };
   } catch (err) {
+    currentImportRequest()?.preSend();
+    attachment?.path();
     log.debug('imported image skipped', { error: err instanceof Error ? err.message : String(err) });
     return null;
-  }
+  } finally { attachment?.close(); }
 }
 
 async function toRow(
@@ -76,7 +95,11 @@ async function toRow(
     content = images.length > 0 ? { text, images, files: [] } : text;
   }
   if (m.role === 'tool_result' && typeof content === 'string') {
-    await commitMessageMediaRefs({ sessionId, role: 'tool_result', content }).catch(() => undefined);
+    const media = await (await importRuntime()).media();
+    const request = currentImportRequest();
+    request?.preSend();
+    await media.refs({ sessionId, role: 'tool_result', content }, request &&
+      (request.dbClient.drizzleWithPreSend?.(request.preSend) ?? request.dbClient.drizzle)).catch(() => undefined);
   }
   const capped = capImportedToolResultContent(m.role, content);
   const json = JSON.stringify(capped);

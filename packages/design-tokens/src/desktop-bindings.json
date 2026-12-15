@@ -228,6 +228,22 @@
       "light": "semantic.defaults.remote-agent-net-accent.light",
       "dark": "semantic.defaults.remote-agent-net-accent.dark"
     },
+    "companion-black-cat-body": {
+      "light": "semantic.defaults.companion-black-cat-body.light",
+      "dark": "semantic.defaults.companion-black-cat-body.dark"
+    },
+    "companion-black-cat-collar": {
+      "light": "semantic.defaults.companion-black-cat-collar.light",
+      "dark": "semantic.defaults.companion-black-cat-collar.dark"
+    },
+    "companion-black-cat-eyes": {
+      "light": "semantic.defaults.companion-black-cat-eyes.light",
+      "dark": "semantic.defaults.companion-black-cat-eyes.dark"
+    },
+    "companion-black-cat-outline": {
+      "light": "semantic.defaults.companion-black-cat-outline.light",
+      "dark": "semantic.defaults.companion-black-cat-outline.dark"
+    },
     "usage-heatmap-high": {
       "light": "component.defaults.usage-heatmap-high.light",
       "dark": "component.defaults.usage-heatmap-high.dark"

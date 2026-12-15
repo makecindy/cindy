@@ -100,7 +100,11 @@
     "removeTitle": "Titel entfernen",
     "managersOnlyTopicNotice": "Nur der Gruppeninhaber und Admins können neue Themen starten. Öffne ein bestehendes Thema, um zu antworten.",
     "newTopic": "Neues Thema",
-    "closeNewTopic": "Eingabefeld schließen"
+    "closeNewTopic": "Eingabefeld schließen",
+    "slowmodeActive": "Langsammodus: 1 Nachricht alle {{duration}}",
+    "slowmodeTopicActive": "Langsammodus: 1 neues Thema alle {{duration}}",
+    "slowmodeCooldown": "Langsammodus · noch {{duration}} bis zum Senden",
+    "slowmodeTopicCooldown": "Langsammodus · noch {{duration}} bis zum nächsten Thema"
   },
   "timeline": {
     "newMessages_one": "{{count}} neue Nachricht",
@@ -378,6 +382,8 @@
       "saving": "Wird gespeichert…",
       "saveFailed": "Benachrichtigungseinstellungen konnten nicht gespeichert werden. Versuche es erneut."
     },
+    "botReplyInThread": "Bot-Antworten in Threads",
+    "botReplyInThreadHint": "Gruppen-Cindy und Freunde antworten im Thread der ursprünglichen Nachricht. Bestehende Threads bleiben unverändert.",
     "topicModeSection": "Themenmodus",
     "topicMode": "Themenmodus",
     "topicModeHint": "Ordnet den Gruppen-Feed in Themen. Antworten bleiben im jeweiligen Thema und können nicht zurück in den Haupt-Feed geteilt werden.",
@@ -387,7 +393,18 @@
     "topicPostPermission": "Wer darf neue Themen starten",
     "topicPostPermissionAll": "Alle Mitglieder",
     "topicPostPermissionManagers": "Nur Gruppeninhaber und Admins",
-    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
+    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat.",
+    "slowmodeSection": "Langsammodus",
+    "slowmodeOff": "Aus",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} Min.",
+    "slowmodeHours": "{{count}} Std.",
+    "messageSlowmode": "Nachrichtenintervall",
+    "messageSlowmodeHint": "Mindestwartezeit zwischen Nachrichten für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+    "topicPostSlowmode": "Intervall für neue Themen",
+    "topicPostSlowmodeHint": "Mindestwartezeit für neue Themen und Antworten. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+    "topicReplySlowmode": "Intervall für Themenantworten",
+    "topicReplySlowmodeHint": "Mindestwartezeit zwischen Antworten in Themen. Gruppeninhaber, Admins und Freunde sind ausgenommen."
   },
   "errors": {
     "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "Nur der Gruppeninhaber und Admins können neue Themen starten.",
     "threadShareForbidden": "Das Teilen von Antworten in den Haupt-Feed ist im Themenmodus nicht verfügbar.",
     "topicRootDeleted": "Dieses Thema wurde gelöscht und akzeptiert keine Antworten mehr.",
-    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen."
+    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen.",
+    "slowmodeLimited": "Der Langsammodus ist aktiv. Warte die Abkühlzeit ab, bevor du erneut sendest.",
+    "topicLocked": "Dieses Thema ist gesperrt und nimmt keine Antworten mehr an.",
+    "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
   },
   "followUp": {
     "next": "Plan · Nächster Schritt",
@@ -448,7 +468,7 @@
   },
   "lifecycle": {
     "dissolve": "Gruppe auflösen",
-    "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
+    "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Aufgaben werden für alle beendet, Einladungen verfallen und die Gruppe wird automatisch aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar.",
     "hide": "Aus meiner Liste entfernen",
     "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
     "leave": "Gruppe verlassen",
@@ -456,7 +476,9 @@
     "unavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
     "dissolved": "Diese Gruppe wurde aufgelöst. Du kannst den verfügbaren Verlauf weiterhin lesen.",
     "failed": "Diese Aktion konnte nicht abgeschlossen werden. Versuche es erneut.",
-    "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt."
+    "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
+    "leaveAndDissolve": "Verlassen und Gruppe auflösen",
+    "leaveAndDissolveNote": "Es gibt keine weiteren Mitglieder. Beim Verlassen wird die Gruppe aufgelöst und aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar."
   },
   "thread": {
     "openFailed": "Dieser Thread konnte nicht geöffnet werden. Versuch es erneut.",
@@ -550,11 +572,19 @@
     "deleteMessageBody": "Diese Nachricht wird für alle Gruppenmitglieder dauerhaft entfernt.",
     "deleteTopicTitle": "Dieses Thema löschen?",
     "deleteTopicMessage": "Das ursprüngliche Thema wird dauerhaft entfernt. Vorhandene Antworten bleiben schreibgeschützt.",
-    "deleteMessageConfirm": "Löschen"
+    "deleteMessageConfirm": "Löschen",
+    "lockTopic": "Thema sperren",
+    "unlockTopic": "Thema entsperren",
+    "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+    "chatModeSwitchedToTopic": "Themenmodus beginnt hier",
+    "chatModeSwitchedToStandard": "Standardchat wird hier fortgesetzt",
+    "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
+    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
     "catchup": {
+      "mentionedYou": "Du wurdest erwähnt",
       "title": "Erwähnungen von mir",
       "me": "Ich",
       "markAll": "Alle als gelesen markieren",
@@ -736,7 +766,14 @@
     "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
     "authorizeTitle": "Dieser Gruppe Zugriff auf die Tools und Informationen von {{name}} erlauben?",
     "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen.",
-    "yourTeammate": "Dein Freund"
+    "yourTeammate": "Dein Freund",
+    "leaveAndDissolveHint": "Keine weiteren Mitglieder; löst die Gruppe auf und entfernt sie aus der Liste",
+    "transferLeaveTitle": "Inhaberschaft übertragen und verlassen",
+    "transferLeaveDescription": "Wähle eine neue Gruppenleitung aus, bevor du gehst. Deine Freunde verlassen diese Gruppe ebenfalls.",
+    "transferLeaveLabel": "Neue Gruppenleitung",
+    "transferLeaveConfirm": "Übertragen und verlassen",
+    "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
+    "hideQuiet": "Nur aus meiner Liste ausblenden"
   },
   "invitation": {
     "join": "Gruppe beitreten",
@@ -803,14 +840,13 @@
     "title": "Fehlgeschlagene Antworten",
     "one": "{{name}} konnte nicht antworten",
     "oneAnonymous": "1 fehlgeschlagene Antwort",
-    "many_one": "{{count}} fehlgeschlagene Antwort",
-    "many_other": "{{count}} fehlgeschlagene Antworten",
-    "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
-    "dismissAll": "Alle löschen"
+    "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
   },
   "topicCard": {
     "replyTopic": "Auf Thema antworten",
     "expand": "Erweitern",
-    "collapse": "Einklappen"
+    "collapse": "Einklappen",
+    "lockedBadge": "Gesperrt",
+    "viewTopic": "Thema ansehen"
   }
 }

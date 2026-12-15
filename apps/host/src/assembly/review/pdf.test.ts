@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { promises as fs } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
-import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { createHostReviewPdf } from './pdf.js';
-import { readPdfParserState } from './pdf-process.js';
+import { readPdfParserState, sampleWindowsPdfParser } from './pdf-process.js';
 import { collectRetiredPdfWorkspaces } from './pdf-workspace.js';
 
 const limits = { maxInputBytes: 1024, maxPages: 1, timeoutMs: 5000 };
@@ -20,6 +20,7 @@ const oldEnv = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: proces
 let sessionDir: string;
 let jobs: string;
 let supervisor: string;
+const linkedModules: string[] = [];
 
 function supervisorOptions() {
   return process.env.CINDY_TEST_SLOW_FS === '1' ? {
@@ -31,6 +32,21 @@ function supervisorOptions() {
 
 before(async () => {
   sessionDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy-review-pdf-test-'));
+  if (process.platform === 'win32') {
+    const req = createRequire(import.meta.url);
+    const linkDir = async (name: string, target: string) => {
+      const dest = path.join(sessionDir, 'node_modules', ...name.split('/'));
+      await mkdir(path.dirname(dest), { recursive: true });
+      await symlink(target, dest, 'junction');
+      linkedModules.push(dest);
+    };
+    const koffiDir = path.dirname(req.resolve('koffi'));
+    await linkDir('koffi', koffiDir);
+    const bindingName = `@koromix/koffi-win32-${process.arch}`;
+    const koffiReq = createRequire(path.join(koffiDir, 'package.json'));
+    const bindingDir = path.dirname(koffiReq.resolve(bindingName));
+    await linkDir(bindingName, bindingDir);
+  }
   Object.assign(process.env, { TMPDIR: sessionDir, TEMP: sessionDir, TMP: sessionDir, CINDY_PDF_TEST_SENTINEL: 'not-visible' });
   jobs = path.join(sessionDir, 'cindy-review-pdf-' + (process.getuid?.() ?? 'user'));
   supervisor = path.join(sessionDir, 'review-pdf-supervisor.mjs');
@@ -45,6 +61,9 @@ before(async () => {
 after(async () => {
   for (const [key, value] of Object.entries(oldEnv)) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  for (const link of linkedModules.splice(0)) {
+    await unlink(link).catch(() => {});
   }
   if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
 });
@@ -203,6 +222,105 @@ test('failed initial RSS lookup returns no worker bytes and leaves the slot reus
         /memory is unavailable/);
       await assert.rejects(access(path.join(jobs, 'no-rss.json')), { code: 'ENOENT' });
       assert.deepEqual((await readdir(jobs)).filter(name => name.startsWith('job-') && !name.endsWith('-unknown')), []);
+    }
+  } finally { await pool.dispose(); }
+});
+
+test('Linux RSS sampling rechecks a missing reading before reporting a live worker failure', { skip: process.platform !== 'linux' }, async () => {
+  const entry = path.join(sessionDir, 'linux-sample-supervisor.mjs');
+  const fixture = path.join(sessionDir, 'linux-sample');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import { promises as sampleFs, readFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const readSampleFile = sampleFs.readFile.bind(sampleFs);
+      let exitStat;
+      sampleFs.readFile = async (file, ...args) => {
+        if (file === exitStat?.file) return exitStat.stat;
+        if (typeof file !== 'string' || !file.startsWith('/proc/') || !file.endsWith('/status')) return readSampleFile(file, ...args);
+        const row = readFileSync(${JSON.stringify(fixture)}, 'utf8');
+        if (row === 'exiting' || row === 'zombie') {
+          const pid = Number(file.split('/')[2]);
+          const statFile = '/proc/' + pid + '/stat';
+          const stat = readFileSync(statFile, 'utf8');
+          const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+          if (Number(fields[1]) !== process.pid) throw new Error('Expected the fixture parser');
+          fields[0] = row === 'exiting' ? 'R' : 'Z';
+          fields[6] = row === 'exiting' ? '4' : '0';
+          exitStat = { file: statFile, stat: pid + ' (node) ' + fields.join(' ') };
+          setImmediate(() => process.kill(pid, 'SIGKILL'));
+        }
+        return 'State:\\tR (running)\\n' + (exitStat || row === 'missing' ? '' : 'VmRSS:\\t' + row + ' kB\\n');
+      };
+      syncBuiltinESMExports();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    for (const row of ['exiting', 'zombie']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /PDF worker exited/, row);
+    }
+    for (const row of ['missing', 'invalid', '0', '262145']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /memory limit or invalid reading/, row);
+    }
+    await writeFile(fixture, '262144');
+    assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok']);
+  } finally { await pool.dispose(); }
+});
+
+test('macOS RSS sampling preserves worker exit and rejects unusable live samples', { skip: process.platform !== 'darwin' }, async () => {
+  const entry = path.join(sessionDir, 'sample-supervisor.mjs');
+  const fixture = path.join(sessionDir, 'ps-sample');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import cp from 'node:child_process';
+      import { readFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { promisify as wrap } from 'node:util';
+      const realExec = wrap(cp.execFile);
+      cp.execFile = Object.assign(cp.execFile.bind(cp), { [wrap.custom]: async (file, args, options) => {
+        if (file !== '/bin/ps' || !args.at(-1).includes('rss=')) return realExec(file, args, options);
+        const row = readFileSync(${JSON.stringify(fixture)}, 'utf8');
+        if (row === 'EACCES') throw Object.assign(new Error(row), { code: row });
+        if (row === 'reaped') {
+          const pid = Number(args[1]);
+          const { promise, reject } = Promise.withResolvers();
+          const emit = cp.ChildProcess.prototype.emit;
+          cp.ChildProcess.prototype.emit = function(event, ...values) {
+            if (this.pid === pid && event === 'exit') reject(new Error('ps: process gone'));
+            if (this.pid === pid && event === 'close') {
+              setImmediate(() => emit.call(this, event, ...values));
+              return true;
+            }
+            return emit.call(this, event, ...values);
+          };
+          process.kill(pid, 'SIGKILL');
+          return promise;
+        }
+        if (row.startsWith('Z') || row.startsWith('?')) setImmediate(() => process.kill(Number(args[1]), 'SIGKILL'));
+        return { stdout: args.at(-1) === 'rss=' ? row.split(/\\s+/).at(-1) : row };
+      } });
+      syncBuiltinESMExports();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    for (const [row, error] of [
+      ['Z 0', /PDF worker exited/], ['Z+ 0', /PDF worker exited/], ['?E 0', /PDF worker exited/],
+      ['? 0', /PDF worker exited/], ['? 51552', /PDF worker exited/],
+      ['S 0', /memory limit or invalid reading/], ['R 262145', /memory limit or invalid reading/],
+      ['D 262145', /memory limit or invalid reading/],
+      ['S', /memory limit or invalid reading/],
+      ['EACCES', /memory is unavailable/], ['reaped', /PDF worker exited/],
+    ] as const) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), error, row);
+    }
+    for (const row of ['S+ 262144', 'D 262144', 'D+ 262144', 'DN 262144']) {
+      await writeFile(fixture, row);
+      assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok'], row);
     }
   } finally { await pool.dispose(); }
 });
@@ -430,4 +548,17 @@ test('Host shutdown has a deadline even if a filesystem operation never settles'
     syncBuiltinESMExports();
     await first;
   }
+});
+
+test('Windows native PDF parser probe reads creation identity and working set without PowerShell', { skip: process.platform !== 'win32' }, async () => {
+  const state = await readPdfParserState(process.pid);
+  assert.ok(state && state !== 'gone');
+  assert.equal(state.stopped, false);
+  assert.match(state.creationId, /^\d{1,19}$/);
+  const sample = sampleWindowsPdfParser(process.pid);
+  assert.ok(typeof sample === 'object');
+  assert.equal(sample.creationId, state.creationId);
+  assert.ok(Number.isSafeInteger(sample.workingSetBytes) && sample.workingSetBytes > 0);
+  assert.equal(await readPdfParserState(99_999_999), 'gone');
+  assert.equal(sampleWindowsPdfParser(99_999_999), 'exited');
 });

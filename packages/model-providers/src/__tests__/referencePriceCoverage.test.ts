@@ -442,3 +442,20 @@ describe("GPT-6.2 official reference prices", () => {
     expect(resolveBaseModelReferencePrice(registry, model, { ...options, at: "2026-11-16" })).toBeUndefined();
   });
 });
+
+describe("GPT-6.3 Astra official reference prices", () => {
+  it.each([
+    ["standard", 272000, 8, 40, 0.4, 10],
+    ["standard", 272001, 16, 60, 0.8, 20],
+    ["fast", 272000, 16, 80, 0.8, 20],
+    ["fast", 272001, 32, 120, 1.6, 40],
+    ["batch", 100000, 4, 20, 0.2, 5],
+    ["batch", 272001, 8, 30, 0.4, 10],
+  ] as const)("resolves %s tariff at %i input tokens", (variant, inputTokens, input, output, read, write) => {
+    const options = { at: "2026-12-11", officialOnly: true, variant, inputTokens };
+    expect(resolveModelReferencePrice(registry, "openai", "gpt-6.3-astra", options)?.price).toMatchObject({
+      currency: "USD", variant, inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read, cacheWritePerMtok: write,
+    });
+    expect(resolveBaseModelReferencePrice(registry, "gpt-6.3-astra", { ...options, at: "2026-12-10" })).toBeUndefined();
+  });
+});

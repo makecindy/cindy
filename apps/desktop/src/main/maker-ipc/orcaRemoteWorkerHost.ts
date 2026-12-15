@@ -144,6 +144,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     }
     const { row } = await deps.openSession({
       id: request.sessionId,
+      ...(request.hidden === true ? { hiddenAt: Date.now() } : {}),
       assertCurrent: assertOwner,
       onPersistenceStarted: deps.onPersistenceStarted,
       deferGitInit: deps.deferGitInit,
@@ -182,7 +183,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw err;
       }
     });
-    deps.broadcastSessionCreated(row.id);
+    if (row.hiddenAt == null) deps.broadcastSessionCreated(row.id);
     if (companion && deps.notifyBotJoinedCollab) {
       void deps.notifyBotJoinedCollab({
         botId: companion.id,
@@ -221,6 +222,7 @@ export interface OrcaRemoteWorkerExistingSession {
 export interface OrcaRemoteWorkerHostDeps {
   getCaller(): OrcaRemoteWorkerCaller | null;
   supportsAgentDevice?: boolean;
+  supportsModelCatalogSnapshot?: boolean;
   supportsModelGroup?: boolean;
   supportsPluginEngines?: boolean;
   supportsCompanionWorker?: boolean;
@@ -281,12 +283,15 @@ function requireCaller(caller: OrcaRemoteWorkerCaller | null): OrcaRemoteWorkerC
 }
 
 export function createRemoteWorkerModelsHandler(
-  deps: Pick<OrcaRemoteWorkerHostDeps, 'getCaller' | 'readModels'>,
+  deps: Pick<OrcaRemoteWorkerHostDeps, 'getCaller' | 'readModels' | 'supportsModelCatalogSnapshot'>,
 ) {
   return async (raw: unknown): Promise<OrcaRemoteWorkerModelsResult> => {
     requireCaller(deps.getCaller());
     if (!deps.readModels) fail('UNSUPPORTED_CAPABILITY', 'remote Worker model discovery is unavailable');
-    return deps.readModels(parseOrcaRemoteWorkerModelsRequest(raw));
+    const request = parseOrcaRemoteWorkerModelsRequest(raw);
+    if ((request.snapshotOnly || request.omitLocations) && !deps.supportsModelCatalogSnapshot)
+      fail('UNSUPPORTED_CAPABILITY', 'Model catalog snapshots are unavailable');
+    return deps.readModels(request);
   };
 }
 
@@ -299,6 +304,7 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         workerBridge: true,
         archiveReasons: true,
         ...(deps.readModels && deps.supportsAgentDevice !== false ? { agentDevice: true } : {}),
+        ...(deps.readModels && deps.supportsModelCatalogSnapshot ? { modelCatalogSnapshot: true } : {}),
         ...(deps.supportsModelGroup ? { modelGroup: true } : {}),
         ...(deps.supportsPluginEngines ? { pluginEngines: true } : {}),
         ...(deps.supportsCompanionWorker ? { companionWorker: true } : {}),

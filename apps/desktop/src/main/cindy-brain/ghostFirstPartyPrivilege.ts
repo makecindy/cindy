@@ -1,4 +1,5 @@
 import type { PluginScope } from '@cindy/plugin-protocol';
+import { PUBLIC_SLACK_PLUGIN_ID, SLACK_OAUTH_BROKER_SLUG } from '@cindy/maker-shared/slack-plugin';
 
 import { GHOST_OFFICIAL_ID_PREFIX, isOfficialGhostId } from '../../shared/ghost.js';
 
@@ -230,11 +231,21 @@ export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string 
     ? organization.organizationId : null;
 }
 
+export function isTrustedPublicSlackBrokerPackage(facts: GhostFirstPartyFacts): boolean {
+  if (facts.ghostId !== PUBLIC_SLACK_PLUGIN_ID || facts.namespace !== null) return false;
+  if (isTrustedPublicMarketPackage(facts)) return true;
+  return facts.builtin && facts.trustedSource?.kind === 'builtin-official' && hasTrustedFirstPartySource(facts);
+}
+
 export function authorizeGhostTokenBroker(
   _ghostId: string,
   load: { kind: 'ready'; facts: GhostFirstPartyFacts } | { kind: string },
+  brokerSlug?: string,
 ): boolean {
   if (load.kind !== 'ready' || !('facts' in load)) return false;
+  if (brokerSlug === SLACK_OAUTH_BROKER_SLUG) {
+    return isTrustedPublicSlackBrokerPackage(load.facts);
+  }
   return resolveGhostFirstPartyPrivilege(load.facts).brokerEligible;
 }
 

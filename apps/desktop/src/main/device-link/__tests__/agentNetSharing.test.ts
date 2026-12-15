@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { dialog } from 'electron';
 import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyRequestProof } from '@cindy/agent-net-relay';
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
@@ -16,9 +18,10 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   sessionRoute: null as null | ((peer: string) => unknown),
   diagnostic: vi.fn(),
   scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', officialBase: '', agentNetActive: true,
-  generation: 0, projection: 0,
+  generation: 0, projection: 0, relayBase: null as string | null,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => '/unit-only-vault' }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => {
     if (!state.files.has(file)) throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
@@ -58,7 +61,9 @@ vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: 
 vi.mock('../../localDb/sharedTasks.js', () => ({ createSharedTaskJournal: () => ({ latest: async () => [] }) }));
 vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => true,
   readRelayConfig: () => state.config,
-  relayDataPath: (area: string, file: string) => '/unit-only-vault/' + state.key + '/' + (area === 'agent-net' ? (file === 'sharing-v3.enc' ? file : 'sharing.enc') : area + '/' + file) }));
+  relayDataPath: (area: string, file: string) => state.relayBase
+    ? path.join(state.relayBase, area, file)
+    : '/unit-only-vault/' + state.key + '/' + (area === 'agent-net' ? (file === 'sharing-v3.enc' ? file : 'sharing.enc') : area + '/' + file) }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.relay }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled, remoteControlEnabled: true }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
@@ -80,7 +85,8 @@ import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProvider
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
-import { getReceivedShares, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
+import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';
+import { findReceivedShareForExecution, getReceivedShares, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -98,9 +104,17 @@ function unitIdentityCard() {
   return { card: ['e30', Buffer.from(JSON.stringify({ iat, exp })).toString('base64url'), UNIT_CARD_SIGNATURE].join('.'),
     expiresAt: new Date(exp * 1000).toISOString() };
 }
+import { sharingVaultFiles } from '../agentNetSharingVaultCore.js';
 beforeEach(() => {
+  vi.spyOn(sharingVaultFiles, 'read').mockImplementation((_root, file) => state.files.get(file) ?? null);
+  vi.spyOn(sharingVaultFiles, 'publish').mockImplementation((_root, file, cipher, check) => {
+    check();
+    state.files.set(file, cipher);
+    state.writes.push(file);
+  });
   state.generation++;
   state.projection = 0;
+  state.relayBase = null;
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
@@ -921,6 +935,145 @@ it('backs off received-list failures and resets only after fresh confirmation', 
   expect((await providerShareApi.listReceived()).authorityIncomplete).toBeUndefined();
   state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
   expect((await providerShareApi.listReceived()).retryAfterMs).toBe(5_000);
+});
+
+function installShareTestSleep(platform: NodeJS.Platform) {
+  const events = new EventEmitter();
+  const subscribe: SleepAwareDeps['subscribe'] = (event, listener) => {
+    events.on(event, listener);
+    return () => { events.off(event, listener); };
+  };
+  const dispose = installSleepAware({
+    platform, subscribe, now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+    startSampling(sample, interval) {
+      const timer = setInterval(sample, interval);
+      return () => clearInterval(timer);
+    },
+  });
+  return { events, dispose };
+}
+
+it.each(['none', 'short', 'long'])('routes a healthy share after %s sleep', async sleep => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const tracker = installShareTestSleep('darwin');
+  const share = { shareId: 'wake-healthy', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const reads = state.card.mock.calls.length;
+    if (sleep !== 'none') {
+      tracker.events.emit('suspend');
+      if (sleep === 'long') {
+        state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+      }
+      await vi.advanceTimersByTimeAsync(sleep === 'short' ? 30_000 : 125_000);
+      tracker.events.emit('resume');
+    }
+    if (sleep === 'long') {
+      state.card.mockResolvedValue({ shares: [share] });
+      expect(findReceivedShareForExecution(share.shareId)).toBeNull();
+      await expect(resolveRemoteAgentTargetWhenReady('share:wake-healthy')).rejects.toThrow('shared provider service is unavailable');
+      await expect(resolveRemoteAgentTargetWhenReady('share:wake-healthy', { retryDirectory: true }))
+        .resolves.toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+    }
+    expect(findReceivedShareForExecution(share.shareId)).toEqual(share);
+    await expect(resolveRemoteAgentTargetWhenReady('share:wake-healthy'))
+      .resolves.toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+    if (sleep !== 'long') expect(state.card).toHaveBeenCalledTimes(reads);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['darwin', 'linux'] as const)('keeps one received-list budget across suspend on %s', async (platform) => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const share = { shareId: 'wake-share', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  const tracker = installShareTestSleep(platform);
+  try {
+    const changed = vi.fn();
+    startProviderShareGuest({ changed, settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    expect(getReceivedShares()).toEqual([share]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    tracker.events.emit('suspend');
+    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    await vi.advanceTimersByTimeAsync(180_000);
+    tracker.events.emit('resume');
+    const authority = await providerShareApi.listReceived();
+    const expected = platform === 'darwin' ? 105_000 : 0;
+    expect(authority.shareBudgets).toEqual([{ shareId: share.shareId, remainingMs: expected }]);
+    expect(getReceivedShares()).toEqual(platform === 'darwin' ? [share] : []);
+    expect(() => resolveRemoteAgentTarget('share:wake-share')).toThrow();
+    if (expected) {
+      vi.setSystemTime(Date.now() - 10_000);
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(getReceivedShares()).toEqual([share]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getReceivedShares()).toEqual([]);
+    }
+    tracker.events.emit('suspend');
+    await vi.advanceTimersByTimeAsync(180_000);
+    tracker.events.emit('resume');
+    expect((await providerShareApi.listReceived()).shareBudgets).toEqual([{ shareId: share.shareId, remainingMs: 0 }]);
+    expect(getReceivedShares()).toEqual([]);
+
+    state.card.mockResolvedValue({ shares: [share] });
+    await refreshReceivedShares('network-recovered');
+    expect(getReceivedShares()).toEqual([share]);
+    expect(resolveRemoteAgentTarget('share:wake-share')).toBe(providerShareHostPeer('wake-share', 'remote-host'));
+    expect(changed).toHaveBeenLastCalledWith([share], true);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([403, 'paused', 'removed'])('applies %s immediately after a transport failure on wake', async outcome => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const share = { shareId: 'wake-denial', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  const tracker = installShareTestSleep('darwin');
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    expect(resolveRemoteAgentTarget('share:wake-denial')).toBe(providerShareHostPeer('wake-denial', 'remote-host'));
+    tracker.events.emit('suspend');
+    await vi.advanceTimersByTimeAsync(125_000);
+    tracker.events.emit('resume');
+    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    await refreshReceivedShares('offline');
+    expect(getReceivedShares()).toEqual([share]);
+
+    if (typeof outcome === 'number') state.card.mockRejectedValue({ status: outcome });
+    else state.card.mockResolvedValue({ shares: outcome === 'paused' ? [{ ...share, status: outcome }] : [] });
+    await refreshReceivedShares('authoritative-response');
+    expect(() => resolveRemoteAgentTarget('share:wake-denial')).toThrow();
+    expect(getReceivedShares()).toEqual(outcome === 'paused' ? [{ ...share, status: 'paused' }] : []);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {
@@ -3336,4 +3489,16 @@ it('does not flag or back up a decryptable sharing vault when runtime route vali
   expect(agentNetSharingVaultUnreadable()).toBe(false);
   expect(backupUnreadableAgentNetSharingVaults()).toBe(0);
   expect(state.files.get(v3Path)).toBe(decryptableInvalidRoutePayload);
+});
+
+it('roots no-owner temp fallback vault reads under os.tmpdir() instead of getUserDataDir()', () => {
+  stopAgentNetSharing();
+  const tmpRoot = path.resolve(os.tmpdir());
+  state.relayBase = path.join(tmpRoot, 'cindy-no-session', String(process.pid), 'self-hosted-relay');
+  const readSpy = vi.spyOn(sharingVaultFiles, 'read');
+  readSpy.mockClear();
+
+  expect(agentNetSharingRoute('provider-share', 'missing-share')).toBeNull();
+  expect(readSpy).toHaveBeenCalledWith(tmpRoot, path.join(state.relayBase, 'agent-net', 'sharing-v2.enc'));
+  expect(readSpy).toHaveBeenCalledWith(tmpRoot, path.join(state.relayBase, 'agent-net', 'sharing-v3.enc'));
 });

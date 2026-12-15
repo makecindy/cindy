@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { remoteSessionStore } from './remoteSessionStore';
 import {
   applyRemoteProjectArchive,
@@ -22,7 +22,7 @@ export interface RunProjectArchiveInput {
 
 export function useProjectArchiveAction() {
   const { t } = useTranslation();
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [busy, setBusy] = useState(false);
   const lockRef = useRef(false);
   const mountedRef = useRef(true);

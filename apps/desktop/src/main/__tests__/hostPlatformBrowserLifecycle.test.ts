@@ -23,6 +23,8 @@ vi.mock('@cindy/maker-shared/host-platform-rpc', () => ({ createHostPlatformRpc:
 } }));
 vi.mock('../authManager.js', () => ({ getAuthState: () => ({ user: { id: 'owner' } }) }));
 vi.mock('../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'scope', isAppSessionBoundaryPending: () => false }));
+vi.mock('../plugin-contributions/host.js', () => ({ contributionTransferStatus: vi.fn() }));
+vi.mock('../plugin-publisher/host.js', () => ({ readOwnedPublisherTransfer: vi.fn() }));
 vi.mock('../mcp-integrations/computer.desktop.js', () => ({
   getComputerMcpDeps: () => ({}),
   cleanupComputerDriverSession: vi.fn(),

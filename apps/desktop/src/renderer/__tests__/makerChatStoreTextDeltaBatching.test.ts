@@ -286,6 +286,7 @@ function installElectronBridge(): void {
   const w = globalThis as unknown as { window: Record<string, unknown> };
   w.window = {
     electronAPI: {
+      remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
       maker: {
         input,
         onInputProjection: (cb: (data: unknown) => void) => {
@@ -3282,6 +3283,26 @@ describe('makerChatStore text delta batching', () => {
     );
   });
 
+  it('restores a plugin engine reading of zero over the cached usage when reopening a task', async () => {
+    emitStatus({ status: 'Done', isRunning: false, contextTokens: 400, contextWindow: 800 });
+    vi.mocked(sessionService.get).mockResolvedValue({
+      agentKind: 'acp', contextTokens: 0, contextWindow: 500,
+    } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 0, contextWindow: 500 });
+  });
+
+  it('keeps the newer live plugin reading when the reopen request finishes late', async () => {
+    let resolve!: (row: Awaited<ReturnType<typeof sessionService.get>>) => void;
+    vi.mocked(sessionService.get).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    emitStatus({ status: 'running', isRunning: true, contextTokens: 123, contextWindow: 800 });
+    resolve({ agentKind: 'acp', contextTokens: 0, contextWindow: 500 } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 123, contextWindow: 800 });
+  });
+
   it('accepts valid lower context snapshots on Done status', () => {
     emitStatus({
       status: 'Done',
@@ -3692,6 +3713,10 @@ describe('makerChatStore text delta batching', () => {
     expect(input.retryLastError).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).toHaveBeenCalledOnce();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain('LiteLLM_VerificationTokenTable');
+    expect(errorBannerLog).toHaveBeenCalledWith(
+      'SDK error surfaced to user',
+      expect.stringContaining('LiteLLM_VerificationTokenTable'),
+    );
   });
 
   it('deferred persist IPC 回执只绑定 persistId，写失败时离开视图也不清 live error', async () => {
@@ -5259,6 +5284,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
 
     expect(
       deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue'),
@@ -6195,6 +6221,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(steer).resolves.toBe(true);
 
     expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:steer')).toBe(
       false,
@@ -7363,6 +7390,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
     const optimisticSnapshot = makerChatStore.getSnapshot(SESSION_ID);
     expect([
       ...optimisticSnapshot.messages,
@@ -7375,7 +7403,7 @@ describe('makerChatStore text delta batching', () => {
     resolvePreflight(true);
 
     await expect(send).resolves.toBe(true);
-    expect(enqueueCalls).toBe(1);
+    await vi.waitFor(() => expect(enqueueCalls).toBe(1));
   });
 
   it('does not LRU-evict a remote optimistic message while its annotation is materializing', async () => {
@@ -7733,6 +7761,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
     makerChatStore.clearSession(SESSION_ID);
     await flushPromises();
     resolvePreflight(true);

@@ -60,7 +60,7 @@ function isDisabled(server: McpServer): boolean {
   return server.disabled === true;
 }
 
-async function importJsonIntoToml(item: MigrationItem): Promise<ConvertOutcome> {
+async function importJsonIntoToml(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
   const sourceJson = await readJsonIfExists(item.source);
   if (!sourceJson) return { status: 'skipped', detail: '源 .mcp.json 不存在' };
   const sourceServers = extractMcpServersFromJson(sourceJson);
@@ -97,12 +97,14 @@ async function importJsonIntoToml(item: MigrationItem): Promise<ConvertOutcome> 
 
   target.mcp_servers = mergedServers as unknown as Record<string, unknown>;
 
+  assertBeforeWrite?.();
   await fs.mkdir(path.dirname(item.target), { recursive: true });
+  assertBeforeWrite?.();
   await fs.writeFile(item.target, stringifyToml(target), 'utf8');
   return { status: 'success', detail: `新增 ${added} 个 server` };
 }
 
-async function importTomlIntoJson(item: MigrationItem): Promise<ConvertOutcome> {
+async function importTomlIntoJson(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
   let sourceToml: Record<string, unknown> | null;
   try {
     sourceToml = await readTomlIfExists(item.source);
@@ -132,12 +134,14 @@ async function importTomlIntoJson(item: MigrationItem): Promise<ConvertOutcome> 
   if (added === 0) return { status: 'skipped', detail: '已存在' };
 
   targetJson.mcpServers = mergedServers;
+  assertBeforeWrite?.();
   await fs.mkdir(path.dirname(item.target), { recursive: true });
+  assertBeforeWrite?.();
   await fs.writeFile(item.target, JSON.stringify(targetJson, null, 2), 'utf8');
   return { status: 'success', detail: `新增 ${added} 个 server` };
 }
 
-export async function convertMcp(item: MigrationItem): Promise<ConvertOutcome> {
-  if (item.direction === 'to-codex') return importJsonIntoToml(item);
-  return importTomlIntoJson(item);
+export async function convertMcp(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
+  if (item.direction === 'to-codex') return importJsonIntoToml(item, assertBeforeWrite);
+  return importTomlIntoJson(item, assertBeforeWrite);
 }

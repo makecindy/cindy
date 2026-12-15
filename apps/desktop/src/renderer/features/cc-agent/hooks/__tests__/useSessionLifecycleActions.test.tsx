@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => ({
   cleanupSessionLayoutPrefs: vi.fn(),
   cleanupSessionImages: vi.fn(),
   scheduleDelete: vi.fn(),
+  scheduleGet: vi.fn(),
+  schedulePause: vi.fn(),
+  scheduleResume: vi.fn(),
   deviceLinkInvoke: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
@@ -170,7 +173,12 @@ beforeEach(() => {
     value: {
       cleanupSessionImages: mocks.cleanupSessionImages,
       cleanupStagedChatAttachments: mocks.cleanupStagedChatAttachments,
-      maker: { schedule: { delete: mocks.scheduleDelete } },
+      maker: { schedule: {
+        delete: mocks.scheduleDelete,
+        get: mocks.scheduleGet,
+        pause: mocks.schedulePause,
+        resume: mocks.scheduleResume,
+      } },
       deviceLink: { invoke: mocks.deviceLinkInvoke },
     },
   });
@@ -1101,11 +1109,28 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
-  it('deletes confirmed linked automations only after archive write succeeds, and keeps them on archive failure', async () => {
+  it('pauses confirmed automations before archiving, deletes on success and conditionally resumes on failure', async () => {
     const schedules = [
-      { id: 'sched-local', name: 'PR #1', deviceId: null, deletable: true },
-      { id: 'sched-remote', name: 'PR #2', deviceId: 'mac-2', deletable: true },
+      { id: 'sched-local', name: 'PR #1', targetSessionId: 'session-1', deviceId: null, deletable: true },
+      { id: 'sched-remote', name: 'PR #2', targetSessionId: 'worker-2', deviceId: 'mac-2', deletable: true },
     ];
+    const pausedIds = new Set<string>();
+    const snapshot = (id: string) => ({
+      ...schedules.find(item => item.id === id),
+      source: 'user',
+      status: pausedIds.has(id) ? 'paused' : 'active',
+      createdAt: 10,
+      updatedAt: pausedIds.has(id) ? 20 : 10,
+    });
+    mocks.scheduleGet.mockImplementation(snapshot);
+    mocks.schedulePause.mockImplementation((id: string) => {
+      pausedIds.add(id);
+      return snapshot(id);
+    });
+    mocks.deviceLinkInvoke.mockImplementation((_deviceId: string, channel: string, [id]: [string]) => {
+      if (channel === 'maker:schedule:pause') pausedIds.add(id);
+      return snapshot(id);
+    });
     const { result } = renderHook(() => useSessionLifecycleActions());
 
     await act(async () => {
@@ -1119,6 +1144,10 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     });
 
     expect(mocks.setStatus).toHaveBeenCalledWith('session-1', 'archived', { kind: 'local' }, true);
+    expect(mocks.schedulePause).toHaveBeenCalledWith('sched-local');
+    expect(mocks.schedulePause.mock.invocationCallOrder[0]).toBeLessThan(mocks.setStatus.mock.invocationCallOrder[0]);
+    expect(mocks.deviceLinkInvoke).toHaveBeenNthCalledWith(2, 'mac-2', 'maker:schedule:pause', ['sched-remote']);
+    expect(mocks.deviceLinkInvoke.mock.invocationCallOrder[1]).toBeLessThan(mocks.setStatus.mock.invocationCallOrder[0]);
     expect(mocks.scheduleDelete).toHaveBeenCalledWith('sched-local');
     expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith('mac-2', 'maker:schedule:delete', ['sched-remote']);
     expect(mocks.setStatus.mock.invocationCallOrder[0]).toBeLessThan(
@@ -1126,6 +1155,7 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     );
     expect(mocks.toastError).not.toHaveBeenCalled();
 
+    pausedIds.clear();
     mocks.scheduleDelete.mockClear();
     mocks.deviceLinkInvoke.mockClear();
     mocks.toastError.mockClear();
@@ -1142,9 +1172,12 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     });
 
     expect(mocks.scheduleDelete).not.toHaveBeenCalled();
-    expect(mocks.deviceLinkInvoke).not.toHaveBeenCalled();
+    expect(mocks.deviceLinkInvoke).not.toHaveBeenCalledWith('mac-2', 'maker:schedule:delete', ['sched-remote']);
+    expect(mocks.scheduleResume).toHaveBeenCalledWith('sched-local', snapshot('sched-local'));
+    expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith('mac-2', 'maker:schedule:resume', ['sched-remote', snapshot('sched-remote')]);
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
 
+    pausedIds.clear();
     mocks.toastError.mockClear();
     mocks.scheduleDelete.mockRejectedValueOnce(new Error('scheduler busy'));
 

@@ -30,6 +30,8 @@ interface PermissionPromptProps {
 
 export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
   if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return input.source;
+  if ((toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') &&
+      typeof input.saved_team_id === 'string' && Array.isArray(input.workers)) return JSON.stringify(input, null, 2);
   const action = describePermissionAction(toolName, input);
   if (action.kind !== 'tool') return action.preview;
   const text = JSON.stringify(input, null, 2);

@@ -5,6 +5,7 @@ export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
   onHoldStart?(): void;
+  onHoldActiveChange?(active: boolean): void;
   testID?: string;
 }
 

@@ -146,6 +146,7 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'orca_disable',
   'session_running_race',
   'turn_not_dispatched',
+  'unattended_permission_blocked',
 ]);
 
 export const SYSTEM_PERMISSION_DENIAL_PREFIXES: readonly string[] = Object.freeze([
@@ -172,14 +173,20 @@ export function isPermissionConfirmationTimeoutReason(reason: unknown): reason i
 
 export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it before the confirmation timed out; the user did not reject it. Do not retry the same call automatically. Use an approach that does not need confirmation, or tell the user this step needs their confirmation.';
 
+export const PERMISSION_UNATTENDED_BLOCKED_GUIDANCE = 'This scheduled run is unattended and an earlier permission confirmation timed out or had no approval channel; the user did not reject it. Do not retry interactive permission calls in this run. Use a non-interactive path or stop and report which permission is needed.';
+
 export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
   const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
     : source === 'user' ? 'User denied this tool call via Cindy'
       : 'Cindy could not approve this tool call';
-  if (source === 'system' && isPermissionConfirmationTimeoutReason(reason?.trim())) {
-    return `${label} (${reason!.trim().slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
+  const trimmed = reason?.trim();
+  if (source === 'system' && trimmed === 'unattended_permission_blocked') {
+    return `${label} (${trimmed}). ${PERMISSION_UNATTENDED_BLOCKED_GUIDANCE}`;
   }
-  const detail = reason?.trim().slice(0, 240);
+  if (source === 'system' && isPermissionConfirmationTimeoutReason(trimmed)) {
+    return `${label} (${trimmed!.slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
+  }
+  const detail = trimmed?.slice(0, 240);
   return detail ? `${label}: ${detail}` : `${label}.`;
 }
 

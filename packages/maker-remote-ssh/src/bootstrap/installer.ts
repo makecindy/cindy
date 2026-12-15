@@ -322,7 +322,7 @@ export async function installRemoteAgent(
 }
 
 export async function uninstallRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
 ): Promise<void> {
   const kind: RemoteAgentKind = agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'claude-code';
@@ -458,7 +458,7 @@ export interface CodexAuthState {
   remoteMtime: string | null;
 }
 
-export async function checkRemoteCodexAuth(host: RemoteHost): Promise<CodexAuthState> {
+export async function checkRemoteCodexAuth(host: Pick<RemoteHost, 'exec'>): Promise<CodexAuthState> {
   const script = String.raw`#!/usr/bin/env bash
 set -u
 F="$HOME/.xdt-server/v1/codex-home/auth.json"
@@ -487,7 +487,7 @@ printf 'EXISTS %s\n' "$M"
 }
 
 export async function pushRemoteCodexAuth(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   authJsonContent: string,
 ): Promise<void> {
   if (!authJsonContent.trim()) {
@@ -500,9 +500,11 @@ F="$DIR/auth.json"
 mkdir -p "$DIR"
 chmod 700 "$DIR" 2>/dev/null || true
 # Atomic write via tmp + rename — never have a half-written auth.json on disk.
-TMP="$F.xdt-tmp-$$"
+umask 077
+TMP=$(mktemp "$DIR/.auth.XXXXXXXX")
+trap 'rm -f "$TMP"' EXIT
 cat > "$TMP"
-chmod 600 "$TMP"
+[ "$(wc -c < "$TMP")" -eq ${Buffer.byteLength(authJsonContent, 'utf8')} ]
 mv "$TMP" "$F"
 printf 'OK\n'
 `;

@@ -177,6 +177,7 @@ export function ActionInfoRow({
   onPress,
   selected,
   testID,
+  trailing,
   value = '',
 }: {
   accessibilityLabel: string;
@@ -189,6 +190,7 @@ export function ActionInfoRow({
   onPress?(): void;
   selected?: boolean;
   testID?: string;
+  trailing?: ReactNode;
   value?: string;
 }) {
   const styles = useSettingsRowStyles();
@@ -207,6 +209,7 @@ export function ActionInfoRow({
       <View style={styles.rowLine}>
         {lead}
         <Text style={[styles.rowLabel, destructive && { color: colors.destructive }]}>{label}</Text>
+        {trailing}
         {value ? <Text style={styles.rowValue} numberOfLines={1}>{value}</Text> : null}
         {chevron ? <ChevronRight color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} /> : null}
       </View>

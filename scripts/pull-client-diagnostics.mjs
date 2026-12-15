@@ -808,6 +808,8 @@ export function normalizeRecord(raw, context = {}) {
   }
   let code = stringField(raw, 'code')
     || (hasStructuredMsg && typeof parsedMsg.code === 'string' ? parsedMsg.code.trim() : '');
+  const structuredMeta = parseMaybeJsonObject(field(raw, 'meta'))
+    ?? (hasStructuredMsg ? parseMaybeJsonObject(parsedMsg.meta) : null);
   let clusterText = message;
   if (isClientLog) {
     const parsedClientMsg = parseMaybeJsonObject(message);
@@ -815,6 +817,16 @@ export function normalizeRecord(raw, context = {}) {
       if (!code) code = parsedClientMsg.event.slice(0, 120);
       const keys = Object.keys(parsedClientMsg).filter((key) => key !== 'event').sort();
       clusterText = `${parsedClientMsg.event} {${keys.join(',')}}`;
+    }
+  } else if (structuredMeta) {
+    const metaChannel = typeof structuredMeta.channel === 'string' ? structuredMeta.channel.trim() : '';
+    const metaAction = typeof structuredMeta.action === 'string' ? structuredMeta.action.trim() : '';
+    const metaPhase = typeof structuredMeta.phase === 'string' ? structuredMeta.phase.trim() : '';
+    const qualifier = metaChannel
+      || metaAction
+      || (metaPhase && (message === 'sync phase failed' || message === 'turn relay configuration unavailable') ? metaPhase : '');
+    if (qualifier) {
+      clusterText = message ? `[${qualifier}] ${message}` : `[${qualifier}]`;
     }
   }
   const appVersion = stringField(raw, 'appVersion');
@@ -841,6 +853,7 @@ export function normalizeRecord(raw, context = {}) {
     region: stringField(raw, 'region') || context.region || '',
     accountId: stringField(raw, 'accountId', 'userId'),
     deviceId: stringField(raw, 'deviceId'),
+    clientSessionId: stringField(raw, 'clientSessionId'),
     uploadCode: stringField(raw, 'uploadCode'),
     repeatCount,
   };
@@ -936,6 +949,7 @@ export function clusterDiagnosticEvents(events, filters = {}) {
         buildVersions: boundedSet(),
         accountIds: boundedSet(),
         deviceIds: boundedSet(),
+        clientSessionIds: boundedSet(),
         peerIds: boundedSet(),
         uploadCodes: boundedSet(),
         sample: null,
@@ -959,6 +973,7 @@ export function clusterDiagnosticEvents(events, filters = {}) {
     addToSet(cluster.buildVersions, event.buildVersion);
     addToSet(cluster.accountIds, event.accountId);
     addToSet(cluster.deviceIds, event.deviceId);
+    addToSet(cluster.clientSessionIds, event.clientSessionId);
     addToSet(cluster.peerIds, event.peerId);
     addToSet(cluster.uploadCodes, event.uploadCode);
   }
@@ -995,6 +1010,7 @@ export function clusterDiagnosticEvents(events, filters = {}) {
     uploadCodes: sortedValues(cluster.uploadCodes),
     affectedAccounts: cluster.accountIds.total.size,
     affectedDevices: cluster.deviceIds.total.size,
+    affectedSessions: cluster.clientSessionIds.total.size,
     sampleRoute: cluster.sample.route || null,
     sampleMessage: cluster.sample.message.slice(0, MAX_SAMPLE_MESSAGE),
     sampleStack: cluster.sample.stack ? cluster.sample.stack.slice(0, MAX_SAMPLE_STACK) : null,
@@ -1129,7 +1145,7 @@ export function formatTextReport(report) {
     lines.push(`Top ${report.clusters.length} 异常:`);
     for (const cluster of report.clusters) {
       lines.push(`${String(cluster.rank).padStart(3)}. [${t(cluster.level)}] ${t(cluster.platform)} · ${t(cluster.category)}/${t(cluster.code)} ×${cluster.count}`
-        + `  最近 ${t(cluster.lastSeen ?? '-')}  版本 ${t(displayList(cluster.buildVersions))}  账号 ${cluster.affectedAccounts} 设备 ${cluster.affectedDevices}`);
+        + `  最近 ${t(cluster.lastSeen ?? '-')}  版本 ${t(displayList(cluster.buildVersions))}  账号 ${cluster.affectedAccounts} 设备 ${cluster.affectedDevices} 会话 ${cluster.affectedSessions}`);
       lines.push(`     ${t(cluster.normalizedMessage || '(空消息)')}`);
       if (cluster.sampleRoute) lines.push(`     route: ${t(cluster.sampleRoute)}`);
       if (cluster.uploadCodes.length > 0) lines.push(`     上传码: ${t(displayList(cluster.uploadCodes))}`);

@@ -9,6 +9,7 @@ export interface PendingRemoteDraftClear {
   baseRevision?: number;
   clearedAt: number;
   reason: ComposerDraftClearReason;
+  requiresAck?: true;
 }
 
 export interface SyncedComposerDraftCacheEntry {
@@ -31,6 +32,7 @@ const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const entryMutationEpochs = new Map<string, number>();
+const ownerIndexEdits = new Map<string, Map<string, boolean>>();
 let storeResetEpoch = 0;
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
@@ -148,6 +150,7 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
                 : {}),
               clearedAt: parsed.pendingClear.clearedAt,
               reason: parsed.pendingClear.reason ?? 'manual',
+              ...(parsed.pendingClear.requiresAck === true ? { requiresAck: true as const } : {}),
             },
           }
         : {}),
@@ -166,19 +169,34 @@ async function trackKeyInOwnerIndex(
   sessionKey: string,
   present: boolean,
 ): Promise<void> {
-  const idxKey = makeIndexStorageKey(accountKey);
   const member = `${deviceId}\u0000${sessionKey}`;
-  try {
-    const raw = await AsyncStorage.getItem(idxKey);
-    const list: string[] = raw ? (JSON.parse(raw) as string[]) : [];
-    const set = new Set(Array.isArray(list) ? list : []);
-    const changed = present ? !set.has(member) : set.has(member);
-    if (!changed) return;
-    if (present) set.add(member);
-    else set.delete(member);
-    await AsyncStorage.setItem(idxKey, JSON.stringify([...set]));
-  } catch {
+  const pending = ownerIndexEdits.get(accountKey);
+  if (pending) {
+    pending.set(member, present);
+    return;
   }
+  const idxKey = makeIndexStorageKey(accountKey);
+  const edits = new Map([[member, present]]);
+  ownerIndexEdits.set(accountKey, edits);
+  while (edits.size) {
+    const batch = new Map(edits);
+    edits.clear();
+    try {
+      const raw = await AsyncStorage.getItem(idxKey);
+      const list: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+      const set = new Set(Array.isArray(list) ? list : []);
+      let changed = false;
+      for (const [key, keep] of batch) {
+        if (set.has(key) === keep) continue;
+        if (keep) set.add(key);
+        else set.delete(key);
+        changed = true;
+      }
+      if (changed) await AsyncStorage.setItem(idxKey, JSON.stringify([...set]));
+    } catch {
+    }
+  }
+  ownerIndexEdits.delete(accountKey);
 }
 
 function flushEntryToStorage(
@@ -231,8 +249,9 @@ export async function readSyncedComposerDraft(
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
-    if ((entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
-      return memoryCache.get(cKey);
+    const current = memoryCache.get(cKey);
+    if (current || (entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
+      return current;
     }
     const parsed = parseStoredEntry(raw);
     if (!parsed) return undefined;
