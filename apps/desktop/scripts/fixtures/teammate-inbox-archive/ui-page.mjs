@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 
+async function expandSection(panel, id) {
+  const header = panel.getByTestId(`bot-glance-section-${id}`).locator('button[aria-expanded]').first();
+  if (await header.getAttribute('aria-expanded') === 'false') await header.click();
+}
+
 export default {
   name: 'teammate-inbox-archive',
   entry: './fixture.tsx',
@@ -31,7 +36,9 @@ export default {
   },
   cases: { default: { about: 'Archive a row, move it to processed, and undo from the toast' } },
   async ready(page) {
-    await page.getByTestId('bot-glance-panel').getByText('整理项目反馈', { exact: true }).first().waitFor();
+    const panel = page.getByTestId('bot-glance-panel');
+    await expandSection(panel, 'active');
+    await panel.getByText('整理项目反馈', { exact: true }).first().waitFor();
   },
   async check(page, ui) {
     const panel = page.getByTestId('bot-glance-panel');
@@ -47,6 +54,7 @@ export default {
     assert.ok(openBox.x + openBox.width <= rowBox.x + rowBox.width);
     await ui.capture('archive-on-hover', { locator: panel });
     await archive.click();
+    await expandSection(panel, 'archived');
     const processed = panel.getByTestId('bot-glance-section-archived').locator(taskSelector);
     await processed.waitFor();
     assert.equal(await task.count(), 1, 'Archiving moves the task instead of duplicating it');
