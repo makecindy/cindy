@@ -85,6 +85,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const canLeave = membership.canLeave && !dissolved;
   const transferCandidates = dissolved ? [] : membership.transferCandidates;
   const mustTransferToLeave = membership.mustTransferToLeave && !dissolved;
+  const canTransferToLeave = mustTransferToLeave && group.supportsGroupLeave === true;
   const mustDissolveToLeave = membership.mustDissolveToLeave && !dissolved;
   const ownBots = group.members.filter(member => member.actorKind === 'bot' && member.isOwned === true && member.assistant !== true && !!member.actorId);
   const writable = manager && online && !archived && (!direct || management.editable);
@@ -110,15 +111,14 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const companion = page.kind === 'companion' ? ownBots.find(member => member.actorId === page.actorId) : undefined;
   useEffect(() => {
     if ((page.kind === 'companion' && !companion) || ((page.kind === 'manage' || page.kind === 'edit') && !manager)
-      || (page.kind === 'transferLeave' && !mustTransferToLeave)
+      || (page.kind === 'transferLeave' && !canTransferToLeave)
       || ((page.kind === 'profile' || page.kind === 'inviteBots') && dissolved)) setPage({ kind: 'home' });
-  }, [page.kind, companion, manager, mustTransferToLeave, dissolved]);
+  }, [page.kind, companion, manager, canTransferToLeave, dissolved]);
+  const selectedTarget = page.kind === 'transferLeave' && canTransferToLeave
+    && transferCandidates.some(candidate => candidate.actorId === transferTargetId) ? transferTargetId : '';
   useEffect(() => {
-    if (page.kind !== 'transferLeave') return;
-    if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
-      setTransferTargetId(transferCandidates[0]?.actorId ?? '');
-    }
-  }, [page.kind, transferCandidates, transferTargetId]);
+    if (page.kind === 'transferLeave' && transferTargetId && !selectedTarget) setTransferTargetId('');
+  }, [page.kind, selectedTarget, transferTargetId]);
 
   async function run(write: () => Promise<unknown>, fallbackKey = 'groupChat.groupSettings.saveFailed') {
     if (busyRef.current) return false;
@@ -222,7 +222,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
         })} />;
   } else if (page.kind === 'transferLeave') {
     title = k('transferLeaveTitle');
-    const selectedTarget = transferCandidates.find(candidate => candidate.actorId === transferTargetId)?.actorId ?? transferCandidates[0]?.actorId ?? '';
     content = <TransferLeavePage k={k} candidates={transferCandidates} selectedId={selectedTarget} busy={busy}
       identityOf={identityOf} avatar={avatar} onSelect={setTransferTargetId} />;
     trailing = {
@@ -232,7 +231,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
       disabled: !online || !selectedTarget,
       testID: 'botGroup.settings.transferLeaveConfirm',
       onPress: () => {
-        if (!selectedTarget) return;
+        if (!online || !selectedTarget) return;
         void run(async () => {
           await act('leave', { transferToActorId: selectedTarget });
           void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
@@ -378,7 +377,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
             testID="botGroup.settings.leaveGroup">
             {canLeave && group.supportsGroupLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
               disabled={!online || busy} onPress={() => lifecycle('leave')} testID="botGroup.settings.leave" /> : null}
-            {mustTransferToLeave && group.supportsGroupLeave ? <ActionInfoRow destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
+            {canTransferToLeave ? <ActionInfoRow destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
               disabled={!online || busy} onPress={openTransferLeave} testID="botGroup.settings.leave" /> : null}
             {mustDissolveToLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leaveAndDissolve')} accessibilityLabel={t('groupChat.lifecycle.leaveAndDissolve')}
               disabled={!online || busy || !group.supportsDissolve} onPress={() => lifecycle('leaveAndDissolve')} testID="botGroup.settings.leaveAndDissolve" /> : null}
