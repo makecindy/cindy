@@ -75,3 +75,16 @@ export function TeammateRunningPreview({ children }: { children: ReactNode }) {
     <span className="min-w-0 flex-1 truncate">{children}</span>
   </span>;
 }
+
+export function TeammateTaskStatusAction({ status, title, onOpen }: {
+  status: 'awaiting' | 'error' | 'done'; title: string; onOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  const label = [t(`bots.avatarStatus.${status}`), title].filter(Boolean).join(' · ');
+  return (
+    <button type="button" aria-label={label} title={label} onClick={onOpen}
+      className="pointer-events-auto inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <TeammateRowStatus status={status} inline />
+    </button>
+  );
+}

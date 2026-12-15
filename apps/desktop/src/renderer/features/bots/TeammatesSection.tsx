@@ -1,6 +1,6 @@
 import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
-import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
+import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview, TeammateTaskStatusAction } from './TeammateStatusDot';
 import { aggregateTeammateStatus, mergeTeammateTaskStatus } from '@cindy/maker-shared/teammate-status';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import {
@@ -29,6 +29,7 @@ import {
 } from './BotSidebarNestedTasks';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { resetBotGlanceToOverview, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
@@ -941,6 +942,23 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       />
     );
   };
+  const renderPendingTaskAction = (rowKey: string) => {
+    const task = nestedTasksByPartner.get(rowKey)?.sidebarTasks
+      .find(item => item.status === 'awaiting')?.session;
+    if (!task) return null;
+    return (
+      <TeammateTaskStatusAction status="awaiting" title={task.title} onOpen={async () => {
+        const owner = getDataOwnerGeneration();
+        if (task.deviceLinkDeviceId) {
+          const origin = remoteProjectsStore.getSessionDeviceId(task.id);
+          if (origin && origin !== task.deviceLinkDeviceId) return;
+          remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
+        }
+        const route = await resolveSessionRoute(task.id, task, { remote: Boolean(task.deviceLinkDeviceId) });
+        if (isDataOwnerGenerationCurrent(owner)) navigate(route);
+      }} />
+    );
+  };
   const renderNestedTasks = (
     rowKey: string,
     identity: {
@@ -1789,6 +1807,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   <Fragment key="cindy-devices">
                     <CindyDeviceRow current={currentCindy} options={cindyOptions}
                       status={cindyRowStatus}
+                      statusAction={renderPendingTaskAction('cindy-devices')}
                       catState={cindyCatState}
                       selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                       timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampNode)}
@@ -1853,6 +1872,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 const remoteKey = remoteBotKey(bot);
                 const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
                 const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary);
+                const remoteTaskAction = renderPendingTaskAction(remoteKey);
                 const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
                 const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
                 const remoteTimestampNode = <BotRelativeTimestamp timestampAt={bot.activityAt} />;
@@ -1936,12 +1956,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             {remoteSubtitleText}
                           </span>
                           <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
-                            <TeammateRowStatus status={remoteRowStatus} inline />
+                            {remoteTaskAction ? <span className="w-4" /> : <TeammateRowStatus status={remoteRowStatus} inline />}
                           </span>
                         </span>
                       </button>
                       {remoteHasNested ? (
-                        <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(remoteKey)}</span>
+                        <span className="absolute right-2 bottom-2 z-10 flex items-center gap-1">
+                          {remoteTaskAction}{renderNestedToggle(remoteKey)}
+                        </span>
                       ) : null}
                     </div>
                     {renderNestedTasks(
@@ -1962,6 +1984,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               const localRowKey = `local:${bot.id}`;
               const localNestedSummary = nestedTasksByPartner.get(localRowKey);
               const localRowStatus = mergeTeammateTaskStatus(status, localNestedSummary);
+              const localTaskAction = renderPendingTaskAction(localRowKey);
               const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
@@ -2079,12 +2102,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         {duplicatingBotId === bot.id ? (
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
-                        <TeammateRowStatus status={localRowStatus} inline />
+                        {localTaskAction ? <span className="w-4" /> : <TeammateRowStatus status={localRowStatus} inline />}
                       </span>
                     </span>
                   </button>
                   {localHasNested ? (
-                    <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(localRowKey)}</span>
+                    <span className="absolute right-2 bottom-2 z-10 flex items-center gap-1">
+                      {localTaskAction}{renderNestedToggle(localRowKey)}
+                    </span>
                   ) : null}
                   {renderBotContextMenu(bot, selected)}
                 </div>

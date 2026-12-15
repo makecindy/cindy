@@ -32,6 +32,7 @@ export function CindyDeviceRow({
   onPointerDown,
   onContextMenu,
   onKeyDown,
+  statusAction,
   trailingAction,
   children,
 }: {
@@ -49,6 +50,7 @@ export function CindyDeviceRow({
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
+  statusAction?: ReactNode;
   trailingAction?: ReactNode;
   children?: ReactNode;
 }) {
@@ -130,7 +132,7 @@ export function CindyDeviceRow({
           {showRunning ? <TeammateRunningPreview>{subtitle}</TeammateRunningPreview> : subtitle}
         </span>
         <span className="flex min-h-4 items-center justify-end gap-1">
-          <TeammateRowStatus status={status} inline />
+          {statusAction ?? <TeammateRowStatus status={status} inline />}
           {trailingAction}
         </span>
       </div>

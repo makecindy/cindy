@@ -315,9 +315,13 @@ describe('one Cindy entry across devices', () => {
       expect(container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
       expect(container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
       const toggle = screen.getByTestId('bot-nested-toggle');
-      const childButton = { name: /Child/ };
+      const action = screen.getByRole('button', { name: 'bots.avatarStatus.awaiting · Child' });
+      const childButton = { name: 'Child' };
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
+      fireEvent.click(action);
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/child'));
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
 
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
