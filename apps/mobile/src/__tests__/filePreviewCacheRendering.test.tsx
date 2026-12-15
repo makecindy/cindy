@@ -15,7 +15,9 @@ const state = vi.hoisted(() => ({
   screenOptions: null as Record<string, unknown> | null,
   thumbUri: null as string | null,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
-  params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' },
+  params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' } as {
+    sessionId: string; deviceId: string; relPath: string; line?: string;
+  },
 }));
 vi.mock('react-native', async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import('react');
@@ -96,15 +98,15 @@ vi.mock('@/session/remoteAbsFileFetch', () => ({}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
 vi.mock('@/session/fileBrowserExport', () => ({}));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
-vi.mock('@/session/HtmlFileReader', () => ({}));
-vi.mock('@/session/HtmlPreviewLoading', () => ({}));
+vi.mock('@/session/HtmlFileReader', () => ({ HtmlSnapshotReader: () => <div data-viewer="html" /> }));
+vi.mock('@/session/HtmlPreviewLoading', () => ({ HtmlPreviewLoading: () => null }));
 vi.mock('@/session/HtmlBrowserChrome', () => ({
   HtmlBrowserChrome: ({ onToggleSource }: { onToggleSource?: () => void }) =>
     onToggleSource ? <button data-toggle-source onClick={onToggleSource} /> : null,
 }));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
-vi.mock('@/session/useHtmlSnapshot', () => ({ useHtmlSnapshot: () => ({}) }));
+vi.mock('@/session/useHtmlSnapshot', () => ({ useHtmlSnapshot: () => ({ preview: null, error: null, foreground: true }) }));
 vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowActionButton: ({ action }: {
     action: { accessibilityLabel?: string; busy?: boolean; label: string; onPress(): void; testID?: string };
@@ -116,13 +118,19 @@ vi.mock('@/components/MobilePrimitives', () => ({
 }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({}));
 vi.mock('@/session/MarkdownFileReader', () => ({
-  MarkdownFileReader: ({ onPageSwipe }: { onPageSwipe: (direction: 'previous' | 'next') => void }) => (
-    <div>
+  MarkdownFileReader: ({ targetLine, onPageSwipe }: {
+    targetLine?: number;
+    onPageSwipe: (direction: 'previous' | 'next') => void;
+  }) => (
+    <div data-viewer="markdown" data-line={targetLine}>
       <button data-previous onClick={() => onPageSwipe('previous')} />
       <button data-next onClick={() => onPageSwipe('next')} />
     </div>
   ),
 }));
+vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => <div data-viewer="diagram" /> }));
+vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ initialLine }: { initialLine?: number }) => <div data-viewer="source" data-line={initialLine} /> }));
+vi.mock('@/session/useMarkdownDocumentImages', () => ({ useMarkdownDocumentImages: () => ({ resolvedImages: {} }) }));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => state.thumbUri }));
@@ -278,6 +286,34 @@ describe('cached file preview presentation', () => {
     }
   });
 
+  it.each([
+    { name: 'sample.html', line: '3', viewer: 'source', anchor: '3' },
+    { name: 'sample.html', viewer: 'html' },
+    { name: 'flow.drawio', line: '3', viewer: 'source', anchor: '3' },
+    { name: 'flow.drawio', viewer: 'diagram' },
+    { name: 'README.md', line: '3', viewer: 'markdown', anchor: '3' },
+  ])('opens $name at a content search hit when provided (line $line)', async ({ name, line, viewer, anchor }) => {
+    state.params = { ...state.params, relPath: name, line };
+    storeCachedListing(state.scope, '/repo', '', [{ name, relPath: name, type: 'file', size: 30, mtimeMs: 1 }]);
+    await open(false);
+    const row = state.pager.renderItem({ item: state.pager.data[0], index: 0 }) as ReactElement<{ children: ReactElement<any> }>;
+    const readTextFile = vi.fn(async () => ({
+      ok: true, data: { content: 'first\nsecond\nmatching line', mtimeMs: 1 },
+    }));
+    const pageHost = document.createElement('div');
+    const pageRoot = createRoot(pageHost);
+    try {
+      await act(async () => { pageRoot.render(cloneElement(row.props.children, { readTextFile })); });
+      const displayed = pageHost.querySelector('[data-viewer]');
+      expect(displayed?.getAttribute('data-viewer')).toBe(viewer);
+      expect(displayed?.getAttribute('data-line') ?? null).toBe(anchor ?? null);
+      if (viewer === 'html') expect(readTextFile).not.toHaveBeenCalled();
+      else expect(readTextFile).toHaveBeenCalledOnce();
+    } finally {
+      act(() => pageRoot.unmount());
+    }
+  });
+
   it('shows the cached index, count and size on the first render and does not reposition on unchanged refresh', async () => {
     await open();
     expectVisiblePage('README.md', '3 / 6 · 11.9 KB');
@@ -402,7 +438,5 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
-vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: () => null }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
-vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));

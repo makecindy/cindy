@@ -1360,7 +1360,9 @@ function TextPreviewPage({
         }
       : { status: 'loading' };
   });
-  const [richView, setRichView] = useState<'rendered' | 'source'>(richKind ? 'rendered' : 'source');
+  const [richView, setRichView] = useState<'rendered' | 'source'>(
+    richKind && (targetLine === null || richKind === 'markdown') ? 'rendered' : 'source',
+  );
   const loadedRef = useRef(false);
   const [textReloadEpoch, setTextReloadEpoch] = useState(0);
   const codeListRef = useRef<FlatList<string>>(null);

@@ -192,7 +192,8 @@ describe('HTML 生成物的渲染态接线', () => {
 
   it('markdown 与 HTML 共用同一套双态机(不再是 markdown 专用)', () => {
     expect(source).toContain("const richKind = richTextKindOf(item.relPath)");
-    expect(source).toContain("useState<'rendered' | 'source'>(richKind ? 'rendered' : 'source')");
+    expect(source).toContain("const [richView, setRichView] = useState<'rendered' | 'source'>(");
+    expect(source).toContain("richKind && (targetLine === null || richKind === 'markdown') ? 'rendered' : 'source'");
     expect(source).toContain("const canRenderRich = richKind === 'html' || (richKind !== null && typeof ready?.content === 'string')");
   });
 
