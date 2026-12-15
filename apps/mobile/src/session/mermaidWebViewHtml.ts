@@ -102,7 +102,7 @@ export function buildMermaidFlowchartCss(colors: {
   .node .label, .cluster-label, .flowchartTitleText {
     font-weight: 500;
   }
-  .label text, .label tspan, .label span, .cluster-label span, .cluster-label text, .flowchartTitleText {
+  .label text, .label span, .cluster-label span, .cluster-label text, .flowchartTitleText {
     color: ${colors.textPrimary};
     fill: ${colors.textPrimary};
   }
@@ -133,7 +133,7 @@ export function buildMermaidFlowchartCss(colors: {
     opacity: 1;
     fill: ${colors.surfaceElevated};
   }
-  .edgeLabel span, .edgeLabel text, .edgeLabel tspan {
+  .edgeLabel span, .edgeLabel text {
     fill: ${colors.textSecondary};
     color: ${colors.textSecondary};
   }

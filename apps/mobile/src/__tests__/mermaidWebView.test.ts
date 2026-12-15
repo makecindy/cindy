@@ -141,6 +141,7 @@ describe('mermaidWebView', () => {
       infoAccent: '#417CDD',
     });
     expect(light.flowchartCss).not.toContain('var(--');
+    expect(light.flowchartCss).not.toContain('tspan');
     expect(light.databaseCss).not.toContain('var(--');
     expect(light.databaseCss).toContain('.node rect.label-container.database');
     expect(light.databaseCss).not.toBe(dark.databaseCss);
