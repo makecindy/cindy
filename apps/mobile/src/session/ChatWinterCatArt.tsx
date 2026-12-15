@@ -38,6 +38,11 @@ export function hitsWinterCatChest(x: number, y: number) {
 
 const fur = '#1c1b21';
 const snow = '#fbf9f4';
+const winterCatStroke = {
+  silhouette: 2.7,
+  expression: 1.8,
+  powder: 0.55,
+} as const;
 const earLeft = 'M12.4 34 C12 23 12.7 13.5 14.4 7.6 Q15.4 4.6 17.4 6.9 C20.6 11.4 24.2 17 27.8 23 L13 26Z';
 const earRight = 'M61.6 34 C62 23 61.3 13.5 59.6 7.6 Q58.6 4.6 56.6 6.9 C53.4 11.4 49.8 17 46.2 23 L61 26Z';
 const head = 'M12 41 C11.6 31 12.2 25.6 14.2 23.4 C20 21.6 29 21 37 21 C45 21 54 21.6 59.8 23.4 C61.8 25.6 62.4 31 62 41 C61.6 54.5 56 64.5 37 64.5 C18 64.5 12.4 54.5 12 41Z';
@@ -96,7 +101,7 @@ function Layer({ children, outline }: { children: ReactNode; outline?: readonly 
               <Stop offset={1} stopColor={outline[2]} />
             </LinearGradient>
           </Defs>
-          <G fill={`url(#${id})`} stroke={`url(#${id})`} strokeWidth={2.7} strokeLinejoin="round">{children}</G>
+          <G fill={`url(#${id})`} stroke={`url(#${id})`} strokeWidth={winterCatStroke.silhouette} strokeLinejoin="round">{children}</G>
         </>
       ) : <G fill={fur}>{children}</G>}
     </Svg>
@@ -179,7 +184,7 @@ export function ChatWinterCatArt({
                         <G key={side} transform={`translate(${x + offset} 38) scale(${1.07 * squash} 1.07)`}>
                           {eyes === 'smile' || resting ? (
                             <Path d={eyes === 'smile' ? eyesSmile : eyesClosed} fill="none"
-                              stroke={snow} strokeWidth={1.8} strokeLinecap="round" />
+                              stroke={snow} strokeWidth={winterCatStroke.expression} strokeLinecap="round" />
                           ) : (
                             <>
                               <Defs>
@@ -240,7 +245,7 @@ export function ChatWinterCatArt({
         ],
       }]}>
         <Layer>
-          <G fill={snow} stroke={rim[0]} strokeWidth={0.55}>
+          <G fill={snow} stroke={rim[0]} strokeWidth={winterCatStroke.powder}>
             <Circle cx={22} cy={24} r={2.2} /><Circle cx={30} cy={11} r={1.6} />
             <Circle cx={43} cy={17} r={1.9} /><Circle cx={50} cy={23} r={1.4} />
             <Circle cx={56} cy={35} r={2.3} /><Circle cx={70} cy={43} r={1.75} />
