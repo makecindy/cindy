@@ -117,7 +117,7 @@ export function BotGroupQuoteBlock({
       }}
       className={cn(
         frame,
-        'outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        '-my-1 min-h-6 py-1 outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
       )}
     >
       {body}
