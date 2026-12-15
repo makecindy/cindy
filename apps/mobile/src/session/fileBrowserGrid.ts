@@ -33,7 +33,6 @@ function createListingDateFormatter(nowMs: number): (date: Date) => string {
   const dayStart = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
   const todayStart = dayStart(now);
   const currentYear = now.getFullYear();
-  // Scope these to one projection, so a subsequent listing observes a new locale or time zone.
   let clock: Intl.DateTimeFormat | undefined;
   let monthDay: Intl.DateTimeFormat | undefined;
   let yearMonthDay: Intl.DateTimeFormat | undefined;

@@ -14,7 +14,6 @@ afterEach(async () => {
   await i18n.changeLanguage(localeAtStart);
 });
 
-// Independent compatibility oracle for the old per-entry format and local calendar-day behavior.
 function previousDate(mtime: number, nowMs: number): string {
   if (!mtime) return '';
   const date = new Date(mtime);
