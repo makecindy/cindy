@@ -1507,7 +1507,14 @@ it('releases the Windows drag ceiling on input overload and ignores late moves',
   expect(ceiling()).toBe(20_000_000);
 });
 
-it.each([0, 1])('refreshes a static GPU frame only on a receiver keyframe request (%i)', async (pliCount) => {
+it.each([
+  { protocol: 'portrait-crop-v1', pliCount: 0, refreshes: 0 },
+  { protocol: 'portrait-crop-v1', pliCount: 1, refreshes: 2 },
+  { protocol: '', pliCount: 0, refreshes: 2 },
+  { protocol: '', pliCount: 1, refreshes: 2 },
+  { protocol: undefined, pliCount: 0, refreshes: 0 },
+  { protocol: undefined, pliCount: 1, refreshes: 2 },
+])('recovers a single GPU picture for legacy viewers or keyframe feedback ($protocol, $pliCount)', async ({ protocol, pliCount, refreshes }) => {
   const h = setup();
   Object.assign(h.api, { gpuCapture: vi.fn() });
   const gpu = { stream: media(false), stop: vi.fn(), refresh: vi.fn() };
@@ -1522,11 +1529,16 @@ it.each([0, 1])('refreshes a static GPU frame only on a receiver keyframe reques
   peer.video.getStats = async () => new Map([['video', stat]]);
   peer.connectionState = 'connected';
   peer.onconnectionstatechange();
+  if (protocol !== undefined) {
+    peer.ondatachannel({ channel: {
+      label: 'input-v1', readyState: 'open', protocol, bufferedAmount: 0, send: vi.fn(),
+    } });
+  }
   await vi.advanceTimersByTimeAsync(290);
-  expect(gpu.refresh).toHaveBeenCalledTimes(pliCount ? 2 : 0);
+  expect(gpu.refresh).toHaveBeenCalledTimes(refreshes);
   stat.framesEncoded = 2;
   await vi.advanceTimersByTimeAsync(500);
-  expect(gpu.refresh).toHaveBeenCalledTimes(pliCount ? 2 : 0);
+  expect(gpu.refresh).toHaveBeenCalledTimes(refreshes);
   expect(h.refresh).not.toHaveBeenCalled();
 });
 

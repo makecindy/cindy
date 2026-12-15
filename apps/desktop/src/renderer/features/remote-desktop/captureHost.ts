@@ -1191,7 +1191,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               const requests = (stat.pliCount ?? 0) + (stat.firCount ?? 0);
               const requested = requests > lastKeyframeRequests;
               lastKeyframeRequests = requests;
-              const legacy = owner === native && inputChannel?.readyState === 'open' && inputChannel.protocol === '';
+              const legacy = inputChannel?.readyState === 'open' && inputChannel.protocol === '';
               const missingGpuKeyframe = owner === gpu && requested && stat.framesEncoded === 1;
               if (initialFeedbackDue && !checkedOpeningPicture && (legacy || missingGpuKeyframe)) {
                 checkedOpeningPicture = true;
