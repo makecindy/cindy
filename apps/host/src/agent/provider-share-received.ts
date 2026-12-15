@@ -293,7 +293,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     listReceived: authority.listReceived,
     onAuthorityObservation: onProviderShareAuthorityObservation,
     crossRegion: unconfirmedCrossRegion,
-    prefs: { captureRemoval: () => async () => {}, isCredentialConsentSkipped: () => false, prune: () => {} },
+    prefs: { isCredentialConsentSkipped: () => false, retryRemovals: () => {} },
     invalidateMetadata: () => {},
     resetStandbyBackoff: () => {},
     hasGuestRoute: () => false,

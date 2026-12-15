@@ -37,7 +37,11 @@ export async function encodeNotificationAvatar(
   for (const [size, quality] of [[72, 65], [56, 50], [40, 35]]) {
     if (signal?.aborted) return undefined;
     const jpeg = await sharp(bytes, { limitInputPixels: 16_777_216 })
-      .rotate().resize(size, size, { fit: 'cover' }).jpeg({ quality }).toBuffer();
+      .rotate()
+      .resize(size, size, { fit: 'cover' })
+      .flatten({ background: '#e5e5e5' })
+      .jpeg({ quality })
+      .toBuffer();
     const value = jpeg.toString('base64');
     if (value.length <= NOTIFY_AVATAR_JPEG_MAX_LENGTH) return { kind: 'jpeg', value };
   }

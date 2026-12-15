@@ -36,7 +36,7 @@ const legacyInvokes = [
     'apps/desktop/src/main/plugin-publisher/registerIpc.ts:62'],
   ['maker:bot-delegation:cancel',
     '旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。',
-    'apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7'],
+    'apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7', { allowRemoteCompat: true }],
   ['maker:chat-server:refreshProfile',
     'chatServer.refreshProfile 的预载存在；生产群界面调 thread、reply 等方法。刷新处理函数调用 chat.refreshProfile，未找到外部 IPC 发起点。',
     'apps/desktop/src/main/maker-ipc/chatServer.ts:3007'],
@@ -49,6 +49,10 @@ const legacyInvokes = [
   ['local-db:orca-workflows:update-worker-status',
     '未见窗口调 updateWorkerStatus 桥。编排服务和 MCP 直接用 store 写成员状态；保留其写路径。',
     'apps/desktop/src/main/maker-ipc/orcaTeamService.ts:1715、apps/host/src/agent/orca-mcp.ts:313'],
+  ['maker:project-automation:revoke-consent',
+    '预载桥无窗口、移动端或包内第一方调用；白名单仍含通道，仅保留旧对端远控兼容。保留 Desktop 原处理器。',
+    'apps/desktop/src/main/maker-ipc/project-automation.ts:115、packages/device-link/src/allowlist.ts:277',
+    { allowRemoteCompat: true, onlyModule: 'maker-ipc/project-automation.ts' }],
 ];
 
 const deviceInvokes = [
@@ -73,6 +77,9 @@ const deviceInvokes = [
   ['maker:orca:remote-worker:caps',
     '设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。',
     'apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
+  ['maker:orca:remote-worker:worktree:v1',
+    '仅同账号设备互联。桌面执行端处理自有 worktree，Node Host 明确拒绝且不声明该能力。',
+    'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts、apps/host/src/device-link.ts'],
   ['maker:orca:remote-worker:release',
     '结束运行时向成员设备释放；Host receiver 处理 release。',
     'apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
@@ -102,11 +109,19 @@ const deviceInvokes = [
     'apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx:5146、apps/host/src/device-link.ts:1287'],
 ];
 
+const twoPhaseInvokes = [
+  ['maker:redeem-composer-attachment-drag',
+    '与 maker:mcp-apps:v1 同属 registerMcpAppsIpc；发起窗凭 renderer:event.sender.id 兑换进程内 ComposerDragTickets 临时票据并经 rendererAction 与 webContents 推回输入框，数据半段校验会话并写临时缓存与图片媒体库，拒绝跨设备调用。',
+    'apps/desktop/src/main/mcp-apps/ipc.ts:134-176、210-224、apps/desktop/src/main/mcp-apps/host.ts:1436-1446、apps/desktop/src/main/mcp-apps/composerDrag.ts:11-46、apps/desktop/src/main/mcp-apps/hostUi.ts:80-83',
+    { onlyModule: 'mcp-apps/ipc.ts' }],
+];
+
 const localOnlyContracts = ['maker:orca-saved-teams:get', 'maker:orca-saved-teams:apply'];
 
 export const invokeOwnership = [
-  ...legacyInvokes.map(([key, reason, sites]) => ({ key, owner: 'legacy', reason, sites })),
+  ...legacyInvokes.map(([key, reason, sites, options]) => ({ key, owner: 'legacy', reason, sites, ...options })),
   ...deviceInvokes.map(([key, reason, sites, options]) => ({ key, owner: 'C', sub: 'device-link', reason, sites, ...options })),
+  ...twoPhaseInvokes.map(([key, reason, sites, options]) => ({ key, owner: 'C', sub: 'two-phase', reason, sites, ...options })),
 ].map(({ key, reason, sites, ...ownership }) => ({
   ...ownership, key, kind: 'invoke', channel: new RegExp(`^${key}$`), reason: `${reason} 见 ${sites}。`,
 }));
@@ -219,6 +234,9 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(methodBody('bindRemoteWorkerBridge'), 'createOrcaRemoteWorkerBridge')
     && call(methodBody('handleRemoteWorkerBridge'), 'remoteWorkerBridge.handle')
     && call(registered(device, 'registry.register', bridge), 'orca.handleRemoteWorkerBridge'));
+  add('maker:orca:remote-worker:worktree:v1',
+    call(registered(device, 'registry.register', 'maker:orca:remote-worker:worktree:v1'), 'throwIpcError',
+      ([code]) => code?.text === 'UNSUPPORTED_CAPABILITY'));
   const injectedWorker = property(options, 'remoteWorker')?.initializer;
   const handoff = first(device, n => ts.isIfStatement(n) && n.expression.getText() === 'handoff')?.thenStatement;
   const worker = first(handoff, n => ts.isIfStatement(n) && n.expression.getText() === 'bindWorker')?.thenStatement;
@@ -231,7 +249,7 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(injectedWorker, 'createHostRemoteWorker') && variable(device, 'bindWorker')?.getText() === 'deps.remoteWorker'
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
     const workerHost = fn(file('apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts'), 'createOrcaRemoteWorkerHost');
-    const returned = first(workerHost?.body, n => ts.isReturnStatement(n))?.expression;
+    const returned = workerHost?.body?.statements.find(ts.isReturnStatement)?.expression;
     const hostReceiver = first(fn(file('apps/host/src/agent/orca-remote-worker.ts'), 'createHostRemoteWorker')?.body,
       n => ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression)
         && n.expression.expression.getText() === 'createOrcaRemoteWorkerHost');
@@ -310,7 +328,7 @@ export function checkInvokeOwnership(ts, rows, file, renderer, checker, constVal
     }
     if (remoteAllowlist.has(key)) issues.push(`invoke:${key}: 禁止将常用团队合同加入设备白名单`);
   }
-  for (const { key, owner, sub, localContract } of invokeOwnership) {
+  for (const { key, owner, sub, localContract, allowRemoteCompat } of invokeOwnership) {
     const row = rows.find(r => r.kind === 'invoke' && r.channel === key);
     if (localContract) {
       if (row?.category === 'contract') localContracts.add(key);
@@ -318,8 +336,10 @@ export function checkInvokeOwnership(ts, rows, file, renderer, checker, constVal
     } else if (row?.category !== owner || row?.sub !== sub) {
       issues.push(`invoke:${key}: 归属登记与清单不符`);
     }
-    if (owner === 'legacy' && key !== 'maker:bot-delegation:cancel' && remoteAllowlist.has(key))
+    if (owner === 'legacy' && !allowRemoteCompat && remoteAllowlist.has(key))
       issues.push(`invoke:${key}: 设备白名单允许旧桥，须复核远端处理器`);
+    if (sub === 'two-phase' && remoteAllowlist.has(key))
+      issues.push(`invoke:${key}: 两段式发起窗通道禁止加入设备白名单`);
     if (sub === 'device-link' && !(remoteAllowlist.has(key) && connected.has(key))) issues.push(`invoke:${key}: 缺少 Host 设备注册、实际处理器或生产装配`);
   }
   const preload = file('apps/desktop/src/preload/preload.ts');

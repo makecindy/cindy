@@ -95,7 +95,7 @@ export function registerSavedTeamsTools(
   };
   registry.register({
     name: 'list_saved_teams', category: 'control',
-    description: '列出当前账号在这台任务宿主上的常用团队，包括 ID、revision 和成员设置。\n失败码: NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / HOST_NOT_READY / TASK_UNAVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 按 ID 选择；有同名条目时，先问用户选哪一条。拿到 ID 后，用户要使用这条常用团队时，可把 ID 传给 start_team 或 create_workers 的 saved_team_id。',
+    description: '列出当前账号在这台任务宿主上的常用团队，包括 ID、revision 和成员设置。可用成员的 role、agent、model 和 effort 与 list_workers 对照，effort 可能缺省。\n失败码: NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / HOST_NOT_READY / TASK_UNAVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 按 ID 选择；有同名条目时，先问用户选哪一条。拿到 ID 后，用户要使用这条常用团队时，可把 ID 传给 start_team 或 create_workers 的 saved_team_id。',
     inputShape: { saved_team_id: nonBlank.optional().describe('只读取这个确切 ID；省略则列出全部。') },
     handler: ({ saved_team_id }, signal) => invoke({ kind: 'list', ...(saved_team_id ? { id: saved_team_id } : {}) }, signal),
   });

@@ -5,7 +5,10 @@ import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/
 import { createDomesticProviderCommands, type DomesticImChannel, type DomesticImPorts } from '../../../desktop/src/main/im/domesticImOperationsCore.js';
 import { captureDomesticImOwnership, type DomesticImAuthority, type DomesticImScope, type DomesticRuntimeLease } from '../../../desktop/src/main/im/domesticImOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
-import { clearPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import type { RequestDocumentScope } from '../assembly/request-document.js';
+import type { ImRegionalPush, RegistrationOperation } from './wave4/imRegionalPush.js';
+import { imChatMembersAllowed } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
+import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createDomesticImBindings } from '../assembly/im-domestic-stage5.js';
 import type { createCredentialStore } from '../credentials/store.mjs';
@@ -24,7 +27,12 @@ export interface DomesticImSources extends HostTaskWriteAdmissionDeps {
   captureBot: DomesticImAuthority['captureLease'];
   assertProfileCurrent(): void;
   broadcast: IMHost['ipc']['broadcast'];
-  personalChannelChanged(platform: Platform): void;
+  personalChannelChanged(platform: Platform | 'wechat'): void;
+  regional?: {
+    captureDocument(caller: HostIpcHandlerContext): RequestDocumentScope | null;
+    push: ImRegionalPush;
+    isPackaged: boolean;
+  };
   attach(im: Controllers): () => void;
   media: IMHost['media'];
   files: IMHost['files'];
@@ -38,10 +46,13 @@ interface Request {
   grants: DomesticRuntimeLease[];
   hold: number;
   startup?: DomesticImScope;
-  cancellation?: AbortSignal;
+  cancellation?: AbortController;
+  document?: RequestDocumentScope;
+  operation?: RegistrationOperation;
 }
 
 export function createDomesticImSources(ports: DomesticImSources) {
+  const regional = ports.regional;
   const stamp = { ...ports.readOwnerStamp() };
   const owner = stamp.dataOwnerId;
   if (!owner) throw new Error('[OWNER_CHANGED] Domestic IM requires an account');
@@ -60,6 +71,7 @@ export function createDomesticImSources(ports: DomesticImSources) {
   function recipient(request: Request, delivery = true) {
     account();
     if (request.caller) {
+      request.document?.assertCurrent();
       request.caller.signal.throwIfAborted();
       request.caller.assertCallerAuthorized?.();
       assertHostTaskOwner(ports, request.caller.owner);
@@ -72,6 +84,8 @@ export function createDomesticImSources(ports: DomesticImSources) {
   }
   function writable(request: Request) {
     recipient(request, false);
+    request.cancellation?.signal.throwIfAborted();
+    request.operation?.assertCurrent();
     ports.assertWritable();
     if (request.hold !== ports.profileHoldGeneration()) throw new Error('[PRECONDITION_FAILED] Domestic IM hold changed');
   }
@@ -88,7 +102,7 @@ export function createDomesticImSources(ports: DomesticImSources) {
       request.grants.push(grant);
       return {
         owner: grant.owner, bot: grant.bot, platform: grant.platform, holder: grant.holder,
-        signal: AbortSignal.any([grant.signal, lifetime.signal, ...(request.cancellation ? [request.cancellation] : [])]),
+        signal: AbortSignal.any([grant.signal, lifetime.signal, ...(request.cancellation ? [request.cancellation.signal] : [])]),
         assertCurrent: () => writable(request),
         assertDelivery: () => recipient(request),
       };
@@ -122,7 +136,8 @@ export function createDomesticImSources(ports: DomesticImSources) {
     });
     const fetch: typeof globalThis.fetch = (input, init) => {
       check();
-      const signal = AbortSignal.any([slot.signal, lifetime.signal, ...(init?.signal ? [init.signal] : [])]);
+      const cancellation = requests.getStore()?.cancellation;
+      const signal = AbortSignal.any([slot.signal, lifetime.signal, ...(cancellation ? [cancellation.signal] : []), ...(init?.signal ? [init.signal] : [])]);
       return (ports.fetch ?? hostOutbound.outboundFetch)(input, { ...init, signal, redirect: 'error' }, check);
     };
     const json = async (url: string, init?: RequestInit) => {
@@ -153,7 +168,20 @@ export function createDomesticImSources(ports: DomesticImSources) {
       ipc: {
         throwIpcError,
         handle() { throw new Error('Direct IPC registration unavailable'); },
-        broadcast(channel, payload) { if (active()) ports.broadcast(channel, payload); },
+        broadcast(channel, payload) {
+          if (!active()) return;
+          if (!regional) return ports.broadcast(channel, payload);
+          if (channel !== 'wecomBot:registration-status') {
+            regional.push.publish(channel, controllers[platform], payload);
+            return;
+          }
+          const request = requests.getStore();
+          const event = payload as { status: string; runId: number };
+          if (request?.operation && event.status === 'success' && event.runId === request.operation.runId) {
+            request.operation = undefined;
+          }
+          regional.push.registrationEvent(channel, controllers.wecom, payload);
+        },
       },
       httpGetJson: url => json(url),
       httpPostForm: (url, body) => json(url, { method: 'POST', body }),
@@ -162,17 +190,64 @@ export function createDomesticImSources(ports: DomesticImSources) {
   }
   const controllers = {} as Controllers;
   const capture = (fallback: (bot: string) => DomesticImScope) => (bot: string) =>
-    requests.getStore()?.startup?.forBot(bot) ?? fallback(bot);
+    bot === 'personal' ? throwIpcError('INVALID_PARAMS', 'Reserved IM identity') :
+      requests.getStore()?.startup?.forBot(bot) ?? fallback(bot);
   const ding = host('dingtalk');
+  const wecom = createDomesticProviderCommands('wecom', host('wecom'), (im, grant) =>
+    controllers.wecom = createWecomIM(im, {
+      captureOwnership: capture(grant), clientFactory: ports.socket,
+      shouldAnnounceLifecycle: () => regional?.isPackaged === true || process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1',
+      admitMember(chatId) {
+        account();
+        slots.wecom.assertCurrent();
+        return !readPersonalChannelChoice('wecom', root).companionBotId &&
+          imChatMembersAllowed('wecom', controllers.wecom.getConfigState().botId ?? '', chatId, root);
+      },
+    }));
+  let registration: RegistrationOperation | undefined;
   const runtime: DomesticImPorts = {
     dingtalk: createDomesticProviderCommands('dingtalk', ding, (im, grant) =>
       controllers.dingtalk = createDingTalkIM(im, { captureOwnership: capture(grant), fetcher: ding.fetch, clientFactory: ports.stream })),
-    wecom: createDomesticProviderCommands('wecom', host('wecom'), (im, grant) =>
-      controllers.wecom = createWecomIM(im, { captureOwnership: capture(grant), clientFactory: ports.socket })),
+    async wecom(channel, args, scope) {
+      if (!regional) return wecom(channel, args, scope);
+      const request = requests.getStore();
+      if (!request?.document) throwIpcError('PERMISSION_DENIED', 'Original IM document required');
+      if (channel === 'wecomBot:registration-cancel') {
+        const runId = (args[0] as { runId?: unknown } | undefined)?.runId;
+        if (!regional.push.cancel('personal', request.document, runId)) throwIpcError('PERMISSION_DENIED', 'Wrong IM registration');
+        return { ok: true };
+      }
+      if (channel === 'wecomBot:disconnect') registration?.abandon();
+      if (channel !== 'wecomBot:registration-begin') return wecom(channel, args, scope);
+      registration?.abandon();
+      const op = regional.push.begin('personal', request.document, {
+        instance: controllers.wecom,
+        cancel(runId) {
+          if (!scope.signal.aborted) wecom('wecomBot:registration-cancel', [{ runId }], scope);
+        },
+      });
+      if (!op) throwIpcError('PRECONDITION_FAILED', 'Registration target unavailable');
+      registration = request.operation = op;
+      op.signal.addEventListener('abort', () => {
+        if (registration === op) registration = undefined;
+        if (request.operation === op) request.cancellation?.abort();
+      }, { once: true });
+      try {
+        const result = await wecom(channel, args, scope) as { ok: boolean; runId?: number };
+        if (!result.ok) request.operation = undefined;
+        else if (!op.bind(result.runId)) throwIpcError('PRECONDITION_FAILED', 'Registration retired');
+        return result;
+      } finally {
+        if (op.runId === null) op.abandon();
+      }
+    },
     async clearPersonalChannel(platform, expected, check) {
-      if (expected !== owner || platform === 'wechat') throw new Error('[OWNER_CHANGED] Wrong personal channel');
+      account();
+      ports.assertWritable();
+      if (expected !== owner) throw new Error('[OWNER_CHANGED] Wrong personal channel');
+      const hold = requests.getStore()?.hold ?? ports.profileHoldGeneration();
       check();
-      if (clearPersonalChannelChoice(platform, root) && requests.getStore()?.hold === ports.profileHoldGeneration()) {
+      if (clearPersonalChannelChoice(platform, root) && hold === ports.profileHoldGeneration()) {
         check();
         ports.personalChannelChanged(platform);
       }
@@ -182,25 +257,40 @@ export function createDomesticImSources(ports: DomesticImSources) {
     authority, runtime: () => runtime,
     botFor: key => key.startsWith('dingtalkBot:') ? slots.dingtalk.bot : key.startsWith('wecomBot:') ? slots.wecom.bot : null,
   });
+  const tasks = new Set<Promise<unknown>>();
   const bindings = {} as Record<Channel, HostIpcBinding>;
   for (const key of Object.keys(handlers) as DomesticImChannel[]) {
     if (!key.startsWith('dingtalkBot:') && !key.startsWith('wecomBot:')) continue;
     bindings[key as Channel] = async (args, caller) => {
       const pending = new AbortController();
       const cancel = () => pending.abort();
-      const request: Request = { caller, grants: [], hold: ports.profileHoldGeneration(), cancellation: pending.signal };
+      const document = regional?.captureDocument(caller) ?? undefined;
+      if (regional && !document) throwIpcError('PERMISSION_DENIED', 'Original IM document required');
+      const request: Request = { caller, document, grants: [], hold: ports.profileHoldGeneration(), cancellation: pending };
       writable(request);
+      if (regional && document && (key === 'wecomBot:get-status' || key === 'dingtalkBot:get-state')) {
+        const platform = key === 'wecomBot:get-status' ? 'wecom' : 'dingtalk';
+        if (!regional.push.subscribe(`${platform}Bot`, document, controllers[platform]))
+          throwIpcError('PRECONDITION_FAILED', 'IM subscription unavailable');
+      }
       caller.registerReplyCheck?.(() => {
-        try { recipient({ ...request, caller }); return true; } catch { return false; }
+        try { recipient({ ...request, caller, document }); return true; } catch { return false; }
       });
-      caller.signal.addEventListener('abort', cancel, { once: true });
+      const signal = document?.signal ?? caller.signal;
+      signal.addEventListener('abort', cancel, { once: true });
       try {
-        const result = await requests.run(request, () => handlers[key](args, caller));
+        const task = requests.run(request, async () => handlers[key](args, caller));
+        tasks.add(task);
+        const result = await task.finally(() => tasks.delete(task));
         recipient(request);
         return result;
+      } catch (error) {
+        request.operation?.abandon();
+        throw error;
       } finally {
-        caller.signal.removeEventListener('abort', cancel);
+        signal.removeEventListener('abort', cancel);
         request.caller = undefined;
+        request.document = undefined;
       }
     };
   }
@@ -213,22 +303,35 @@ export function createDomesticImSources(ports: DomesticImSources) {
     slot.assertCurrent();
   }
   const detach = ports.attach(controllers);
+  let detached = false, closing: Promise<void> | undefined;
   return {
-    bindings,
+    bindings, providers: runtime,
     async start(platform: Platform) {
       const request: Request = { grants: [], hold: ports.profileHoldGeneration() };
       await requests.run(request, async () => {
         request.startup = captureDomesticImOwnership(authority, 'host', platform, slots[platform].bot);
-        await controllers[platform].init();
+        await controllers[platform].init(true);
         writable(request);
       });
     },
-    async dispose() {
-      if (lifetime.signal.aborted) return;
+    dispose(): Promise<void> {
+      if (closing) return closing;
+      const job = Promise.withResolvers<void>();
+      closing = job.promise;
       lifetime.abort();
-      try { detach(); } finally {
-        await Promise.all([controllers.wecom.dispose(), controllers.dingtalk.dispose()]);
-      }
+      const work = [
+        async () => { if (!detached) { await detach(); detached = true; } },
+        () => controllers.wecom.dispose(true),
+        () => controllers.dingtalk.dispose(true),
+        () => Promise.allSettled(tasks),
+      ];
+      void Promise.allSettled(work.map(async run => run())).then(results => {
+        if (results.some(result => result.status === 'rejected')) {
+          closing = undefined;
+          job.reject(new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED'));
+        } else job.resolve();
+      });
+      return job.promise;
     },
   };
 }

@@ -2,7 +2,7 @@ import type { SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js'
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { sessions } from '../localDb/schema.js';
-import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
@@ -26,6 +26,7 @@ import { CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from '@cind
 import { resolveCurrentSetModelProviderId, resolveSetModelGuardProviderId, resolveExclusiveSetModelReroute } from '../maker-host/model-route-guard.js';
 import { readSshCodexModelList, assertSshCodexModel } from '../remote-ssh/codex-model-list.js';
 import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
@@ -69,6 +70,7 @@ export type InternalRuntimeSelectionOptions = {
   useStoredRoute?: boolean;
   applyingUserSelectionOnSend?: boolean;
   modelChoiceCommit?: SessionModelChoiceCommit;
+  requireStoredLocalModel?: true;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
   nextInputChars?: number;
   refreshPiConfiguration?: boolean;
@@ -381,6 +383,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       if (!runtimeStatus) {
         return { deferred: false, superseded: true };
       }
+      if (internalOptions.source !== 'user' && !internalOptions.modelChoiceCommit) {
+        await agentSwitchPending.restore?.(sessionId);
+        if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      }
       const canStageArchivedSelection = runtimeStatus.status === 'archived' &&
         internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend;
       if (runtimeStatus.status !== 'active' && !canStageArchivedSelection) {
@@ -476,6 +482,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
+        const invokeContext = getDeviceLinkInvokeContext();
+        const byokEffort = invokeContext?.channel === 'maker:set-model'
+          ? invokeContext.admitMobileBoundByokSelection?.({
+              providerId: runtimeStatus.providerId, model, effort: atomicSelection?.effort,
+              agentDeviceId: runtimeStatus.agentDeviceId, remoteHostId: runtimeStatus.remoteHostId,
+            })
+          : undefined;
         const target = engineElsewhere
           ? {
               model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -484,7 +497,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           : agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
-              effort: atomicSelection?.effort,
+              effort: byokEffort ?? atomicSelection?.effort,
             });
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
         const sameAcpModelOnly = atomicSelection?.taskChoice === true && target.model === runtimeStatus.model
@@ -651,7 +664,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         catalog: getActiveCatalog(),
       });
       const runtimeCatalog = { providers: runtimeProviders };
-      if (routeExplicit && model === runtimeStatus.model && currentProviderId &&
+      if (!internalOptions.requireStoredLocalModel && routeExplicit && model === runtimeStatus.model && currentProviderId &&
           guardProviderId === currentProviderId && !sshCodexProviders) {
         const sourceProvider = runtimeProviders.find(p => p.id === currentProviderId);
         const replacement = uniqueRenamedSessionModelId(sourceProvider, model, currentAgentKind);
@@ -668,7 +681,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             storedEffort: getSessionEffort(sessionId) as SessionRuntimeProfile['effort'],
             persistedEffort: runtimeStatus.effort ?? null,
           });
-      if (sshCodexProviders) {
+      if (internalOptions.requireStoredLocalModel) {
+        assertStoredLocalModelAvailable(runtimeProviders, currentAgentKind, model, requestedProviderId);
+      } else if (sshCodexProviders) {
         assertSshCodexModel(sshCodexProviders, model, guardProviderId);
       } else if (routeExplicit) {
         const dbAgentKind = getSessionDbAgentKind(sessionId);
@@ -768,6 +783,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           parsedScheduledBaseline?.agentDeviceId !== undefined
             ? parsedScheduledBaseline.agentDeviceId
             : currentAgentDeviceId;
+        const localProviderId = selectedProviderId
+          ?? effectiveSourceIdForModel(runtimeProviders, null, model, currentAgentKind);
+        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberRemoteSelection?.()
+          && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId
+          && !internalOptions.configStaged && !internalOptions.runtimeSource
+          && !internalOptions.preserveModelGroupBinding && !internalOptions.modelGroupPickedKey
+          && !internalOptions.applyingUnattendedSelection
+          && (!internalOptions.routeChangeAttribution || internalOptions.routeChangeAttribution.by === 'user')
+          && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner');
         const intent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
           ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
@@ -785,6 +809,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
+          ...(rememberLocalSelection ? { targetAgentDeviceId: null, providerId: localProviderId, rememberLocalSelection: true as const } : {}),
         };
         await agentSwitchPending.set(sessionId, intent, {
           beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,

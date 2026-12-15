@@ -315,4 +315,20 @@ describe('controlled model catalogs', () => {
       expect(invoke).toHaveBeenCalledTimes(forwarded);
     } finally { vi.useRealTimers(); }
   });
+
+  it('coalesces concurrent op=locations reads into one directory lookup', async () => {
+    let release!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
+    const f = fixture();
+    f.locations.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const a = f.read({ op: 'locations' });
+    const b = f.read({ op: 'locations' });
+    const c = f.read({ op: 'locations' });
+    expect(f.locations).toHaveBeenCalledTimes(1);
+    release({ status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] });
+    await expect(Promise.all([a, b, c])).resolves.toEqual([
+      { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
+      { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
+      { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
+    ]);
+  });
 });

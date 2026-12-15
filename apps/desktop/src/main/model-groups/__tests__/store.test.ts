@@ -10,7 +10,7 @@ const paths = vi.hoisted(() => ({ file: '' }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
 }));
-vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
+vi.mock(import('../../ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => paths.file }));
 
 import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
@@ -295,6 +295,24 @@ describe('model groups store', () => {
     expect(JSON.stringify(modelGroupsConfigForRemote(result, { includeSourceRoutes: true }))).not.toContain('allowCredits');
     expect(edit(undefined).sourceRoutes?.flatMap(item => item.sources.filter(row => row.allowCredits))).toEqual([]);
     expect(readStoredModelGroupsConfig().sourceRoutes?.[0]?.accountSettings).toBeUndefined();
+  });
+
+  it('saves credits opt-in for its own remote source and omits it from remote config and received shares', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const remote = { providerId: 'openai', agentDeviceId: 'studio', allowCredits: true as const };
+    const share = { ...remote, agentDeviceId: 'share:demo' };
+    writeModelGroupsConfig({
+      routes: [{ id: 'model-route', name: 'Model', strategy: 'order',
+        candidates: [remote, share].map(source => ({ ...source, agentKind: 'codex', model: 'gpt' })) }],
+      sourceRoutes: [{ id: 'provider-route', name: 'Provider', strategy: 'order', sources: [remote, share] }],
+      autoSources: { 'auto:openai': [remote, share] },
+    });
+    const stored = readStoredModelGroupsConfig();
+    const expected = [true, undefined];
+    expect(stored.routes[0]?.candidates.map(row => row.allowCredits)).toEqual(expected);
+    expect(stored.sourceRoutes?.[0]?.sources.map(row => row.allowCredits)).toEqual(expected);
+    expect(stored.autoSources?.['auto:openai']?.map(row => row.allowCredits)).toEqual(expected);
+    expect(JSON.stringify(modelGroupsConfigForRemote(stored, { includeSourceRoutes: true }))).not.toContain('allowCredits');
   });
 
   it('keeps a reordered account behind another provider after its sibling is removed', () => {

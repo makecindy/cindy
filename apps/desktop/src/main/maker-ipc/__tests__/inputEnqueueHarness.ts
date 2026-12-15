@@ -1,4 +1,5 @@
 import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput, stampRemoteWorkerAssignment } from '../orcaRemoteWorkerSteerCore.js';
+import type { TargetOwnedWorker } from '../orcaRemoteWorkerWorktreeCore.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -43,6 +44,40 @@ const compiledGroupFallback = transpileModule(
   `${source.slice(groupFallbackStart, groupFallbackEnd)}\nreturn waitForUsageLimitAfterGroup;`,
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
+
+export function createSchedulerDispatchRecoveryHarness() {
+  const segment = (start: string, end: string) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    if (from < 0 || to < 0) throw new Error('Missing scheduler dispatch wiring: ' + start);
+    return source.slice(from, to);
+  };
+  const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
+  const bindings = {
+    pendingSchedulerAutoResumeRunBySession: pending,
+    schedulerFailureDetail: (message: string) => message,
+    settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
+    autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
+  };
+  const body = [
+    segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),
+    segment('function isSchedulerAutoResumePending(', 'export function isSchedulerSharedReconnectPending('),
+    'return {beginSchedulerAutoResume, isSchedulerAutoResumePending, bindSchedulerRetryDispatch,',
+    segment('    onDispatchedUserTurn: async', '    noteSessionClearBoundary,'),
+    segment('    onSchedulerQueueHeadRetryClaim:', '    onUiRetry:'),
+    '};',
+  ].join('\n');
+  type Ports = ConstructorParameters<typeof AgentInputCoordinator>[0];
+  const compiled = transpileModule(body, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+  const wired = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as {
+    beginSchedulerAutoResume(id: string, runId: string, token: number, error?: string): void;
+    bindSchedulerRetryDispatch: NonNullable<Ports['bindSchedulerRetryDispatch']>;
+    isSchedulerAutoResumePending(id: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }): boolean;
+    onDispatchedUserTurn: NonNullable<Ports['onDispatchedUserTurn']>;
+    onSchedulerQueueHeadRetryClaim: NonNullable<Ports['onSchedulerQueueHeadRetryClaim']>;
+  };
+  return { ...wired, pending };
+}
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
   const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
@@ -218,6 +253,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   mobile?: boolean;
   controllerDeviceId?: string;
   liveSession?: object;
+  readOwnedWorkerTargets?: () => Record<string, Pick<TargetOwnedWorker, 'controllerId' | 'phase'>> | undefined;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; status?: string; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
@@ -265,6 +301,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
       sharedTask: options.sharedTask?.capture,
     } : null,
     parseOrcaRemoteLead,
+    captureDesktopOwnedWorkerAccount: () => ({ file: 'fixture', check: noop }),
+    createOwnedWorkerLedger: () => ({ read: () => ({ target: options.readOwnedWorkerTargets?.() ?? {} }) }),
     isMobileControllerInvoke: () => mobile,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }

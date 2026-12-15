@@ -370,6 +370,19 @@ it('keeps Kimi account quota outside the provider-sharing projection', async () 
 });
 
 describe('shared plugin engine quota & Claude cold/unavailable recovery', () => {
+  it.each([false, true])('preserves original plugin scope exclusions when exporting expired windows (resolved=%s)', async (resolved) => {
+    const now = Date.now();
+    state.pluginPool = [{ usage: { updatedAt: now, windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, models: resolved ? ['gemini-4-neon'] : [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, models: [] },
+      { label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000 },
+    ] } }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts[0]?.windows.map(window => window.label)).toEqual(resolved
+      ? ['Account · weekly']
+      : ['Claude and GPT models · weekly', 'Account · weekly']);
+  });
+
   it('limits routing metadata to disclosed quota models, current admission and cooldown scopes', async () => {
     const now = Date.now();
     const gemini = 'gemini-4-neon';
@@ -513,14 +526,6 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
         resetsAt: now + 3_600_000,
         windowMinutes: null,
         models: ['claude-sonnet-4-6'],
-      },
-      {
-        kind: 'week',
-        label: 'Unused · weekly',
-        remainingPercent: 0,
-        resetsAt: now + 86_400_000,
-        windowMinutes: 10_080,
-        models: [],
       },
     ]);
     const envelope = {

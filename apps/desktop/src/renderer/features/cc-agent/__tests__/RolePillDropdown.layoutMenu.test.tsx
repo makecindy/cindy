@@ -47,10 +47,13 @@ function setPendingAsk(sessionId: string, pending: boolean) {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, values?: { totalCount: number; activeCount: number }) =>
-      key === 'orca.rolePill.workerCountSummary' && values
+    t: (key: string, values?: { totalCount: number; activeCount: number }) => {
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
+      return key === 'orca.rolePill.workerCountSummary' && values
         ? `${values.totalCount} workers · ${values.activeCount} running`
-        : key,
+        : key;
+    },
   }),
 }));
 
@@ -163,7 +166,7 @@ describe('WorkerLayoutMenu hover interaction', () => {
       expect(onOpenSettings).toHaveBeenCalledOnce();
       expect(onOpenCreate).not.toHaveBeenCalled();
       fireEvent.click(
-        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
+        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^开发/ }),
       );
       expect(screen.getByText('5 workers · 2 running')).toBeTruthy();
     },
@@ -278,13 +281,13 @@ describe('Worker list task attention', () => {
       const view = renderToolbar({ worker: current, workers: [current, hidden] });
       const openList = () =>
         fireEvent.click(
-          layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
+          layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^开发/ }),
         );
 
       expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
       openList();
-      const row = screen.getAllByRole('button', { name: /reviewer.*gpt-5.4/ })[0];
-      const ordinaryRow = screen.getByRole('button', { name: /developer.*gpt-5.4/ });
+      const row = screen.getAllByRole('button', { name: /审查.*GPT-5\.4/ })[0];
+      const ordinaryRow = screen.getByRole('button', { name: /开发.*GPT-5\.4/ });
       expect(row.className).toBe(ordinaryRow.className);
       const errorDot = within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' });
       expect(errorDot.textContent).toBe('');
@@ -306,7 +309,7 @@ describe('Worker list task attention', () => {
         layout === 'tabs' ? 2 : 1,
       );
       act(() => addSessionAttention(current.sessionId, 'error'));
-      const currentButton = screen.getByRole('button', { name: /^developer/ });
+      const currentButton = screen.getByRole('button', { name: /^开发/ });
       expect(within(currentButton).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
       if (layout === 'dropdown')
         expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
@@ -318,13 +321,13 @@ describe('Worker list task attention', () => {
       expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
       const unreadDot = { name: 'orca.rolePill.unread' };
       if (layout === 'dropdown') {
-        const trigger = screen.getByRole('button', { name: /^developer/ });
+        const trigger = screen.getByRole('button', { name: /^开发/ });
         expect(within(trigger).queryByRole('img', unreadDot)).toBeNull();
       } else {
         expect(screen.getByRole('img', unreadDot).textContent).toBe('');
       }
       openList();
-      const unreadRow = screen.getByRole('button', { name: /reviewer.*gpt-5.4/ });
+      const unreadRow = screen.getByRole('button', { name: /审查.*GPT-5\.4/ });
       expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
       view.rerender(
         <WorkerListToolbar
@@ -354,8 +357,8 @@ describe('Worker list task attention', () => {
     const onSwitchFocus = vi.fn();
     addSessionAttention(selected.sessionId, 'error');
     renderToolbar({ onEditWorker, onSwitchFocus });
-    fireEvent.click(screen.getByRole('button', { name: /^(?!.*gpt-5\.4)developer/ }));
-    const row = screen.getByRole('button', { name: /^developer.*gpt-5\.4/ });
+    fireEvent.click(screen.getByRole('button', { name: /^(?!.*GPT-5\.4)开发/ }));
+    const row = screen.getByRole('button', { name: /^开发.*GPT-5\.4/ });
     expect(row.getAttribute('aria-current')).toBe('true');
     expect(within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
     const edit = screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
@@ -415,7 +418,7 @@ describe('Worker list task attention', () => {
       expect(getSessionAttentionKinds().has(current.sessionId)).toBe(false);
       expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
       fireEvent.click(
-        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /developer/ }),
+        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /开发/ }),
       );
       expect(screen.getAllByLabelText('orca.rolePill.awaitingBadgeAria').length).toBe(2);
       act(() => setPendingAsk(current.sessionId, false));

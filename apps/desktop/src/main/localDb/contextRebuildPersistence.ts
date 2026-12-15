@@ -1,5 +1,5 @@
 import { and, eq, isNull, ne } from 'drizzle-orm';
-import type { HandoffCoverage } from '../maker-ipc/agentHandoff.js';
+import type { HandoffCoverage, UserReplayHandoff } from '../maker-ipc/agentHandoff.js';
 import type { DbClient } from './client/DbClient.js';
 import type { ContextRebuildArgs } from './client/tx/types.js';
 import { sessions } from './schema.js';
@@ -20,9 +20,11 @@ export async function commitContextRebuildWithPorts(
       | 'model-window-switch'
       | 'pi-prompt-timeout'
       | 'native-session-recovery'
-      | 'idle-gap';
+      | 'idle-gap'
+      | 'canonical-rotation';
     sourceUserClientId: string | null;
     handoffCoverage?: HandoffCoverage;
+    accountReplay?: UserReplayHandoff;
     sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
@@ -39,6 +41,7 @@ export async function commitContextRebuildWithPorts(
     markerContent: JSON.stringify({
       handoff,
       handoffCoverage: meta.handoffCoverage,
+      accountReplay: meta.accountReplay,
       consumed: false,
       reason: meta.reason,
       sourceUserClientId: meta.sourceUserClientId,

@@ -533,6 +533,7 @@ export interface OrcaTeamService {
     expectedStatus?: 'done';
   }, opts?: IdleWorkerOptions): Promise<OrcaOkResult>;
   archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; writer?: WorkerLifecycleWriter; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
+  completeSettledRemoteWorkerArchive(link: OrcaWorkerLinkSnapshot, assertCurrent: () => void): Promise<number>;
   updateWorker(params: {
     callerLeadSessionId: string;
     workerId: string;
@@ -600,6 +601,7 @@ export interface OrcaTeamService {
     commit?: (markWorkerDone: boolean) => Promise<boolean>,
   ): Promise<void>;
   hasPendingWorkerReports(leadSessionId: string): boolean;
+  hasPendingWorkerReport(workerSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
   handleWorkerRejectedInput(params: {
@@ -1694,6 +1696,25 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     });
   }
 
+  function clearArchiveState(link: OrcaWorkerLinkSnapshot): void {
+    clearRuntimeState(link.workerSessionId);
+    deps.forgetWorkerSession?.(link.workerSessionId);
+    deferredDoneAcknowledgements.delete(link.workerId);
+    deps.cancelWorkerResume?.(link.workerSessionId);
+  }
+
+  async function reportWorkerArchived(link: OrcaWorkerLinkSnapshot, assertCurrent?: () => void): Promise<number> {
+    deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+    const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, link.workerSessionId, undefined, assertCurrent);
+    return withdrawn.length;
+  }
+
+  async function completeSettledRemoteWorkerArchive(link: OrcaWorkerLinkSnapshot, assertCurrent: () => void): Promise<number> {
+    assertCurrent();
+    clearArchiveState(link);
+    return reportWorkerArchived(link, assertCurrent);
+  }
+
   async function archiveWorker(params: {
     callerLeadSessionId: string;
     workerId: string;
@@ -1713,16 +1734,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       if ((activeWorkerDispatches.get(worker.id) ?? 0)>0 || await deps.hasPendingWorkerInput(worker.sessionId) || !await closeWorkerSessionIfIdleBestEffort(worker.sessionId,'releaseWorker',true,params.beforeArchive,{ intent: 'explicit-release' })) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has active or queued input'};
       if (await deps.hasPendingWorkerInput(worker.sessionId)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has queued input'};
     }
-    const clearArchiveState = () => {
-      clearRuntimeState(worker.sessionId);
-      deps.forgetWorkerSession?.(worker.sessionId);
-      deferredDoneAcknowledgements.delete(worker.id);
-      deps.cancelWorkerResume?.(worker.sessionId);
-    };
     const remote = await deps.isRemoteWorkerSession?.(worker.sessionId);
     await params.beforeArchive?.();
     if (!remote) {
-      clearArchiveState();
+      clearArchiveState(link);
       await params.beforeArchive?.();
       await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);
       await params.beforeArchive?.();
@@ -1738,16 +1753,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
     await params.beforeArchive?.();
     params.writer?.write();
-    if (remote) clearArchiveState();
+    if (remote) clearArchiveState(link);
     if (!params.writer && !(params.preserveErrorStatus && worker.status === 'error')) {
       await deps.updateWorkerStatus(worker.id, 'done');
     }
-    deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-    const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, worker.sessionId, undefined, params.writer?.write);
+    const withdrawn = await reportWorkerArchived(link, params.writer?.write);
     return {
       ok: true,
       workerId: worker.id,
-      ...(withdrawn.length > 0 ? { withdrawnFailureNotices: withdrawn.length } : {}),
+      ...(withdrawn > 0 ? { withdrawnFailureNotices: withdrawn } : {}),
     };
     };
     if (params.onlyIfIdle && deps.hasSendToSessionLock(worker.sessionId)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has a send in progress'};
@@ -2296,6 +2310,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     interruptWorker,
     idleWorker,
     archiveWorker,
+    completeSettledRemoteWorkerArchive,
     updateWorker,
     resolveWorkerSession,
     listWorkerQueuedMessages,
@@ -2385,6 +2400,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       });
     },
     hasPendingWorkerReports,
+    hasPendingWorkerReport: (workerSessionId) => autoBridge.get(workerSessionId)?.pending === true,
     restoreWorkerPendingReport(sessionId, input) {
       if (autoBridge.has(sessionId)) return;
       const state = setPending(sessionId, input);

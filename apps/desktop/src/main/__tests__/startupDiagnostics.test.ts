@@ -27,7 +27,12 @@ vi.mock('../logger', () => ({
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
-import { RunMarkerStore, scanCrashDumps, type RunMarker } from '../startup-diagnostics';
+import {
+  formatAbnormalExitDiagnosis,
+  RunMarkerStore,
+  scanCrashDumps,
+  type RunMarker,
+} from '../startup-diagnostics';
 
 let tmpDir: string;
 
@@ -938,6 +943,132 @@ describe('startup crash dump diagnostics', () => {
         vi.clearAllTimers();
         vi.useRealTimers();
         getPath.mockReset();
+        vi.restoreAllMocks();
+      }
+    },
+  );
+});
+
+describe('abnormal exit diagnosis guidance (issue #14800)', () => {
+  const sampleMarker: RunMarker = {
+    pid: 20240,
+    version: '1.2.3',
+    startedAt: '2026-12-02T10:00:00.000Z',
+    heartbeatAt: '2026-12-02T10:05:00.000Z',
+    heartbeatIntervalMs: 30_000,
+    state: 'running',
+  };
+
+  it('win32 includes crash dumps, WER (AppHang), Event 2004 lookup, time alignment, and unknown-cause fallback', () => {
+    const line = formatAbnormalExitDiagnosis(sampleMarker, 'win32');
+
+    expect(line).toContain('[exit-diagnosis] previous run exited abnormally with NO exit record:');
+    expect(line).toContain('pid=20240 v=1.2.3');
+    expect(line).toContain('startedAt=2026-12-02T10:00:00.000Z');
+    expect(line).toContain('lastHeartbeatAt=2026-12-02T10:05:00.000Z');
+    expect(line).toContain('alive at least 300s, heartbeat interval 30s');
+    expect(line).toContain('crash dumps listed below');
+    expect(line).toContain('Windows WER (AppHang)');
+    expect(line).toContain('Event Viewer -> Windows Logs -> System');
+    expect(line).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
+    expect(line).toContain('Event 2004');
+    expect(line).toContain('commit/virtual memory exhaustion');
+    expect(line).toContain('align timestamps against lastHeartbeatAt');
+    expect(line).toContain('rather than the restart time');
+    expect(line).toContain('exit cause remains unknown');
+  });
+
+  it.each(['darwin', 'linux'] as const)(
+    '%s omits Windows-only WER/Event 2004 pointers while keeping crash dumps, time alignment, and unknown-cause fallback',
+    (platform) => {
+      const line = formatAbnormalExitDiagnosis(sampleMarker, platform);
+
+      expect(line).toContain('[exit-diagnosis] previous run exited abnormally with NO exit record:');
+      expect(line).toContain('pid=20240 v=1.2.3');
+      expect(line).toContain('alive at least 300s, heartbeat interval 30s');
+      expect(line).toContain('crash dumps listed below');
+      expect(line).toContain('OS crash/system logs');
+      expect(line).toContain('lastHeartbeatAt');
+      expect(line).toContain('rather than the restart time');
+      expect(line).toContain('exit cause remains unknown');
+      expect(line).not.toContain('Windows WER');
+      expect(line).not.toContain('AppHang');
+      expect(line).not.toContain('Event Viewer');
+      expect(line).not.toContain('Event 2004');
+      expect(line).not.toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
+    },
+  );
+
+  it('handles unknown alive duration and zero heartbeat interval cleanly', () => {
+    const line = formatAbnormalExitDiagnosis(
+      {
+        ...sampleMarker,
+        startedAt: 'invalid-date',
+        heartbeatIntervalMs: 0,
+      },
+      'win32',
+    );
+
+    expect(line).toContain('(alive duration unknown)');
+    expect(line).not.toContain('heartbeat interval');
+    expect(line).toContain('Event 2004');
+  });
+
+  it.each(['win32', 'darwin'] as const)(
+    'initStartupDiagnostics logs platform-appropriate abnormal exit guidance on %s',
+    async (platform) => {
+      const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
+      fs.mkdirSync(markerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(markerDir, 'run-999998.json'),
+        JSON.stringify({
+          pid: 999998,
+          version: '1.2.3',
+          startedAt: '2026-12-02T10:00:00.000Z',
+          heartbeatAt: '2026-12-02T10:05:00.000Z',
+          heartbeatIntervalMs: 30_000,
+          state: 'running',
+        }),
+      );
+
+      const getPath = vi.mocked(app.getPath);
+      getPath.mockImplementation((name) =>
+        name === 'userData' ? tmpDir : path.join(tmpDir, 'crashDumps'),
+      );
+      error.mockClear();
+      const exitListeners = new Set(process.listeners('exit'));
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      vi.useFakeTimers();
+      try {
+        // reset-modules: 独立模拟不同平台启动入口以重建幂等的诊断单例。
+        vi.resetModules();
+        const { initStartupDiagnostics } = await import('../startup-diagnostics');
+        initStartupDiagnostics();
+
+        const abnormalLine = error.mock.calls
+          .map((call) => String(call[0]))
+          .find((line) => line.includes('NO exit record'));
+        expect(abnormalLine).toBeDefined();
+        if (platform === 'win32') {
+          expect(abnormalLine).toContain('Windows WER (AppHang)');
+          expect(abnormalLine).toContain('Event 2004');
+          expect(abnormalLine).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
+        } else {
+          expect(abnormalLine).toContain('OS crash/system logs');
+          expect(abnormalLine).not.toContain('Windows WER');
+          expect(abnormalLine).not.toContain('Event 2004');
+        }
+      } finally {
+        if (originalPlatform) {
+          Object.defineProperty(process, 'platform', originalPlatform);
+        }
+        for (const listener of process.listeners('exit')) {
+          if (!exitListeners.has(listener)) process.off('exit', listener);
+        }
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        getPath.mockImplementation(() => os.tmpdir());
         vi.restoreAllMocks();
       }
     },

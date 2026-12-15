@@ -165,6 +165,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
     runId: string; usageLimitToken: number; providerGroupPending: boolean;
   }>();
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => {}),
@@ -867,6 +868,7 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
 
     let retryAttemptToken = 0;
     coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent,
       steerToAgent: vi.fn(async () => {}),
       abortSession: vi.fn(async () => {}),

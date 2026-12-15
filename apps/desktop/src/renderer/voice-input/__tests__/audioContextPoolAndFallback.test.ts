@@ -37,6 +37,7 @@ type FakeAudioContext = {
   createMediaStreamSource: ReturnType<typeof vi.fn>;
   createScriptProcessor: ReturnType<typeof vi.fn>;
   resume: ReturnType<typeof vi.fn>;
+  suspend: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
 };
 
@@ -137,6 +138,9 @@ describe('audioContextPool timeout eviction and WebMicAudioEngine fallback / can
         }),
         resume: vi.fn(async () => {
           ctx.state = 'running';
+        }),
+        suspend: vi.fn(async () => {
+          ctx.state = 'suspended';
         }),
         close: vi.fn(async () => {
           ctx.state = 'closed';
@@ -310,5 +314,68 @@ describe('audioContextPool timeout eviction and WebMicAudioEngine fallback / can
     expect(events).toContain('script_processor_ready');
 
     await engine.stop();
+  });
+
+  it('suspends a freshly prewarmed shared AudioContext once worklet load completes without re-suspending an active one', async () => {
+    addModuleFactory = () => Promise.resolve();
+    const shared = await prewarmVoiceInputAudio('http://localhost/pcm16k-worklet.js');
+
+    expect(createdContexts).toHaveLength(1);
+    expect(createdContexts[0].suspend).toHaveBeenCalledTimes(1);
+    expect(shared.context.state).toBe('suspended');
+
+    await shared.context.resume();
+    expect(shared.context.state).toBe('running');
+
+    const reused = await prewarmVoiceInputAudio('http://localhost/pcm16k-worklet.js');
+    expect(reused).toBe(shared);
+    expect(createdContexts[0].suspend).toHaveBeenCalledTimes(1);
+    expect(reused.context.state).toBe('running');
+  });
+
+  it('resumes the prewarmed shared AudioContext for direct capture and suspends it back to idle on stop', async () => {
+    addModuleFactory = () => Promise.resolve();
+    await prewarmVoiceInputAudio('http://localhost/pcm16k-worklet.js');
+    expect(createdContexts[0].state).toBe('suspended');
+
+    const engine = new WebMicAudioEngine({
+      workletUrl: 'http://localhost/pcm16k-worklet.js',
+      keepAlive: false,
+    });
+    await engine.start();
+    expect(createdContexts[0].resume).toHaveBeenCalledTimes(1);
+    expect(createdContexts[0].state).toBe('running');
+
+    await engine.stop();
+    expect(createdContexts[0].close).not.toHaveBeenCalled();
+    expect(createdContexts[0].suspend).toHaveBeenCalledTimes(2);
+    expect(createdContexts[0].state).toBe('suspended');
+  });
+
+  it('suspends the shared AudioContext when keep-alive capture stops and resumes it on the next recording', async () => {
+    addModuleFactory = () => Promise.resolve();
+    await prewarmVoiceInputAudio('http://localhost/pcm16k-worklet.js');
+    expect(createdContexts[0].state).toBe('suspended');
+
+    const first = new WebMicAudioEngine({
+      workletUrl: 'http://localhost/pcm16k-worklet.js',
+      keepAlive: true,
+    });
+    await first.start();
+    expect(createdContexts[0].state).toBe('running');
+
+    await first.stop();
+    expect(createdContexts[0].state).toBe('suspended');
+
+    const second = new WebMicAudioEngine({
+      workletUrl: 'http://localhost/pcm16k-worklet.js',
+      keepAlive: true,
+    });
+    await second.start();
+    expect(createdContexts[0].resume).toHaveBeenCalledTimes(2);
+    expect(createdContexts[0].state).toBe('running');
+
+    await second.stop();
+    expect(createdContexts[0].state).toBe('suspended');
   });
 });

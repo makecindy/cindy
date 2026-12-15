@@ -35,15 +35,18 @@ import * as outbound from './outbound.js';
 import * as streamingText from './streamingText.js';
 import { downloadAttachments, type DownloadResult } from './attachmentDownloader.js';
 import { parseIncoming, type AttachmentRef } from './incomingContent.js';
+import type { FeishuRequestGuard } from './restHttp.js';
 
 const CONNECTED_FLUSH_RETRY_DELAYS_MS = [100, 300, 900, 2700] as const;
 
 export interface FeishuIMOptions {
   secretKeyPrefix?: string;
   ipc?: boolean;
+  registerAsDefault?: boolean;
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
+  requestGuard?: FeishuRequestGuard;
   resultOnlyReplies?: () => boolean;
   reactionsEnabled?: () => boolean;
 }
@@ -51,6 +54,7 @@ export interface FeishuIMOptions {
 export class FeishuIM extends BaseIM implements ChannelIM {
   readonly scope: FeishuScope;
   private readonly offImStatus: () => void;
+  private readonly offRequestGuard?: () => void;
   private flushChain: Promise<void> = Promise.resolve();
   private readonly flushingOpenerConsumes = new Map<
     string,
@@ -82,8 +86,9 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
+      requestGuard: options.requestGuard,
     });
-    if (!this.scope.secretKeyPrefix && this.scope.ipc) registerDefaultScope(this.scope);
+    if (!this.scope.secretKeyPrefix && this.scope.ipc && options.registerAsDefault !== false) registerDefaultScope(this.scope);
     for (const name of Object.getOwnPropertyNames(FeishuIM.prototype)) {
       if (name === 'constructor') continue;
       const descriptor = Object.getOwnPropertyDescriptor(FeishuIM.prototype, name);
@@ -102,6 +107,23 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     };
     this.scope.events.on('imStatus', onImStatus);
     this.offImStatus = () => this.scope.events.off('imStatus', onImStatus);
+    const guard = options.requestGuard;
+    if (guard) {
+      const onGuardAbort = () => {
+        if (this.disposed) return;
+        void runInScope(this.scope, () => wsClient.stop({
+          announceOffline: false,
+          reason: 'request-guard-aborted',
+          discardPendingTopicLeases: true,
+        })).catch(() => undefined);
+      };
+      if (guard.signal.aborted) {
+        onGuardAbort();
+      } else {
+        guard.signal.addEventListener('abort', onGuardAbort, { once: true });
+        this.offRequestGuard = () => guard.signal.removeEventListener('abort', onGuardAbort);
+      }
+    }
   }
 
   private openerConsumeKey(userId: string, kind: 'markdown' | 'spec'): string {
@@ -328,6 +350,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     else this.retryFlushAttempt = 0;
   }
 
+  enableScheduledTopicUpgrade(): void {
+    this.scope.scheduledTopicUpgrade = true;
+  }
+
   async init(): Promise<void> {
     this.log.info('init starting');
     const announceEnabled = storage.readLifecycleAnnouncement();
@@ -356,7 +382,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
   }
 
-  async dispose(): Promise<void> {
+  async dispose(strict = false): Promise<void> {
     this.log.info('dispose');
     this.disposed = true;
     this.resetConnectedFlushRetry();
@@ -366,11 +392,13 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     this.pendingFallbackOpenerIds.clear();
     this.notedFallbackStacks.clear();
     this.offImStatus();
+    this.offRequestGuard?.();
     cancelAppRegistration();
     await this.flushChain.catch(() => undefined);
     await wsClient.stop({
       offlineTimeoutMs: wsClient.QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS,
       reason: 'transport-dispose',
+      ...(strict && { requireClosed: true }),
       discardPendingTopicLeases: true,
     });
   }
@@ -469,9 +497,15 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string },
+    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
+  }
+
+  resolveGroupTopicReplyAnchor(
+    userId: string, assertCurrent?: () => void | Promise<void>, readBindingCreatedAt?: () => Promise<number | undefined>,
+  ): Promise<string | undefined> {
+    return outbound.resolveGroupTopicReplyAnchor(userId, assertCurrent, readBindingCreatedAt);
   }
 
   patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
@@ -874,6 +908,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   cardBindingGeneration(create = false): string | null {
     return storage.cardBindingGeneration(create);
+  }
+
+  getCardSetupApp() {
+    const identity = storage.readAppIdentity();
+    return identity?.appId === this.getBotAppId() ? identity : undefined;
   }
 
   getBotAppId(): string | null {
