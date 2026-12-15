@@ -74,6 +74,15 @@ describe('bot remote resource projection', () => {
     expect(closed.display.teammateActivity).not.toHaveProperty('hasPendingChoice');
   });
 
+  it('projects explicit release links and changes the revision independently of the followed list', () => {
+    const followed = { ...source, followingSessionIds: ['owned'] };
+    const before = botRemoteCollectionItemFromSource(followed);
+    const after = botRemoteCollectionItemFromSource({ ...followed, releasedSessionIds: ['released'] });
+    expect(after.links).toEqual([...before.links, { rel: 'released', target: { kind: 'session', sessionId: 'released' } }]);
+    expect(after.revision).not.toBe(before.revision);
+    expect(botRemoteCollectionItemFromSource({ ...followed, releasedSessionIds: [] }).revision).toBe(before.revision);
+  });
+
   it('carries the conversation snooze and revises the row when it changes', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const inboxSnooze = { snoozedUntil: '2026-11-21T01:00:00.000Z', snoozedAt: '2026-11-20T01:00:00.000Z', userSendAt: null };

@@ -41,7 +41,7 @@ import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBou
 import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
 import {
   botInboxSnooze, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
-  readBotDirectoryChatPreview, readBotProfileProjection, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
+  readBotDirectoryChatPreview, readBotProfileProjection, readBotRemoteTaskLinks, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
 } from './botDirectoryCore.js';
 export type { BotInboxSnooze } from './botDirectoryCore.js';
 import {
@@ -76,7 +76,6 @@ import { normalizeRecentWorkdirPath } from './recentWorkdirs.js';
 import { setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { ownTeammateProjectState } from '../../scheduler-host/ownTeammateProject.js';
-import { readBotResponsibilityScope } from '../../maker-ipc/botTaskCreation.js';
 import { resolveTeammateModelSelections, validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
 import { registerRuntimeSettingsSection } from '../../app-settings/runtime.js';
 import { createTeammateDefaultModelSettingsSection } from '../../maker-ipc/teammateDefaultModelSettings.js';
@@ -429,37 +428,7 @@ export interface BotRemoteResourceSource {
   currentVersion: number;
   updatedAt: number;
   followingSessionIds?: string[];
-}
-
-const MAX_FOLLOWED_TASK_LINKS = 200;
-
-async function readFollowedTaskIds(
-  db: ReturnType<typeof getDbClient>['drizzle'],
-  userDataDir: string,
-  botId: string,
-): Promise<string[]> {
-  let ids: string[];
-  try {
-    ids = (await readBotResponsibilityScope(userDataDir, botId)).sessionIds;
-  } catch {
-    return [];
-  }
-  const followed: Array<{ id: string; updatedAt: number }> = [];
-  for (let start = 0; start < ids.length; start += 500) {
-    const rows = await db.select({ id: sessions.id, updatedAt: sessions.updatedAt }).from(sessions).where(and(
-      inArray(sessions.id, ids.slice(start, start + 500)),
-      eq(sessions.status, 'active'),
-      isNull(sessions.remoteHostId),
-      inArray(sessions.source, ['desktop', 'plugin']),
-      or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
-    ));
-    followed.push(...rows);
-  }
-  return followed
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, MAX_FOLLOWED_TASK_LINKS)
-    .map((row) => row.id)
-    .sort();
+  releasedSessionIds?: string[];
 }
 
 async function readBotRemoteResourceSource(
@@ -485,7 +454,9 @@ async function readBotRemoteResourceSource(
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
   const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
   const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
-  const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
+  const taskLinks = profile.status === 'active'
+    ? await readBotRemoteTaskLinks({ ...owner, client }, botId)
+    : { followingSessionIds: [] };
   owner.assertCurrent();
   return {
     ...(invitation ? { invitation } : {}),
@@ -511,7 +482,7 @@ async function readBotRemoteResourceSource(
     activityAt: Math.max(profile.createdAt, latest.createdAt ?? 0, canonical?.updatedAt ?? 0),
     currentVersion: profile.currentVersion,
     updatedAt: profile.updatedAt,
-    followingSessionIds,
+    ...taskLinks,
   };
 }
 

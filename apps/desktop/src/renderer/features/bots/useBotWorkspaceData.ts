@@ -579,6 +579,7 @@ export interface SidebarPartnerDescriptor {
   rowKey: string;
   bot: BotWorkspaceIdentity;
   followingSessionIds?: readonly string[];
+  releasedSessionIds?: readonly string[];
 }
 
 export function useBotNestedTasksMap(

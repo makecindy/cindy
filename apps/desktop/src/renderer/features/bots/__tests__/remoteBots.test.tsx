@@ -354,6 +354,32 @@ const taskReads = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bo
 const rosterReads = () => h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL).length;
 
 describe('remote roster invalidation', () => {
+  it('refreshes explicit task releases per device and drops them when the roster goes offline', async () => {
+    let released = false;
+    h.invoke.mockImplementation(async (device, channel) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      const response = collection();
+      if (device === 'a' && released) {
+        response.items[0].links.push({ rel: 'released', target: { kind: 'session', sessionId: 'released-task' } });
+      }
+      return response;
+    });
+    const { result } = renderHook(useRoster);
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    const releaseIds = (deviceId: string) => result.current.find(bot => bot.deviceId === deviceId)?.releasedSessionIds;
+    for (const value of [true, false, true]) {
+      released = value;
+      act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
+      await waitFor(() => expect(releaseIds('a')).toEqual(value ? ['released-task'] : undefined));
+      expect(releaseIds('b')).toBeUndefined();
+      const cached = window.localStorage.getItem('cindy.remoteBots.v1.' + h.owner);
+      expect(cached).toContain('same-bot');
+      expect(cached).not.toContain('released-task');
+    }
+    act(() => h.status({ status: 'stopped' }));
+    expect(releaseIds('a')).toBeUndefined();
+  });
+
   it('refreshes a completed remote conversation when its last choice opens or closes', async () => {
     let pending = false;
     h.invoke.mockImplementation(async (device, channel) => {

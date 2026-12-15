@@ -2,6 +2,7 @@ import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.j
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
+import { setTaskResponsibility } from '../../../maker-ipc/botTaskResponsibility';
 import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
 import { createSessionExecutionResolver } from '../../../maker-ipc/sessionExecutionSelection';
 import { setSessionOpeningModelAdmission } from '../../sessionOpening';
@@ -5995,7 +5996,30 @@ describe('Teammate task delivery and group lane messages', () => {
     expect(await listBotDelegationHistory('child-done')).toMatchObject({ ok: false, errorCode: 'NOT_A_BOT_SESSION' });
     expect(await readBotResponsibilityScope(h.userDataDir, 'bot-a')).toEqual({
       sessionIds: ['child-done', 'child-running'], delegatedSessionIds: ['child-done', 'child-running'],
+      releasedSessionIds: [],
     });
+  });
+
+  it('projects only explicit releases of active visible tasks to the remote teammate roster', async () => {
+    await seedPair();
+    const insert = h.sqlite!.prepare(`INSERT INTO sessions (id, source, status, title, created_at, updated_at, hidden_at)
+      VALUES (?, 'desktop', ?, ?, 1, 1, ?)`);
+    insert.run('owned', 'active', 'Owned task', null);
+    insert.run('released', 'active', 'Released task', null);
+    insert.run('hidden-release', 'active', 'Hidden task', 1);
+    insert.run('archived-release', 'archived', 'Archived task', null);
+    const ownerRoot = appSessionState.ownerScopedUserDataPath();
+    await setTaskResponsibility(ownerRoot, 'bot-a', 'owned', true, () => {}, { created: true });
+    for (const id of ['released', 'hidden-release', 'archived-release', 'missing-release']) {
+      await setTaskResponsibility(ownerRoot, 'bot-a', id, false, () => {}, { created: true });
+    }
+    const source = await getBotRemoteResourceSource('bot-a');
+    expect(source.followingSessionIds).toEqual(['owned']);
+    expect(source.releasedSessionIds).toEqual(['released']);
+    await setTaskResponsibility(ownerRoot, 'bot-a', 'released', true, () => {});
+    const resumed = await getBotRemoteResourceSource('bot-a');
+    expect(resumed.followingSessionIds).toEqual(['owned', 'released']);
+    expect(resumed).not.toHaveProperty('releasedSessionIds');
   });
 
   it.each([true, false])('counts an explicit group private send with subsequent tools (canonical running=%s)', async running => {

@@ -28,7 +28,7 @@ const publish = (next: RemoteBot[]) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
   snapshot = next.map(bot => ({
     ...bot,
-    ...(!bot.online ? { hasPendingChoice: undefined, teammateActivity: undefined, generation: undefined } : {}),
+    ...(!bot.online ? { hasPendingChoice: undefined, teammateActivity: undefined, generation: undefined, releasedSessionIds: undefined } : {}),
     readAt: getRemoteBotReadAt(bot.deviceId, bot.id),
   }));
   setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
@@ -39,6 +39,7 @@ const publish = (next: RemoteBot[]) => {
       const cached = { ...bot, online: false };
       delete cached.readAt;
       delete cached.hasPendingChoice;
+      delete cached.releasedSessionIds;
       return cached;
     }));
       if (value.length <= 256 * 1024) window.localStorage.setItem(CACHE_PREFIX + owner, value);

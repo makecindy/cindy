@@ -88,12 +88,13 @@ export interface TaskResponsibilityScope {
 
 export async function readBotResponsibilityScope(
   userDataDir: string, botId: string, client = getDbClient(),
-): Promise<{ sessionIds: string[]; delegatedSessionIds: string[] }> {
+): Promise<{ sessionIds: string[]; delegatedSessionIds: string[]; releasedSessionIds: string[] }> {
   const records = await readTaskResponsibilities(userDataDir, botId);
   const created = [...new Set([...createdSessionIds(records), ...await listBotDelegationChildIds(botId, client)])].sort();
   return {
     sessionIds: created.filter(id => records[id]?.responsible !== false),
     delegatedSessionIds: created,
+    releasedSessionIds: Object.keys(records).filter(id => records[id]?.responsible === false).sort(),
   };
 }
 

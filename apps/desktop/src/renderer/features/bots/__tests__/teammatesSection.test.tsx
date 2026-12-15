@@ -124,6 +124,7 @@ import { TeammatesSection, localCompanionAvatarProps } from '../TeammatesSection
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
+import { parseRemoteBots } from '../remoteBotRoster';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1029,6 +1030,83 @@ describe('TeammatesSection header', () => {
       expect(screen.queryByRole('button', { name: /Followed result/ })).toBeNull();
       fireEvent.click(screen.getByTestId('bot-nested-toggle'));
       expect(screen.getByRole('button', { name: /Followed result/ })).toBeDefined();
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
+  it('keeps a legacy linked delegation awaiting approval in the fully collapsed list', async () => {
+    const canonical = 'legacy-mate-chat';
+    const delegation = 'legacy-bot-delegation';
+    const profile = { ...bot({ id: 'legacy-mate', name: 'Legacy partner' }), lastMessageRole: 'assistant',
+      sessions: [{ id: canonical, kind: 'chat', role: 'canonical' }, { id: delegation, kind: 'worker', role: 'delegation', status: 'active' }] };
+    mocks.profiles = [profile];
+    mocks.islandActivity = new Map([
+      [canonical, { sessionId: canonical, phase: 'completed' }],
+      [delegation, { sessionId: delegation, phase: 'needs-interaction' }],
+    ]);
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+
+    const view = await renderSidebar();
+    expect(screen.getByRole('button', { name: /Legacy partner/ })).toBeDefined();
+    expect(view.container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+    expect(screen.queryByTestId('bot-nested-toggle')).toBeNull();
+
+    mocks.profiles = [{ ...profile,
+      sessions: [profile.sessions[0], { ...profile.sessions[1], status: 'archived' }] }];
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByRole('button', { name: /Legacy partner/ })).toBeNull();
+
+    mocks.profiles = [profile];
+    mocks.islandActivity = new Map([[delegation, { sessionId: delegation, phase: 'completed' }]]);
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByRole('button', { name: /Legacy partner/ })).toBeNull();
+  });
+
+  it('opens the independent error for an explicitly released remote task in the fully collapsed list', async () => {
+    const task = {
+      id: 'released-remote-task', title: 'Released task error', status: 'active', createdAt: new Date().toISOString(),
+      deviceLinkDeviceId: 'peer', deviceLinkConnectionStatus: 'connected',
+      createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat', deviceId: 'peer' },
+    } as Session;
+    const roster = (rel?: 'following' | 'released') => parseRemoteBots({
+      collectionId: 'teammates', items: [{
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'mate' },
+        display: { title: 'Remote partner' },
+        links: [
+          { rel: 'conversation', target: { kind: 'session', sessionId: 'mate-chat' } },
+          ...(rel ? [{ rel, target: { kind: 'session', sessionId: task.id } }] : []),
+        ],
+      }],
+    }, 'peer', 'Peer');
+    const summary = workspaceData.classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => ({
+      sessionId: task.id, phase: 'error', compactDetail: '', attention: true,
+    }));
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['peer:mate', summary]]));
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    try {
+      mocks.remoteBots = roster('following');
+      const view = await renderSidebar();
+      expect(screen.queryByRole('button', { name: /Remote partner|Released task error/ })).toBeNull();
+
+      mocks.remoteBots = roster();
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByRole('button', { name: /Remote partner|Released task error/ })).toBeNull();
+
+      mocks.remoteBots = roster('released');
+      view.rerender(<TeammatesSection />);
+      const action = screen.getByRole('button', { name: 'bots.avatarStatus.error · Released task error' });
+      expect(screen.getByTestId('bot-nested-toggle').getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(action);
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/released-remote-task'));
+
+      mocks.remoteBots = roster('following');
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByRole('button', { name: /Remote partner|Released task error/ })).toBeNull();
     } finally {
       tasks.mockRestore();
     }

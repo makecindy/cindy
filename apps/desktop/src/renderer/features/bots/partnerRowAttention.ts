@@ -5,16 +5,17 @@ import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary, SidebarPartnerDesc
 
 type RowTaskAlert = { item: BotWorkspaceTaskItem; status: 'awaiting' | 'error' | 'result' };
 
-function isPartnerOwnedTask(item: BotWorkspaceTaskItem, { bot, followingSessionIds }: SidebarPartnerDescriptor, scope?: BotFollowScope) {
+function isPartnerOwnedTask(item: BotWorkspaceTaskItem, { bot, followingSessionIds, releasedSessionIds }: SidebarPartnerDescriptor, scope?: BotFollowScope) {
   const task = item.session;
   const ref = task.deviceLinkDeviceId ? `${task.deviceLinkDeviceId}::${task.id}` : task.id;
   if (scope?.delegatedSessionIds?.includes(ref) && !scope.sessionIds?.includes(ref)) return false;
+  const sameRemoteDevice = Boolean(task.deviceLinkDeviceId) && task.deviceLinkDeviceId === bot.deviceId;
+  if (sameRemoteDevice && releasedSessionIds?.includes(task.id)) return false;
   const creator = task.createdBySession;
   if (creator?.botId === bot.id && !creator.groupId) {
     const deviceId = creator.deviceId ?? task.deviceLinkDeviceId;
     if (deviceId === bot.deviceId) return true;
   }
-  const sameRemoteDevice = Boolean(task.deviceLinkDeviceId) && task.deviceLinkDeviceId === bot.deviceId;
   return scope?.sessionIds?.includes(ref) === true || (sameRemoteDevice && followingSessionIds?.includes(task.id) === true);
 }
 

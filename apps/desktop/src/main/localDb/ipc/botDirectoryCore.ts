@@ -431,6 +431,43 @@ export async function listBotFollowScopes(owner: BotDirectoryOwner) {
   return scopes;
 }
 
+const MAX_FOLLOWED_TASK_LINKS = 200;
+
+export async function readBotRemoteTaskLinks(
+  { client, userDataDir, assertCurrent }: BotDirectoryOwner,
+  botId: string,
+): Promise<{ followingSessionIds: string[]; releasedSessionIds?: string[] }> {
+  assertCurrent();
+  const scope = await readBotResponsibilityScope(userDataDir, botId, client).catch(() => null);
+  assertCurrent();
+  if (!scope) return { followingSessionIds: [] };
+
+  const ids = [...scope.sessionIds, ...scope.releasedSessionIds];
+  const following = new Set(scope.sessionIds);
+  const followed: Array<{ id: string; updatedAt: number }> = [];
+  const released: string[] = [];
+  for (let start = 0; start < ids.length; start += 500) {
+    const rows = await client.drizzle.select({ id: sessions.id, updatedAt: sessions.updatedAt, hiddenAt: sessions.hiddenAt }).from(sessions).where(and(
+      inArray(sessions.id, ids.slice(start, start + 500)),
+      eq(sessions.status, 'active'),
+      isNull(sessions.remoteHostId),
+      inArray(sessions.source, ['desktop', 'plugin']),
+      or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+    ));
+    assertCurrent();
+    for (const row of rows) {
+      if (following.has(row.id)) followed.push(row);
+      else if (row.hiddenAt === null) released.push(row.id);
+    }
+  }
+  const followingSessionIds = followed
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+    .slice(0, MAX_FOLLOWED_TASK_LINKS)
+    .map(row => row.id)
+    .sort();
+  return { followingSessionIds, ...(released.length ? { releasedSessionIds: released.sort() } : {}) };
+}
+
 export async function hasPastBotSessions(client: DbClient): Promise<boolean> {
   const [past] = await client.drizzle.select({ id: sessions.id }).from(sessions)
     .where(eq(sessions.source, 'bot')).limit(1);

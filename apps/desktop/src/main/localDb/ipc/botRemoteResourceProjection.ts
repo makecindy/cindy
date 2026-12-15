@@ -100,11 +100,12 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.inboxSnooze?.snoozedUntil ?? '',
     source.inboxSnooze?.snoozedAt ?? '',
     source.inboxSnooze?.userSendAt ?? '',
-    followingDigest(source.followingSessionIds ?? []),
+    sessionIdsDigest(source.followingSessionIds ?? []),
+    ...(source.releasedSessionIds?.length ? [sessionIdsDigest(source.releasedSessionIds)] : []),
   ].join(':');
 }
 
-function followingDigest(sessionIds: readonly string[]): string {
+function sessionIdsDigest(sessionIds: readonly string[]): string {
   if (!sessionIds.length) return '';
   return createHash('sha256').update(sessionIds.join('\n')).digest('hex').slice(0, 16);
 }
@@ -155,6 +156,10 @@ export function botRemoteCollectionItemFromSource(
         : []),
       ...(source.followingSessionIds ?? []).map((sessionId) => ({
         rel: BOT_FOLLOWING_LINK_REL,
+        target: { kind: 'session' as const, sessionId },
+      })),
+      ...(source.releasedSessionIds ?? []).map((sessionId) => ({
+        rel: 'released',
         target: { kind: 'session' as const, sessionId },
       })),
     ],

@@ -103,13 +103,14 @@ function remoteActivityAtMs(bot: RemoteBot): number | null {
 
 export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean, includeDelegations = true) {
   const canonical = activities.get(canonicalBotSessionId(bot) ?? '');
+  const delegations = bot.sessions
+    .filter(session => session.role === 'delegation' && session.status !== 'archived' && session.status !== 'deleted')
+    .map(session => activities.get(session.id))
+    .filter(activity => includeDelegations || activity?.phase === 'needs-interaction');
   return resolveTeammateStatus({ unread, failed: bot.needsAttention,
     waiting: !includeDelegations && bot.hasPendingChoice,
     activities: [canonical ?? (bot.lastMessageRole === 'assistant' ? { phase: 'completed' } : undefined),
-      ...(includeDelegations
-        ? bot.sessions.filter(session => session.role === 'delegation' && session.status !== 'archived' && session.status !== 'deleted')
-          .map(session => activities.get(session.id))
-        : [])] });
+      ...delegations] });
 }
 
 export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffline = false) {

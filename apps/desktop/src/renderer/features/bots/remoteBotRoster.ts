@@ -23,6 +23,7 @@ export interface RemoteBot {
   hostReadAt?: number;
   followingSessionIds?: string[];
   delegatedSessionIds?: string[];
+  releasedSessionIds?: string[];
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -104,6 +105,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       : undefined;
     const sessionId = record(record(link).target).sessionId;
     const status = parseRemoteBotStatus(record(display.status));
+    const releasedSessionIds = remoteBotTaskIds(item.links, 'released');
     return {
       id: ref.id,
       deviceId,
@@ -119,6 +121,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
       followingSessionIds: remoteBotTaskIds(item.links, 'following'),
+      ...(releasedSessionIds.length ? { releasedSessionIds } : {}),
       hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'
         ? { phase: record(display.teammateActivity).phase as string } : undefined,
