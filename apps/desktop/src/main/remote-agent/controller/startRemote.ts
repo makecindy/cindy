@@ -876,6 +876,10 @@ async function prepareAndStartRemoteAgentSession(
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
       && payload.acceptsGroupSwitch && !payload.groupAssigned;
+    const reopenEvidence = reconnect && deps.recoverSharedReconnect && expectedResume && kind === 'claude-code'
+      && capture?.sessionId === opts.sessionId && payload.acceptsGroupSwitch && !payload.groupAssigned
+      && capture?.evidence?.captureReopenQuota && capture.evidence.captureLiveQuota !== 'replacement'
+      ? capture.evidence : undefined;
     const probeScope = sharedReconnectQuotaProbe.getStore();
     const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
     const traceGroupSwitch = kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned;
@@ -926,13 +930,13 @@ async function prepareAndStartRemoteAgentSession(
         const remaining = takeGroupSwitchState(incoming, token => {
           deps.log?.info('remote agent switch credential received', {
             sessionId: opts.sessionId,
-            phase: quotaProbe || (captureReconnectOffer && !opened) ? 'reconnect' : 'run',
+            phase: quotaProbe || ((captureReconnectOffer || reopenEvidence) && !opened) ? 'reconnect' : 'run',
           });
           if (traceGroupSwitch) {
             offeredTrace = new RelaySwitchTrace('visitor', runId, 'other', deps.relaySwitchLog);
             offeredTrace.record('credential', 'received');
           }
-          if (quotaProbe || (captureReconnectOffer && !opened)) startupSwitchToken = token;
+          if (quotaProbe || ((captureReconnectOffer || reopenEvidence) && !opened)) startupSwitchToken = token;
           else deps.groupSwitch?.offer(token, offeredTrace);
         });
         if (!remaining) return;
@@ -1183,13 +1187,19 @@ async function prepareAndStartRemoteAgentSession(
       if (quotaProbe && accountStartupStopped && isCurrent()) {
         quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token, offeredTrace) } : {};
       }
-      if (!quotaProbe && !remoteStarted && token && isCurrent()) {
+      if (reopenEvidence && accountStartupStopped && error instanceof RemoteAgentRemoteError
+        && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' && isCurrent()) {
+        reopenEvidence.reopenQuotaRejection = {
+          error,
+          ...(token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token, offeredTrace) } : {}),
+        };
+      } else if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (
           error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
           || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
           || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
         );
-        if (accountStartupStopped || pluginAccountStopped) {
+        if (captureReconnectOffer && (accountStartupStopped || pluginAccountStopped)) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token, offeredTrace);

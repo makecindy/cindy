@@ -236,6 +236,8 @@ export interface SharedLiveQuotaRejection {
 
 export interface SharedReconnectSendEvidence {
   handedToTransport: boolean;
+  captureReopenQuota?: true;
+  reopenQuotaRejection?: { error: unknown; offer?: () => void };
   captureLiveQuota?: 'initial' | 'replacement';
   assertBeforeWrite?(): void;
   liveQuotaRejection?: SharedLiveQuotaRejection;

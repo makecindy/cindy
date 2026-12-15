@@ -6,6 +6,7 @@ import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -306,6 +307,7 @@ export interface AgentInputSendOpts {
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
     liveQuotaOnly?: true;
+    reopenQuota?: true;
     signal: AbortSignal;
     schedulerRunSignal?: AbortSignal;
     isCurrent(): boolean;
@@ -6850,7 +6852,13 @@ export class AgentInputCoordinator {
       const orcaGuard = head.origin?.kind === 'orca' ? this.deps.assertQueuedOrcaAuthority : undefined;
       const reconnectTarget = this.localSessionReconnectTargets.get(head);
       const existingReconnect = this.manualUiInputs.has(head) || !!reconnectTarget;
-      const reconnectRecovery = liveQuotaController ?? (existingReconnect ? new AbortController() : undefined);
+      const reopenQuota = !head.autoResume && !head.originalSyntheticTrigger
+        && (this.manualUiInputs.has(head) || !!head.orcaReportDelivery)
+        && head.createOpts?.agentKind === 'claude-code' && !head.createOpts.remoteHostId
+        && currentRuntime && 'agentDeviceId' in currentRuntime
+        && typeof currentRuntime.agentDeviceId === 'string'
+        && isProviderShareAgentDeviceId(currentRuntime.agentDeviceId);
+      const reconnectRecovery = liveQuotaController ?? (existingReconnect || reopenQuota ? new AbortController() : undefined);
       const acceptedClientIds = reconnectRecovery ? new Set<string>() : undefined;
       active.reconnectRecovery = reconnectRecovery;
       const schedulerRunSignal = reconnectRecovery && head.origin?.kind === 'scheduler'
@@ -7049,6 +7057,7 @@ export class AgentInputCoordinator {
         ...(reconnectRecovery ? { reconnectRecovery: {
           signal: reconnectRecovery.signal,
           ...(!existingReconnect ? { liveQuotaOnly: true as const } : {}),
+          ...(reopenQuota ? { reopenQuota: true as const } : {}),
           ...(liveQuotaRecovery ? {
             liveQuota: liveQuotaRecovery,
             retryLiveQuota: <T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>) =>

@@ -11388,6 +11388,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {
       assertAccess?.();
+      if (reconnect?.reopenQuotaNativeId && (o.resumeSessionId !== reconnect.reopenQuotaNativeId
+        || o.agentDeviceId !== reconnect.shareDeviceId || o.remoteHostId)) throw reconnect.error;
       startTimer.attempt();
       try {
         if (!o.agentDeviceId && providerGroupStart?.agentKind === 'acp') {
@@ -11495,8 +11497,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertAccess?.();
         const guestRelocation = !next && o.id && o.resumeSessionId && isProviderShareAgentDeviceId(o.agentDeviceId)
           && (!reconnect || (o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId))
-          ? await providerGroupService?.prepareGuestStartSwitch(o.id, quotaProbe
-            ? { signal: creationSignal, ...(!quotaProbe.offer ? { directOnly: true as const } : {}) } : undefined)
+          ? await providerGroupService?.prepareGuestStartSwitch(o.id, reconnect?.reopenQuotaNativeId
+            ? { signal: creationSignal, offerOnly: true }
+            : quotaProbe ? { signal: creationSignal, ...(!quotaProbe.offer ? { directOnly: true as const } : {}) } : undefined)
           : null;
         if (!next && !guestRelocation) throw error;
         if (o.id && o.resumeSessionId) {
@@ -11510,7 +11513,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (!guestRelocation.isCurrent()) throw new Error(PROVIDER_GROUP_SUPERSEDED_ERROR);
               const guestSwitch = getProviderGroupGuestSwitch();
               claimedReconnectToken = guestSwitch.takeForOpen(o.id);
-              if (reconnect.liveQuotaNativeId && !claimedReconnectToken) throw reconnect.error;
+              if ((reconnect.liveQuotaNativeId || reconnect.reopenQuotaNativeId) && !claimedReconnectToken) throw reconnect.error;
               if (claimedReconnectToken && guestRelocation.isCurrent()) {
                 assertAccess?.();
                 guestSwitch.takeNewRound(o.id);
@@ -14957,7 +14960,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return lead?.agentKind ?? (leadRow ? dbToMakerEngineKind(leadRow.agentKind) : undefined);
   }
 
-  const captureSharedReconnectRecovery: NonNullable<MakerSendTransactionDeps['captureSharedReconnectRecovery']> = (session) => {
+  const captureSharedReconnectRecovery: NonNullable<MakerSendTransactionDeps['captureSharedReconnectRecovery']> = (session, reopenQuota) => {
     const shareId = parseProviderShareAgentDeviceId(session.agentDeviceId);
     if (session.remoteHostId || !shareId || !providerGroupService) return undefined;
     const live = maker.getSession(session.id);
@@ -14971,7 +14974,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = live.agentDeviceId;
     const nativeId = live.sdkSessionId;
     const recovery = providerGroupService.trackGuestStartRecovery(session.id);
-    const permissions = liveSharedNativeId(live) && !live.hasReclaimedSharedRun()
+    const permissions = liveSharedNativeId(live) && (reopenQuota || !live.hasReclaimedSharedRun())
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;
     let loggedRecoveryFailure: string | null = null;

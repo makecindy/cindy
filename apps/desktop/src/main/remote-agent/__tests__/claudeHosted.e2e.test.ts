@@ -622,7 +622,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel }: {
+      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel, reopenQuotaInput }: {
+        reopenQuotaInput?: 'ui' | 'report' | 'report-race' | 'no-replacement' | 'paused' | 'revoked' | 'unknown-send' | 'ordinary';
         relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
         relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
@@ -664,7 +665,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const oldRequestsWithContinuation = () => observations.filter(request =>
       request.nativeId === oldNative && request.body.includes(continuation)).length;
     commitVolatileAppSession('local', undefined, true);
-    poolCli.reportWeeklyQuota = relayCold !== undefined;
+    poolCli.reportWeeklyQuota = relayCold !== undefined || reopenQuotaInput !== undefined;
     poolCli.limited.clear();
     poolCli.weeklyLimited.clear();
     poolCli.signedOut.clear();
@@ -1033,6 +1034,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               await vi.waitFor(() => expect(observations.some(r => r.body.includes(continuation) && r.nativeId !== oldNative)).toBe(true));
               if (reviewNew === 'mcp-transport-error') throw new Error('fixture connection dropped after Host accepted');
               throw new TurnDispatchUnconfirmedError('fixture ACK lost after Host accepted');
+            }
+            if (reopenQuotaInput === 'unknown-send' && request.op === 'call' && request.method === 'send' && sends === 2) {
+              await executingHost.handle(guest, request);
+              await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBe(1));
+              throw new Error('fixture ACK lost after Host accepted');
             }
             const reply = await executingHost.handle(guest, request);
             if (request.op === 'poll') relayHarness?.recordGuestPoll(request.runs, reply);
@@ -1540,13 +1546,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         if (liveQuota) {
           expect(host.limitUsage().total).toBe(1);
           expect(live?.isTurnRunning()).toBe(false);
-        } else {
+        } else if (reopenQuotaInput !== 'report-race' && reopenQuotaInput !== 'unknown-send') {
           hostNow += 61_000;
           await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
           expect(host.limitUsage().total).toBe(0);
         }
         expect(live?.getStatus()).toBe('active');
-        hostNow += 13 * 60 * 60_000;
+        if (reopenQuotaInput !== 'report-race' && reopenQuotaInput !== 'unknown-send') hostNow += 13 * 60 * 60_000;
         if (liveQuotaBoundary === 'runtime-quota') {
           failOriginal = true;
         } else if (liveQuotaBoundary === 'login-no-replacement' || relayLiveFailure === 'login') {
@@ -1564,7 +1570,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, paused: true } : account) }));
         } else {
-          if (!ordinarySend) poolCli.limited.add(originalDir);
+          if (reopenQuotaInput && reopenQuotaInput !== 'unknown-send' && reopenQuotaInput !== 'ordinary') {
+            poolCli.weeklyLimited.add(originalDir);
+            if (reopenQuotaInput === 'no-replacement') {
+              await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === accounts[original]) }));
+            }
+          } else if (!ordinarySend && !reopenQuotaInput) poolCli.limited.add(originalDir);
         }
         await refreshSubscriptionPool(relayLiveFailure ? donor : published, true);
         const clientId = randomUUID();
@@ -1668,7 +1679,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 poolCli.limited.delete(originalDir);
                 await refreshSubscriptionPool(published, true);
               }
-              if (stopRecoveryAt === 'stale') shareIsActive = false;
+              if (stopRecoveryAt === 'stale' || reopenQuotaInput === 'paused' || reopenQuotaInput === 'revoked') shareIsActive = false;
               if (stopRecoveryAt === 'new-input') {
                 coordinator.setInteractionLock(task, 'fixture-delay-new-input', true);
                 coordinator.enqueue(task, {
@@ -1688,7 +1699,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             },
           },
           getSessionRuntimeControlSnapshot,
-          findReceivedShare: () => ({ status: shareIsActive ? 'active' : 'unknown' }),
+          findReceivedShare: () => shareIsActive ? { status: 'active' }
+            : reopenQuotaInput === 'revoked' ? undefined : { status: reopenQuotaInput === 'paused' ? 'paused' : 'unknown' },
           inputCoordinator: {
             getInputAbortSignal: (id: string) => coordinator.getInputAbortSignal(id),
             runLiveQuotaRetry: (...args: Parameters<AgentInputCoordinator['runLiveQuotaRetry']>) => coordinator.runLiveQuotaRetry(...args),
@@ -1829,6 +1841,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             reconnectRecovery: { ...reconnectRecovery, signal: AbortSignal.any([reconnectRecovery.signal, cancelledInput.signal]) },
           } : options;
           try {
+            if (reopenQuotaInput === 'report-race' && !reclaimed) {
+              expect(reconnectRecovery?.liveQuota?.session).toBe(live);
+              hostNow += 61_000;
+              await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
+              expect(live?.hasReclaimedSharedRun()).toBe(true);
+              hostNow += 13 * 60 * 60_000;
+            }
             const { outcome } = await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, createOpts, sendOpts));
             await accepted.settle(id, options, outcome);
             return outcome;
@@ -1872,7 +1891,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             if (relayLiveFailure && projection.error && !projection.autoResumePending) visibleErrors.push(projection.error);
           },
         }, () => {
-          if (!liveQuota || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
+          if ((!liveQuota && reopenQuotaInput !== 'report-race' && reopenQuotaInput !== 'unknown-send')
+            || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
           const recovery = wiring.captureSharedReconnectRecovery?.(live);
           return recovery ? { session: live, nativeId: live.sdkSessionId, recovery } : undefined;
         });
@@ -2047,7 +2067,45 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             });
           }
         };
-        if (failure === 'scheduled-reconnect' || liveQuotaInput === 'scheduler') {
+        if (reopenQuotaInput) {
+          const report = reopenQuotaInput === 'report' || reopenQuotaInput === 'report-race';
+          coordinator.enqueue(task, report ? { ...input,
+            origin: { kind: 'orca', senderLabel: 'Orca fixture' },
+            orcaReportDelivery: { workerId: 'fixture-worker' },
+          } : input, { manualUiSend: !report });
+          await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+          if (reopenQuotaInput === 'no-replacement' || reopenQuotaInput === 'paused' || reopenQuotaInput === 'revoked') {
+            await expect(send.mock.results[0].value).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(opens).toHaveLength(2);
+            expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(sends).toBe(1);
+            return;
+          }
+          if (reopenQuotaInput === 'unknown-send') {
+            await expect(send.mock.results[0].value).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
+            expect(opens).toHaveLength(1);
+            expect(oldRequestsWithContinuation()).toBe(1);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(sends).toBe(2);
+            return;
+          }
+          await expect(send.mock.results[0].value).resolves.toMatchObject({ dispatched: true });
+          await vi.waitFor(() => expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] }));
+          expect(send.mock.calls[0][3].reconnectRecovery?.reopenQuota).toBe(true);
+          if (reopenQuotaInput === 'ordinary') {
+            await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBeGreaterThan(0));
+            expect(opens).toHaveLength(2);
+            expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
+            expect(opens.at(-1)?.groupSwitchToken).toBeUndefined();
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(sends).toBe(2);
+            return;
+          }
+        } else if (failure === 'scheduled-reconnect' || liveQuotaInput === 'scheduler') {
           const modes = { permissionMode: 'bypassPermissions' as const, planModeEnabled: false };
           const getSessionRowSnapshot: SchedulerRunnerRuntime['getSessionRowSnapshot'] = async () => ({
             ...modes, status: 'active', agentKind: row.agentKind, model: row.model, sdkSessionId: row.sdkSessionId,
@@ -2717,6 +2775,19 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(firstUser).not.toContain('guest-private-files');
       }
       expect(freshRequests[0].body.match(/Continue the remaining work\./g)).toHaveLength(1);
+      if (reopenQuotaInput) {
+        const started = switchRows.find(event => event.role === 'visitor' && event.stage === 'startup' && event.outcome === 'started');
+        const rejection = switchRows.find(event => event.role === 'visitor' && event.stage === 'rejection'
+          && event.runRef === started?.previousRunRef && event.reason === 'quota');
+        expect(started).toBeDefined();
+        expect(rejection).toBeDefined();
+        const recoveryMs = Number(started?.elapsedMs) - Number(rejection?.elapsedMs);
+        expect(recoveryMs).toBeGreaterThanOrEqual(0);
+        assertSafeSwitchLogs();
+        if (process.env.CINDY_TEST_RELAY_SWITCH_TIMELINE === '1') {
+          process.stdout.write(JSON.stringify({ scenario: reopenQuotaInput, rejectionToStartedMs: recoveryMs }) + '\n');
+        }
+      }
       if (roster) {
         expect(freshRequests[0].body).toContain(rosterWorkerLabel);
         expect(freshRequests[0].body).not.toContain('Worker before probe');
@@ -2873,6 +2944,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it('continues the original input once after an idle shared run is reclaimed', { timeout: 90_000 }, async () => {
     await exercise('a', 'reconnect');
   });
+  it.each(['ui', 'report', 'report-race', 'no-replacement', 'paused', 'revoked', 'unknown-send', 'ordinary'] as const)(
+    'settles a quota rejection while reopening an idle shared Claude run (%s)', { timeout: 90_000 },
+    async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
   it.each(['new-input', 'stopped-before-open', 'model-changed'] as const)(
     'abandons a manual shared reconnect on %s', { timeout: 90_000 },
     async stopRecoveryAt => exercise('a', 'reconnect', { stopRecoveryAt }),
