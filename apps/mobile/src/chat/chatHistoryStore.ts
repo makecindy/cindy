@@ -18,6 +18,7 @@ interface PendingWrite {
   payload: string;
   isCurrent: () => boolean;
   timer: ReturnType<typeof setTimeout>;
+  rollback: () => void;
 }
 
 const writes = new Map<string, Promise<unknown>>();
@@ -45,19 +46,28 @@ function invalidateCommittedIfMatching(key: string, version: number, generation:
   }
 }
 
+function rollbackPendingWrite(key: string, pending: PendingWrite): void {
+  if (pendingWrites.get(key) === pending) {
+    pendingWrites.delete(key);
+  }
+  clearTimeout(pending.timer);
+  invalidateCommittedIfMatching(key, pending.version, pending.generation);
+  pending.rollback();
+}
+
 async function flushPendingWriteLocked(files: HistoryDiskIO, key: string): Promise<void> {
   const pending = pendingWrites.get(key);
   if (!pending) return;
   pendingWrites.delete(key);
   clearTimeout(pending.timer);
   if (!pending.isCurrent()) {
-    invalidateCommittedIfMatching(key, pending.version, pending.generation);
+    rollbackPendingWrite(key, pending);
     return;
   }
   try {
     await persist(() => files.write(key, pending.payload));
   } catch (error) {
-    invalidateCommittedIfMatching(key, pending.version, pending.generation);
+    rollbackPendingWrite(key, pending);
     throw error;
   }
   if (!pending.isCurrent()) {
@@ -72,12 +82,16 @@ function flushPendingWrite(key: string): Promise<void> {
     const latest = pendingWrites.get(key);
     if (!latest) return;
     if (!latest.isCurrent()) {
-      pendingWrites.delete(key);
-      clearTimeout(latest.timer);
-      invalidateCommittedIfMatching(key, latest.version, latest.generation);
+      rollbackPendingWrite(key, latest);
       return;
     }
-    const files = await disk();
+    let files: HistoryDiskIO;
+    try {
+      files = await disk();
+    } catch (error) {
+      rollbackPendingWrite(key, latest);
+      throw error;
+    }
     await flushPendingWriteLocked(files, key);
   });
   const tracked = run.finally(() => { if (writes.get(key) === tracked) writes.delete(key); });
@@ -122,9 +136,7 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
     write: (room, state) => serial(room, async (files, key) => {
       const pendingBefore = pendingWrites.get(key);
       if (pendingBefore && !pendingBefore.isCurrent()) {
-        pendingWrites.delete(key);
-        clearTimeout(pendingBefore.timer);
-        invalidateCommittedIfMatching(key, pendingBefore.version, pendingBefore.generation);
+        rollbackPendingWrite(key, pendingBefore);
       }
       let old = versions.has(room) || pendingWrites.has(key) ? committed.get(key) : undefined;
       if (!old) {
@@ -139,8 +151,7 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
       if (!state) {
         const pending = pendingWrites.get(key);
         if (pending) {
-          pendingWrites.delete(key);
-          clearTimeout(pending.timer);
+          rollbackPendingWrite(key, pending);
         }
         await persist(() => files.remove(key));
         versions.set(room, null); generations.set(room, null);
@@ -152,6 +163,10 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
       if (old.version !== null && old.generation === state.generation && old.stateDigest === stateDigest) {
         return;
       }
+      const hadVersion = versions.has(room);
+      const prevVersion = versions.get(room) ?? null;
+      const hadGeneration = generations.has(room);
+      const prevGeneration = generations.get(room) ?? null;
       const version = (old.version ?? 0) + 1;
       const payload = `{"version":${version},"state":${stateJson}}`;
       versions.set(room, version); generations.set(room, state.generation);
@@ -166,7 +181,21 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
         const timer = setTimeout(() => {
           void flushPendingWrite(key).catch(() => undefined);
         }, WRITE_DEBOUNCE_MS);
-        pendingWrites.set(key, { version, generation: state.generation, payload, isCurrent, timer });
+        const entry: PendingWrite = {
+          version,
+          generation: state.generation,
+          payload,
+          isCurrent,
+          timer,
+          rollback: () => {
+            if (versions.get(room) !== entry.version || generations.get(room) !== entry.generation) return;
+            if (hadVersion) versions.set(room, prevVersion);
+            else versions.delete(room);
+            if (hadGeneration) generations.set(room, prevGeneration);
+            else generations.delete(room);
+          },
+        };
+        pendingWrites.set(key, entry);
       }
     }),
   };
