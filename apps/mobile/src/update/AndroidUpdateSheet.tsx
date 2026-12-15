@@ -147,7 +147,8 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   const maxHeight = nativeSheet ? nativeSheet.height : viewport.height - insets.top;
   const paddingBottom = nativeSheet ? spacing.lg : Math.max(insets.bottom, spacing.md) + spacing.sm;
   const bodyRoom = maxHeight - paddingBottom - styles.cardCompatible.paddingTop - 2 * StyleSheet.hairlineWidth - footerHeight;
-  const scrollFooter = !nativeSheet && bodyRoom < lineHeight.body * 4;
+  const bodyLines = Math.floor(bodyRoom / lineHeight.body);
+  const scrollFooter = !nativeSheet && bodyLines < 4;
   const footer = (
     <View onLayout={nativeSheet ? undefined : event => setFooterHeight(Math.ceil(event.nativeEvent.layout.height))}>
       <View style={[styles.actions, !nativeSheet && styles.actionsCompatible]} testID="update.android.actions">
