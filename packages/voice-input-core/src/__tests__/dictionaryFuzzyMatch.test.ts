@@ -56,6 +56,22 @@ describe('dictionaryFuzzyMatch', () => {
     expect(matches).toContain('Claude Code');
   });
 
+  it('only suggests Latin aliases at word boundaries in mixed-language dictation', () => {
+    const hints = [
+      { term: 'Git', aliases: [{ text: 'get' }] },
+      { term: 'Codex', aliases: [{ text: 'code' }] },
+      { term: 'Cindy', aliases: [{ text: '辛迪' }] },
+    ];
+
+    expect(buildFuzzyUserDictionaryMatches('用 VSCode 打开 target，检查 code2 和 3get', hints))
+      .toBeUndefined();
+
+    const matches = buildFuzzyUserDictionaryMatches('用 VSCode 打开 target，再用GET、code和辛迪', hints);
+    expect(matches).toContain('“get” 可能是 “Git”');
+    expect(matches).toContain('“code” 可能是 “Codex”');
+    expect(matches).toContain('“辛迪” 可能是 “Cindy”');
+  });
+
   it('matches bounded Damerau-Levenshtein typos while blocking short-word false positives', () => {
     const hitMatches = buildFuzzyUserDictionaryMatches(
       '把 Kubernets 集群和 Antigrvity 配置同步一下，还有 Claud',

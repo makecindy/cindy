@@ -2,7 +2,6 @@ import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/op
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
-import type { SharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
 
 export type DbTxName =
@@ -696,23 +695,60 @@ export interface BotsRestoreRotatedCanonicalSessionArgs {
     id: string;
     clientId: string;
     content: string;
+    expectedClearedAt?: number | null;
   } | null;
   now: number;
 }
 
-export type BotsRestoreRotatedCanonicalSessionResult = {
-  restored: false;
+export type BotsRestoreRotatedCanonicalSessionPatch = {
+  title?: string;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
+  model?: string;
+  providerId?: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  permissionMode?: string;
+  planModeEnabled?: boolean;
+  agentKind?: string;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  notificationsMuted?: boolean;
+  pinnedAt?: string | null;
+  summary?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  usedProjectContext?: boolean;
+  inboxHandledAt?: string | null;
+  hiddenAt?: string | null;
+  archivedAt?: string | null;
+  clearedAt?: string | null;
+  userSendAt?: string | null;
+  lastActivityAt?: string | null;
+  lastTurnEndedAt?: number | null;
+  activeTurnStartedAt?: number | null;
+  contextWindow?: number;
+  preview?: string | null;
+};
+
+export interface BotsRestoreRotatedCanonicalSessionResult {
+  restored: boolean;
   canonicalSessionId: string | null;
-  restoredMessageCount: 0;
-} | {
-  restored: true;
-  canonicalSessionId: string;
-  permissionMode: SharedPermissionMode;
   restoredMessageCount: number;
+  updatedAt?: number;
+  clearedAt?: number | null;
+  restoredPatch?: BotsRestoreRotatedCanonicalSessionPatch;
+  restoredRuntimeInputs?: {
+    scheduledModelBaseline?: string | null;
+    pendingModelChoice?: string | null;
+  };
   retargetedScheduleIds?: string[];
   retargetedImBindings?: number;
   retargetedDelegations?: number;
-};
+}
 
 export interface BotsPrepareRuntimeArgs {
   snapshot: {

@@ -15409,7 +15409,7 @@
       },
       "remove": "除",
       "removeAria": "除 {{platform}}",
-      "empty": "增君已有之機器人，或於下方接個人微信，{{name}} 即於彼處回覆。",
+      "empty": "往「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}} 已於設定中付 {{name}} 應答。",
       "handedOverSeparator": "、",
       "manageInSettings": "往設定理之",
-      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。"
+      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。",
+      "emptyTitle": "尚未接入訊息平台",
+      "manageMoreInSettings": "往「設定 → IM 機器人」理之或增設",
+      "remoteEmpty": "於 {{device}} 之「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
+      "remoteShared": {
+        "title": "{{device}} 上之他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -24140,8 +24146,8 @@
       "executionResultUnavailable": "未得行之結果，自動接續已止。可請助手察既有之結果。",
       "malformedToolMarkup": "模型所返工具之召，格式有誤，本輪諸器未行。請復發此訊以重試",
       "unexecutedToolMarkup": "模型以文字述工具之呼叫，未能核其執行結果，此輪未竟。",
-      "outputLimit": "模型已達輸出之限，此答或有不全。可遣新訊以續；若屢至此限，宜減思之深淺，或先壓縮言談錄。",
-      "outputLimitReasoning": "思考已耗本次輸出預算之大半，此答或有不全。宜減思之深淺，或先壓縮言談錄，而後續之。",
+      "outputLimit": "模型已達輸出之限，此答或有不全。可發「繼續」，或請分段作答。",
+      "outputLimitReasoning": "思考已耗輸出之大半，此答或有不全。可分事為數步，請先行其一。",
       "outputLimitUsage": "本次模型請求已輸出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用於思考。",
       "outputLimitOutputUsage": "本次模型請求已輸出 {{outputTokens}} tokens。",
       "permissionTightenInterruptFailed": "收緊權柄時未能止方行之差事，其或將免確認而行至終；如有需要，請手止之。",

@@ -15614,7 +15614,7 @@
       },
       "remove": "Retirer",
       "removeAria": "Retirer {{platform}}",
-      "empty": "Ajoutez un bot que vous possédez déjà, ou connectez votre WeChat personnel ci-dessous, et {{name}} y répondra.",
+      "empty": "Connectez des plateformes dans Réglages → Bots de messagerie et confiez-les à {{name}}.",
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
@@ -15822,7 +15822,13 @@
       "handedOver": "{{apps}} : dans les Réglages, {{name}} répond ici.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gérer dans les Réglages",
-      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres."
+      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres.",
+      "emptyTitle": "Aucune plateforme de messagerie",
+      "manageMoreInSettings": "Gérer ou ajouter des plateformes dans Réglages → Bots de messagerie",
+      "remoteEmpty": "Connectez des plateformes dans Réglages → Bots de messagerie sur {{device}} et confiez-les à {{name}}.",
+      "remoteShared": {
+        "title": "Autres plateformes sur {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -24553,8 +24559,8 @@
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
       "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
-      "outputLimit": "Le modèle a atteint sa limite de sortie ; cette réponse peut être incomplète. Envoyez un nouveau message pour continuer. Si cela se répète, réduisez l’effort de raisonnement ou compactez d’abord l’historique de la conversation.",
-      "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie de cette requête ; la réponse peut être incomplète. Réduisez l’effort de raisonnement ou compactez l’historique de la conversation avant de continuer.",
+      "outputLimit": "Le modèle a atteint sa limite de sortie. La réponse est peut-être incomplète. Envoyez « Continue » ou demandez une réponse en plusieurs parties.",
+      "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie. La réponse est peut-être incomplète. Décomposez la tâche en étapes et demandez uniquement la première.",
       "outputLimitUsage": "Cette requête au modèle a utilisé {{outputTokens}} jetons de sortie, dont {{reasoningTokens}} jetons de raisonnement.",
       "outputLimitOutputUsage": "Cette requête au modèle a utilisé {{outputTokens}} jetons de sortie.",
       "permissionTightenInterruptFailed": "Impossible d'arrêter la tâche en cours lors du durcissement des autorisations ; elle risque de continuer sans demande d'approbation jusqu'à la fin. Arrêtez-la manuellement si nécessaire.",
