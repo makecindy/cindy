@@ -24216,6 +24216,8 @@
       "plannerTitle": "新增任務 · 團隊編排",
       "lead": "Lead",
       "writeToLead": "去寫第一則訊息",
+      "cancelTeam": "取消團隊，回到寫訊息",
+      "reviewChanges": "請確認團隊變更後再傳送。",
       "createTogether": "傳送第一句話時，任務和團隊一起建立",
       "recheckTeam": "任務所在電腦已更換，請先核對團隊成員的設定。",
       "recheckMember": "請在任務所在電腦上核對這位成員的設定。",
@@ -24337,6 +24339,7 @@
           "worktree": "請選擇可用的 worktree 分支。"
         },
         "blank": "空白團隊",
+        "restoreDraft": "恢復上次草稿",
         "modified": "變更未儲存",
         "adjustedForThisRun": "僅本次調整",
         "restore": "還原為已儲存的團隊",

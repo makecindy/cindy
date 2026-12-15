@@ -24316,6 +24316,8 @@
       "plannerTitle": "Tugas baru · Susun tim",
       "lead": "Lead",
       "writeToLead": "Tulis pesan pertama",
+      "cancelTeam": "Batalkan tim dan kembali ke pesan",
+      "reviewChanges": "Konfirmasi perubahan tim sebelum mengirim.",
       "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
       "recheckTeam": "Periksa pengaturan tim sebelum mengirim dari komputer baru.",
       "recheckMember": "Periksa pengaturan anggota ini untuk komputer baru.",
@@ -24437,6 +24439,7 @@
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Tim kosong",
+        "restoreDraft": "Pulihkan draf sebelumnya",
         "modified": "Belum disimpan",
         "adjustedForThisRun": "Hanya kali ini",
         "restore": "Pulihkan tim tersimpan",

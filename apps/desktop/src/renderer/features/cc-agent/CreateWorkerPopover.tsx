@@ -252,6 +252,7 @@ export interface CreateWorkerPopoverProps {
       seedDraft?: WorkerTeamDraft;
       recheckMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
+      onCancel?: () => void;
     };
     onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft, canvas: WorkerTeamCanvas) => boolean;
   };
@@ -2213,6 +2214,21 @@ function CreateWorkerPopoverForm({
     onClose();
   }, [onClose]);
 
+  const cancelNewTaskTeam = () => {
+    if (teamDraft.members.length || !isDataOwnerGenerationCurrent(owner)) return;
+    updateTeamMemory(({ unsavedDraft, favoriteDrafts }) => ({ unsavedDraft, favoriteDrafts }));
+    teamEnable?.newTask?.onCancel?.();
+    handleClose();
+  };
+
+  const dismissPopover = () => {
+    if (teamEnable?.newTask?.onCancel && editDraft && teamDraft.members.length === 0) {
+      cancelNewTaskTeam();
+    } else {
+      handleClose();
+    }
+  };
+
   const legacyModelPicker = !!deviceId && remoteProviders.unsupported;
   const modelField: WorkerModelFieldProps = {
     vendorSwitch: legacyModelPicker ? {
@@ -2469,7 +2485,7 @@ function CreateWorkerPopoverForm({
         suggestedTask={draft.selectedBotKey ? undefined : defaultTaskFor(activeRole, rolePrefs, true)}
       />
     )}
-    {!teamMember && <Dialog.Root open={visibleSingle} onOpenChange={(next) => { if (!next) handleClose(); }}>
+    {!teamMember && <Dialog.Root open={visibleSingle} onOpenChange={(next) => { if (!next) dismissPopover(); }}>
       {(visibleSingle || (!open && !teamProgress && animateDismissal)) && <Dialog.Portal>
       <Dialog.Overlay
         className={cn('modal-scrim fixed inset-0 z-modal flex items-center justify-center', className)}
@@ -2527,7 +2543,7 @@ function CreateWorkerPopoverForm({
               aria-label={t('orca.createWorker.closeAria')}
               className="-m-0.5 w-7 px-0"
               disabled={isSubmitting}
-              onClick={handleClose}
+              onClick={dismissPopover}
             >
               <X size={15} aria-hidden />
             </Button>
@@ -2584,7 +2600,7 @@ function CreateWorkerPopoverForm({
       <TeamEditorContext.Provider value={teamEditorContext}>
         <WorkerTeamView
           open={showTeam || !!teamProgress}
-          onClose={handleClose}
+          onClose={dismissPopover}
           lead={teamProgress?.canvas?.lead ?? teamLead}
           draft={teamProgress?.draft ?? teamDraft}
           existingMembers={appendTeam?.existingMembers}
@@ -2621,6 +2637,7 @@ function CreateWorkerPopoverForm({
           title={appendTeamId ? t('orca.teamView.appendTitle') : isNewTaskTeam ? t('orca.newTaskTeam.plannerTitle') : resolvedTitle}
           submitLabel={teamEnable?.newTask ? t('orca.newTaskTeam.writeToLead') : undefined}
           submitHint={teamEnable?.newTask ? t('orca.newTaskTeam.createTogether') : undefined}
+          onCancelEmpty={teamEnable?.newTask?.onCancel ? cancelNewTaskTeam : undefined}
           headerControls={(afterVoice) => <OrcaTeamModeSwitch
             team
             disabled={teamProgress?.running || appendMemberArchive?.pending || !!teamModeLockReason}

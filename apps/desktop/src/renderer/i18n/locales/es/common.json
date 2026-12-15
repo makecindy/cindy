@@ -24629,6 +24629,8 @@
       "plannerTitle": "Nueva tarea · Configuración del equipo",
       "lead": "Lead",
       "writeToLead": "Escribir el primer mensaje",
+      "cancelTeam": "Cancelar el equipo y volver al mensaje",
+      "reviewChanges": "Confirma los cambios del equipo antes de enviar.",
       "createTogether": "Al enviar el primer mensaje, se crean la tarea y el equipo",
       "members": "Miembros del equipo: {{names}}",
       "sendAndEnable": "Enviar e iniciar la colaboración",
@@ -24758,6 +24760,7 @@
           "worktree": "Elige una rama de worktree disponible."
         },
         "blank": "Equipo vacío",
+        "restoreDraft": "Recuperar el borrador anterior",
         "modified": "Sin guardar",
         "adjustedForThisRun": "Solo esta vez",
         "restore": "Restaurar el equipo guardado",

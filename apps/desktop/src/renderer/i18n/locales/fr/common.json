@@ -24629,6 +24629,8 @@
       "plannerTitle": "Nouvelle tâche · Configuration de l’équipe",
       "lead": "Lead",
       "writeToLead": "Écrire le premier message",
+      "cancelTeam": "Annuler l’équipe et revenir au message",
+      "reviewChanges": "Confirmez les modifications de l’équipe avant l’envoi.",
       "createTogether": "Le premier message crée la tâche et son équipe",
       "members": "Membres de l’équipe : {{names}}",
       "sendAndEnable": "Envoyer et lancer la collaboration",
@@ -24758,6 +24760,7 @@
           "worktree": "Choisissez une branche de worktree disponible."
         },
         "blank": "Équipe vide",
+        "restoreDraft": "Restaurer le brouillon précédent",
         "modified": "Non enregistré",
         "adjustedForThisRun": "Cette fois seulement",
         "restore": "Restaurer l’équipe enregistrée",

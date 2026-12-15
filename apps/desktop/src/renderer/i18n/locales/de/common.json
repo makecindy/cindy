@@ -24354,6 +24354,8 @@
       "plannerTitle": "Neue Aufgabe · Team zusammenstellen",
       "lead": "Lead",
       "writeToLead": "Erste Nachricht schreiben",
+      "cancelTeam": "Team verwerfen und zur Nachricht zurückkehren",
+      "reviewChanges": "Bestätige die Teamänderungen vor dem Senden.",
       "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
       "members": "Mitglieder im Team: {{names}}",
       "sendAndEnable": "Senden und Zusammenarbeit starten",
@@ -24479,6 +24481,7 @@
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
         "blank": "Leeres Team",
+        "restoreDraft": "Vorherigen Entwurf wiederherstellen",
         "modified": "Ungespeichert",
         "adjustedForThisRun": "Nur dieses Mal",
         "restore": "Gespeichertes Team wiederherstellen",

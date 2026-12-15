@@ -24216,6 +24216,8 @@
       "plannerTitle": "새 작업 · 팀 구성",
       "lead": "Lead",
       "writeToLead": "첫 메시지 쓰기",
+      "cancelTeam": "팀을 취소하고 메시지 작성으로 돌아가기",
+      "reviewChanges": "보내기 전에 팀 변경 사항을 확인하세요.",
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
       "recheckTeam": "새 컴퓨터에서 보내기 전에 팀 설정을 확인하세요.",
       "recheckMember": "새 컴퓨터에서 이 멤버의 설정을 확인하세요.",
@@ -24337,6 +24339,7 @@
           "worktree": "사용할 수 있는 작업 트리 브랜치를 선택하세요."
         },
         "blank": "빈 팀",
+        "restoreDraft": "이전 초안 복원",
         "modified": "미저장",
         "adjustedForThisRun": "이번에만 적용",
         "restore": "저장한 팀으로 복원",

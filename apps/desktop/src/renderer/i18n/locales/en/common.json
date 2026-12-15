@@ -24352,6 +24352,8 @@
       "plannerTitle": "New session · Team setup",
       "lead": "Lead",
       "writeToLead": "Write the first message",
+      "cancelTeam": "Cancel team and return to message",
+      "reviewChanges": "Confirm your team changes before sending.",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
@@ -24477,6 +24479,7 @@
           "worktree": "Choose an available worktree branch."
         },
         "blank": "Blank team",
+        "restoreDraft": "Restore previous draft",
         "modified": "Unsaved",
         "adjustedForThisRun": "This time only",
         "restore": "Restore saved team",
