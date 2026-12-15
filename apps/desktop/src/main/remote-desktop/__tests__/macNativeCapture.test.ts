@@ -15,7 +15,13 @@ import { NativeDesktopCapture, photographMacWindow } from '../nativeCapture';
 const owners: NativeDesktopCapture[] = [];
 const children: EventEmitter[] = [];
 beforeEach(() => {
-  vi.stubGlobal('process', { ...process, platform: 'darwin', resourcesPath: '/res' });
+  vi.stubGlobal(
+    'process',
+    Object.create(process, {
+      platform: { value: 'darwin', configurable: true },
+      resourcesPath: { value: '/res', configurable: true },
+    }),
+  );
   h.spawn.mockReset();
 });
 afterEach(() => {
@@ -401,7 +407,8 @@ it('reuses the active macOS ScreenCaptureKit helper for window photos without co
   child.stdout.write(
     `${JSON.stringify({ photo: reqId, jpeg: bigPhotoBase64 })}\n${JSON.stringify({ jpeg: 'bmV3', cursor: null })}\n`,
   );
-  await expect(photo).resolves.toEqual(Buffer.from(bigPhotoBase64, 'base64'));
+  const expectedPhoto = Buffer.from(bigPhotoBase64, 'base64');
+  expect((await photo)?.equals(expectedPhoto)).toBe(true);
   await expect(nextFrame).resolves.toEqual({ jpeg: 'bmV3', cursor: null });
   expect(child.stdin.writableEnded).toBe(false);
 
