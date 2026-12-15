@@ -707,6 +707,51 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it('keeps the protected-runtime section byte-identical across two separate startups', async () => {
+    const expectedSection = [
+      '<cindy-protected-runtime-directory>',
+      'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task permissions allow edits, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
+      '</cindy-protected-runtime-directory>',
+    ].join('\n');
+    const extractSection = (prompt: string): string => {
+      const startTag = '<cindy-protected-runtime-directory>';
+      const endTag = '</cindy-protected-runtime-directory>';
+      const start = prompt.indexOf(startTag);
+      const end = prompt.indexOf(endTag);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end + endTag.length);
+    };
+    const sections: string[] = [];
+    for (const sessionId of ['protected-a', 'protected-b']) {
+      const agent = new PiAgent(buildDeps());
+      const handle = await agent.startSession({ sessionId, workingDir: cwd, model: 'm' });
+      try {
+        sections.push(extractSection(readAppendedSystemPrompt()));
+      } finally {
+        await handle.close();
+      }
+    }
+    expect(sections).toEqual([expectedSection, expectedSection]);
+  });
+
+  it('keeps the protected-runtime guidance qualified in a read-only session', async () => {
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'protected-readonly',
+      workingDir: cwd,
+      model: 'm',
+      readOnlyTools: true,
+    });
+    try {
+      const prompt = readAppendedSystemPrompt();
+      expect(prompt).toContain(PI_PROTECTED_RUNTIME_PROMPT);
+      expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('whenever the task permissions allow edits');
+      expect(PI_PROTECTED_RUNTIME_PROMPT).not.toContain('stay editable in the project or working directory');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each(['local', 'remote'] as const)('passes route context to behavior flags on %s spawn', async (mode) => {
     const deps = buildDeps();
     const remoteTransport = deps.getRemotePiTransport!;
