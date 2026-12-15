@@ -47,6 +47,7 @@ export function planWindowsTempCorrection(
   if (processKind === 'service' || !localAppData || segments.includes('systemprofile')
     || segments.includes('serviceprofiles')) return skip('service');
   if (processKind === 'unknown') return skip('identity-unavailable');
+  if (temp === 'custom' && tmp === 'missing') return skip('already-configured');
   if (!userTemp || !directoryWritable) return skip('user-directory-unavailable');
   return { ...categories, kind: 'correct' as const, userTemp, replaceTemp, replaceTmp };
 }

@@ -41,6 +41,31 @@ describe('Windows desktop startup temporary directory', () => {
     expect(setElectronTemp).not.toHaveBeenCalled();
   });
 
+  it.each([{}, { TMP: '' }, { TMP: '  ' }])(
+    'keeps custom TEMP effective when TMP is missing or blank (%j)',
+    (overrides) => {
+      const env = createEnv({ TEMP: 'D:\\CustomTemp', ...overrides });
+      const original = { ...env };
+      const setElectronTemp = vi.fn();
+      const probe = vi.fn(() => true);
+
+      expect(correctWindowsTempEnvironment(env, 'user', setElectronTemp, probe)).toEqual({
+        temp: 'custom', tmp: 'missing', corrected: false, reason: 'already-configured',
+      });
+      expect(env).toEqual(original);
+      expect(probe).not.toHaveBeenCalled();
+      expect(setElectronTemp).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains the identity check when only custom TEMP is set', () => {
+    const env = createEnv({ TEMP: 'D:\\CustomTemp' });
+
+    expect(planWindowsTempCorrection(env, 'unknown', true)).toMatchObject({
+      kind: 'skip', reason: 'identity-unavailable',
+    });
+  });
+
   it('preserves the original custom TEMP when replacing system TMP', () => {
     const env = createEnv({ TEMP: 'D:\\CustomTemp', TMP: '%SystemRoot%\\Temp' });
     const setElectronTemp = vi.fn();
