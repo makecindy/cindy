@@ -427,6 +427,117 @@ describe('settings discoverability regressions', () => {
     const result = searchSettings(documents, shortcut).find(({ entry }) => entry.id === 'settings.composer.sendShortcut.label');
     expect(result?.title).toBe(searchI18n.t('settings.composer.sendShortcut.label', { shortcut }));
   });
+
+  it('indexes Wayland portal vs unavailable copy accurately for voice and screenshot shortcuts', () => {
+    const portalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true },
+    });
+    const noPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: false },
+    });
+    const hyprlandPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true, isHyprland: true },
+    });
+    const appIdRequiredDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'app-id-required',
+      },
+    });
+    const helperDependencyMissingDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'helper-dependency-missing',
+      },
+    });
+
+    for (const lng of ['zh-CN', 'en']) {
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.linuxUnsupported', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAppIdRequired', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      const screenshotDesc = searchI18n
+        .t('settings.shortcuts.items.region-screenshot.description', { lng })
+        .replace(/\{\{[^}]+\}\}/g, '');
+      expect(
+        searchSettings(portalDocs, screenshotDesc).map(({ entry }) => entry.id),
+      ).not.toContain('shortcuts.region-screenshot');
+    }
+  });
 });
 
 describe('settings search catalog', () => {

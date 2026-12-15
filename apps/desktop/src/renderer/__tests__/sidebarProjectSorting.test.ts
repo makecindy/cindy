@@ -58,6 +58,40 @@ function project(
 }
 
 describe('sidebar project sorting', () => {
+  it('sorts creation times once per task plus the first task per project without reusing stale dates', () => {
+    let reads = 0;
+    const projects = [3, 1, 5, 2, 4].map((day) => project({
+      workingDir: '/' + day, displayName: String(day),
+      sessions: Array.from({ length: 10 }, (_, index) => {
+        const row = session({ id: day + '-' + index });
+        let value = new Date(Date.UTC(2026, 0, day, index)).toISOString();
+        Object.defineProperty(row, 'createdAt', {
+          get: () => { reads++; return value; },
+          set: (next: string) => { value = next; },
+        });
+        return row;
+      }),
+    }));
+    const sorted = sortProjectsForSidebar(projects, 'created', []);
+    expect(sorted.map((p) => p.displayName)).toEqual(['5', '4', '3', '2', '1']);
+    const taskCount = projects.reduce((sum, p) => sum + p.sessions.length, 0);
+    expect(reads).toBeLessThanOrEqual(taskCount + projects.length);
+    expect(projects[1].sessions[0].id).toBe('1-0');
+    projects[1].sessions[0].createdAt = '2030-01-01T00:00:00Z';
+    expect(sortProjectsForSidebar(projects, 'created', [])[0].displayName).toBe('1');
+  });
+
+  it('preserves the zero-time tie break for empty projects, invalid and pre-epoch dates', () => {
+    const empty = project({ workingDir: '/empty', displayName: 'empty' });
+    const invalid = project({
+      workingDir: '/invalid', displayName: 'invalid', sessions: [session({ id: 'b', createdAt: 'invalid' })],
+    });
+    const early = project({
+      workingDir: '/early', displayName: 'early', sessions: [session({ id: 'a', createdAt: '1960-01-01T00:00:00Z' })],
+    });
+    expect(sortProjectsForSidebar([invalid, early, empty], 'created', [])).toEqual([empty, early, invalid]);
+  });
+
   it('retains an unchanged project through sidebar and main-list sorting but applies a changed order', () => {
     const older = session({ id: 'older', updatedAt: '2026-01-01T00:00:00Z' });
     const newer = session({ id: 'newer', updatedAt: '2026-01-02T00:00:00Z' });

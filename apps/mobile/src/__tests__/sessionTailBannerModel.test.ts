@@ -68,6 +68,22 @@ describe('resolveSessionTailBanner — error-tail', () => {
     if (update) expect(state && 'text' in state ? state.text : null)
       .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
   });
+
+  it('localizes Antigravity executor missing-tool-step failures on mobile and keeps them retryable', () => {
+    const raw =
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { reason: 'acp-request-failed', message: raw })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: 'acp-request-failed',
+      rawError: raw,
+      text: i18n.t('session.tail.acpExecutorStepInterrupted'),
+      retryable: true,
+    });
+    expect(state && 'text' in state ? state.text : null).toContain('插件引擎内部执行状态异常');
+  });
   it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, message: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,

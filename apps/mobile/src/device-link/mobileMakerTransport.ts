@@ -7,6 +7,7 @@ import {
   peerMediaPlayback,
   releasePeerMedia,
 } from "./peerFileRegistry";
+import { exportAbsoluteMediaFile } from './absoluteMediaExport';
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
@@ -725,6 +726,9 @@ export interface MobileMakerTransport {
     intent: "explicit" | "passive",
     expectedCompletionToken?: string,
   ): Promise<void>;
+  markSessionUnread(
+    sessionId: string,
+  ): Promise<{ marked: boolean; completionToken?: string }>;
   goal: {
     set(input: {
       sessionId: string;
@@ -834,7 +838,8 @@ export interface MobileMakerTransport {
       sessionId: string,
       clientId: string,
       locked: boolean,
-    ): Promise<InputProjection>;
+      editLockId?: string,
+    ): Promise<InputProjection & { editLockId?: string }>;
     clearSession(sessionId: string): Promise<InputProjection>;
   };
   fs: {
@@ -1200,9 +1205,16 @@ export function createMobileMakerTransport({
                   (result) => ({ hit: result !== null }),
                 )
               : Promise.resolve(null),
-          fallback: () => {
+          fallback: (prepared) => {
             if (!fallback || isSharedTaskPeer(deviceId)) {
               try { opts?.onProgress?.(0, 0); } catch { }
+            }
+            if (!stream && !fallback && !peerPreview && !opts?.thumbnail && !videoCompat && !isScopedPeer(deviceId)
+              && opts?.onFileExportStart && prepared.supportsFileExport && validFileVersion(prepared.version)) {
+              return stage('upload', () => exportAbsoluteMediaFile(
+                request => call(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [request]),
+                url, prepared, fileIsCurrent, opts,
+              ), describeResult);
             }
             return stage("upload", !isSharedTaskPeer(deviceId) && fallback ? fallback : () => fetch(false), describeResult);
           },
@@ -1585,6 +1597,8 @@ export function createMobileMakerTransport({
         "notification:clear-session-attention",
         expectedCompletionToken ? [sessionId, intent, expectedCompletionToken] : [sessionId, intent],
       ),
+    markSessionUnread: (sessionId) =>
+      call("notification:mark-session-unread", [sessionId]),
     goal: {
       set: (input) => call("maker:goal:set", [input]),
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),
@@ -1709,8 +1723,10 @@ export function createMobileMakerTransport({
         call("maker:input:set-expanded", [sessionId, expanded]),
       setInteractionLock: (sessionId, lockId, locked) =>
         call("maker:input:set-interaction-lock", [sessionId, lockId, locked]),
-      setEditLock: (sessionId, clientId, locked) =>
-        call("maker:input:set-edit-lock", [sessionId, clientId, locked]),
+      setEditLock: (sessionId, clientId, locked, editLockId) =>
+        call("maker:input:set-edit-lock", editLockId
+          ? [sessionId, clientId, locked, { editLockId }]
+          : [sessionId, clientId, locked]),
       clearSession: (sessionId) =>
         call("maker:input:clear-session", [sessionId]),
     },

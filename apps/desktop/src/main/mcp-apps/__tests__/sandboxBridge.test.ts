@@ -445,3 +445,36 @@ it('does not report an old link result after document replacement', async () => 
   await vi.advanceTimersByTimeAsync(0);
   expect(f.fetch.mock.calls.some(([, input]) => JSON.parse(input.body).op === 'link-result')).toBe(false);
 });
+
+it('only relays pet motion to the initialized resource and accepts finite positions from that origin', () => {
+  const { handlers, parent, frame } = fixture();
+  const receive = handlers.get('message')!;
+  const origin = 'cindy-mcp-app://view-view';
+  const data = { type: 'cindy:composer-pet', event: { kind: 'tap' } };
+  const position = { type: 'cindy:pet-position', left: 50, lift: 20 };
+  const hide = { type: 'cindy:pet-visibility', visible: false };
+  receive({ source: frame.contentWindow, origin, data: hide });
+  expect(parent.postMessage).not.toHaveBeenCalled();
+  const source = frame.contentWindow;
+  receive({ source: parent, data });
+  expect(source.postMessage).not.toHaveBeenCalled();
+  receive({ source, origin, data: { jsonrpc: '2.0', method: 'ui/notifications/initialized' } });
+  parent.postMessage.mockClear();
+  receive({ source: parent, data });
+  expect(source.postMessage).toHaveBeenCalledWith(data, origin);
+  receive({ source, origin: 'null', data: position });
+  receive({ source, origin, data: { ...position, lift: Infinity } });
+  receive({ source: {}, origin, data: position });
+  expect(parent.postMessage).not.toHaveBeenCalled();
+  receive({ source, origin, data: { ...position, extra: 'ignored' } });
+  expect(parent.postMessage).toHaveBeenCalledWith(position, '*');
+  receive({ source, origin, data: { ...position, settled: true } });
+  expect(parent.postMessage).toHaveBeenLastCalledWith({ ...position, settled: true }, '*');
+  parent.postMessage.mockClear();
+  receive({ source, origin: 'null', data: hide });
+  receive({ source, origin, data: { ...hide, visible: 0 } });
+  receive({ source: {}, origin, data: hide });
+  expect(parent.postMessage).not.toHaveBeenCalled();
+  receive({ source, origin, data: { ...hide, extra: 'ignored' } });
+  expect(parent.postMessage).toHaveBeenCalledWith(hide, '*');
+});
