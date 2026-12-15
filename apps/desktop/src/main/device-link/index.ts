@@ -148,6 +148,7 @@ import {
   updateDeviceLinkSetting,
   writeDeviceLinkSetting,
 } from './settings-store.desktop';
+import { effectiveControllerRevocationVersion } from './settings-store';
 import { keepAwakeController } from './power-blocker';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createDnsFallbackLookup } from './dnsFallbackLookup';
@@ -163,6 +164,9 @@ import {
   setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   dropAllControllers,
+  dropControllersBeforeRevocation,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
   deactivateAllControllers,
   flushMakerEventBatchesOnReconnect,
   flushRemoteInvokeResultOutboxOnReconnect,
@@ -252,7 +256,8 @@ export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { type ProviderMetadataReadOptions, handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
-import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { bumpDeviceAccessGeneration, deviceAccessGeneration, noteControllerAccessAllowed, notifyDeviceAccessChanged, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { createExternalSettingsPoller } from './externalSettingsSync.js';
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
   isProviderShareRefusal,
@@ -742,12 +747,41 @@ function retriggerReopenForControlledDevices(): void {
     transportTimeoutReopen.trigger(deviceId);
   }
 }
-let appliedSettingsSnapshot: {
-  remoteControlEnabled: boolean;
-  remoteDesktopEnabled: boolean;
-  remoteTerminalEnabled: boolean;
-  revokedControllers: string[];
-} | null = null;
+const externalSettingsPoller = createExternalSettingsPoller({
+  isOwner: () => Boolean(arbiter?.isOwner()),
+  getClient: () => client,
+  readDeviceLinkSettings,
+  syncRemoteControlAccessGeneration,
+  syncDeviceAccessGeneration: deviceAccessGeneration,
+  bumpDeviceAccessGeneration,
+  noteControllerAccessAllowed,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
+  dropAllControllers,
+  dropControllersBeforeRevocation,
+  forgetControllerInvokeState,
+  handleControllerOffline,
+  purgeRevokedController,
+  onControllerGone: (deviceId) => remoteControlConsent.peerRevoked(deviceId),
+  reconcileConsentAuth: () => remoteControlConsent.reconcileAuth(),
+  invalidatePluginSync: (deviceId) => pluginSyncAccess.invalidate(deviceId),
+  cancelPendingPowerActions: (filter) => desktopWolService.cancelPendingPowerActions(filter),
+  onRemoteTerminalEnabledChanged: (remoteTerminalEnabled) => {
+    broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
+    if (!remoteTerminalEnabled) {
+      invalidateRemoteTerminalAuthorization();
+      getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+    }
+  },
+  broadcastControlEnabledChanged: (remoteControlEnabled, revokedControllers) =>
+    broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, {
+      remoteControlEnabled,
+      revokedControllers,
+    }),
+  onTaskActivityShareChanged: () => taskActivityShareChanged?.(),
+  formatDeviceRef: shortDeviceRef,
+  log,
+});
 let appliedKeepAwake: boolean | null = null;
 let appliedRemotePowerControlEnabled: boolean | null = null;
 let pendingQuitOwnershipRelease: Promise<void> | null = null;
@@ -950,6 +984,13 @@ async function readSshAccessDeviceDirectory(): Promise<readonly string[] | null>
 const remoteControlConsent = new RemoteControlConsent({
   scope: activeOwnerScopeKey,
   app: getControllerApp,
+  authVersion: (peer) => {
+    const settings = readDeviceLinkSettings();
+    return {
+      control: settings.remoteControlRevocationVersion ?? 0,
+      device: effectiveControllerRevocationVersion(settings, peer),
+    };
+  },
   eligible: peer => !!client && client.getStatus() === 'online' && !isAppSessionBoundaryPending() &&
     !isScopedPeer(peer) && peer !== client.getSelfDeviceId() && !isDeviceRevoked(peer) && !revokedByRemote.has(peer) &&
     presenceOnlineByDevice.get(peer) === true && !isMobilePlatform(getControllerPlatform(peer)),
@@ -2101,6 +2142,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (reason === 'revoked') {
         if (!revokedByRemote.has(env.src)) peerAccessRevision++;
         revokedByRemote.add(env.src);
+        remoteControlConsent.peerRevoked(env.src);
         linkedShareUpgrade?.cancelPeer(env.src);
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
@@ -2349,7 +2391,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       refreshAppliedSettingsSnapshot();
     },
     onDemote: () => {
-      appliedSettingsSnapshot = null;
+      externalSettingsPoller.reset();
       teardownActiveLink();
     },
     onStandbyChanged: (standby) => {
@@ -2861,8 +2903,9 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
       }
       syncSettingsToRemoteDaemon();
       client?.sendPresence({ remoteControlEnabled: enabled });
-      if (!enabled && client) {
-        dropAllControllers(client, 'toggle-off');
+      if (!enabled) {
+        remoteControlConsent.reconcileAuth();
+        if (client) dropAllControllers(client, 'toggle-off');
       }
       pollExternalSettingsChange(undefined, true);
       taskActivityShareChanged?.();
@@ -2879,9 +2922,7 @@ export function notifyRemoteDesktopSessionChanged(
 }
 
 export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
-  if (appliedSettingsSnapshot) {
-    appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteDesktopEnabled: enabled };
-  }
+  externalSettingsPoller.setRemoteDesktopEnabledBaseline(enabled);
   pollExternalSettingsChange();
   syncSettingsToRemoteDaemon();
   if (readDeviceLinkSettings().remoteDesktopEnabled === enabled) {
@@ -2891,9 +2932,7 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
 
 export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> {
   await writeDeviceLinkSetting('remoteTerminalEnabled', enabled);
-  if (appliedSettingsSnapshot) {
-    appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteTerminalEnabled: enabled };
-  }
+  externalSettingsPoller.setRemoteTerminalEnabledBaseline(enabled);
   broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled: enabled });
   if (!enabled) {
     invalidateRemoteTerminalAuthorization();
@@ -2946,6 +2985,7 @@ export async function revokeController(deviceId: string): Promise<void | string>
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
     pollExternalSettingsChange();
+    const generationBefore = deviceAccessGeneration(deviceId);
     return await settlePublishedMemberPolicy(
       updateDeviceLinkSetting('revokedControllers', latest =>
         latest.includes(deviceId) ? latest : [...latest, deviceId], deviceId,
@@ -2953,7 +2993,11 @@ export async function revokeController(deviceId: string): Promise<void | string>
       () => {
         syncSettingsToRemoteDaemon();
         pluginSyncAccess.invalidate(deviceId);
-        bumpDeviceAccessGeneration(deviceId);
+        if (deviceAccessGeneration(deviceId) > generationBefore) {
+          notifyDeviceAccessChanged(deviceId);
+        } else {
+          bumpDeviceAccessGeneration(deviceId);
+        }
         try {
           client?.closeLink(deviceId, 'revoked', 'inbound');
         } catch (err) {
@@ -2961,7 +3005,7 @@ export async function revokeController(deviceId: string): Promise<void | string>
         }
         forgetControllerInvokeState(deviceId);
         handleControllerOffline(deviceId);
-        remoteControlConsent.peerGone(deviceId);
+        remoteControlConsent.peerRevoked(deviceId);
         purgeRevokedController(deviceId);
         pollExternalSettingsChange(undefined, true);
         log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
@@ -3011,97 +3055,14 @@ function startBusyReporting(): void {
 }
 
 function refreshAppliedSettingsSnapshot(): void {
-  if (!arbiter?.isOwner()) {
-    appliedSettingsSnapshot = null;
-    return;
-  }
-  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } = readDeviceLinkSettings();
-  appliedSettingsSnapshot = {
-    remoteControlEnabled,
-    remoteDesktopEnabled,
-    remoteTerminalEnabled,
-    revokedControllers: [...revokedControllers],
-  };
+  externalSettingsPoller.refreshBaseline();
 }
 
 function pollExternalSettingsChange(
   prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
   publishLocalControlAccess = false,
 ): void {
-  const isOwner = client && arbiter?.isOwner();
-  if (!isOwner && !publishLocalControlAccess) return;
-  const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } =
-    prefetchedSettings ?? readDeviceLinkSettings();
-  const newlyRevoked = prev ? revokedControllers.filter((id) => !prev.revokedControllers.includes(id)) : [];
-  const restored = prev ? prev.revokedControllers.filter((id) => !revokedControllers.includes(id)) : [];
-  if (publishLocalControlAccess || (prev && (prev.remoteControlEnabled !== remoteControlEnabled || newlyRevoked.length || restored.length))) {
-    broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled, revokedControllers });
-  }
-  if (!client || !isOwner) return;
-  appliedSettingsSnapshot = {
-    remoteControlEnabled,
-    remoteDesktopEnabled,
-    remoteTerminalEnabled,
-    revokedControllers: [...revokedControllers],
-  };
-  syncRemoteControlAccessGeneration();
-  if (!prev) return;
-
-  if (prev.remoteTerminalEnabled !== remoteTerminalEnabled) {
-    broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
-    if (!remoteTerminalEnabled) {
-      invalidateRemoteTerminalAuthorization();
-      getDesktopRemoteTerminalService(false)?.closeAll('disabled');
-    }
-    log.info(
-      `remote terminal ${remoteTerminalEnabled ? 'enabled' : 'disabled'} (external settings change)`,
-    );
-  }
-
-  if (prev.remoteControlEnabled !== remoteControlEnabled) {
-    client.sendPresence({
-      remoteControlEnabled,
-      ...(prev.remoteDesktopEnabled !== remoteDesktopEnabled ? { remoteDesktopEnabled } : {}),
-    });
-    if (!remoteControlEnabled) {
-      desktopWolService.cancelPendingPowerActions();
-      dropAllControllers(client, 'toggle-off');
-    }
-    taskActivityShareChanged?.();
-    log.info(
-      `remote control ${remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
-    );
-  } else if (prev.remoteDesktopEnabled !== remoteDesktopEnabled) {
-    client.sendPresence({ remoteDesktopEnabled });
-    log.info(
-      `remote desktop ${remoteDesktopEnabled ? 'enabled' : 'disabled'} (external settings change)`,
-    );
-  }
-
-  for (const deviceId of newlyRevoked) {
-    desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
-    pluginSyncAccess.invalidate(deviceId);
-    bumpDeviceAccessGeneration(deviceId);
-    try {
-      client.closeLink(deviceId, 'revoked', 'inbound');
-    } catch (err) {
-      log.warn(
-        `closeLink failed while applying external revoke for ${shortDeviceRef(deviceId)}: ${String(err)}`,
-      );
-    }
-    forgetControllerInvokeState(deviceId);
-    handleControllerOffline(deviceId);
-    remoteControlConsent.peerGone(deviceId);
-    purgeRevokedController(deviceId);
-    log.info(`access revoked for controller ${shortDeviceRef(deviceId)} (external settings change)`);
-  }
-
-  if (restored.length > 0) {
-    for (const deviceId of restored) noteControllerAccessAllowed(deviceId);
-    client.sendPresence({ remoteControlEnabled });
-    log.info(`access restored for ${restored.length} controller(s) (external settings change)`);
-  }
+  externalSettingsPoller.poll(prefetchedSettings, publishLocalControlAccess);
 }
 
 function pollExternalKeepAwakeChange(

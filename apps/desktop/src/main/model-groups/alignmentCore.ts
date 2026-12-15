@@ -3,6 +3,7 @@ export const MODEL_GROUP_ALIGNMENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 export interface AlignmentSource {
   key: string;
   weight: number;
+  retiring?: true;
 }
 
 export interface AlignmentTask {
@@ -48,7 +49,7 @@ export function modelGroupAlignmentFitsContext(
 }
 
 function alignmentWeights(sources: readonly AlignmentSource[], strategy: 'weighted' | 'rotate') {
-  return sources.map(source => source.weight <= 0 ? 0 : strategy === 'rotate' ? 1 : source.weight);
+  return sources.map(source => source.retiring || source.weight <= 0 ? 0 : strategy === 'rotate' ? 1 : source.weight);
 }
 
 export function alignmentTargets(sources: readonly AlignmentSource[], total: number, strategy: 'weighted' | 'rotate'): number[] {

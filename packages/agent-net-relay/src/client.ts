@@ -43,7 +43,7 @@ function unrefTimer(timer: number | { unref(): void }): void {
   if (typeof timer !== 'number') timer.unref();
 }
 const GRACEFUL_CLOSE_TIMEOUT_MS = 1_500;
-function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS): void {
+function closeWebSocketGracefully(ws: WebSocket, onFailure: (error: unknown) => void, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS): void {
   if (ws.readyState === WebSocket.OPEN && typeof ws.close === 'function') {
     let settled = false;
     const finish = () => {
@@ -56,7 +56,7 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
     const timer = setTimeout(() => {
       if (settled) return;
       finish();
-      try { ws.terminate(); } catch { }
+      try { ws.terminate(); } catch (error) { onFailure(error); }
     }, timeoutMs);
     unrefTimer(timer);
     ws.once?.('close', finish);
@@ -64,11 +64,12 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
     try {
       ws.close(code, reason);
       return;
-    } catch {
+    } catch (error) {
+      onFailure(error);
       finish();
     }
   }
-  ws.terminate();
+  try { ws.terminate(); } catch (error) { onFailure(error); throw error; }
 }
 export interface AgentNetClientTransport {
   ownerPinnedHttp?: boolean;
@@ -904,7 +905,21 @@ export class AgentNetUplink extends EventEmitter {
   private queuedBytes = 0;
   private scheduled = false;
   private closing = false;
-  private constructor(private readonly ws: WebSocket) { super(); }
+  readonly executorClosed?: Promise<void>;
+  private rejectClose: (error: unknown) => void = () => {};
+  private constructor(private readonly ws: WebSocket) {
+    super();
+    if (Object.getPrototypeOf(ws) === WebSocket.prototype) {
+      this.executorClosed = new Promise<void>((resolve, reject) => {
+        this.rejectClose = reject;
+        ws.once('close', () => {
+          if (ws.readyState !== WebSocket.CLOSED) reject(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
+          else queueMicrotask(resolve);
+        });
+      });
+      void this.executorClosed.catch(() => {});
+    }
+  }
   static async open(url: string, header: string, verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void, factory?: AgentNetClientTransport['createWebSocket']): Promise<AgentNetUplink> {
     const askUdp = udpCredentialsAllowed(url);
     const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
@@ -912,15 +927,19 @@ export class AgentNetUplink extends EventEmitter {
     const ws = factory ? await factory(url, socketOptions) : new WebSocket(url, socketOptions);
     const uplink = new AgentNetUplink(ws);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { ws.terminate(); reject(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')); }, 10_000);
+      const terminate = () => {
+        try { ws.terminate(); } catch (error) { uplink.rejectClose(error); reject(error); }
+      };
+      const timer = setTimeout(() => { terminate(); reject(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')); }, 10_000);
       unrefTimer(timer);
       let established = false;
       let ended: string | undefined;
       const fail = (error: Error) => {
         clearTimeout(timer);
+        uplink.rejectClose(error);
         if (!established) reject(error);
         else ended ??= /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_UPLINK_FAILED';
-        ws.terminate();
+        terminate();
       };
       ws.on('error', fail);
       ws.once('unexpected-response', (_request, response) => { response.resume(); fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode)); });
@@ -1004,7 +1023,7 @@ export class AgentNetUplink extends EventEmitter {
     this.queuedBytes = 0;
     if (this.closing) return;
     this.closing = true;
-    closeWebSocketGracefully(this.ws);
+    closeWebSocketGracefully(this.ws, this.rejectClose);
   }
 }
 export function encryptMedia(recipientTransportKey: string, plaintext: Uint8Array): Uint8Array {
