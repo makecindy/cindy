@@ -107,13 +107,14 @@ import { requestWorktreeRecycle } from './worktree/managedRecycle';
 import {
   broadcastWorktreeChanged,
   getSessionRowSnapshot,
+  broadcastSessionPatched,
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
 } from './localDb/ipc/sessions';
 import { isProjectProtectedFromHibernation } from './task-management/service.js';
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
 import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
-import { createBotCanonicalSession } from './localDb/ipc/bots.js';
+import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
@@ -220,7 +221,7 @@ import {
 } from './mainWindowWorkAreaBounds';
 import { prewarmMacComputerPermissionGuideHelper } from './computer-permission-guide/MacComputerPermissionGuideNativeHost.js';
 import { handleOpenChatGPTApp } from './chatgpt-app.js';
-import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { captureDataOwnerBroadcastScope, tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import { notifyLocalProvidersChanged } from './provider-sync/localProviderChanges.js';
 import {
   setTurnChangeSetWindowBroadcast,
@@ -11780,12 +11781,15 @@ function startReadyWorktreeMaintenance(): void {
   stopBotCanonicalRotation ??= startBotCanonicalRotationMaintenance(() => {
     const client = tryGetDbClient();
     if (!client || !isReady()) return null;
+    const ownerScope = captureDataOwnerBroadcastScope();
     return {
       client,
       assertCurrent() {
         if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
       },
-      rotate: input => createBotCanonicalSession(input, undefined, { allowMissingModel: true }),
+      closeSession: async id => getMakerIfReady()?.closeSession(id),
+      onSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch, ownerScope),
+      onBotProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
       hasDraft: async id => (await getDesktopComposerDraft(id)).draft !== null,
       log: dbClientLog,
     };
