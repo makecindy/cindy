@@ -43,7 +43,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
     ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink,
     readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
-    openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
+    acceptedHandshakeByPeer: new Map(), openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
     getActiveRemoteDaemonBridge: () => bridge,
     openOutboundLinkViaRemoteDaemon: open, invokeOutboundViaRemoteDaemon: invoke, closeOutboundLinkViaRemoteDaemon: vi.fn(),
@@ -196,6 +196,34 @@ it('ignores an old daemon route after reconnect during a probe', async () => {
   await expect(h.subscribe()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
   expect(h.open).not.toHaveBeenCalled();
   expect(h.revoked.has('host')).toBe(true);
+});
+
+it.each([false, true])('only applies listing denials from the current handshake (daemon=%s)', async daemon => {
+  for (const path of ['ordinary', 'retry', 'other peer', 'failed open', 'current retry']) {
+    const h = setup(daemon);
+    const retry = path === 'retry' || path === 'current retry';
+    if (retry) {
+      h.revoke();
+      h.invoke.mockResolvedValueOnce(missingRoute);
+    }
+    h.invoke.mockImplementationOnce(async () => {
+      if (path === 'failed open') {
+        h.open.mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'offline'));
+        await expect(h.api.openRemoteLink('host', { explicit: true })).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      } else if (path !== 'current retry') {
+        await h.api.openRemoteLink(path === 'other peer' ? 'other' : 'host', { explicit: true });
+      }
+      return denied;
+    });
+    if (path === 'ordinary' || path === 'retry') {
+      await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(h.revoked.has('host')).toBe(false);
+      await expect(h.read()).resolves.toMatchObject({ ok: true });
+    } else {
+      await expect(h.subscribe()).resolves.toEqual(denied);
+      expect(h.revoked.has('host')).toBe(true);
+    }
+  }
 });
 
 it.each([false, true])('ignores a delayed probe denial after a newer grant (daemon=%s)', async daemon => {

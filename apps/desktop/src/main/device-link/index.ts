@@ -794,6 +794,7 @@ type OpenLinkInFlightEntry = {
 };
 const openLinkInFlight = new Map<string, OpenLinkInFlightEntry>();
 const revokedByRemote = new Set<string>();
+const acceptedHandshakeByPeer = new Map<string, symbol>();
 let peerAccessRevision = 0;
 
 export function getPeerAccessRevision(deviceId?: string): string {
@@ -2581,6 +2582,7 @@ function teardownActiveLink(): void {
   presenceControlDisabledByDevice.clear();
   if (revokedByRemote.size) peerAccessRevision++;
   revokedByRemote.clear();
+  acceptedHandshakeByPeer.clear();
   sharedHostStreams.clear();
   presenceOnlineByDevice.clear();
   peerRestartTracker.reset();
@@ -3289,6 +3291,13 @@ export async function openRemoteLink(
     }
     throw lastError ?? new DeviceLinkError('LINK_NOT_OPEN', 'caller no longer authorized');
   };
+  const recordAcceptance = (): boolean => {
+    assertCurrent();
+    if (!isScopedPeer(deviceId)) acceptedHandshakeByPeer.set(deviceId, Symbol());
+    if (!revokedByRemote.delete(deviceId)) return false;
+    peerAccessRevision++;
+    return true;
+  };
   const doOpen = async (): Promise<LinkAcceptPayload> => {
     await ensureOnlineForRequest(deviceId);
     assertHandshakeAllowed();
@@ -3312,7 +3321,7 @@ export async function openRemoteLink(
         opts?.preSend || bridge?.supportsOutboundPreSendCheck ? { preSend: assertHandshakeAllowed } : undefined,
       );
       try {
-        assertCurrent();
+        recordAcceptance();
       } catch (error) {
         if (openLinkInFlight.get(deviceId)?.waiters === waiters && bridge === getActiveRemoteDaemonBridge()
           && bridge?.currentConnectionEpoch === bridgeEpoch && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
@@ -3321,7 +3330,6 @@ export async function openRemoteLink(
         throw error;
       }
       daemonOutboundLinks.add(deviceId);
-      if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
       if (!isProviderSharePeer(deviceId)) {
         replayActiveSubscriptions(`daemon-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
       }
@@ -3334,11 +3342,7 @@ export async function openRemoteLink(
       undefined,
       { preSend: assertHandshakeAllowed },
     );
-    assertCurrent();
-    if (revokedByRemote.delete(deviceId)) {
-      peerAccessRevision++;
-      replayActiveSubscriptions('access-restored', deviceId);
-    }
+    if (recordAcceptance()) replayActiveSubscriptions('access-restored', deviceId);
     return accepted;
   };
   const request =
@@ -3790,8 +3794,10 @@ export async function remoteSubscribe(
       channel: DL_SUBSCRIBE_CHANNEL,
       args: [{ topics: liveTopics, controllerName: deviceName(), capabilities: [...CONTROLLER_CAPABILITIES] }],
     };
+    let sentHandshake: symbol | undefined;
     const send = async (): Promise<InvokeResultPayload> => {
       preSend();
+      if (listing) sentHandshake = acceptedHandshakeByPeer.get(deviceId);
       let reply: InvokeResultPayload;
       try {
         reply = delegated
@@ -3834,6 +3840,9 @@ export async function remoteSubscribe(
       }
     }
     if (listing && !result.ok && result.error.code === 'ACCESS_REVOKED') {
+      if (sentHandshake !== acceptedHandshakeByPeer.get(deviceId)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'subscription denial predates the current handshake');
+      }
       noteRemoteAccessRevoked(deviceId);
     }
     return result;
