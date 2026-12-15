@@ -56,6 +56,7 @@ export interface WorktreeMaintenanceOptions {
   onReady?(): Promise<void>;
   recycleCurrentSession(sessionId: string, status: string): Promise<void>;
   onAttemptComplete?(): Promise<void>;
+  onWorktreeChanged?(sessionId: string): void;
 }
 
 const unsafeResourceReasons = new Set([
@@ -464,7 +465,7 @@ export class WorktreeRecycleMaintenance {
   }
 
   private async reconcileGitLockPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
-    let changed = false;
+    const changedSessionIds = new Set<string>();
     for (const candidate of records) {
       if (!candidateForGitLockRelabel(candidate)) continue;
       try {
@@ -484,7 +485,7 @@ export class WorktreeRecycleMaintenance {
             resourceId: record.id,
             lockName,
           });
-          changed = true;
+          changedSessionIds.add(record.meta.sessionId);
         });
       } catch (error) {
         log.warn('worktree git-lock reclassification postponed', {
@@ -493,7 +494,8 @@ export class WorktreeRecycleMaintenance {
         });
       }
     }
-    return changed;
+    for (const sessionId of changedSessionIds) this.options.onWorktreeChanged?.(sessionId);
+    return changedSessionIds.size > 0;
   }
 
   private async releaseObsoleteSnapshots(): Promise<void> {
