@@ -11,7 +11,7 @@ import { mkdtemp, mkdir, rename, rm, symlink } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { getHostDocumentLifetime, captureWritableGrant } from './document-lifetime.ts';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
@@ -203,6 +203,7 @@ test('navigation still retires a Host lock after renewal replies are dropped pas
   const retired = Promise.withResolvers();
   const proxy = createHostIpcProxy({ baseUrl: 'http://localhost', instanceId: 'host', token: 'picker-fixture',
     readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    documentPolicy: createHostIpcDocumentPolicy(f.entries),
     async fetch(url, init) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       if (pathname.endsWith('ipc-manifest')) {
