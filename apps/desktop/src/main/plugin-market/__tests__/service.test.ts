@@ -8651,6 +8651,7 @@ describe('PluginMarketService install consent', () => {
 
       onConsentHoldsChanged.mockClear();
       runtime.pendingCalls = true;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
       expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
@@ -8660,6 +8661,7 @@ describe('PluginMarketService install consent', () => {
       expect(onConsentHoldsChanged).not.toHaveBeenCalled();
 
       runtime.pendingCalls = false;
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
       h.service.notifyPluginEngineIdle(item.ghostId);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
       expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);

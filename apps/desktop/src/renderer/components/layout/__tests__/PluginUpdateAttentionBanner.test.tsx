@@ -149,5 +149,20 @@ describe('PluginUpdateAttentionBanner', () => {
     secondaryWindow.value = true;
     rerender(<PluginUpdateAttentionBanner />);
     expect(screen.queryByRole('status')).toBeNull();
+    expect(consentListeners.size).toBe(0);
+  });
+
+  it('skips attention IPC reads and subscriptions in secondary and sidebar windows', () => {
+    secondaryWindow.value = true;
+    render(<PluginUpdateAttentionBanner />);
+    expect(listUpdateAttention).not.toHaveBeenCalled();
+    expect(consentListeners.size).toBe(0);
+
+    cleanup();
+    secondaryWindow.value = false;
+    sidebarWindow.value = true;
+    render(<PluginUpdateAttentionBanner />);
+    expect(listUpdateAttention).not.toHaveBeenCalled();
+    expect(consentListeners.size).toBe(0);
   });
 });

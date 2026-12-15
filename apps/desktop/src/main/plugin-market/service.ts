@@ -1764,11 +1764,7 @@ export class PluginMarketService {
       if (source !== 'server' && source !== 'custom') continue;
       const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
       if (scheduled?.releaseId === held.releaseKey) continue;
-      if (this.isAttentionHoldBusy(held)) {
-        this.attentionBusyHoldKeys.add(key);
-        continue;
-      }
-      this.attentionBusyHoldKeys.delete(key);
+      if (this.isAttentionHoldBusy(held)) continue;
       holds.push({ source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey });
     }
     const sameAvailabilityOwner = this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner);

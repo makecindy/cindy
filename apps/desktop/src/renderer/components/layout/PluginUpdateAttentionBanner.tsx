@@ -25,6 +25,7 @@ export function PluginUpdateAttentionBanner() {
   const [dismissedBatchKey, setDismissedBatchKey] = useState<string | null>(null);
   const [owner, setOwner] = useState({ id: dataOwnerId, generation: dataOwnerGeneration });
   const installedTab = useSyncInstalledTab();
+  const suppressedWindow = isSecondaryWindow() || isSidebarWindow();
 
   useEffect(() => {
     if (owner.id === dataOwnerId && owner.generation === dataOwnerGeneration) return;
@@ -34,6 +35,10 @@ export function PluginUpdateAttentionBanner() {
   }, [dataOwnerId, dataOwnerGeneration, owner.generation, owner.id]);
 
   useEffect(() => {
+    if (suppressedWindow) {
+      setHolds([]);
+      return;
+    }
     let alive = true;
     let requestId = 0;
     const load = () => {
@@ -52,7 +57,7 @@ export function PluginUpdateAttentionBanner() {
       alive = false;
       unsubscribe();
     };
-  }, [dataOwnerId, dataOwnerGeneration]);
+  }, [dataOwnerId, dataOwnerGeneration, suppressedWindow]);
 
   const sameOwner = owner.id === dataOwnerId && owner.generation === dataOwnerGeneration;
   const batchKey = pluginUpdateAttentionBatchKey(holds);
@@ -61,7 +66,7 @@ export function PluginUpdateAttentionBanner() {
     dismissedBatchKey,
     sameOwner,
     installedTab,
-    secondaryOrSidebarWindow: isSecondaryWindow() || isSidebarWindow(),
+    secondaryOrSidebarWindow: suppressedWindow,
   })) return null;
 
   return (
