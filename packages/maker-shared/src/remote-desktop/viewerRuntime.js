@@ -169,6 +169,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       zIndex: "2",
     });
     video.after(fastVideo);
+    listen(fastVideo, "contextlost", stopFastVideo);
   }
   let fastVideoFeed = null;
   function stopFastVideo() {
@@ -178,7 +179,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function startFastVideo(track) {
     stopFastVideo();
-    if (!fastVideoContext || !fastVideo.isConnected) return;
+    if (!fastVideoContext || !fastVideo.isConnected || fastVideoContext.isContextLost?.()) return;
     const copy = track.clone();
     let reader;
     try {
@@ -190,9 +191,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     let stopped = false;
+    const previousVisibility = video.style.visibility;
     const feed = {
       stop() {
         stopped = true;
+        video.style.visibility = previousVisibility;
         reader.cancel().catch(() => {});
         copy.stop();
       },
@@ -212,8 +215,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               fastVideo.height = height;
             }
             fastVideoContext.drawImage(frame, 0, 0, width, height);
-            if (videoPresented && fastVideo.style.display !== "block")
+            if (videoPresented && fastVideo.style.display !== "block") {
               fastVideo.style.display = "block";
+              video.style.visibility = "hidden";
+            }
           } finally {
             frame.close();
           }

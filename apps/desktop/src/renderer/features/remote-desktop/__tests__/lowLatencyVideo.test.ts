@@ -144,6 +144,7 @@ it('paints each decoded frame straight onto a desynchronized canvas laid over th
   expect(canvas.previousElementSibling).toBe(video);
   expect(contextOptions).toContainEqual({ desynchronized: true, alpha: false });
   expect(canvas.style.display).toBe('none');
+  expect(video.style.visibility).not.toBe('hidden');
   const first = frame();
   pushFrame(first);
   await vi.advanceTimersByTimeAsync(0);
@@ -151,6 +152,9 @@ it('paints each decoded frame straight onto a desynchronized canvas laid over th
   expect(first.close).toHaveBeenCalledOnce();
   expect([canvas.width, canvas.height]).toEqual([2560, 1440]);
   expect(canvas.style.display).toBe('block');
+  expect(video.style.visibility).toBe('hidden');
+  expect(video.style.display).toBe('block');
+  expect(video.srcObject).toBeTruthy();
   expect(canvas.style.width).toBe(video.style.width);
   expect(canvas.style.left).toBe(video.style.left);
   const resized = frame(1920, 1080);
@@ -172,10 +176,37 @@ it('releases the copied track and hides the canvas when the stream closes', asyn
   expect(cancel).toHaveBeenCalledOnce();
   expect(copyStop).toHaveBeenCalledOnce();
   expect(canvas.style.display).toBe('none');
+  expect(video.style.visibility).not.toBe('hidden');
   const late = frame();
   pushFrame(late);
   await vi.advanceTimersByTimeAsync(0);
   expect(drawImage).not.toHaveBeenCalledWith(late, 0, 0, 2560, 1440);
+});
+
+it.each(['draw', 'contextlost'])('returns to the playing video if the canvas fails (%s)', async (failure) => {
+  const video = mount(true);
+  await connect(video);
+  const original = video.srcObject;
+  pushFrame(frame());
+  await vi.advanceTimersByTimeAsync(0);
+  const canvas = document.getElementById('video-fast')!;
+  expect(video.style.visibility).toBe('hidden');
+  if (failure === 'draw') {
+    drawImage.mockImplementationOnce(() => { throw new Error('draw failed'); });
+    const failed = frame();
+    pushFrame(failed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed.close).toHaveBeenCalledOnce();
+  } else {
+    canvas.dispatchEvent(new Event('contextlost'));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(video.style.visibility).not.toBe('hidden');
+  expect(video.style.display).toBe('block');
+  expect(video.srcObject).toBe(original);
+  expect(canvas.style.display).toBe('none');
+  expect(copyStop).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
 });
 
 it('keeps the plain video path when low-latency painting is off or unsupported', async () => {
