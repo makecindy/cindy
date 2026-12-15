@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -36,6 +36,8 @@ import {
   GestureDetector,
   GestureHandlerRootView,
 } from "@/platform/gestureHandler";
+import { GeometryContext } from "@/platform/geometryContext";
+import { windowDivision } from "@/platform/windowGeometry";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
 import {
@@ -116,11 +118,15 @@ export function HomeChromeDrawer({
   const insets = useSafeAreaInsets();
   const { width: screenWidth } = useWindowDimensions();
   const reduceMotion = useReduceMotionEnabled();
-  const panelWidth = Math.max(
-    1,
-    Math.min(DRAWER_MAX_WIDTH, Math.round(screenWidth * DRAWER_WIDTH_RATIO)) +
-      insets.left,
-  );
+  const geometry = useContext(GeometryContext);
+  const division = Platform.OS === "android" && geometry ? windowDivision(geometry) : null;
+  const fold = division?.axis === "vertical" ? division : null;
+  const preferredWidth = Math.min(DRAWER_MAX_WIDTH, Math.round(screenWidth * DRAWER_WIDTH_RATIO));
+  const alternate = fold && fold.first.width < preferredWidth && fold.second.width > fold.first.width
+    ? fold.second : null;
+  const pane = alternate ?? fold?.first;
+  const panelInset = alternate ? 0 : insets.left;
+  const panelWidth = Math.max(1, Math.min(preferredWidth, pane?.width ?? preferredWidth) + panelInset);
 
   const [mounted, setMounted] = useState(open);
   const [panelReady, setPanelReady] = useState(false);
@@ -291,24 +297,15 @@ export function HomeChromeDrawer({
 
   if (!mounted) return null;
 
-  const overlay = (
+  const panel = (
     <View
-      accessibilityViewIsModal={open}
-      accessibilityElementsHidden={!open}
-      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
-      pointerEvents={open ? 'auto' : 'none'}
-      style={styles.overlay}
-      testID="home.chromeDrawer"
+      pointerEvents="box-none"
+      style={[StyleSheet.absoluteFill, pane && {
+        left: alternate?.x ?? 0,
+        right: Math.max(0, screenWidth - pane.x - pane.width),
+        overflow: "hidden",
+      }]}
     >
-      <Animated.View style={[styles.scrim, scrimStyle]}>
-        <Pressable
-          accessibilityLabel={t("devices.list.a11y.closeMenu")}
-          accessibilityRole="button"
-          onPress={onClose}
-          style={styles.scrimPressable}
-          testID="home.chromeMenu.backdrop"
-        />
-      </Animated.View>
       <GestureDetector gesture={panGesture}>
         <Animated.View
           style={[
@@ -321,7 +318,7 @@ export function HomeChromeDrawer({
         >
           <View style={[styles.panelContent, {
             paddingBottom: insets.bottom,
-            paddingLeft: insets.left,
+            paddingLeft: panelInset,
             paddingTop: insets.top + spacing.xl,
           }]}>
             <ScrollView contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={false}>
@@ -462,6 +459,28 @@ export function HomeChromeDrawer({
           </View>
         </Animated.View>
       </GestureDetector>
+    </View>
+  );
+
+  const overlay = (
+    <View
+      accessibilityViewIsModal={open}
+      accessibilityElementsHidden={!open}
+      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={open ? 'auto' : 'none'}
+      style={styles.overlay}
+      testID="home.chromeDrawer"
+    >
+      <Animated.View style={[styles.scrim, scrimStyle]}>
+        <Pressable
+          accessibilityLabel={t("devices.list.a11y.closeMenu")}
+          accessibilityRole="button"
+          onPress={onClose}
+          style={styles.scrimPressable}
+          testID="home.chromeMenu.backdrop"
+        />
+      </Animated.View>
+      {panel}
     </View>
   );
 
