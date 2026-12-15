@@ -753,7 +753,8 @@ describe('same-harness native relocation', () => {
     }
     await expect(switching).resolves.toMatchObject({ switched: true, engineReady: true });
     expect(row.sdkSessionId).toBeNull();
-    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好') });
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ fromSdkSessionId: 'source-native', toSdkSessionId: 'transferred' }));
+    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', toSdkSessionId: undefined, handoff: expect.stringContaining('你好') });
     expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), 0);
     expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(2);
   });
@@ -804,12 +805,63 @@ describe('same-harness native relocation', () => {
     expect(result.nativeId).toBe('restored-native');
     expect(deps.relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({ fromDevice: 'source', toDevice: 'target' }));
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'restored-native' }));
-    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true, toSdkSessionId: 'restored-native' }));
     await result.fallback!();
     expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledWith('s1', 'boundary-client-1', expect.objectContaining({
-      resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好'),
+      resumed: false, nativeHistory: 'fallback', toSdkSessionId: undefined, handoff: expect.stringContaining('你好'),
     }));
     expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), undefined);
+  });
+
+  it('forwards providerId to relocateNativeHistory and falls back cleanly when relocation returns null', async () => {
+    const relocateNativeHistory = vi.fn(async () => null);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', providerId: 'anthropic' })),
+      relocateNativeHistory,
+    });
+    await performSessionAgentSwitch(deps, {
+      ...validParams,
+      targetAgentKind: 'claude-code',
+      providerId: 'anthropic',
+      agentDeviceId: 'mini',
+      applyNow: true,
+    });
+    expect(relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({
+      fromDevice: null,
+      toDevice: 'mini',
+      providerId: 'anthropic',
+    }));
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      resumed: false,
+      nativeHistory: 'fallback',
+      handoff: expect.stringContaining('你好'),
+    }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+
+    const startupRelocate = vi.fn(async () => null);
+    const { deps: startupDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', agentDeviceId: 'target', providerId: 'anthropic' })),
+      relocateNativeHistory: startupRelocate,
+    });
+    const result = await relocateForFreshStart(startupDeps, {
+      sessionId: 's1',
+      agentDeviceId: 'target',
+      providerId: 'anthropic',
+      from: { agentDeviceId: 'source', providerId: 'anthropic' },
+    });
+    expect(startupRelocate).toHaveBeenCalledWith(expect.objectContaining({
+      fromDevice: 'source',
+      toDevice: 'target',
+      providerId: 'anthropic',
+    }));
+    expect(result.nativeId).toBeNull();
+    expect(startupDeps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+    expect(startupDeps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      resumed: false,
+      nativeHistory: 'fallback',
+      handoff: expect.stringContaining('你好'),
+    }));
   });
 
   it('replays user attachment references through the real session-agent-switch handoff', async () => {
