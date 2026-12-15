@@ -336,11 +336,14 @@ function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost |
 
 const inFlightHostToolCalls = new Map<string, number>();
 let hostToolPollGuardSingleton: PluginHostToolPollGuard | null = null;
+function isPluginPollForegroundActive(pluginId: string): boolean {
+  return errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
+    getGhostPipeDispatcher().hasPendingAgentCallsFor(pluginId);
+}
+
 function getHostToolPollGuard(): PluginHostToolPollGuard {
   return (hostToolPollGuardSingleton ??= new PluginHostToolPollGuard({
-    isForegroundActive: (pluginId) =>
-      errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
-      hasPendingGhostCalls(pluginId),
+    isForegroundActive: isPluginPollForegroundActive,
     warn: (message, meta) => log.warn(message, meta),
   }));
 }
