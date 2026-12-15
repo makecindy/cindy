@@ -30,8 +30,6 @@ export function extractDisplayName(
   return { name: fallback, segments: maxSegments };
 }
 
-// Compute the shortest distinct suffix for each path without resplitting the full
-// directory list for every row. Exact duplicate paths do not collide.
 export function extractDisplayNames(workingDirs: readonly string[]): string[] {
   const names = new Map<string, string>();
   let candidates: { path: string; parts: string[]; tail: string }[] = [];
@@ -55,8 +53,6 @@ export function extractDisplayNames(workingDirs: readonly string[]): string[] {
       }
       counts.set(candidate.tail, (counts.get(candidate.tail) ?? 0) + 1);
     }
-    // Equal longer suffixes must also have equal shorter suffixes, so resolved
-    // paths cannot collide with any of the remaining candidates.
     candidates = candidates.filter(({ path, tail }) => {
       if (depth < maxSegments && counts.get(tail) !== 1) return true;
       names.set(path, tail);
