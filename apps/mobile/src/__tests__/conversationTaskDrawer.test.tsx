@@ -2,7 +2,10 @@ const haptic = vi.hoisted(() => vi.fn());
 vi.mock('@/platform/haptics', () => ({ playHaptic: haptic }));
 vi.mock('@/session/TaskDrawerPresentation', () => ({ useTaskDrawerPresentation: () => null, TaskDrawerPresentation: () => null }));
 // @vitest-environment jsdom
-import { act, useState } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act, useCallback, useEffect, useState } from 'react';
+import ts from 'typescript';
 import { BotGroupPaneLayout } from '@/session/BotGroupPaneLayout';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -24,6 +27,61 @@ function Probe({ persistent = false, enabled = true, onSwipeBack }: { persistent
 }
 beforeEach(() => { state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
 afterEach(() => act(() => root.unmount()));
+function taskReadFixture() {
+  const screen = ts.createSourceFile('task.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'),
+    ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const task = screen.statements.find((s): s is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(s) && s.name?.text === 'SessionScreenContent');
+  if (!task?.body) throw new Error('Missing task screen');
+  const statements = task.body.statements.map(s => s.getText(screen))
+    .filter(s => /^(useFocusEffect|const scheduleSessionReadAck)/.test(s) && /acknowledgeSessionAttentionOptimistically|scheduleSessionReadAck/.test(s));
+  return ts.transpileModule(statements.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+}
+const taskRead = taskReadFixture();
+
+it.each([false, true])('waits until the drawer uncovers the task to acknowledge a reply (already waiting: %s)', async waiting => {
+  vi.useFakeTimers();
+  try {
+    const clearSessionAttention = vi.fn(async () => {});
+    const optimistic = vi.fn(() => ({ incomingEpoch: 1 }));
+    const bindings = {
+      useCallback, useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]),
+      SESSION_READ_ACK_DWELL_MS: 200, appStateActive: true, connectionEpoch: 1, deviceId: 'laptop',
+      sessionId: 'task', hasRenderedMessages: true, readAckSyncedKey: 'task:1', manualUnreadHeld: false,
+      lastAckKeyRef: { current: 'laptop:task:1' }, permanentReadFailureRef: { current: null }, readAckGateGenRef: { current: 0 },
+      getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true,
+      remoteSessionStore: {
+        getSessionLiveActivity: () => ({ phase: 'completed', completionToken: 'reply' }),
+        acknowledgeSessionAttentionOptimistically: optimistic,
+      },
+      maker: { clearSessionAttention }, withTransientRemoteRetry: (send: () => Promise<void>) => send(),
+      isMobileRemoteAttentionReceiptCurrent: () => true, clearMobileRemoteAttentionReplay: vi.fn(),
+    };
+    const read = new Function(...Object.keys(bindings), 'liveAttention', 'sessionListDrawerOverlayMounted', taskRead);
+    function Task({ attention }: { attention: boolean }) {
+      drawer = useConversationTaskDrawer({ enabled: true, persistent: false, width: 400 });
+      read(...Object.values(bindings), attention, drawer.sessionListDrawerOverlayMounted);
+      return null;
+    }
+    act(() => root.render(<Task attention={waiting} />));
+    act(() => { vi.advanceTimersByTime(120); });
+    act(() => drawer.openSessionListDrawer());
+    act(() => root.render(<Task attention />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(optimistic).not.toHaveBeenCalled();
+    act(() => drawer.closeSessionListDrawer());
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(clearSessionAttention).not.toHaveBeenCalled();
+    act(() => drawer.handleSessionListDrawerClosed());
+    await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+    expect(optimistic).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(clearSessionAttention).toHaveBeenCalledExactlyOnceWith('task', 'explicit', 'reply');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('returns from linked tasks by swipe but still opens the list by button', () => {
   act(() => root.render(<Probe onSwipeBack={vi.fn()} />));
   expect(drawer.stackGestureEnabled).toBe(true);
