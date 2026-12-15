@@ -25,6 +25,7 @@ import { getRecoverableDeferredUiAssignment, setDeferredUiAssignmentOwner } from
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '../newMakerDraftKeys';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory } from '../workerTeamDraftMemory';
+import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 
 const deviceId = 'fixture-team-host';
@@ -121,7 +122,9 @@ const newTaskRoutes: Array<{
   sendWithoutConfirmingTeam?: boolean;
   recoveryRemoteDraft?: boolean;
   switchToSingleAfterRejection?: boolean;
+  memberProjects?: boolean;
 }> = [
+  { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, memberProjects: true, reloadAssignments: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
   { route: 'remote', retry: true, workerSnapshotDelay: 276 },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0 },
@@ -153,7 +156,8 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: true, workerSnapshotDelay: 0, switchToSingleAfterRejection: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft, single after rejection: $switchToSingleAfterRejection)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam, recoveryRemoteDraft, switchToSingleAfterRejection }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft, single after rejection: $switchToSingleAfterRejection, member projects: $memberProjects)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam, recoveryRemoteDraft, switchToSingleAfterRejection, memberProjects }) => {
+  const workerDir = '/fixture/worker-project';
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   const localSlash = route === 'local-slash';
@@ -314,10 +318,16 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   });
   const unsubscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
+    remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     platform: 'linux',
     remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
     worktreeListAll: async () => [],
-    worktreeDetectCwd: async () => ({ isGitRepo: false, isInsideWorktree: false }),
+    fsBrowse: { statPath: async (directory: string) => ({ kind: 'dir', resolvedPath: directory }) },
+    worktreeDetectCwd: async ({ cwd }: { cwd: string }) => memberProjects
+      ? { isGitRepo: true, isInsideWorktree: false, repoRoot: cwd, currentBranch: 'main' }
+      : { isGitRepo: false, isInsideWorktree: false },
+    worktreeListBranches: async () => ({ branches: ['main', 'feature-worker'], current: 'main' }),
+    getNewMakerWorktreeBranchPreference: async () => null,
     modelGroups: { get: async () => ({ routes: [] }) },
     binding: { resolveSession: async () => ({ attached: false }), onChanged: unsubscribe },
     learn: { onEvent: unsubscribe },
@@ -345,6 +355,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       onControlTargetChanged: unsubscribe, onPeerLinkReset: unsubscribe, onResponsivenessChanged: unsubscribe,
     },
     maker: {
+      plugins: { getState: async () => ({ effectiveEnabled: true }) },
       listAvailableAgents: async () => ['codex'], getCapabilities: async () => hostCatalogue.capabilities,
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       getGoalStatus: async () => null,
@@ -389,7 +400,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       sessionsPush: { onCreated: unsubscribe, onPatched: unsubscribe },
       subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe },
       messages: { list: async () => retryRejectedInput || desktopCommand ? durableHistory() : [] },
-      recentWorkdirs: { list: async () => [], onChanged: unsubscribe },
+      recentWorkdirs: { list: async () => memberProjects ? [{ path: workerDir, exists: true }] : [], onChanged: unsubscribe },
       projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: {
         getCollaborationSettings: () => invoke('', 'maker:collaboration-settings:get'),
@@ -423,14 +434,14 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
     return { router, unmount: view.unmount };
   };
-  const { router, unmount } = mountAt('/cc-agent/new');
+  let { router, unmount } = mountAt('/cc-agent/new');
   const user = userEvent.setup();
   const getLeadEditor = () => waitFor(() => {
     const input = document.querySelector<HTMLElement>('[contenteditable="true"]');
     if (!input) throw new Error('The Lead composer is waiting for the draft');
     return input;
   });
-  const editor = await getLeadEditor();
+  let editor = await getLeadEditor();
   await user.click(editor);
   await user.clear(editor);
   if (desktopCommand || localSlash) await user.paste(leadText);
@@ -438,7 +449,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   expect(editor.textContent).toBe(leadText);
   const openPlanner = async () => {
     const menu = await waitFor(() => {
-      const button = screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria') });
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria'), expanded: false });
       expect(button.disabled).toBe(false);
       return button;
     });
@@ -451,10 +462,12 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   const total = appendedTasks ? 3 : 2;
   const template = await screen.findByRole<HTMLButtonElement>('button', {
     name: i18n.t(appendedTasks ? 'orca.teamView.delivery' : 'orca.teamView.developmentReview'),
+    pressed: false,
   });
   await waitFor(() => expect(template.disabled).toBe(false));
   await user.click(template);
-  await user.click(await screen.findByRole('button', { name: name =>
+  const teamCanvas = () => within(screen.getByTestId('worker-team-canvas'));
+  await user.click(await teamCanvas().findByRole('button', { name: name =>
     name.split(' ')[0] === i18n.t('orca.createWorker.templates.developer.name') && !name.includes(' + '),
   }));
   const initialTasksByRole = { developer: 'Review the changes', tester: 'Run the tests', reviewer: 'Check the result' };
@@ -462,20 +475,33 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     fireEvent.change(await screen.findByRole('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') }), { target: { value } });
   };
   if (remote || (goal && retry) || appendedTasks) await setInitialTask(initialTasksByRole.developer);
+  const chooseWorkerProject = async (withWorktree: boolean) => {
+    const projectField = await screen.findByRole('button', { name: i18n.t('orca.workerProject.label') });
+    expect(projectField.textContent).toBe(i18n.t('orca.workerProject.current'));
+    await user.click(projectField);
+    await user.click(await screen.findByRole('button', { name: /worker-project/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: i18n.t('orca.workerProject.label') }).textContent).toBe('worker-project'));
+    if (withWorktree) {
+      await user.click(screen.getByRole('button', { name: i18n.t('ccAgent.sidebar.taskInfo.worktree') }));
+      await user.click(await screen.findByRole('option', { name: i18n.t('orca.workerProject.worktreeFrom', { ref: 'feature-worker' }) }));
+    }
+  };
+  if (memberProjects) await chooseWorkerProject(true);
   if (appendedTasks) {
     for (const role of ['tester', 'reviewer'] as const) {
-      await user.click(await screen.findByRole('button', { name: name =>
+      await user.click(await teamCanvas().findByRole('button', { name: name =>
         name.split(' ')[0] === i18n.t(`orca.createWorker.templates.${role}.name`) && !name.includes(' + '),
       }));
       await setInitialTask(initialTasksByRole[role]);
+      if (memberProjects && role === 'tester') await chooseWorkerProject(false);
     }
   }
   if (sendWithoutConfirmingTeam) {
     const unsentTask = 'An instruction for the unsent team';
     const draftKeyForHost = (hostDeviceId: string) =>
       recoveryRemoteDraft ? `remote-create-draft-${recoveryId}` : remoteNewMakerDraftKey(hostDeviceId);
-    const closePlanner = () => user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
-    const teamMember = (role: 'developer' | 'reviewer') => within(screen.getByTestId('worker-team-canvas'))
+    const closePlanner = () => user.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    const teamMember = (role: 'developer' | 'reviewer') => teamCanvas()
       .queryByRole('button', { name: i18n.t(`orca.createWorker.templates.${role}.name`) });
     const expectRestoredTeam = async (initialTask: string) => {
       await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
@@ -510,7 +536,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
       expect(teamMember('developer')).toBeNull();
       expect(teamMember('reviewer')).toBeNull();
-      const secondTemplate = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview') });
+      const secondTemplate = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview'), pressed: false });
       await waitFor(() => expect(secondTemplate.disabled).toBe(false));
       await user.click(secondTemplate);
       await user.click(teamMember('developer')!);
@@ -559,11 +585,25 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     }
     return;
   }
-  const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: '去写第一条消息' });
   await waitFor(() => expect(save.disabled).toBe(false));
   await user.click(save);
+  if (memberProjects) {
+    unmount();
+    setNewMakerDraftOwner(null);
+    setNewMakerDraftOwner(ownerId);
+    const restored = readNewTaskTeamDraft(getDraft().collab.team);
+    expect(restored?.members.map(({ form }) => ({ workingDir: form.workingDir, projectPath: form.projectPath, worktree: form.worktree }))).toEqual([
+      { workingDir: workerDir, projectPath: workerDir, worktree: { sourceBranch: 'feature-worker' } },
+      { workingDir: workerDir, projectPath: workerDir, worktree: undefined },
+      { workingDir: undefined, projectPath: undefined, worktree: undefined },
+    ]);
+    expect(restored?.draft.members[0].values.project.target).toEqual({ directory: workerDir });
+    ({ router, unmount } = mountAt('/cc-agent/new'));
+    editor = await getLeadEditor();
+  }
   await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) }));
-  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: '去写第一条消息' });
   await waitFor(() => expect(reopenSave.disabled).toBe(false));
   await user.click(reopenSave);
   expect(editor.textContent).toBe(leadText);
@@ -575,6 +615,11 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.sendAndEnable') }));
   }
 
+  if (memberProjects) {
+    await waitFor(() => expect(invoke.mock.calls.find(([, channel]) => channel === 'maker:session:enable-orca')?.[2]?.[1]).toMatchObject({
+      workingDir: workerDir, projectPath: workerDir, worktree: { sourceBranch: 'feature-worker' }, deferDelegateTask: true,
+    }));
+  }
   const panel = await screen.findByRole('complementary', { name: i18n.t('orca.teamProgress.title') });
   const progress = panel.closest<HTMLElement>('[role=dialog]')!;
   await within(panel).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
@@ -839,6 +884,12 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   }
   expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:create').map(([, , args]) => (args?.[0] as { initialTask?: string } | undefined)?.initialTask))
     .toEqual(Array(total - 1).fill(undefined));
+  if (memberProjects) {
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:create').map(([, , args]) => args?.[0])).toEqual([
+      expect.objectContaining({ role: 'tester', workingDir: workerDir, projectPath: workerDir }),
+      expect.not.objectContaining({ workingDir: expect.anything() }),
+    ]);
+  }
   if (appendedTasks) {
     expect(within(progress).getAllByText(i18n.t('orca.teamProgress.initialInstructionUnconfirmed'))).toHaveLength(total);
   }

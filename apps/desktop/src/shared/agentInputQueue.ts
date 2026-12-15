@@ -296,6 +296,7 @@ export interface AgentInputQueuedMessage {
         senderSessionId?: string;
         senderMessageClientId?: string;
         autoBridge?: true;
+        followUpEvent?: true;
         autoBridgeBatchCount?: number;
         reportSummary?: string;
         reportOutcome?: 'done' | 'failed' | 'blocked';
@@ -334,6 +335,12 @@ export interface AgentInputQueuedMessage {
   recoveryCheckpoint?: RecoveryCheckpoint;
   supersedesUserClientId?: string;
   retrySourceClientId?: string;
+  replayOf?: {
+    clientId: string;
+    visibleClientId: string;
+    earlierVisibleClientIds?: readonly string[];
+    pendingDispatch?: true;
+  };
 }
 
 export type AgentInputDelivery = 'turn' | 'steer';

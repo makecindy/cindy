@@ -99,6 +99,9 @@ Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执�
 
 BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
 
+
+仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
+
 ## 插件下载确认
 
 - 新桌面宿主提供 `cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText? })`。插件先检查 `typeof cindy.downloads.confirm === 'function'`；旧宿主没有这个方法，保留插件原有确认和 `downloads.start({ id, url, sha256, bytes? })` 流程。旧插件无需修改调用。
@@ -142,11 +145,16 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 支持的宿主复用 `management:begin` 的 `agent-write`。请求的 `agentRequest` 带 `kind: 'uninstall'` 和逻辑目标。宿主解析安装实例并暂存确认时的实例快照，确认阶段随原 `writeConfirmationId` 提供 `uninstallTarget`。调用端用原 `management:answer` 应答。确认前和提交时都需有当前账号、目标电脑与调用任务的权限。
 - 提交沿用宿主的卸载锁和清理链路。失去可信回包时，用同一目标电脑和操作号经 `management:operation` 查询回执。手动卸载继续使用原 `uninstall` 操作。
 
+## 手机取回同账号本地绝对路径文件
+
+- 桌面在 `device-link:media:fetch` 准备大文件时可返回 `supportsFileExport: true`（`videoCompat` 兼容转码请求不申报该能力并拒绝 `fileExport`）。手机仅在下载或分享完整文件、直传未命中且拿到该标识和版本时发起异步导出。旧宿主沿用单次完整请求，旧手机忽略新增字段。播放、共享任务、SSH、相对路径导出不变。
+- 同一通道的 `fileExport` 字段以 `action: start` 和准备阶段的 `version` 启动一次上传，后续 `status`、`accept`、`cancel` 仅凭原控制端的 `transferId` 操作该任务。每次状态查询最多等上传 5 秒，完成时重新核验授权路径、大小和版本。手机确认接管后负责对象清理。撤权、无人查询满 60 秒、无进展满 90 秒或总计 30 分钟时宿主取消未交付任务。沿用原有 30 秒请求超时，不新增中转帧或持久化状态。
+
 ## filePeer 图片预览缩略图
 
 - `device-link:file-peer` 的 `open` 请求追加可选字段 `preview?: { maxWidth?: number; format?: 'webp' }`（`maxWidth` 限幅 `128..1600`，默认 `1024`；`format` 仅接受 `'webp'`）。未知或非法 `preview` 字段忽略并平滑降级为返回原文件，绝不拒绝请求；携带 `range` 时忽略 `preview`。
 - `open` 响应追加可选字段 `preview?: true`（仅在实际返回转码后的 WebP 预览字节时设置），其 `size` 与 `mimeType`（`image/webp`）严格匹配实际预览字节且省略原文件 `version`；静态光栅图以外（GIF / SVG / 音视频 / 普通文件）、小图（`≤ 16 KiB`）、`sharp` 不可用/失败/超时或转码结果不小于原图时自动回退原文件且不带 `preview: true`。
-- 旧被控端忽略 `open.preview` 照常返回原文件，新控制端正常解码渲染；旧控制端不发送 `preview`，新被控端行为不变。移动端仅在聊天内联图片预览路径传 `preview`，全屏原图/保存/分享/文件下载不传 `preview`，且本地预览缓存与原图缓存严格分键隔离。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
+- 旧被控端忽略 `open.preview` 照常返回原文件，新控制端正常解码渲染；旧控制端不发送 `preview`，新被控端行为不变。移动端与桌面端仅在聊天内联图片预览路径传 `preview`，全屏原图/保存/复制/分享/文件下载不传 `preview`，且本地预览缓存与原图缓存严格分键隔离。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
 ## 新建任务自定义路由与插件引擎默认同步
 
@@ -312,3 +320,20 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 - `REMOTE_INVOKE_ALLOWLIST` 与 `BACKGROUND_INVOKE_CHANNELS` 追加既有通道 `maker:provider:models-auto-refresh`；不进入分享访客白名单（`SHARE_LIGHTWEIGHT_INVOKE_CHANNELS`、`sharedTaskDispatch`、`providerShareDispatch`），且桌面 `providerHandlers` 仅对同账号 owner 控制端（`isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'`）放行，并由 `providerModelRefreshCore` 限定仅接受 `'model-selector-open'`，异步触发受 30 分钟冷却与 ETag 条件请求保护的刷新后立即返回 `{ ok: true }`，目录或供应商模型实际变化时经既有 `maker:provider:changed` 推送同步给控制端。
 - 旧被控端或未挂载该通道的 Node Host 返回 `CHANNEL_NOT_ALLOWED` / `DEVICE_LINK_CHANNEL_NOT_ALLOWED` 时，手机端与远控桌面端按连接/设备静默缓存不支持状态并降级为既有只读拉取，不重试刷屏也不报错；旧控制端不调用该通道，行为不变。无新通道名、relay 帧或数据库迁移。
+
+## 移动端视频兼容转码（`videoCompat`）与流式上传复用（`reusable`）
+
+- `device-link:file-peer` 的 `open`、`device-link:media:fetch` 及 `file-browser:remote-op` 的 `exportFileStart` 均追加可选 append-only 字段 `videoCompat?: 'mp4'`；`device-link:media:fetch` 与 `exportFileStart` 另追加可选布尔字段 `reusable?: boolean`（`exportFileStart` 还接受可选 `skipCache?: boolean`，`exportFileStatus` 在完成态追加可选 `mimeType?: string`）。非 `'mp4'` 的 `videoCompat` 静默忽略并回退原文件，不拒绝请求。
+- 被控端（Desktop）在收到 `videoCompat: 'mp4'` 且源文件为 `.webm` / `video/webm` 且体积 ≤ 256 MiB 时，经单飞按需转码为 faststart H.264/AAC `.mp4`（优先 `ffmpeg`，显式限定 `-protocol_whitelist file -f matroska,webm`；未安装时对 ≤ 64 MiB 源文件自动回退至 Electron 隐藏宿主进程 WebCodecs + 纯 TS WebM 解复用与 MP4 封装，结果以 `0o600` 写入用户私有临时目录 `os.tmpdir()/cindy-video-compat-<uid>-v1` 的受限 LRU 缓存，缓存键绑定源文件 `sourceVersion`），并统一返回兼容 MP4 的 `size`、`mimeType: 'video/mp4'` 与与 `fileVersion` 一致的确定性 64 位十六进制 `version`；`file-peer` 的 `open + range` 在校验 `range.version` 前即切至兼容 MP4，确保 P2P 分片流播与 `prepare` 元数据一致。转码失败或超限时平滑回退原 `.webm`，不阻断请求。
+- `reusable: true` 仅用于流式预览上传，将 `xdt-file://` 与 `exportFileStart` 的云端对象复用缓存及在途单飞与 `stream: false`（下载后即删对象）严格隔离，避免移动端重试时从头重传；下载/分享原文件不传 `videoCompat` 与 `reusable`，始终返回原始未转码文件。
+- 兼容性：旧被控端在 `file-peer`、`media:fetch` 与 `exportFileStart` 上忽略未知字段并照常返回原 `.webm`；旧桌面端共享任务 `sharedTaskDispatch` 对 `media:fetch` 参数有白名单校验，故移动端对 `isSharedTaskPeer(deviceId)` 省略 `videoCompat` 与 `reusable`（新桌面端 `sharedTaskDispatch` 已放行两字段）；旧控制端不发送新字段，行为不变。两端针对 `videoCompat: 'mp4'` 与 `prepareOnly: false` 将 `media:fetch` 及 `file-peer` `open` 的调用/宿主超时基准提升至 120s。无新通道、relay 帧或服务端改动。
+
+## 同账号远控 PR 状态与关联变更推送（`git-context:pr-status-changed`、`git-context:pr-refs-changed`）
+
+- 同账号 Device Link 推送白名单追加既有内部推送通道 `git-context:pr-status-changed`（载荷为经 `withoutPrMetadata` 剥离后的 `PrStatusResult`）与 `git-context:pr-refs-changed`（载荷为 `{ sessionId }`），均归属 `sessions` 主题，并在派发前校验当前账号 `ownerStamp` 且严格排除跨账号 scoped peer 与共享任务访客。
+- Desktop 嵌入模式与 Node Host（含客户端模式本地窗口转发）同步接入两通道推送，由 `createPrStatusBroadcastGate` 按内容摘要去重，profile hold 期间不外发；Desktop 远控 `PrRefsContext` 与 Mobile `DeviceLinkContext` / `homeSessionPrStore` 收到后按账号与 `observedAt` 防倒退立即同步本地 PR 缓存、会话底部 PR 条与消息内 PR 插件卡。
+- 旧被控端不发送这两条推送时，新控制端继续沿用既有轮询与同屏插件卡联动同步；旧控制端不认识这两条推送通道时安全忽略，行为不变。自建中转按原通道透传，不新增 invoke 通道、relay 帧或数据库迁移。
+
+## 普通任务的跨电脑模型目录快照
+
+工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。

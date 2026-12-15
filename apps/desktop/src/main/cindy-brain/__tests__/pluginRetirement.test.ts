@@ -1,4 +1,4 @@
-import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { GhostConfirmDialogBridge } from '../ghostConfirmDialogBridge.js';
@@ -27,6 +27,7 @@ describe('instance retirement', () => {
     const exit = deferred();
     let revision: string | null = 'r1';
     let current = true;
+    const marketInstalls = { clear: vi.fn(async () => {}) };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
       pauseForDesktop(reason: string): void;
@@ -48,10 +49,11 @@ describe('instance retirement', () => {
       log: { warn() {} }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
-      startResident() {}, publish() {}, refreshRuntimePluginDefaults() {},
+      startResident() {}, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
     });
     const old = fixture.retirement.begin('anonymous');
     fixture.pauseForDesktop('held');
+    expect(marketInstalls.clear).toHaveBeenCalledTimes(1);
     revision = scenario === 'removed' ? null : 'r2';
     current = scenario !== 'owner-changed';
     expect(old.current()).toBe(false);
@@ -85,6 +87,7 @@ describe('instance retirement', () => {
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} },
+      cardDelivery: hostCardDelivery(),
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
     await fixture.stopInstallation('anonymous');

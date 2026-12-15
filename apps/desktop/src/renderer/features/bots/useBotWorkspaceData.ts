@@ -32,7 +32,11 @@ import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
-import { useAgentIslandActivityMap, useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
+import {
+  useAgentIslandActivitiesFor,
+  useAgentIslandActivityMap,
+  useLocalTurnInboxPolicies,
+} from '@/state/agentIslandActivity';
 
 type LocalSessionActivity = ReturnType<typeof useAgentIslandActivityMap> extends ReadonlyMap<
   string,
@@ -171,7 +175,12 @@ function buildTaskInput(
   const localActivity = isRemote ? null : (localActivityMap.get(session.id) ?? null);
   const runningInfo = isRemote ? null : (localRunningSnapshot.get(session.id) ?? null);
 
-  const rawAttention = attentionKinds.get(session.id) ?? null;
+  const sharedAttention = attentionKinds.get(session.id) ?? null;
+  const rawAttention: AttentionKind | null = isRemote
+    ? sharedAttention && sharedAttention !== 'done'
+      ? sharedAttention
+      : null
+    : sharedAttention;
   const isRunning = isRemote
     ? Boolean(
         remoteActivity &&
@@ -556,6 +565,16 @@ export function useBotWorkspaceData(
   };
 }
 
+function useGroupedSessionIds(grouped: ReadonlyMap<string, readonly Session[]>): string[] {
+  return useMemo(() => {
+    const ids: string[] = [];
+    for (const sessions of grouped.values()) {
+      for (const session of sessions) ids.push(session.id);
+    }
+    return ids;
+  }, [grouped]);
+}
+
 export interface SidebarPartnerDescriptor {
   rowKey: string;
   bot: BotWorkspaceIdentity;
@@ -605,7 +624,6 @@ export function useBotNestedTasksMap(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
-  const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
   const nowMs = useTaskSnoozeClock(allSessions);
@@ -623,6 +641,7 @@ export function useBotNestedTasksMap(
     }
     return tasks;
   }, [partnerKeys, allSessions, creators]);
+  const localActivityMap = useAgentIslandActivitiesFor(useGroupedSessionIds(byCreator));
 
   return useMemo(() => {
     void remoteActivityRevision;
@@ -775,7 +794,6 @@ export function useGroupNestedTasksMap(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
-  const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
 
@@ -783,6 +801,7 @@ export function useGroupNestedTasksMap(
     () => collectGroupAssistantSessions(allSessions, groups, creators, remoteGroupSessionKeys),
     [allSessions, groups, creators, remoteGroupSessionKeys],
   );
+  const localActivityMap = useAgentIslandActivitiesFor(useGroupedSessionIds(byGroup));
 
   return useMemo(() => {
     void remoteActivityRevision;

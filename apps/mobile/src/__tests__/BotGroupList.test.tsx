@@ -41,7 +41,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     i18n: { language: 'zh-CN' },
   }),
 }));
-vi.mock('lucide-react-native', () => ({ Plus: () => null, Check: () => null, Users: () => null }));
+vi.mock('lucide-react-native', () => ({ Plus: () => null, Check: () => null, Users: () => null, ChevronDown: () => null }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = () => h.dark ? tokens.darkColors : tokens.lightColors;
@@ -230,7 +230,7 @@ describe('create from the home teammate section + menu', () => {
     const onGroupCreated = await render();
     const titles = [...node.querySelectorAll('[data-testid^="teammates.createMenu.action."]')].map((entry) => entry.textContent);
     expect(titles).toEqual(['devices.companions.createTeammate', 'groupChat.create.title']);
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     expect(byId('botGroup.create')).not.toBeNull();
     await click('botGroup.create.submit');
     expect(node.textContent).toContain('groupChat.create.nameRequired');
@@ -259,7 +259,7 @@ describe('create from the home teammate section + menu', () => {
   it.each([0, 1])('creates with %i selected teammates and no minimum-count notice', async (count) => {
     if (count === 0) h.teammates.rows = [];
     const onGroupCreated = await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     expect(node.textContent).not.toContain('groupChat.create.description');
     expect(node.textContent).not.toContain('groupChat.create.computerNote');
     expect(node.textContent).not.toContain('groupChat.create.notEnoughBots');
@@ -279,7 +279,7 @@ describe('create from the home teammate section + menu', () => {
     h.dark = dark;
     const { lightColors, darkColors } = await import('@/theme/tokens');
     await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     await act(async () => { h.inputs['botGroup.create.name'].onChangeText('   '); });
     await click('botGroup.create.submit');
     const error = node.querySelector('[role="alert"]') as HTMLElement;
@@ -295,7 +295,7 @@ describe('create from the home teammate section + menu', () => {
   it('focuses the name and can select a teammate beyond the sixth row', async () => {
     h.teammates.rows = Array.from({ length: 12 }, (_, index) => teammate(`bot-${index}`, `Bot ${index}`));
     await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     h.inputs['botGroup.create.name'].ref.current = { focus: h.focus };
     expect(h.focus).not.toHaveBeenCalled();
     h.onShow?.();
@@ -312,7 +312,7 @@ describe('create from the home teammate section + menu', () => {
 
   it('shows the host’s reason when it refuses', async () => {
     await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     await act(async () => { h.inputs['botGroup.create.name'].onChangeText('官网'); });
     await click('botGroup.create.member.abu');
     await click('botGroup.create.member.mimi');
@@ -321,30 +321,53 @@ describe('create from the home teammate section + menu', () => {
     expect(byId('botGroup.create.error')?.textContent).toBe('groupChat.errors.memberUnavailable');
   });
 
-  it('asks which computer hosts the group when several support it, remembered computer first', async () => {
+  it('keeps the group form open with an inline device selector when several support it', async () => {
     const onGroupCreated = await render([mac, pc]);
-    const hosts = [...node.querySelectorAll('[data-testid^="teammates.createMenu.action.group:"]')].map((entry) => entry.textContent);
+    expect(byId('teammates.createMenu.action.group')).not.toBeNull();
+    await click('teammates.createMenu.action.group');
+    expect(byId('botGroup.create')).not.toBeNull();
+    const hosts = [...node.querySelectorAll('[data-testid^="botGroup.create.device.action."]')].map((entry) => entry.textContent);
     expect(hosts).toEqual(['PC', 'Mac']);
-    await click('teammates.createMenu.action.group:pc');
+    await click('botGroup.create.device.action.1');
     expect(byId('botGroup.create')).not.toBeNull();
     expect(node.textContent).not.toContain('groupChat.create.computerNote');
     expect(onGroupCreated).not.toHaveBeenCalled();
   });
 
+  it('confirms before discarding a group draft when changing devices', async () => {
+    await render([mac, pc]);
+    await click('teammates.createMenu.action.group');
+    await act(async () => { h.inputs['botGroup.create.name'].onChangeText('Draft'); });
+    await click('botGroup.create.device.action.1');
+    expect(h.alert).toHaveBeenCalledOnce();
+    expect(h.invoke).not.toHaveBeenCalled();
+    const discard = h.alert.mock.calls[0][2]!.find((button: any) => button.style === 'destructive');
+    await act(async () => discard.onPress());
+    expect(h.inputs['botGroup.create.name'].value).toBe('');
+    await act(async () => { h.inputs['botGroup.create.name'].onChangeText('Fresh'); });
+    h.invoke.mockResolvedValueOnce({ effects: [
+      { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g10' } } },
+    ] });
+    await click('botGroup.create.submit');
+    expect(h.invoke.mock.calls.at(-1)?.[0]).toBe('mac');
+  });
+
   it('falls back to a sheet of the same choices where the platform has no anchored menu', async () => {
     await render([mac, pc], false);
-    expect(byId('teammates.createChooser')).toBeNull();
+    expect(byId('teammates.kindChooser')).toBeNull();
     await click('teammates.create');
-    expect(byId('teammates.createChooser')).not.toBeNull();
-    await click('teammates.createChooser.group.pc');
-    expect(byId('teammates.createChooser')).toBeNull();
+    expect(byId('teammates.kindChooser')).not.toBeNull();
+    await click('teammates.kindChooser.group');
+    expect(byId('botGroup.create')).not.toBeNull();
+    expect(node.querySelectorAll('[data-testid^="botGroup.create.device.action."]')).toHaveLength(2);
+    await click('botGroup.create.device.action.0');
     expect(byId('botGroup.create')).not.toBeNull();
     expect(node.textContent).not.toContain('groupChat.create.computerNote');
   });
 
   it('keeps the single-purpose teammate button when no computer supports group chats', async () => {
     await render([]);
-    expect(byId('teammates.createMenu')).toBeNull();
+    expect(byId('teammates.createMenu')).not.toBeNull();
     expect(byId('teammates.create')).not.toBeNull();
   });
 });

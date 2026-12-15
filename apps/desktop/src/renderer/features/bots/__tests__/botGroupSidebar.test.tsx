@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   params: {} as { botId?: string; groupId?: string },
   pathname: '/bots',
   islandActivity: new Map<string, { sessionId: string; phase: string; workingPhase?: string }>(),
+  islandListeners: new Set<() => void>(),
   confirm: vi.fn(),
   manage: vi.fn(),
   refreshGroups: vi.fn(),
@@ -57,10 +58,19 @@ vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [], useRemoteCindyIds:
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
 }));
-vi.mock('@/state/agentIslandActivity', () => ({
-  useAgentIslandActivityMap: () => mocks.islandActivity,
-  useLocalTurnInboxPolicies: () => new Map(),
-}));
+vi.mock('@/state/agentIslandActivity', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    mocks.islandListeners.add(listener);
+    return () => { mocks.islandListeners.delete(listener); };
+  };
+  const read = () => mocks.islandActivity;
+  return {
+    useAgentIslandActivityMap: () => mocks.islandActivity,
+    useAgentIslandActivitiesFor: () => useSyncExternalStore(subscribe, read, read),
+    useLocalTurnInboxPolicies: () => new Map(),
+  };
+});
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({
   ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
   useCCSessions: () => ({ sessions: mocks.sessions }),
@@ -832,7 +842,7 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
   });
 
-  it('treats ordinary bot replies as normal unread instead of a green dot, reserving green for own nested task completion', async () => {
+  it('treats ordinary bot replies as normal unread without a green dot', async () => {
     mocks.profiles = [];
     mocks.groups = [group({ teammateActivity: { phase: 'completed' }, serverUnread: { count: 3, mentioned: false } })];
     const view = await renderSidebar();
@@ -887,7 +897,7 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"]')).not.toBeNull();
   });
 
-  it('keeps a muted group with a completed task out of the collapsed sidebar', async () => {
+  it('keeps completed tasks out of group avatars and the collapsed sidebar', async () => {
     mocks.profiles = [];
     mocks.groups = [group({ notificationMode: 'none', assistantSessionIds: ['group-task'] })];
     mocks.sessions = [{
@@ -901,12 +911,16 @@ describe('icon strip mentions', () => {
     try {
       const view = await renderSidebar();
       const row = () => view.container.querySelector('[data-bot-group-id="g1"]');
-      expect(row()?.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+      expect(row()).not.toBeNull();
+      expect(row()?.querySelector('[data-teammate-status="done"]')).toBeNull();
 
       fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
       expect(row()).toBeNull();
 
       mocks.groups = [{ ...mocks.groups[0]!, notificationMode: 'mentions' }];
+      view.rerender(<TeammatesSection />);
+      expect(row()).toBeNull();
+      mocks.groups = [{ ...mocks.groups[0]!, serverUnread: { count: 1, mentioned: true } }];
       view.rerender(<TeammatesSection />);
       expect(row()).not.toBeNull();
     } finally {
@@ -959,11 +973,11 @@ describe('group row line', () => {
 
   it('keeps the line while a teammate works and gives way only to a confirmation hint', async () => {
     mocks.groups = [group({ speakingBotIds: ['mimi'] })];
-    const view = await renderSidebar();
+    await renderSidebar();
     expect(screen.queryByTestId('bot-group-running')).toBeNull();
     expect(screen.getByText(preview('阿布', '下午 有小概率阵雨'))).toBeTruthy();
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'needs-interaction' }]]);
-    view.rerender(<TeammatesSection />);
+    act(() => mocks.islandListeners.forEach((listener) => listener()));
     expect(screen.getByTestId('bot-group-running')).toBeTruthy();
     expect(screen.queryByText(preview('阿布', '下午 有小概率阵雨'))).toBeNull();
   });

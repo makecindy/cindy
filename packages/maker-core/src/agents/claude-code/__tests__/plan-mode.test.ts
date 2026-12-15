@@ -417,7 +417,12 @@ describe('ClaudeCodeAgent plan mode', () => {
     await fs.writeFile(file, 'export const name = "test";');
     const imProjectQuery = { requested: false };
     sdkMock.query.mockReturnValue(createFakeQuery());
-    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+    const cindyProvider = {
+      name: 'cindy',
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name: 'cindy', instance: {} }),
+    };
+    const handle = await new ClaudeCodeAgent(createDeps({ mcpProviders: [cindyProvider] })).startSession({
       sessionId: 'session-im-project', workingDir, projectDir, extraDirs: [projectDir],
       model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
@@ -425,13 +430,30 @@ describe('ClaudeCodeAgent plan mode', () => {
       const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
       expect(options.strictMcpConfig).toBe(true);
       const check = options.hooks.PreToolUse[0].hooks[0];
-      const use = (tool_name: string) => check({
-        hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: file },
+      const use = (tool_name: string, tool_input: Record<string, unknown> = { file_path: file }) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
       });
       await expect(use('Read')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
       for (const tool of ['Write', 'Edit', 'Bash', 'mcp__other__cindy_request_worktree']) {
         await expect(use(tool)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
       }
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-contacts' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-contacts', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github', namespace: 'local' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
       await expect(use('mcp__cindy_project__cindy_request_worktree')).resolves.toMatchObject({
         hookSpecificOutput: { permissionDecision: 'allow' },
       });
@@ -444,6 +466,30 @@ describe('ClaudeCodeAgent plan mode', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const file = path.join(await makeTempDir(), 'test.ts');
+    await fs.writeFile(file, 'uncommitted');
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-ordinary-project', workingDir, model: 'claude-opus-4-6', readOnlyTools: true,
+      imProjectQuery: { requested: false, invoke: vi.fn(), snapshot },
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      await expect(check({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: file } }))
+        .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_project_query');
+      await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
+        .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
   });
 
   it('gives read-only group sessions the same credential deny rules as Review', async () => {

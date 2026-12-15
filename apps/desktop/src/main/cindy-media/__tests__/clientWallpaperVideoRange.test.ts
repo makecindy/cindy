@@ -48,6 +48,66 @@ afterEach(async () => {
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 
+describe('account audio and video protocol streaming', () => {
+  function createBlob(ext: string, size = 10) {
+    const file = path.join(h.dir, 'cindy-media', 'blobs', 'aa', hash + ext);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '0123456789');
+    fs.truncateSync(file, size);
+    return `cindy-media://blobs/${hash}${ext}`;
+  }
+
+  it.each([
+    ['.mp4', 'video/mp4'],
+    ['.m4a', 'audio/mp4'],
+  ])('reads only the requested bytes of a %s blob and records access', async (ext, mime) => {
+    const size = 32 * 1024 * 1024;
+    const media = createBlob(ext, size);
+    const readFile = vi.spyOn(fsp, 'readFile');
+    for (const start of [0, size / 2, size - 1024]) {
+      const end = start + 1023;
+      const response = await handler(new Request(media, { headers: { Range: `bytes=${start}-${end}` } }));
+      expect(response.status).toBe(206);
+      expect(response.headers.get('Content-Type')).toBe(mime);
+      expect(response.headers.get('Content-Range')).toBe(`bytes ${start}-${end}/${size}`);
+      expect(response.headers.get('Content-Length')).toBe('1024');
+      const bytes = Buffer.from(await response.arrayBuffer());
+      expect(bytes.length).toBe(1024);
+      expect(bytes.subarray(0, 10)).toEqual(start === 0 ? Buffer.from('0123456789') : Buffer.alloc(10));
+      expect(readFile).not.toHaveBeenCalled();
+    }
+    expect(streams.map(stream => stream.bytesRead)).toEqual([1024, 1024, 1024]);
+    expect(h.touch.mock.calls).toEqual([[hash], [hash], [hash]]);
+    await vi.waitFor(() => expect(files.every(file => file.fd === -1)).toBe(true));
+  });
+
+  it('closes a full video response on cancellation and an out-of-range response without reading', async () => {
+    const media = createBlob('.webm', 1024 * 1024);
+    const response = await handler(new Request(media));
+    expect(response.status).toBe(200);
+    await response.body!.cancel();
+    await vi.waitFor(() => expect(files[0].fd).toBe(-1));
+    const invalid = await handler(new Request(media, { headers: { Range: 'bytes=1048576-' } }));
+    expect(invalid.status).toBe(416);
+    expect(invalid.headers.get('Content-Range')).toBe('bytes */1048576');
+    expect(files[1].fd).toBe(-1);
+    expect(streams).toHaveLength(1);
+    expect(h.touch.mock.calls).toEqual([[hash], [hash]]);
+  });
+
+  it('does not touch missing or invalid blobs and keeps image responses buffered', async () => {
+    const image = createBlob('.png');
+    expect((await handler(new Request(image.replace('.png', '.mp3')))).status).toBe(404);
+    expect((await handler(new Request(image.replace('.png', '.mp4?x=1')))).status).toBe(403);
+    expect(h.touch).not.toHaveBeenCalled();
+    const response = await handler(new Request(image));
+    expect(response.headers.get('Content-Type')).toBe('image/png');
+    expect(await response.text()).toBe('0123456789');
+    expect(streams).toHaveLength(0);
+    expect(h.touch.mock.calls).toEqual([[hash]]);
+  });
+});
+
 describe('client wallpaper video protocol streaming', () => {
   it.each([
     [null, 200, '0123456789', null],

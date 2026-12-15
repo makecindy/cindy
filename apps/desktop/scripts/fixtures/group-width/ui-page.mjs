@@ -33,7 +33,7 @@ export default {
   }, ...Object.fromEntries([1568, 960, 800, 660, 400].map(width => [`split-${width}`, {
     about: 'Sidebar and real topic splitter at both limits, with long content and independent drafts',
     viewport: { width, height: 900 }, storage: widePreference(100),
-    data: { ...data, sidebar: width !== 400, bubbles: true, threadPanel: true, ratio: 100 },
+    data: { ...data, sidebar: width !== 400, controlled: true, bubbles: true, threadPanel: true, ratio: 100 },
   }])), private: {
     about: 'The shared group renderer uses the same bounded reading column for direct conversations',
     viewport: { width: 1920, height: 900 }, data: { ...data, direct: true },

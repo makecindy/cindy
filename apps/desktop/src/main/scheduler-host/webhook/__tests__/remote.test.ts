@@ -26,7 +26,7 @@ import { matchingGithubPrs, type GithubPrRefresh } from '../github';
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
-  runNow = vi.fn(async () => ({ runId: 'r1' }));
+  dispatchEvent = vi.fn(async () => ({ runId: 'r1' }));
   async list() { return this.schedules; }
   async get(id: string) { return this.schedules.find((s) => s.id === id) ?? null; }
   getInflightCount() { return 0; }
@@ -326,16 +326,16 @@ describe('ScheduleWebhookHost 服务器通道', () => {
       await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'duplicate-batch' }));
       expect(host.status(task)?.received).toBe(1);
       await vi.advanceTimersByTimeAsync(15_000);
-      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
-      expect(scheduler.runNow.mock.calls[0]).toEqual(['app-script', expect.objectContaining({
-        webhook: { events: [comment], omitted: 0 }, onRunCreated: expect.any(Function),
+      await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
+      expect(scheduler.dispatchEvent.mock.calls[0]).toEqual(['app-script', expect.objectContaining({
+        kind: 'webhook', webhook: { events: [comment], omitted: 0 }, onRunCreated: expect.any(Function),
       })]);
       scheduler.schedules = [{ ...task, status: 'paused' }];
       scheduler.emit('changed');
       await vi.waitFor(() => expect(server.githubSubscriptionBodies.at(-1)?.repositorySubscriptions).toEqual([]));
       server.push({ ...batch, batchId: 'paused-batch', events: [{ ...comment, deliveryId: 'paused-comment' }] });
       await vi.advanceTimersByTimeAsync(300_000);
-      expect(scheduler.runNow).toHaveBeenCalledTimes(1);
+      expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1);
     } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
@@ -376,7 +376,7 @@ describe('ScheduleWebhookHost 服务器通道', () => {
       vi.setSystemTime(Date.now() + 120_000);
       const before = reloads();
       await vi.advanceTimersByTimeAsync(15_000);
-      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(3));
       expect(reloads() - before).toBe(1);
       await host.refreshStatus();
       expect(reloads() - before).toBe(1);
@@ -452,7 +452,7 @@ describe('ScheduleWebhookHost 服务器通道', () => {
       await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'limited' }));
       expect(host.status(task)?.received).toBe(1);
       await vi.advanceTimersByTimeAsync(15_000);
-      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
       await vi.advanceTimersByTimeAsync(100_000);
       expect(server.requests.length - before).toBe(1);
       await vi.advanceTimersByTimeAsync(5_000);
@@ -859,6 +859,10 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
   const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
     refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: { warn }, onBatch: async () => {} });
   const listCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+  const waitForFailure = (failures: number) => vi.waitFor(() => {
+    expect(warn).toHaveBeenLastCalledWith('[schedule-webhook] sync failed', expect.objectContaining({ failures }));
+  });
+  const random = vi.spyOn(Math, 'random').mockReturnValue(1);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   try {
     server.unavailable = true;
@@ -869,27 +873,38 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
     expect(listCalls()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(listCalls()).toBe(2));
+    await waitForFailure(2);
+    expect(listCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(90_000);
     expect(listCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(listCalls()).toBe(3));
-    expect(warn).toHaveBeenLastCalledWith('[schedule-webhook] sync failed', expect.objectContaining({ failures: 3 }));
+    await waitForFailure(3);
+    expect(listCalls()).toBe(3);
 
     server.unavailable = false;
     await remote.refresh();
     expect(listCalls()).toBe(4);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(listCalls()).toBe(4);
     await remote.sync([schedule('after-recovery')]);
     expect(listCalls()).toBe(4);
     expect(server.endpoints.has('after-recovery')).toBe(true);
+    await vi.waitFor(() => expect(listCalls()).toBe(5));
+    expect(remote.isConnected()).toBe(true);
+    await remote.refreshIfStale();
+    expect(listCalls()).toBe(5);
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(listCalls()).toBe(4);
+    expect(listCalls()).toBe(5);
     server.unavailable = true;
     await remote.refresh();
-    expect(listCalls()).toBe(5);
-    await vi.advanceTimersByTimeAsync(90_000);
+    await waitForFailure(1);
     expect(listCalls()).toBe(6);
-  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(listCalls()).toBe(6);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForFailure(2);
+    expect(listCalls()).toBe(7);
+  } finally { random.mockRestore(); remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
 });
 
 it('coalesces per-run and status refreshes into one reload and reuses a fresh snapshot', async () => {

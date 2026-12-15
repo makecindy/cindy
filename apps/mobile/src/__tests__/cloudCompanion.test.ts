@@ -22,6 +22,12 @@ const actor = (n: number, externalId: string, homeDeviceId: string | null, kind 
   ({ id: id(n), kind, externalId, name: externalId, avatar: null, homeDeviceId });
 
 describe('cloud companion rows', () => {
+  it('keeps the cloud picture available when its main computer cannot list the companion', () => {
+    const avatar = 'https://avatars.example.invalid/cloud.png';
+    const rows = cloudCompanionRows([], [{ ...actor(1, 'Sora', 'host'), avatar }]);
+    expect(rows[0].item.display.avatar).toEqual({ kind: 'image', value: avatar, fallbackText: 'S' });
+  });
+
   it('prefers live companion rows by host and keeps disk-only rows in order', () => {
     const current = row('bot', 'a');
     const stale = { ...current, item: { ...current.item, revision: 'old' } };
@@ -55,6 +61,13 @@ describe('cloud companion rows', () => {
     expect(mia.item.display).toMatchObject({ title: 'mia', avatar: { kind: 'emoji', value: '🦊' } });
     expect(cloudActorForRow(actors, mia)?.id).toBe(id(5));
     expect(cloudCompanionRows(items, []).map(item => item.key)).toEqual(items.map(item => item.key));
+  });
+
+  it('hides cached copies of retired cloud companions and keeps other rows', () => {
+    const items = [row('retired', 'mac-a'), row('retired', 'mac-b'), row('local', 'mac-a'), row('retired', 'mac-a', 'bot-group')];
+    const retired = new Set(['retired']);
+    expect(cloudCompanionRows(items, [], undefined, retired)).toEqual(items.slice(2));
+    expect(cloudCompanionRows(items, [actor(1, 'retired', 'mac-b')], undefined, retired)).toEqual(items.slice(1));
   });
 
   it('offers online controllable computers except the current main computer and phones', () => {
@@ -151,6 +164,12 @@ describe('Chat Server client for companions', () => {
     const client = createChatServerClient(request as never);
     await expect(client.capabilities()).resolves.toEqual({ companionHome: true });
     await expect(client.actors()).resolves.toEqual([{ id: id(1), kind: 'bot', externalId: 'cindy', name: 'Cindy', avatar: null, homeDeviceId: 'mac-a' }]);
+    request.mockResolvedValueOnce({
+      actor: { id: id(9), kind: 'human' },
+      deviceId: 'phone',
+      capabilities: { companionHome: true, companionDeleteDisposition: 1 },
+    });
+    await expect(client.capabilities()).resolves.toEqual({ companionHome: true, companionDeleteDisposition: true });
     request.mockResolvedValueOnce({ actor: { id: id(9), kind: 'human' } });
     await expect(client.capabilities()).resolves.toEqual({ companionHome: false });
   });

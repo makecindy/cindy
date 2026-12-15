@@ -397,7 +397,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         THEN json_extract(m.agent_meta, '$.nativeForkAnchor.id') END FROM messages m
         WHERE m.session_id = s.id AND m.role = 'assistant'
         ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS turnId
-       FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL LIMIT 2`,
+       FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL
+        AND (s.agent_device_id IS NULL OR TRIM(s.agent_device_id) = '') LIMIT 2`,
       [threadId],
     );
     const turnId = anchors.length === 1 && anchors[0]?.turnId;
@@ -486,16 +487,36 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       rolloutPath: thread.rolloutPath };
   }
 
-  async function prepareExternalCodexSessionForResume(threadId: string): Promise<string | undefined> {
-    const prepared = await prepareExternalCodexSessionStorage(threadId);
-    return prepared ? prepareCodexRolloutForResume(threadId, prepared, getDesktopCodexHome(), true) : prepared;
+  async function prepareExternalCodexSessionForResume(
+    threadId: string,
+    subscription?: { codexHome?: string; sourceCodexHome?: string; skipExternalDiscovery?: boolean },
+  ): Promise<string | undefined> {
+    const targetHome = subscription?.codexHome ?? getDesktopCodexHome();
+    const sourceHome = subscription?.sourceCodexHome;
+    const prepared = await prepareExternalCodexSessionStorage(
+      threadId,
+      targetHome,
+      sourceHome,
+      subscription?.skipExternalDiscovery ? { skipExternalDiscovery: true } : undefined,
+    );
+    return prepared ? prepareCodexRolloutForResume(threadId, prepared, targetHome, true, sourceHome) : prepared;
   }
 
-  async function prepareExternalCodexSessionStorage(threadId: string): Promise<string | undefined> {
+  async function prepareExternalCodexSessionStorage(
+    threadId: string,
+    targetHome: string,
+    sourceHome?: string,
+    options?: { skipExternalDiscovery?: boolean },
+  ): Promise<string | undefined> {
     if (!isLikelyThreadId(threadId)) return;
-    const targetHome = getDesktopCodexHome();
     const targetDbPath = findLatestStateDb(targetHome);
     if (!targetDbPath) {
+      if (options?.skipExternalDiscovery) {
+        const localThread = findExternalThreadByIdFromRollouts(targetHome, threadId);
+        if (localThread?.rolloutPath && isNonEmptyRolloutFile(localThread.rolloutPath, threadId)) {
+          return localThread.rolloutPath;
+        }
+      }
       log.debug('prepare resume skipped: target Codex state DB missing', { threadId });
       return;
     }
@@ -644,6 +665,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             preferred,
             threadId,
             {
+              targetHome,
               allowSibling: true,
               skipPreferred: true,
             },
@@ -702,7 +724,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
 
       const expectedMissingPrivateRollout = targetRollout;
-      const external = await findExternalThreadAsync(threadId);
+      const external = options?.skipExternalDiscovery ? null : await findExternalThreadAsync(threadId, sourceHome);
       if (external && isNonEmptyRolloutFile(external.rolloutPath, threadId)) {
         try {
           const adopted = await copyExternalRolloutAtomically(
@@ -710,6 +732,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             expectedMissingPrivateRollout,
             threadId,
             {
+              targetHome,
               allowSibling: true,
               skipPreferred: true,
             },
@@ -852,7 +875,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       );
     }
 
-    const found = await findExternalThreadAsync(threadId);
+    if (options?.skipExternalDiscovery) {
+      if (
+        currentHomeThread?.rolloutPath
+        && isNonEmptyRolloutFile(currentHomeThread.rolloutPath, threadId)
+        && !currentHomeCanonicalEmpty
+      ) {
+        return currentHomeThread.rolloutPath;
+      }
+      return;
+    }
+
+    const found = await findExternalThreadAsync(threadId, sourceHome);
     let stateBackedLocalHandoffGuard = assertLocalCanonicalPrecursorsUnchanged;
     let stateBackedCanonicalNamespaceGuard: (() => void) | undefined;
     if (
@@ -962,6 +996,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           preferred,
           threadId,
           {
+            targetHome,
             allowSibling: !!found.sourceDbPath,
             skipPreferred: !!found.sourceDbPath && !!stateHandoffGuard,
           },
@@ -1054,6 +1089,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           const preferred = targetRolloutPathForExternalThread(found, targetHome);
           const published = await publishFreshSyntheticBeforeHandoff(
             preferred,
+            targetHome,
             threadId,
             sourceRow,
             { skipPreferred: true },
@@ -1343,11 +1379,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   async function prepareCodexRolloutForResume(
-    threadId: string, rolloutPath: string, sqliteHome: string, verifyExternalSource = false,
+    threadId: string, rolloutPath: string, sqliteHome: string, verifyExternalSource = false, sourceHome?: string,
   ): Promise<string> {
     const dbPath = findLatestStateDb(sqliteHome);
     const expected = dbPath ? readThreadRolloutPath(dbPath, threadId) : null;
-    await ensureCodexHistoryAncestors(threadId, rolloutPath, verifyExternalSource);
+    await ensureCodexHistoryAncestors(threadId, rolloutPath, verifyExternalSource, sourceHome);
     if (dbPath && readThreadRolloutPath(dbPath, threadId) !== expected) {
       throw resumePreparationBlocked(threadId, 'the selected Codex state changed during ancestor import');
     }
@@ -1373,7 +1409,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 
-  async function ensureCodexHistoryAncestors(threadId: string, rolloutPath: string, verifyExternalSource: boolean): Promise<void> {
+  async function ensureCodexHistoryAncestors(threadId: string, rolloutPath: string, verifyExternalSource: boolean, selectedSourceHome?: string): Promise<void> {
     const targetHome = historyHomeForRollout(rolloutPath);
     const rootSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, rolloutPath);
     if (!rootSnapshot) return;
@@ -1408,7 +1444,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           }
           candidates = [saved.sourceHome];
         } else {
-          candidates = discoverExternalCodexHomesSync();
+          candidates = selectedSourceHome ? [selectedSourceHome] : discoverExternalCodexHomesSync();
         }
         const homes = (await Promise.all(candidates.filter(home => !samePath(home, targetHome)).map(async home => {
           for (const file of await files(home)) {
@@ -1424,14 +1460,38 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return sourceHome;
     };
     if (verifyExternalSource) await source();
-    const find = async (home: string, id: string) => {
-      const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id.toLowerCase());
+    const duplicateSnapshots: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot; identity: string | undefined }> = [];
+    const readAncestorIdentity = (file: string): string | undefined => {
+      try {
+        const stat = fs.lstatSync(file, { bigint: true });
+        if (stat.isFile() && stat.ino !== 0n) return `${stat.dev}:${stat.ino}`;
+      } catch { return undefined; }
+    };
+    const find = async (home: string, id: string, byteCount: number) => {
+      const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id).sort();
       const plain = matches.filter(file => !isZstdRollout(file));
       const preferred = plain.length > 0 ? plain : matches;
-      if (preferred.some(file => !sameRegularFileIdentity(file, preferred[0]!))) {
-        throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+      const file = preferred.find(candidate => path.basename(candidate) === originalCodexRolloutName(candidate)) ?? preferred[0];
+      if (!file) return;
+      const snapshot = readPrivateNonEmptyRolloutSnapshot(home, file);
+      if (!snapshot) {
+        throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
-      return preferred[0];
+      const identity = matches.length > 1 ? readAncestorIdentity(file) : undefined;
+      for (const duplicate of matches) {
+        if (duplicate === file) continue;
+        const candidate = readPrivateNonEmptyRolloutSnapshot(home, duplicate);
+        if (!candidate) throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+        const candidateIdentity = readAncestorIdentity(duplicate);
+        const sameFile = identity !== undefined && candidateIdentity === identity && isZstdRollout(file) === isZstdRollout(duplicate);
+        if (!sameFile && (!await filesHaveSamePlaintextPrefix(file, duplicate, byteCount)
+          || !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file)
+          || !nonEmptyRolloutStillMatches(duplicate, candidate) || !isPathInside(home, duplicate))) {
+          throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+        }
+        duplicateSnapshots.push({ home, file: duplicate, snapshot: candidate, identity: candidateIdentity });
+      }
+      return { file, snapshot };
     };
     const seen = new Set([rootIdentity.rolloutId]);
     const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot }> = [];
@@ -1439,14 +1499,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const id = base.thread_id.toLowerCase();
       if (seen.has(id)) throw resumePreparationBlocked(threadId, 'cyclic paginated history ancestry');
       seen.add(id);
-      const local = await find(targetHome, id);
+      const local = await find(targetHome, id, base.end_byte_offset);
       if (!local) await source();
-      const external = sourceHome ? await find(sourceHome, id) : undefined;
-      const selected = external ?? local;
+      const external = sourceHome ? await find(sourceHome, id, base.end_byte_offset) : undefined;
+      const ancestor = external ?? local;
       const home = external ? sourceHome! : targetHome;
-      if (!selected) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
-      const snapshot = readPrivateNonEmptyRolloutSnapshot(home, selected);
-      if (!snapshot || !(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
+      if (!ancestor) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
+      const { file: selected, snapshot } = ancestor;
+      if (!(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
       const metaLine = await readFirstLineAsync(selected);
@@ -1459,14 +1519,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         throw resumePreparationBlocked(threadId, 'invalid paginated history ancestor metadata');
       }
       if (local && external) {
-        const localSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, local);
-        if (!localSnapshot || !await filesHaveSamePlaintextPrefix(local, external, base.end_byte_offset)
-          || !nonEmptyRolloutStillMatches(local, localSnapshot) || !nonEmptyRolloutStillMatches(external, snapshot)) {
+        if (!await filesHaveSamePlaintextPrefix(local.file, external.file, base.end_byte_offset)
+          || !nonEmptyRolloutStillMatches(local.file, local.snapshot) || !nonEmptyRolloutStillMatches(external.file, snapshot)) {
           throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
         }
-        plan.push({ localAlias: local, destination: path.join(path.dirname(local), originalCodexRolloutName(local)), snapshot: localSnapshot });
-      } else if (local) {
-        plan.push({ localAlias: local, destination: path.join(path.dirname(local), originalCodexRolloutName(local)), snapshot });
+      }
+      if (local) {
+        plan.push({ localAlias: local.file, destination: path.join(path.dirname(local.file), originalCodexRolloutName(local.file)), snapshot: local.snapshot });
       } else {
         const relative = path.relative(normalizeCodexWindowsPath(home), normalizeCodexWindowsPath(selected));
         const destination = path.join(targetHome, relative);
@@ -1476,6 +1535,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       base = await readPaginatedBase(threadId, selected);
     }
     const publications: PrivateRolloutPublication[] = [];
+    const linkedAncestorIdentities = new Set<string>();
     for (const entry of plan.reverse()) {
       if (!entry.sourcePath) {
         if (entry.localAlias && !samePath(entry.localAlias, entry.destination)) {
@@ -1484,8 +1544,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             || !isPathInside(targetHome, entry.destination)) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor changed before publication');
           }
-          try { await fsp.link(entry.localAlias, entry.destination); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+          const identity = readAncestorIdentity(entry.localAlias);
+          try {
+            await fsp.link(entry.localAlias, entry.destination);
+            if (identity) linkedAncestorIdentities.add(identity);
+          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
           if (!privateRolloutPublicationOwnsPath(targetHome, original, entry.destination)) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
           }
@@ -1504,6 +1567,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
     if (!privateRolloutPublicationOwnsPath(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })
       || await readFirstLineAsync(rolloutPath) !== rootLine
+      || duplicateSnapshots.some(({ home, file, snapshot, identity }) => {
+        if (identity && readAncestorIdentity(file) !== identity) return true;
+        if (identity && linkedAncestorIdentities.has(identity)) {
+          return !privateRolloutPublicationStillMatches(home, { path: file, created: false, snapshot });
+        }
+        return !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file);
+      })
       || publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
       throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
     }
@@ -1801,10 +1871,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     sourcePath: string,
     preferredPath: string,
     threadId: string,
-    opts: { allowSibling: boolean; skipPreferred?: boolean; targetHome?: string; sourceSnapshot?: NonEmptyRolloutSnapshot },
+    opts: { allowSibling: boolean; skipPreferred?: boolean; targetHome: string; sourceSnapshot?: NonEmptyRolloutSnapshot },
   ): Promise<PrivateRolloutPublication | null> {
     if (samePath(sourcePath, preferredPath)) return null;
-    const targetHome = opts.targetHome ?? getDesktopCodexHome();
+    const { targetHome } = opts;
     if (!isPathInside(targetHome, preferredPath)) return null;
     const sourceSnapshot = opts.sourceSnapshot ?? readNonEmptyRolloutSnapshot(sourcePath);
     if (!sourceSnapshot) return null;
@@ -2251,6 +2321,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
     const published = await publishFreshSyntheticBeforeHandoff(
       recordedPath,
+      targetHome,
       threadId,
       row,
       { skipPreferred: true },
@@ -2358,6 +2429,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const preferred = privateRolloutPathForStateRow(targetHome, recordedPath, row);
     const published = await publishFreshSyntheticBeforeHandoff(
       preferred,
+      targetHome,
       threadId,
       row,
       { skipPreferred: true },
@@ -2416,6 +2488,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const preferred = targetRolloutPathForExternalThread(external, targetHome);
     const published = await publishFreshSyntheticBeforeHandoff(
       preferred,
+      targetHome,
       threadId,
       sourceRow,
       { skipPreferred: true },
@@ -2510,6 +2583,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       : privateRolloutPathForStateRow(targetHome, rolloutPath, row);
     const published = await publishFreshSyntheticBeforeHandoff(
       preferredPrivatePath,
+      targetHome,
       threadId,
       row,
       { skipPreferred: true },
@@ -2835,6 +2909,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   async function publishFreshLocalSyntheticBeforeHandoff(
     preferredPath: string,
+    targetHome: string,
     threadId: string,
   ): Promise<FreshLocalSyntheticPublication | null> {
     for (let attempt = 0; attempt < MAX_RECOVERY_PATH_ATTEMPTS; attempt += 1) {
@@ -2847,6 +2922,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       );
       const published = await publishSyntheticRollout(
         preferredPath,
+        targetHome,
         threadId,
         contents,
         { skipPreferred: true, siblingKind: 'state-less-stage' },
@@ -2863,7 +2939,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         latestSource.messages,
       );
       const latestSnapshot = readPrivateExactRolloutSnapshot(
-        getDesktopCodexHome(),
+        targetHome,
         published.path,
         latestContents,
       );
@@ -3140,7 +3216,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the empty rollout is not a regular private canonical file');
     }
 
-    const staged = await publishFreshLocalSyntheticBeforeHandoff(canonicalPath, threadId);
+    const staged = await publishFreshLocalSyntheticBeforeHandoff(canonicalPath, targetHome, threadId);
     if (!staged) return null;
     const preservation = preserveStableEmptyCanonical(
       threadId,
@@ -3296,7 +3372,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       sourcePath,
       canonicalPath,
       threadId,
-      { allowSibling: true, skipPreferred: true },
+      { targetHome, allowSibling: true, skipPreferred: true },
     );
     if (!staged) {
       throw resumePreparationBlocked(threadId, 'external rollout changed during private adoption');
@@ -3388,7 +3464,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       sourcePath,
       canonicalPath,
       threadId,
-      { allowSibling: true, skipPreferred: true },
+      { targetHome, allowSibling: true, skipPreferred: true },
     );
     if (!staged) {
       throw resumePreparationBlocked(threadId, 'external rollout changed during guarded adoption');
@@ -3421,7 +3497,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const source = await readBestLocalCodexRecoverySource(threadId);
     if (!source) return null;
     const rolloutPath = recoveredRolloutPath(targetHome, threadId, source.recoveryCreatedAt);
-    const staged = await publishFreshLocalSyntheticBeforeHandoff(rolloutPath, threadId);
+    const staged = await publishFreshLocalSyntheticBeforeHandoff(rolloutPath, targetHome, threadId);
     if (!staged) return null;
     const published = publishStagedSyntheticAtCanonical(
       threadId,
@@ -3463,6 +3539,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         updated_at AS updatedAt
       FROM sessions
       WHERE agent_kind = 'codex' AND sdk_session_id = ? AND status <> 'deleted'
+        AND remote_host_id IS NULL AND (agent_device_id IS NULL OR TRIM(agent_device_id) = '')
     `, [threadId]);
 
     let best: LocalCodexRecoverySource | null = null;
@@ -3543,6 +3620,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   async function publishFreshSyntheticBeforeHandoff(
     preferredPath: string,
+    targetHome: string,
     threadId: string,
     row: SqlRow,
     opts: { skipPreferred: boolean },
@@ -3553,6 +3631,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const contents = buildSyntheticRollout(threadId, row, messages);
       const published = await publishSyntheticRollout(
         preferredPath,
+        targetHome,
         threadId,
         contents,
         opts,
@@ -3563,7 +3642,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (latestMessages.length === 0) return null;
       const latestContents = buildSyntheticRollout(threadId, row, latestMessages);
       const latestSnapshot = readPrivateExactRolloutSnapshot(
-        getDesktopCodexHome(),
+        targetHome,
         published.path,
         latestContents,
       );
@@ -3581,11 +3660,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   async function publishSyntheticRollout(
     preferredPath: string,
+    targetHome: string,
     threadId: string,
     contents: string,
     opts: { skipPreferred: boolean; siblingKind?: 'empty-recovery' | 'state-less-stage' },
   ): Promise<PublishedSyntheticRollout | null> {
-    const targetHome = getDesktopCodexHome();
     if (!isPathInside(targetHome, preferredPath)) return null;
 
     for (let attempt = 0; attempt < MAX_RECOVERY_PATH_ATTEMPTS; attempt += 1) {
@@ -3965,7 +4044,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return newest ? normalizeRolloutFile(home, newest.file, readSessionIndex(home)) : null;
   }
 
-  async function findExternalThreadAsync(threadId: string): Promise<CodexThreadSummary | null> {
+  async function findExternalThreadAsync(threadId: string, sourceHome?: string): Promise<CodexThreadSummary | null> {
+    if (sourceHome) {
+      return findThreadByIdInDatabase(sourceHome, threadId) ?? await findRolloutAsync(sourceHome, threadId);
+    }
     let best: CodexThreadSummary | null = null;
     for (const home of discoverExternalCodexHomesSync()) {
       const found = findThreadByIdInDatabase(home, threadId) ?? await findRolloutAsync(home, threadId);
@@ -4577,7 +4659,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  function findExternalThreadById(threadId: string): CodexThreadSummary | null {
+  function findExternalThreadById(threadId: string, sourceHome?: string): CodexThreadSummary | null {
+    if (sourceHome) return findThreadByIdInHome(sourceHome, threadId);
     const homes = discoverExternalCodexHomesSync();
     let best: CodexThreadSummary | null = null;
     for (const home of homes) {

@@ -49,12 +49,17 @@ export class RecipeBrowserSessions {
     const unsubscribe = transport.subscribe((method, params) => {
       void this.onEvent(session, method, params);
     });
+    session.unsubscribe = unsubscribe;
+    this.sessions.set(id, session);
     const stopWatchingClose = transport.onClose?.(() => this.end(id));
+    if (!this.sessions.has(id)) {
+      stopWatchingClose?.();
+      throw new Error("Recipe browser connection closed");
+    }
     session.unsubscribe = () => {
       unsubscribe();
       stopWatchingClose?.();
     };
-    this.sessions.set(id, session);
     return id;
   }
 
@@ -191,7 +196,25 @@ export class RecipeBrowserSessions {
     session.capture?.entries.clear();
     session.transport.dispose();
   }
+  get size(): number {
+    return this.sessions.size;
+  }
+
+  scopes(): string[] {
+    return [...this.sessions.values()].map((session) => session.scope);
+  }
+
+  endMatching(predicate: (scope: string) => boolean): number {
+    let ended = 0;
+    for (const [id, session] of [...this.sessions]) {
+      if (!predicate(session.scope)) continue;
+      this.end(id);
+      ended += 1;
+    }
+    return ended;
+  }
+
   dispose(): void {
-    for (const id of this.sessions.keys()) this.end(id);
+    for (const id of [...this.sessions.keys()]) this.end(id);
   }
 }
