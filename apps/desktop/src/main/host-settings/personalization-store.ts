@@ -38,7 +38,8 @@ export function createPersonalizationStore(filePath: () => string, scopeKey: () 
       if (typeof options?.expectedRevision !== 'string' || !options.expectedRevision) throw new Error('USER_PROMPT_REVISION_REQUIRED');
       if (value.length > 8000) throw new Error('USER_PROMPT_TOO_LONG');
       return store.commitAtomic(current => {
-        if (current.value.initialized && current.value.userPrompt === value
+        if (typeof options.beforePublish !== 'function' && current.value.initialized
+          && current.value.userPrompt === value
           && current.value.migrationState === 'modified') return {};
         return { set: { initialized: true, userPrompt: value, migrationState: 'modified' } };
       }, options);

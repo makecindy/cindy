@@ -42,6 +42,21 @@ describe('personalization storage', () => {
     await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
   });
 
+  it('runs beforePublish when a repeated save carries a publish hook', async () => {
+    const store = create();
+    await store.migrate('original');
+    const snapshot = store.inspect();
+    if (snapshot.status !== 'ready') throw new Error('unreadable');
+    const first = await store.save('same prompt', { expectedRevision: snapshot.revision });
+    const hooked = vi.fn();
+    const second = await store.save('same prompt', {
+      expectedRevision: first.revision,
+      beforePublish: async () => { hooked(); },
+    });
+    expect(hooked).toHaveBeenCalledTimes(1);
+    expect(second.revision).toBe(first.revision);
+  });
+
   it('serializes competing migrations and rejects a stale revision', async () => {
     const a = create();
     const b = create();
