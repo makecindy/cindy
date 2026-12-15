@@ -64,6 +64,17 @@ export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitEx
     const oid = (await git(['rev-parse', '--verify', 'HEAD'])).trim();
     if (!isValidGitOid(oid) || (await git(['reflog', 'show', '-2', '--format=%H', 'HEAD'])).trim() !== oid) return null;
     if (await git(['diff', '--cached', '--name-only', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', '-z', oid, '--'])) return null;
+    const tracked = await git(['ls-files', '-v', '--stage', '-z', '--']);
+    let hasLongFile = false;
+    for (const entry of tracked.matchAll(/([^\0\t]+)\t([^\0]+)\0/g)) {
+      if (!entry[1]!.startsWith('H ')) return null;
+      if (!isLongCheckoutPath(meta.path, entry[2]!)) continue;
+      if (!/^H 100(?:644|755) [0-9a-f]+ 0$/.test(entry[1]!)) return null;
+      hasLongFile = true;
+    }
+    if (!hasLongFile) return null;
+    const changes = await git(['diff-files', '--no-renames', '--name-only', '--diff-filter=d', '--ignore-submodules=none', '-z', '--']);
+    if (changes.split('\0').some(file => isLongCheckoutPath(meta.path, file))) return null;
     return oid;
   };
   const head = await verify();
@@ -75,17 +86,6 @@ export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitEx
     const paths = unmaterializedPaths(meta.path, missing, stats);
     if (!paths.length) return false;
     await git(['checkout-index', '--index', '--stdin', '-z'], meta.path, paths.join('\0') + '\0');
-  } else {
-    const tracked = await git(['ls-files', '-v', '--stage', '-z', '--']);
-    let hasLongFile = false;
-    for (const entry of tracked.matchAll(/([^\0\t]+)\t([^\0]+)\0/g)) {
-      if (!isLongCheckoutPath(meta.path, entry[2]!)) continue;
-      if (!/^H 100(?:644|755) [0-9a-f]+ 0$/.test(entry[1]!)) return false;
-      hasLongFile = true;
-    }
-    if (!hasLongFile) return false;
-    const changes = await git(['diff-files', '--no-renames', '--name-only', '--ignore-submodules=none', '-z', '--']);
-    if (changes.split('\0').some(file => isLongCheckoutPath(meta.path, file))) return false;
   }
   return (await deleted()) === '' && await verify() === head;
 }

@@ -29,6 +29,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
 const exec = promisify(execFile);
 const id = 'retry-long-path';
 const longFile = ['source', 'a'.repeat(112), 'b'.repeat(112), 'file with space.txt'].join('/');
+const secondLongFile = ['source', 'c'.repeat(112), 'd'.repeat(112), 'second file with space.txt'].join('/');
 let root: string;
 let tree: string;
 const git = (cwd: string, ...args: string[]) => exec('git', ['-c', 'core.longpaths=true', ...args], { cwd, windowsHide: true });
@@ -47,8 +48,10 @@ beforeEach(async () => {
   await git(root, 'init', '-b', 'main');
   await fs.mkdir(path.dirname(path.join(root, longFile)), { recursive: true });
   await fs.writeFile(path.join(root, longFile), 'missing contents');
+  await fs.mkdir(path.dirname(path.join(root, secondLongFile)), { recursive: true });
+  await fs.writeFile(path.join(root, secondLongFile), 'second missing contents');
   await fs.writeFile(path.join(root, 'short.txt'), 'original');
-  await git(root, 'add', '--', longFile, 'short.txt');
+  await git(root, 'add', '--', longFile, secondLongFile, 'short.txt');
   await git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture');
   await git(root, 'worktree', 'add', '--no-checkout', '-b', branch, tree, 'HEAD');
   await git(tree, 'read-tree', 'HEAD');
@@ -78,10 +81,11 @@ function checkoutFailure(stderr: string) {
   });
 }
 
-it.each(['cached', 'restart'])('repairs only the never-written long file after %s failure', async (mode) => {
+it.each(['cached', 'restart'])('repairs only never-written long files after %s failure', async (mode) => {
   if (mode === 'cached') recordBackgroundCheckoutFailure(id, checkoutFailure('error: unable to create file ' + longFile + ': Filename too long'));
   await Promise.all([ensureBackgroundCheckoutReady(id), ensureBackgroundCheckoutReady(id)]);
   expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  expect(await fs.readFile(path.join(tree, secondLongFile), 'utf8')).toBe('second missing contents');
   expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
   expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
   expect((await git(tree, 'diff', '--cached', '--name-only')).stdout).toBe('');
@@ -129,18 +133,38 @@ it.each(['cancelled', 'store failure'])('finishes an already restored checkout a
   expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
 });
 
-it('does not finalize a manually supplied replacement for the missing file', async () => {
+it.each(['missing', 'restored'])('rejects a manual replacement when the other long file is %s', async state => {
+  if (state === 'restored') await git(tree, 'checkout-index', '-u', '--', secondLongFile);
   await fs.mkdir(path.dirname(path.join(tree, longFile)), { recursive: true });
   await fs.writeFile(path.join(tree, longFile), 'my correction', { flag: 'wx' });
   await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete/);
   expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('my correction');
+  if (state === 'missing') await expect(fs.stat(path.join(tree, secondLongFile))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+});
+
+it.each([
+  { flag: 'skip-worktree', file: longFile, marker: 'S' },
+  { flag: 'assume-unchanged', file: secondLongFile, marker: 'h' },
+])('refuses mixed missing long paths when one index entry has $flag', async ({ flag, file, marker }) => {
+  await git(tree, 'update-index', '--' + flag, '--', file);
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete/);
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+  await expect(fs.stat(path.join(tree, longFile))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fs.stat(path.join(tree, secondLongFile))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
+  expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
+  expect((await git(tree, 'diff', '--cached', '--name-only')).stdout).toBe('');
+  expect((await git(tree, 'ls-files', '-v', '--', file)).stdout).toBe(`${marker} ${file}\n`);
 });
 
 it.each(['staged', 'short deletion', 'deliberate deletion', 'skipped', 'unrelated error', 'different owner', 'different branch'])(
   'leaves pending checkout alone for %s', async (reason) => {
     if (reason === 'staged') await git(tree, 'add', '--', 'short.txt');
-    if (reason === 'skipped') await git(tree, 'update-index', '--skip-worktree', '--', longFile);
+    if (reason === 'skipped') {
+      await git(tree, 'checkout-index', '-u', '--', secondLongFile);
+      await git(tree, 'update-index', '--skip-worktree', '--', longFile);
+    }
     if (reason === 'short deletion') await fs.unlink(path.join(tree, 'short.txt'));
     if (reason === 'deliberate deletion') {
       await git(tree, 'checkout-index', '-u', '--', longFile);
