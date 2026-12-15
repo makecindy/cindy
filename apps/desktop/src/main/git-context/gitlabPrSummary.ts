@@ -1,5 +1,6 @@
 import { assertSafeBaseUrl, fetchWithSafeRedirect } from '@cindy/gitlab-client';
 import { isPrHost, sessionPrUrl, type PrChecksSummary } from '@cindy/maker-shared';
+import type { GitlabAuthHeader } from './glabCliTokenSource';
 import type { PrRemoteState, PrStatusQuery } from './prStatusService';
 
 export const GITLAB_MR_QUERY = `query MrStatus($path: ID!, $iid: String!) {
@@ -79,10 +80,11 @@ export async function fetchGitlabMr(
   q: PrStatusQuery,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
+  authHeader: GitlabAuthHeader = 'Authorization',
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
   const origin = `https://${q.host.toLowerCase()}`;
-  const response = await gitlabRequest(origin, '/api/graphql', token, fetchImpl, {
+  const response = await gitlabRequest(origin, '/api/graphql', token, fetchImpl, authHeader, {
     method: 'POST',
     signal,
     body: JSON.stringify({
@@ -126,6 +128,7 @@ async function gitlabRequest(
   path: string,
   token: string,
   fetchImpl: typeof fetch,
+  authHeader: GitlabAuthHeader,
   init: RequestInit = {},
 ) {
   assertSafeBaseUrl(origin);
@@ -133,7 +136,10 @@ async function gitlabRequest(
     origin + path,
     {
       ...init,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: {
+        [authHeader]: authHeader === 'Authorization' ? `Bearer ${token}` : token,
+        'Content-Type': 'application/json',
+      },
       signal: init.signal ?? AbortSignal.timeout(15_000),
     },
     undefined,
@@ -154,6 +160,7 @@ export async function fetchGitlabMrStatus(
   token: string,
   q: PrStatusQuery,
   fetchImpl: typeof fetch,
+  authHeader: GitlabAuthHeader = 'Authorization',
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
   const project = encodeURIComponent(`${q.owner}/${q.repo}`);
@@ -162,9 +169,10 @@ export async function fetchGitlabMrStatus(
     `/api/v4/projects/${project}/merge_requests/${q.prNumber}`,
     token,
     fetchImpl,
+    authHeader,
     { signal: AbortSignal.timeout(10_000) },
   ).then(response => response.json());
-  const summary = fetchGitlabMr(token, q, fetchImpl, AbortSignal.timeout(3_000)).catch(() => null);
+  const summary = fetchGitlabMr(token, q, fetchImpl, AbortSignal.timeout(3_000), authHeader).catch(() => null);
   const [mr, extra] = await Promise.all([rest, summary]);
   if (
     mr?.iid !== q.prNumber ||

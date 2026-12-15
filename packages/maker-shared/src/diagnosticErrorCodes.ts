@@ -140,6 +140,7 @@ export function classifySyncErrorCode(rawError?: string, rawCode?: string): Sync
 
 interface ErrorSignals {
   code: string;
+  rawCode: string;
   status: number | undefined;
   name: string;
   text: string;
@@ -147,28 +148,64 @@ interface ErrorSignals {
 
 function readErrorSignals(error: unknown): ErrorSignals {
   if (typeof error === 'string') {
-    return { code: bracketCode(error) ?? '', status: undefined, name: '', text: error.slice(0, MAX_CLASSIFIED_TEXT_CHARS) };
+    return { code: bracketCode(error) ?? '', rawCode: '', status: undefined, name: '', text: error.slice(0, MAX_CLASSIFIED_TEXT_CHARS) };
   }
-  if (!error || typeof error !== 'object') return { code: '', status: undefined, name: '', text: '' };
+  if (!error || typeof error !== 'object') return { code: '', rawCode: '', status: undefined, name: '', text: '' };
   const record = error as Record<string, unknown>;
+  const causeRecord = record.cause && typeof record.cause === 'object'
+    ? record.cause as Record<string, unknown>
+    : null;
   const message = typeof record.message === 'string' ? record.message.slice(0, MAX_CLASSIFIED_TEXT_CHARS) : '';
-  const statusCandidate = [record.status, record.statusCode, record.httpStatus].find(
+  const causeMessage = typeof causeRecord?.message === 'string'
+    ? causeRecord.message.slice(0, MAX_CLASSIFIED_TEXT_CHARS)
+    : '';
+  const statusCandidate = [
+    record.status,
+    record.statusCode,
+    record.httpStatus,
+    causeRecord?.status,
+    causeRecord?.statusCode,
+    causeRecord?.httpStatus,
+  ].find(
     (value): value is number => typeof value === 'number' && Number.isInteger(value),
   );
+  const rawCode = typeof record.code === 'string' && record.code.trim()
+    ? record.code.trim().slice(0, 64)
+    : typeof causeRecord?.code === 'string' && causeRecord.code.trim()
+      ? causeRecord.code.trim().slice(0, 64)
+      : '';
+  const code = normalizeCode(record.code)
+    ?? normalizeCode(causeRecord?.code)
+    ?? normalizeCode(record.retryableReason)
+    ?? bracketCode(message)
+    ?? bracketCode(causeMessage)
+    ?? '';
+  const name = typeof record.name === 'string' && record.name && record.name !== 'Error'
+    ? record.name.slice(0, 64)
+    : typeof causeRecord?.name === 'string'
+      ? causeRecord.name.slice(0, 64)
+      : typeof record.name === 'string'
+        ? record.name.slice(0, 64)
+        : '';
+  const text = causeMessage && causeMessage !== message
+    ? `${message} ${causeMessage}`.trim().slice(0, MAX_CLASSIFIED_TEXT_CHARS)
+    : message || causeMessage;
   return {
-    code: normalizeCode(record.code) ?? bracketCode(message) ?? '',
+    code,
+    rawCode,
     status: statusCandidate,
-    name: typeof record.name === 'string' ? record.name.slice(0, 64) : '',
-    text: message,
+    name,
+    text,
   };
 }
 
 export function classifyMediaUploadErrorCode(error: unknown): MediaUploadDiagnosticCode {
   try {
-    const { code, status, name, text } = readErrorSignals(error);
-    const haystack = `${code} ${text}`;
+    const { code, rawCode, status, name, text } = readErrorSignals(error);
+    const haystack = `${code} ${rawCode} ${text}`;
     if (/QUOTA/i.test(code) || /\bquota\b|quota_exceeded|media quota/i.test(text)) return 'UPLOAD_MEDIA_QUOTA';
-    if (/PEER_UNAVAILABLE|DEVICE_OFFLINE|PEER_OFFLINE/.test(code) || /peer[_ ]unavailable|device[_ ]offline/i.test(text)) {
+    if (/PEER_UNAVAILABLE|DEVICE_OFFLINE|PEER_OFFLINE|AGENT_NET_ENCRYPTED_MEDIA(?:_TARGET)?_REQUIRED/.test(code)
+      || /peer[_ ]unavailable|device[_ ]offline|agent_net_encrypted_media(?:_target)?_required/i.test(text)) {
       return 'UPLOAD_PEER_UNAVAILABLE';
     }
     if (status === 413 || /TOO_LARGE/.test(code) || /too large|entitytoolarge|payload_too_large/i.test(text)) return 'UPLOAD_TOO_LARGE';
@@ -177,13 +214,18 @@ export function classifyMediaUploadErrorCode(error: unknown): MediaUploadDiagnos
       return 'UPLOAD_UNAUTHORIZED';
     }
     if (status === 429 || /RATE_LIMIT/.test(code) || /\b(?:rate[_ ]limited|too many requests)\b/i.test(text)) return 'UPLOAD_RATE_LIMITED';
-    if (/TIMEOUT|TIMED_OUT/.test(code) || name === 'TimeoutError' || /\b(?:timeout|timed out|etimedout)\b/i.test(text)) return 'UPLOAD_TIMEOUT';
+    if (/TIMEOUT|TIMED_OUT/.test(code) || /^NSURLError:-1001$/i.test(rawCode)
+      || name === 'TimeoutError' || /\b(?:timeout|timed out|etimedout|nsurlerror:-1001)\b/i.test(text)) {
+      return 'UPLOAD_TIMEOUT';
+    }
     if (/STORAGE_REJECTED|INSUFFICIENT_STORAGE/.test(code)
       || /signaturedoesnotmatch|requesttimetooskewed|invalidobjectname|storage rejected|nosuchbucket|accessdenied/i.test(haystack)
       || (status !== undefined && status >= 400 && status < 600)) {
       return 'UPLOAD_STORAGE_REJECTED';
     }
-    if (/NETWORK/.test(code) || /\b(?:econnreset|econnrefused|enotfound|eai_again|enetunreach|network request failed|failed to fetch|network error|socket hang up)\b/i.test(text)) {
+    if (/NETWORK|MEDIA_OFFSET_MISMATCH/.test(code)
+      || /^NSURLError:(?:-1003|-1004|-1005|-1009|-1020)$/i.test(rawCode)
+      || /\b(?:econnreset|econnrefused|enotfound|eai_again|enetunreach|network request failed|failed to fetch|network error|socket hang up|media_offset_mismatch)\b/i.test(text)) {
       return 'UPLOAD_NETWORK_ERROR';
     }
     return 'UPLOAD_FAILED';

@@ -472,7 +472,7 @@ describe('chat interaction controls', () => {
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
     const joined = vi.fn();
-    render(<ChatInviteDialog initialLink="cindy://chat-invite/test" onClose={vi.fn()} onJoined={joined} />);
+    render(<ChatInviteDialog initialLink={`cindy://chat-invite/${'a'.repeat(43)}`} onClose={vi.fn()} onJoined={joined} />);
     await screen.findByText('Invited group');
     const toggle = screen.queryByRole('checkbox', { name: 'bots.groupChat.mask.joinSetup' });
     expect(toggle).toBeNull();
@@ -1541,7 +1541,7 @@ describe('chat interaction controls', () => {
     const joined = vi.fn();
     render(<StrictMode><ChatInviteDialog onClose={vi.fn()} onJoined={joined} /></StrictMode>);
     expect(mocks.previewInvite).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: 'cindy://chat-invite/test' } });
+    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: `cindy://chat-invite/${'a'.repeat(43)}` } });
     fireEvent.click(screen.getByRole('button', { name: k('previewInvite') }));
     await screen.findByText('Invited group');
     expect(mocks.acceptInvite).not.toHaveBeenCalled();

@@ -2,6 +2,7 @@ import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
+import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
@@ -576,10 +577,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       throw error;
     });
-    if (SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+    const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
+      args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
+    if (piPreRunHook || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      } else if (piPreRunHook) {
+        throw unsupported(extended ?? entry);
       } else if (entry.access === 'write') {
         const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
         if (input && typeof input === 'object' && 'groupDelivery' in input) {
@@ -674,15 +679,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         focusHeader,
         uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       }).finally(download?.unsubscribe);
-      if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream ||
+      const lease = stream && caller?.id ? connectedLeases.get(caller.id) : undefined;
+      if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
+          !lease || lease.stream !== stream || lease.ticket !== lifetime?.documentTicket ||
+          Date.now() >= (lease.validUntil ?? 0) ||
           deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())))
         throw createIpcError(connectedWrite ? 'RESULT_UNKNOWN' : 'OWNER_CHANGED', 'Window connection changed');
-      if (caller?.signal.aborted) {
-        if (acceptedWork) {
-          throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
-        }
-        caller.signal.throwIfAborted();
-      }
+      if (caller?.signal.aborted && acceptedWork)
+        throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
+      caller?.signal.throwIfAborted();
       return interpret(entry, reply, instance, acceptedWork);
     };
     if (document?.focusRelease !== undefined) {
@@ -1096,6 +1101,13 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'maker:scan-at-resources' && args.length === 3 && typeof args[2] === 'string') {
+        return withAtResourceRequest(current, args[2], signal => {
+          const caller = signal ? { ...document, signal: AbortSignal.any([signal, document.signal]) } : document;
+          const params = args.slice(0, 2);
+          return input.invoke ? input.invoke(event, entry, params, caller) : input.proxy.invoke(entry, params, caller);
+        });
+      }
       return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
     registered.push(entry.channel);

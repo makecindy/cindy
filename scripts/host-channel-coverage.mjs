@@ -160,8 +160,8 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '本机屏幕截取、录制、远程桌面与本机隐私权限',
-    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|away-guard|local-network:)/,
-    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|local-network)\b/,
+    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|ai-virtual-display:|away-guard|local-network:)/,
+    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|ai-virtual-display|local-network)\b/,
   },
   {
     owner: 'B',
@@ -1626,9 +1626,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
-  if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
-    return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
-  }
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };

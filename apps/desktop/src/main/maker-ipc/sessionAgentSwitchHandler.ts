@@ -1162,11 +1162,19 @@ export async function performSessionAgentSwitch(
       normalizedProviderId = null;
     }
   }
+  const invokeContext = getDeviceLinkInvokeContext();
+  const admitBoundByok = () => !builtinTarget && invokeContext?.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT
+    ? invokeContext.admitMobileBoundByokSelection?.({
+        providerId: normalizedProviderId, model, effort: params.effort,
+        agentDeviceId: row.agentDeviceId || pluginTargetDeviceId, remoteHostId: row.remoteHostId,
+      })
+    : undefined;
+  if (stayingOnRemotePluginEngine) admitBoundByok();
   const admitPluginTarget = async () => {
     const target = {
       providerId: normalizedProviderId as string,
       model,
-      effort: params.effort,
+      effort: admitBoundByok() ?? params.effort,
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     if (!pluginTargetDeviceId) {
@@ -1190,6 +1198,8 @@ export async function performSessionAgentSwitch(
   }
   if (params.beforeMutation) await params.beforeMutation();
   params.assertSelectionCurrent?.();
+  const currentBoundEffort = admitBoundByok();
+  if (pluginTarget && currentBoundEffort !== undefined) pluginTarget.effort = currentBoundEffort;
 
   const sameEngine = fromDbKind === toDbKind
     && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));
@@ -1372,6 +1382,35 @@ export async function performSessionAgentSwitch(
         engineReady: true,
         deferred: result.deferred,
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
+      };
+    }
+    if (toDbKind === 'acp' && !params.applyNow && params.runtimeSource === 'agent' && deps.pendingSwitches) {
+      const stagedEffort = pluginTarget?.effort ?? params.effort;
+      const intent: PendingAgentSwitchIntent = {
+        runtimeSource: 'agent',
+        sameAgentSelection: true,
+        ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
+        ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
+        targetAgentKind: 'acp',
+        model: pluginTarget?.model ?? model,
+        providerId: normalizedProviderId,
+        ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
+        fastMode: false,
+        ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
+      };
+      await deps.pendingSwitches.set(sessionId, intent, params);
+      if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
+        unbindModelGroupSession(sessionId);
+      }
+      deps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+      return {
+        switched: false,
+        agentKind: targetAgentKind,
+        model: intent.model,
+        engineReady: true,
+        deferred: true,
+        pendingSwitchRevision: deps.pendingSwitches.revision?.(sessionId),
       };
     }
     let sameEngineRevision: number | undefined;
@@ -2290,7 +2329,7 @@ export function applyPendingAgentSwitchIfIdle(
           assertSelectionCurrent();
           if (!row || row.status === 'deleted' || (row.agentDeviceId ?? null) !== intent.targetAgentDeviceId ||
               (intent.rememberLocalSelection && !!row.remoteHostId) ||
-              normalizeDbAgentKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
+              normalizeDbEngineKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The task location changed; select a model again');
           }
           if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {
