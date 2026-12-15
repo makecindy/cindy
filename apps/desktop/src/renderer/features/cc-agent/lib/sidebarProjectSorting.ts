@@ -2,6 +2,7 @@ import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import type { Session } from '@/lib/ccAgent.types';
 
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
+import type { AutomationScheduleSessionInfo } from './automationSidebarGrouping';
 import {
   compareSessionGroupsByPriority,
   sessionRecencyMs,
@@ -51,6 +52,7 @@ export function sortProjectsForSidebar(
   localPlatform: ProjectKeyComparisonScope = '',
   priorityContext?: MainListPriorityContext,
   manualSessionOrders?: Readonly<Record<string, readonly string[]>>,
+  scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>,
 ): ProjectNode[] {
   const manualOrderFor = (projectKey: string): readonly string[] | undefined => {
     if (!manualSessionOrders) return undefined;
@@ -69,6 +71,7 @@ export function sortProjectsForSidebar(
             'manual',
             manualOrderFor(project.projectKey),
             priorityContext,
+            scheduleSessionIndex,
           )
         : sortSessionsForSidebar(project.sessions, sortBy, priorityContext),
     ),

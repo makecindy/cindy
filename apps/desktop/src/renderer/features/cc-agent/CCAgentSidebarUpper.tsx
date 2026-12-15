@@ -2169,7 +2169,8 @@ function ExpandedView({
   );
   const pinnedSortContext =
     filter.sortBy === 'priority' ||
-    (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
+    ((filter.sortBy === 'recency' || filter.sortBy === 'manual') &&
+      (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
       ? projectPriorityContext
       : undefined;
   const manualSessionGroupKeys = useMemo(() => {
@@ -2252,6 +2253,7 @@ function ExpandedView({
       projectKeyScope,
       projectPriorityContext,
       filter.manualSessionOrders,
+      automationGroupingIndex,
     );
   }, [
     visibleProjects,
@@ -2358,6 +2360,7 @@ function ExpandedView({
       projectKeyScope,
       projectPriorityContext,
       filter.manualSessionOrders,
+      automationGroupingIndex,
     );
   }, [
     visibleProjects,
