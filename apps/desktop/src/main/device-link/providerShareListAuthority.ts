@@ -42,12 +42,7 @@ export function providerListConfirmationAfterFailure(
   confirmed: ProviderListConfirmed | undefined,
   error: unknown,
 ): ProviderListConfirmed | undefined {
-  if (!confirmed || !isTransientProviderListFailure(error)) return undefined;
-  if (confirmed.suspendedMs === undefined) return confirmed;
-  const row = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string } | undefined;
-  const status = row?.statusCode ?? row?.status ?? row?.httpStatus;
-  if (row?.code !== 'RATE_LIMITED' && (status === undefined || status === 0)) return confirmed;
-  return { ...confirmed, suspendedMs: undefined };
+  return isTransientProviderListFailure(error) ? confirmed : undefined;
 }
 
 export const PROVIDER_SHARE_ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {

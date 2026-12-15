@@ -993,7 +993,16 @@ it.each(['none', 'short', 'long'])('routes a healthy share after %s sleep', asyn
   }
 });
 
-it.each(['darwin', 'linux'] as const)('keeps one received-list budget across suspend on %s', async (platform) => {
+it.each([
+  { platform: 'darwin', error: { code: 'NETWORK_ERROR', status: 0 } },
+  { platform: 'linux', error: { code: 'NETWORK_ERROR', status: 0 } },
+  { platform: 'darwin', error: { status: 503 } },
+  { platform: 'linux', error: { status: 503 } },
+  { platform: 'darwin', error: { statusCode: 408 } },
+  { platform: 'darwin', error: { httpStatus: 429 } },
+  { platform: 'darwin', error: { status: 429 } },
+  { platform: 'darwin', error: { code: 'RATE_LIMITED' } },
+] as const)('keeps one received-list budget across suspend on $platform after $error', async ({ platform, error }) => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const share = { shareId: 'wake-share', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
@@ -1010,7 +1019,7 @@ it.each(['darwin', 'linux'] as const)('keeps one received-list budget across sus
     expect(getReceivedShares()).toEqual([share]);
     await vi.advanceTimersByTimeAsync(15_000);
     tracker.events.emit('suspend');
-    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    state.card.mockRejectedValue(error);
     await vi.advanceTimersByTimeAsync(180_000);
     tracker.events.emit('resume');
     const authority = await providerShareApi.listReceived();
@@ -1032,6 +1041,13 @@ it.each(['darwin', 'linux'] as const)('keeps one received-list budget across sus
     expect(getReceivedShares()).toEqual([]);
 
     state.card.mockResolvedValue({ shares: [share] });
+    if (('code' in error && error.code === 'RATE_LIMITED') || ('status' in error && error.status === 429)) {
+      const reads = state.card.mock.calls.length;
+      await refreshReceivedShares('still-rate-limited');
+      expect(state.card).toHaveBeenCalledTimes(reads);
+      expect(getReceivedShares()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
     await refreshReceivedShares('network-recovered');
     expect(getReceivedShares()).toEqual([share]);
     expect(resolveRemoteAgentTarget('share:wake-share')).toBe(providerShareHostPeer('wake-share', 'remote-host'));
