@@ -7147,8 +7147,6 @@ it.each([
     const leading = border + padding;
     const viewport = h.scrolls['botGroup.messageMenu.reactionViewport'];
     const viewportStyle = Object.assign({}, ...[viewport?.style].flat(Infinity).filter(Boolean));
-    // RN's non-Web Yoga nodes have flexShrink=0 by default. Only the
-    // fixed-width shortcut viewport explicitly shrinks within this row.
     const stripWidth = viewport?.horizontal && viewportStyle.flexShrink === 1
       ? Math.min(viewportStyle.width, shellWidth - 2 * leading - gap - moreWidth)
       : intrinsicStripWidth;

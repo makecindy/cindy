@@ -10,7 +10,6 @@ export function BotGroupQuickReactionViewport({ children, shortcutCount, shortcu
   const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
   if (!screen || Math.min(screen.width, screen.height) < 600) return <>{children}</>;
   const contentWidth = shortcutCount * shortcutWidth + Math.max(0, shortcutCount - 1) * spacing.xs;
-  // Only the shortcuts scroll. The More button is a sibling and never clips with them.
   return (
     <ScrollView
       horizontal
