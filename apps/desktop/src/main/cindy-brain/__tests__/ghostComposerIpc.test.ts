@@ -220,4 +220,36 @@ describe('remote composer catalog boundary', () => {
       expect(list).not.toHaveBeenCalled();
     },
   );
+
+  it('orders composer entries by last used, then latest updated or added, then stable base order', () => {
+    const alpha = ghost('alpha');
+    const beta = ghost('beta');
+    const gamma = ghost('gamma');
+    const delta = ghost('delta');
+    const orgAlpha = {
+      ...ghost('alpha'),
+      dir: '/ghosts/_ns/acme/alpha',
+      namespace: 'acme' as const,
+      instanceKey: '_ns__acme__alpha',
+    };
+    const handler = createGhostComposerListHandler({
+      list: () => [alpha, beta, gamma, delta, orgAlpha],
+      disabledIds: () => [],
+      order: () => ({
+        recentIds: ['delta', '_ns__acme__alpha'],
+        updatedAtById: new Map([
+          ['gamma', 3000],
+          ['beta', 1000],
+          ['delta', 500],
+        ]),
+      }),
+    });
+    expect(handler(event).map((entry) => entry.instanceKey)).toEqual([
+      'delta',
+      '_ns__acme__alpha',
+      'gamma',
+      'beta',
+      'alpha',
+    ]);
+  });
 });
