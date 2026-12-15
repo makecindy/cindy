@@ -30,6 +30,7 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 
 export interface AgentHandoffHistoryRow {
   rowid?: number;
+  inheritedFromLead?: true;
   refusedTurnStart?: HistoryCursor;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
@@ -67,8 +68,156 @@ export function readAgentHandoffHistoryPage(
   return readHistoryPage(sessionId, options);
 }
 
-export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
-  return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
+function parseRawHistoryRow(r: {
+  rowid: number;
+  clientId: string;
+  role: (typeof messages.$inferSelect)['role'];
+  content: string;
+  createdAt: number;
+  agentMeta: string | null;
+  toolUseId: string | null;
+}): AgentHandoffHistoryRow | null {
+  let agentMeta: Record<string, unknown> | null = null;
+  if (r.agentMeta) {
+    try {
+      const parsed: unknown = JSON.parse(r.agentMeta);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        agentMeta = parsed as Record<string, unknown>;
+      }
+    } catch {
+    }
+  }
+  if (agentMeta?.voiceCall) return null;
+  if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
+    return null;
+  }
+  if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
+    return null;
+  }
+  if (agentMeta && typeof agentMeta.taskMove === 'object' && agentMeta.taskMove) return null;
+  let content: unknown = r.content;
+  if (r.role !== 'user') {
+    try {
+      content = JSON.parse(r.content);
+    } catch {
+    }
+  } else {
+    const isVerbatimReceiptText =
+      typeof agentMeta?.autoReviewUserText === 'string' &&
+      r.content === agentMeta.autoReviewUserText;
+    const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
+    if (!isVerbatimReceiptText && (trimmedContent.startsWith('{') || trimmedContent.startsWith('['))) {
+      try {
+        const parsed: unknown = JSON.parse(r.content);
+        if (isStructuredPersistedUserContent(parsed)) {
+          content = parsed;
+        }
+      } catch {
+      }
+    }
+  }
+  return {
+    rowid: r.rowid,
+    clientId: r.clientId,
+    role: r.role,
+    content,
+    createdAt: r.createdAt,
+    agentMeta,
+    toolUseId: r.toolUseId ?? null,
+  };
+}
+
+function isInterruptedDelegatedMeta(agentMeta: Record<string, unknown> | null): boolean {
+  const receipt = agentMeta?.autoReviewUserText;
+  return Boolean(
+    receipt &&
+    typeof receipt === 'object' &&
+    !Array.isArray(receipt) &&
+    (receipt as Record<string, unknown>).kind === 'delegated-continuation' &&
+    (receipt as Record<string, unknown>).interrupted === true,
+  );
+}
+
+async function readLatestTurnStartMetadata(
+  sessionId: string,
+): Promise<{ latestTurnStart?: AgentHandoffHistoryRow; activeTurnInterrupted?: boolean }> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  const clearedAt = sessRow?.clearedAt ?? null;
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const baseScope = and(
+    eq(messages.sessionId, sessionId),
+    eq(messages.role, 'user'),
+    isNull(messages.rewindAt),
+    afterClear,
+    sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
+    sql`(NOT json_valid(${messages.agentMeta}) OR (
+      COALESCE(json_extract(${messages.agentMeta}, '$.delivery'), '') != 'steer'
+      AND COALESCE(json_extract(${messages.agentMeta}, '$.autoResume'), 0) != 1
+      AND json_type(${messages.agentMeta}, '$.contextRebuild') IS NULL
+      AND COALESCE(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) != 1
+      AND json_type(${messages.agentMeta}, '$.sessionImport') IS NULL
+      AND json_type(${messages.agentMeta}, '$.taskMove') IS NULL
+    ))`,
+  );
+  const selectCols = {
+    rowid: messageRowid,
+    clientId: messages.clientId,
+    role: messages.role,
+    content: messages.content,
+    createdAt: messages.createdAt,
+    agentMeta: messages.agentMeta,
+    toolUseId: messages.toolUseId,
+  };
+  const [latestRaw] = await db
+    .select(selectCols)
+    .from(messages)
+    .where(baseScope)
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  if (!latestRaw) return {};
+  const latest = parseRawHistoryRow(latestRaw);
+  if (!latest) return {};
+  if (!isInterruptedDelegatedMeta(latest.agentMeta)) {
+    return { latestTurnStart: latest };
+  }
+  const [underlyingRaw] = await db
+    .select(selectCols)
+    .from(messages)
+    .where(
+      and(
+        baseScope,
+        sql`(NOT json_valid(${messages.agentMeta}) OR NOT (
+          json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'delegated-continuation'
+          AND COALESCE(json_extract(${messages.agentMeta}, '$.autoReviewUserText.interrupted'), 0) = 1
+        ))`,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  const underlying = underlyingRaw ? parseRawHistoryRow(underlyingRaw) : null;
+  return {
+    ...(underlying ? { latestTurnStart: underlying } : {}),
+    activeTurnInterrupted: true,
+  };
+}
+
+export async function readAutoReviewHistoryPage(
+  sessionId: string,
+  limit: number | null = 400,
+): Promise<{
+  messages: AgentHandoffHistoryRow[];
+  complete: boolean;
+  latestTurnStart?: AgentHandoffHistoryRow;
+  activeTurnInterrupted?: boolean;
+}> {
+  const page = await readHistoryPage(sessionId, { limit, role: 'authorization', detectTruncation: limit !== null });
+  const metadata = await readLatestTurnStartMetadata(sessionId);
+  return { ...page, ...metadata };
 }
 
 function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
@@ -135,8 +284,22 @@ async function readHistoryPage(
       ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
-      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
-      THEN 0 ELSE 1 END ELSE 1 END`;
+      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'scheduled-continuation' THEN 0
+      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'delegated-continuation' THEN CASE
+        WHEN json_type(${messages.agentMeta}, '$.autoReviewUserText.request.sessionId') = 'text'
+          AND length(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.sessionId')) > 0
+          AND json_type(${messages.agentMeta}, '$.autoReviewUserText.request.clientId') = 'text'
+          AND length(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.clientId')) > 0
+          AND (
+            (json_type(${messages.agentMeta}, '$.autoReviewUserText.request.plainBody') = 'true'
+              AND json_type(${messages.agentMeta}, '$.autoReviewUserText.request.delegatedText') = 'text'
+              AND length(trim(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.delegatedText'))) > 0)
+            OR (json_type(${messages.agentMeta}, '$.autoReviewUserText.request.ownerVerified') = 'true'
+              AND json_type(${messages.agentMeta}, '$.autoReviewUserText.request.userText') = 'text'
+              AND length(trim(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.userText'))) > 0)
+          )
+        THEN 1 ELSE 0 END
+      ELSE 1 END ELSE 1 END`;
   const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
@@ -323,7 +486,12 @@ async function readHistoryPage(
       });
       if (leadPage.messages.length > 0 || !leadPage.complete) {
         const merged = [
-          ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),
+          ...leadPage.messages.map((row, index) => ({
+            row: { ...row, inheritedFromLead: true as const },
+            sourceOrder: 0,
+            index,
+            at: authorizationAuthorityTime(row),
+          })),
           ...page.map((row, index) => ({ row, sourceOrder: 1, index, at: authorizationAuthorityTime(row) })),
         ]
           .sort((a, b) => a.at - b.at || a.sourceOrder - b.sourceOrder || a.index - b.index)

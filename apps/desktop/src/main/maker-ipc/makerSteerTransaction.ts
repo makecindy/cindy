@@ -83,6 +83,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       [FORWARDED_REQUEST_RECEIPT]?: AgentRequestReceipt;
       sourcePlugin?: unknown;
       sharedTaskAuthor?: unknown;
+      feishuGuestScope?: unknown;
+      channelGuestInput?: true;
       expectedClearBoundaryMs?: number | null;
       expectedInputGeneration?: number;
       expectedTurnSession?: object;
