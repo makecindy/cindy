@@ -11,6 +11,11 @@ const integer = { type: 'number', integer: true } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
 const optional = (schema: HostIpcSchema) => ({ ...schema, optional: true });
 const list = (items: HostIpcSchema) => ({ type: 'array', items }) as const;
+const preRunHookInput = (agentKinds: string[]) => object({
+  description: text, scheduleName: optional(text), workingDir: optional(text), providerId: optional(text),
+  modelAgentDeviceId: optional(text), agentKind: optional({ ...text, enum: agentKinds }), model: optional(text),
+  targetSessionId: optional(text), resolveBoundSessionRoute: optional(flag), currentCommand: optional(text),
+});
 const gitPath = { ...text, maxLength: 4096 };
 const files = object({ sessionId: id, targets: list(object({
   path: gitPath, oldPath: { ...gitPath, nullable: true }, source: { ...text, enum: ['staged', 'unstaged'] },
@@ -32,11 +37,8 @@ export const WAVE4_WORKER_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   })], result: discarded },
   { ...native, channel: 'git-review:push', params: [object({ sessionId: id, syncBeforePush: optional(flag),
     confirmForce: optional(object({ remoteRef: text, expectedOid: text })) })], result: json },
-  { ...native, channel: 'maker:schedule:generate-pre-run-hook', params: [object({
-    description: text, scheduleName: optional(text), workingDir: optional(text), providerId: optional(text),
-    modelAgentDeviceId: optional(text), agentKind: optional({ ...text, enum: ['claude-code', 'codex'] }), model: optional(text),
-    targetSessionId: optional(text), resolveBoundSessionRoute: optional(flag), currentCommand: optional(text),
-  })], result: json },
+  { ...native, channel: 'maker:schedule:generate-pre-run-hook', params: [preRunHookInput(['claude-code', 'codex'])], result: json },
+  { ...native, channel: 'maker:schedule:generate-pre-run-hook:v2', params: [preRunHookInput(['claude-code', 'codex', 'pi'])], result: json },
   { ...native, channel: 'maker:session:disable-orca', params: [id], result: object({ ok }) },
   { ...native, channel: 'maker:set-extra-dirs', params: [id, list(text)], result: { ...list(text), optional: true } },
   { ...native, channel: 'maker:worker:acknowledge-done', params: [worker], result: completed },
