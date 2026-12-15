@@ -327,6 +327,8 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
   const pendingWrites: Array<{ line: string; resolve: () => void; reject: (e: Error) => void }> = [];
 
   let state: State = 'connecting';
+  let attachedSocketPath: string | undefined;
+  let sshReadyAt: number | undefined;
   let channel: ExecStreamHandle | null = null;
   let receiver: WsReceiver | null = null;
   let sender: WsSender | null = null;
@@ -335,7 +337,7 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
   let handshakeDone = false;
   let handshakeTimer: NodeJS.Timeout | null = null;
 
-  const fireClose = (reason: string): void => {
+  const fireClose = (reason: string, reconnectable = false): void => {
     if (state === 'closed') return;
     state = 'closed';
     if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
@@ -345,7 +347,7 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
     channel = null;
     receiver = null;
     sender = null;
-    const info: TransportCloseInfo = { reason };
+    const info: TransportCloseInfo = reconnectable ? { reason, reconnectable } : { reason };
     for (const cb of closeHandlers) {
       try { cb(info); } catch { }
     }
@@ -482,8 +484,11 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
 
     const cmd = codexCmd(['app-server', 'proxy', '--sock', socketPath]);
     assertOpen();
+    const readyAt = opts.remoteHost.snapshot().statusChangedAt;
     const ch = await opts.remoteHost.execStream(cmd, { timeoutMs: handshakeTimeoutMs });
     try { assertOpen(); } catch (error) { ch.kill(); throw error; }
+    attachedSocketPath = socketPath;
+    sshReadyAt = readyAt;
     channel = ch;
 
     ch.onStderr((s) => {
@@ -496,7 +501,7 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
     ch.onClose((info) => {
       if (state !== 'closed') {
         const reason = info.signal ? `signal=${info.signal}` : `exit code=${info.code ?? 'null'}`;
-        fireClose(`proxy channel closed (${reason})`);
+        fireClose(`proxy channel closed (${reason})`, state === 'open' && info.code == null && !info.signal);
       }
     });
     ch.onError((err) => {
@@ -589,6 +594,18 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
   });
 
   return {
+    async reconnect(signal: AbortSignal): Promise<Transport> {
+      if (!attachedSocketPath || sshReadyAt === undefined) throw new Error('Codex proxy never connected');
+      await opts.remoteHost.waitForReconnect(sshReadyAt, signal);
+      signal.throwIfAborted();
+      return createSshDaemonTransport({
+        ...opts,
+        beforeDaemonProbe: undefined,
+        autoStartDaemon: false,
+        socketPath: attachedSocketPath,
+      });
+    },
+
     writeLine(line: string): Promise<void> {
       if (state === 'closed') {
         return Promise.reject(new Error('SshDaemonTransport.writeLine after close'));
