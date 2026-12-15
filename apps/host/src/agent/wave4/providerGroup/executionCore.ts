@@ -146,6 +146,11 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
       if (peer && channel) ports.assertDeviceAuthorized(peer, channel, id);
       (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
     }
+    function receipt() {
+      delivery();
+      input.assertSessionCurrent();
+      ports.assertExclusiveWriter();
+    }
     function write() {
       delivery();
       if (!active || ports.held() || ports.holdGeneration() !== generation || getDeviceLinkInvokeContext() !== source) refused();
@@ -199,6 +204,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
           const route: ExecutionRoute = { providerId, agentDeviceId: null };
           if (config) {
             const exclude = new Set(excluded);
+            if (accounts.size && !excluded.has('local') && !config.autoSwitch) {
+              for (const member of config.members) if (member.kind !== 'local') exclude.add(member.key);
+            }
             if (resuming || (original && !excluded.size)) {
               for (const member of config.members) if (member.key !== (original?.memberKey ?? 'local')) exclude.add(member.key);
             }
@@ -218,7 +226,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
           const needsAccount = !route.agentDeviceId && isMixedOpenAiPoolRoute(id, route.providerId, nativeId);
           const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current) ?? refused();
           let account: Awaited<ReturnType<typeof reserveMixedAccount>> | undefined;
-          let live = true;
+          let live = true, failed = false;
           function selected() {
             if (!live || (!route.agentDeviceId && needsAccount !== isMixedOpenAiPoolRoute(id, route.providerId, nativeId))) refused();
             current();
@@ -227,8 +235,17 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
           try {
             selected();
             if (needsAccount) {
-              account = await reserveMixedAccount({ sessionId: id, providerId: route.providerId, model, nativeId,
+              const allowExhaustion = !resuming && route.memberKey === 'local' && !!config?.autoSwitch
+                && config.members.some(member => member.kind === 'device' && !excluded.has(member.key));
+              account = await reserveMixedAccount({ sessionId: id, providerId: route.providerId, model, nativeId, allowExhaustion,
                 agent: agentKind, remote: !!peer, resuming, reservePercent, exclude: accounts }, ports.acquireAccount, selected);
+              if (!account) {
+                selected();
+                excluded.add('local');
+                router.markTried(id, 'local');
+                router.releaseReservation?.(id);
+                continue;
+              }
               route.accountId = account.accountId;
               route.apiConnectionId = account.apiConnectionId;
             }
@@ -257,16 +274,23 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
               check();
               sent = true;
             });
-            delivery();
             if (result.kind === 'completed') {
               if (!sent) refused();
-              input.registerReplyCheck(() => { try { delivery(); return true; } catch { return false; } });
+              receipt();
+              input.registerReplyCheck(() => { try { receipt(); return true; } catch { return false; } });
               if (account && !ports.held() && ports.holdGeneration() === generation) account.success();
-              delivery();
+              receipt();
               return result.result;
             }
-            check();
             if (result.kind !== 'not-started') refused();
+            if (route.agentDeviceId) {
+              if (destination?.()) check();
+              live = false;
+              destination = undefined;
+              current();
+              await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+              current();
+            } else check();
             const signals = providerGroupFailureSignals(result.error);
             const decision = decideProviderGroupFailure(signals, 'start');
             const retryAccount = account?.failure(result.error);
@@ -287,10 +311,17 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
               await flush();
             }
             runtime.directory.invalidate(route.agentDeviceId ?? '', { providerIds: [route.providerId] });
+          } catch (error) {
+            failed = true;
+            throw error;
           } finally {
             live = false;
             running.delete(id);
-            try { account?.release(); } finally { target.release(); }
+            try {
+              try { account?.release(); } finally { target.release(); }
+            } catch (error) {
+              if (!failed) throw error;
+            }
           }
         }
       });

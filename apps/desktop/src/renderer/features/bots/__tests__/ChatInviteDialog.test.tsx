@@ -24,6 +24,30 @@ async function create() {
   await act(async () => { render(<ChatInviteDialog groupId="room" onClose={vi.fn()} />); });
 }
 describe('invitation validity', () => {
+  it('rejects malformed pasted text locally and previews a corrected share without joining', async () => {
+    render(<ChatInviteDialog onClose={vi.fn()} />);
+    const input = screen.getByRole('textbox', { name: k('inviteLink') });
+    const preview = screen.getByRole('button', { name: k('previewInvite') });
+    fireEvent.change(input, { target: { value: 'not-a-valid-invite' } });
+    fireEvent.click(preview);
+    expect(screen.getByRole('alert').textContent).toBe(k('invalidInvite'));
+    expect(mocks.previewInvite).not.toHaveBeenCalled();
+    const share = `Join https://share.example.test/chat-invite/${'a'.repeat(32)}`;
+    fireEvent.change(input, { target: { value: share } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(preview);
+    await screen.findByText('Room');
+    expect(mocks.previewInvite).toHaveBeenCalledExactlyOnceWith({ link: share });
+    expect(mocks.acceptInvite).not.toHaveBeenCalled();
+  });
+
+  it('keeps authorization failures distinct from invalid invitations', async () => {
+    mocks.previewInvite.mockRejectedValueOnce(new Error('[PERMISSION_DENIED]'));
+    render(<ChatInviteDialog initialLink={link} onClose={vi.fn()} />);
+    expect((await screen.findByRole('alert')).textContent).toBe(k('requestFailed'));
+    expect(screen.getByRole('button', { name: k('retryInvite') })).toBeTruthy();
+  });
+
   it('automatically generates a link after creation with just close and copy actions', async () => {
     render(<ChatInviteDialog groupId="new-room" created onClose={vi.fn()} />);
     expect(screen.getByRole('heading').textContent).toBe(k('groupCreated'));

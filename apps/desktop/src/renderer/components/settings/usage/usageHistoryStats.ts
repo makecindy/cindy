@@ -73,17 +73,25 @@ export function isUsageHistorySingleDay(range: UsageHistoryRange): boolean {
   return range === 'today' || usageRangeDay(range) !== null;
 }
 
+export function createUsageDayRangeMatcher(
+  todayKey: string,
+  range: UsageHistoryRange,
+): (day: string) => boolean {
+  const selectedDay = usageRangeDay(range);
+  if (selectedDay) return (day) => day === selectedDay;
+  if (range === 'all') return () => true;
+  if (range === 'today') return (day) => day === todayKey;
+  const days = range === '7d' ? 7 : 30;
+  const firstDay = shiftDayKey(todayKey, -(days - 1));
+  return (day) => day >= firstDay && day <= todayKey;
+}
+
 export function isUsageDayInRange(
   day: string,
   todayKey: string,
   range: UsageHistoryRange,
 ): boolean {
-  const selectedDay = usageRangeDay(range);
-  if (selectedDay) return day === selectedDay;
-  if (range === 'all') return true;
-  if (range === 'today') return day === todayKey;
-  const days = range === '7d' ? 7 : 30;
-  return day >= shiftDayKey(todayKey, -(days - 1)) && day <= todayKey;
+  return createUsageDayRangeMatcher(todayKey, range)(day);
 }
 
 export function filterUsageHistoryPayload(
@@ -94,10 +102,15 @@ export function filterUsageHistoryPayload(
 
   const selectedDay = usageRangeDay(range, payload.todayKey);
   const rangeTodayKey = selectedDay ?? payload.todayKey;
+  const matchesDay = createUsageDayRangeMatcher(payload.todayKey, range);
+  const modelDaily: UsageHistoryPayload['modelDaily'] = [];
   const modelByKey = new Map<string, UsageHistoryModel>();
+  let todayTokens = 0;
   for (const row of payload.modelDaily) {
-    if (!isUsageDayInRange(row.day, payload.todayKey, range) ||
-        (row.tokens <= 0 && row.agentKind !== 'acp')) continue;
+    if (!matchesDay(row.day)) continue;
+    modelDaily.push(row);
+    if (row.day === rangeTodayKey) todayTokens += row.tokens;
+    if (row.tokens <= 0 && row.agentKind !== 'acp') continue;
     const key = usageModelKey(row.agentKind, row.model, row.providerId);
     const existing = modelByKey.get(key);
     const componentTotal =
@@ -138,15 +151,9 @@ export function filterUsageHistoryPayload(
     });
   }
 
-  const modelDaily = payload.modelDaily.filter((row) =>
-    isUsageDayInRange(row.day, payload.todayKey, range),
-  );
-  const days = payload.days.filter((row) => isUsageDayInRange(row.day, payload.todayKey, range));
+  const days = payload.days.filter((row) => matchesDay(row.day));
   const models = [...modelByKey.values()];
   const lastRangeTokens = models.reduce((sum, model) => sum + modelTokenTotal(model), 0);
-  const todayTokens = modelDaily
-    .filter((row) => row.day === rangeTodayKey)
-    .reduce((sum, row) => sum + row.tokens, 0);
 
   return {
     ...payload,

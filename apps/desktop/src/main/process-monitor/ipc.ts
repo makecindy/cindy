@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, app, ipcMain, webContents, type WebContents } from 'electron';
 
 import {
@@ -118,7 +119,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     });
 
   const subscribers = new Set<WebContents>();
-  const destroyListeners = new WeakMap<WebContents, () => void>();
+  const destroyDisposers = new WeakMap<WebContents, () => void>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let sampling = false;
 
@@ -158,11 +159,8 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
 
   function dropSubscriber(wc: WebContents): void {
     subscribers.delete(wc);
-    const destroyListener = destroyListeners.get(wc);
-    if (destroyListener) {
-      wc.removeListener('destroyed', destroyListener);
-      destroyListeners.delete(wc);
-    }
+    destroyDisposers.get(wc)?.();
+    destroyDisposers.delete(wc);
     if (subscribers.size === 0 && timer) {
       clearInterval(timer);
       timer = null;
@@ -193,10 +191,8 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       });
     }
     if (!subscribers.has(wc)) {
-      const destroyListener = () => dropSubscriber(wc);
+      destroyDisposers.set(wc, onceWebContentsEvent(wc, 'destroyed', () => dropSubscriber(wc)));
       subscribers.add(wc);
-      destroyListeners.set(wc, destroyListener);
-      wc.once('destroyed', destroyListener);
     }
     if (!timer) {
       timer = setInterval(() => {

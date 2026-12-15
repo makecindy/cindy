@@ -12,6 +12,33 @@ const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingDocumentPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const documentDrafts = new Map<string, ComposerDocument>();
+const MAX_MUTATION_EPOCH_ENTRIES = MAX_CACHED_DRAFTS * 4;
+const mutationEpochs = new Map<string, number>();
+let mutationCounter = 0;
+let mutationEpochFloor = 0;
+
+function textEpochKey(sessionId: string): string {
+  return `text\u0000${sessionId}`;
+}
+
+function documentEpochKey(sessionId: string): string {
+  return `document\u0000${sessionId}`;
+}
+
+function bumpMutationEpoch(epochKey: string): void {
+  mutationEpochs.delete(epochKey);
+  mutationEpochs.set(epochKey, ++mutationCounter);
+  while (mutationEpochs.size > MAX_MUTATION_EPOCH_ENTRIES) {
+    const oldest = mutationEpochs.keys().next().value;
+    if (oldest === undefined) break;
+    mutationEpochs.delete(oldest);
+    mutationEpochFloor = ++mutationCounter;
+  }
+}
+
+function readMutationEpoch(epochKey: string): number {
+  return mutationEpochs.get(epochKey) ?? mutationEpochFloor;
+}
 
 function trimMapCache<K, V>(map: Map<K, V>, protectedKeys?: ReadonlyMap<K, unknown>): void {
   if (map.size <= MAX_CACHED_DRAFTS) return;
@@ -36,6 +63,7 @@ export function saveComposerDraft(sessionId: string, text: string | null | undef
 
   const key = storageKeyForSession(normalizedSessionId);
   const value = text ?? '';
+  bumpMutationEpoch(textEpochKey(normalizedSessionId));
   if (value.length === 0) {
     cancelPendingPersist(normalizedSessionId);
     drafts.delete(normalizedSessionId);
@@ -56,6 +84,7 @@ export function saveComposerDocumentDraft(sessionId: string, document: ComposerD
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
   const key = documentStorageKeyForSession(normalizedSessionId);
+  bumpMutationEpoch(documentEpochKey(normalizedSessionId));
   if (document.nodes.length === 0) {
     cancelPendingDocumentPersist(normalizedSessionId);
     documentDrafts.delete(normalizedSessionId);
@@ -83,15 +112,19 @@ export async function readComposerDocumentDraft(sessionId: string): Promise<Comp
   const memory = documentDrafts.get(normalizedSessionId);
   if (memory) return memory;
   if (clearedDocumentDrafts.has(normalizedSessionId)) return null;
+  const epochAtRead = readMutationEpoch(documentEpochKey(normalizedSessionId));
   const stored = await AsyncStorage.getItem(documentStorageKeyForSession(normalizedSessionId)).catch(() => null);
   const freshMemory = documentDrafts.get(normalizedSessionId);
   if (freshMemory) return freshMemory;
   if (clearedDocumentDrafts.has(normalizedSessionId)) return null;
+  if (readMutationEpoch(documentEpochKey(normalizedSessionId)) !== epochAtRead) return null;
   if (!stored) return null;
   try {
     const parsed = parseStoredComposerDocument(JSON.parse(stored));
     if (!parsed) return null;
+    documentDrafts.delete(normalizedSessionId);
     documentDrafts.set(normalizedSessionId, parsed);
+    trimMapCache(documentDrafts, pendingDocumentPersistTimers);
     return parsed;
   } catch {
     return null;
@@ -113,12 +146,16 @@ export async function readComposerDraft(sessionId: string): Promise<string | nul
   if (memoryDraft !== undefined) return memoryDraft;
   if (clearedDrafts.has(normalizedSessionId)) return null;
 
+  const epochAtRead = readMutationEpoch(textEpochKey(normalizedSessionId));
   const storedDraft = await AsyncStorage.getItem(storageKeyForSession(normalizedSessionId)).catch(() => null);
   const freshMemoryDraft = drafts.get(normalizedSessionId);
   if (freshMemoryDraft !== undefined) return freshMemoryDraft;
   if (clearedDrafts.has(normalizedSessionId)) return null;
+  if (readMutationEpoch(textEpochKey(normalizedSessionId)) !== epochAtRead) return null;
   if (!storedDraft) return null;
+  drafts.delete(normalizedSessionId);
   drafts.set(normalizedSessionId, storedDraft);
+  trimMapCache(drafts, pendingPersistTimers);
   return storedDraft;
 }
 
@@ -131,12 +168,16 @@ export async function consumeComposerDraft(sessionId: string): Promise<string | 
 export function clearComposerDraft(sessionId: string): void {
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
+  bumpMutationEpoch(textEpochKey(normalizedSessionId));
+  bumpMutationEpoch(documentEpochKey(normalizedSessionId));
   cancelPendingPersist(normalizedSessionId);
   cancelPendingDocumentPersist(normalizedSessionId);
   drafts.delete(normalizedSessionId);
   clearedDrafts.add(normalizedSessionId);
+  trimSetCache(clearedDrafts);
   documentDrafts.delete(normalizedSessionId);
   clearedDocumentDrafts.add(normalizedSessionId);
+  trimSetCache(clearedDocumentDrafts);
   enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.multiRemove([
     storageKeyForSession(normalizedSessionId),
     documentStorageKeyForSession(normalizedSessionId),
@@ -150,6 +191,8 @@ export async function clearComposerDrafts(): Promise<void> {
   documentDrafts.clear();
   clearedDrafts.clear();
   clearedDocumentDrafts.clear();
+  mutationEpochs.clear();
+  mutationEpochFloor = ++mutationCounter;
   await drainPendingStorageOperations();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const ownedKeys = keys.filter((key) => (

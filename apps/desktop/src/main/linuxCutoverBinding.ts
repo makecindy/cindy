@@ -18,6 +18,17 @@ export function linuxCutoverPaths(appData: string, region: string) {
 
 export type LinuxPaths = ReturnType<typeof linuxCutoverPaths>;
 
+export function linuxDesktopLaunchPaths(
+  appData: string,
+  region: string,
+  request: { resetId?: string; result?: string; handover: boolean },
+): LinuxPaths | undefined {
+  if (region === 'dev' && !request.handover && request.resetId === undefined && request.result === undefined) {
+    return undefined;
+  }
+  return linuxCutoverPaths(appData, region);
+}
+
 export function ownedDirectory(directory: string) {
   const stat = lstatSync(directory, { bigint: true });
   if (realpathSync.native(directory) !== directory || !stat.isDirectory() || !stat.ino || !process.getuid ||

@@ -20,6 +20,9 @@ import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js'
 import { relocateGhostUserDataResources, type GhostUserDataRelocationResources } from '../ghostUserDataRelocation.js';
 import { createMailDraftRecordStore, type MailDraftRecordDocument } from '../mailRecordStore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
+import {
+  connectPluginImBinding, readPluginImBindings, relocatePluginImBindings, updatePluginImBinding,
+} from '../../im/shared/pluginImConnectionStoreCore.js';
 import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
 import { ghostUninstallPackageOptions, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
@@ -75,6 +78,10 @@ beforeEach(() => {
     userDataPath: (...parts) => path.join(scope.dir, ...parts),
     assertCurrent: () => {},
     secrets: noOp, libraryBinding: noOp, libraryMeta: noOp,
+    imBindings: (source, destination) => {
+      const restore = isValidGhostSourceStateArchiveId(source);
+      return relocatePluginImBindings(restore ? destination : source, restore ? source : destination, restore, resources.assertCurrent);
+    },
     tasks: noOp,
     cindyPreferences: cindy.relocateGhostCindyPrefs,
     companionPayloadPreferences: (source, destination) => {
@@ -231,7 +238,7 @@ it.each([true, false])('archives and restores mail records and their backup (pri
   expectRelocated(archive, from);
 });
 
-it('keeps companion grants on same-source updates and rotates them on source rollback', async () => {
+it('keeps companion grants and IM bindings on same-source updates and restores only the original source on rollback', async () => {
   await seedSourceResources();
   const archive = 'arch_' + 'a'.repeat(32);
   const relocate = vi.fn((source: string, destination: string) =>
@@ -250,6 +257,16 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   expect(originalDelegationGrant).not.toBe(originalGrant);
   const otherGrant = runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin'];
   expect(originalGrant).toBeDefined();
+  const imInput = { channel: 'plugin', pluginId: from, botId: 'buddy',
+    ownerSenderId: 'fixture-sender', ownerRouteKey: 'fixture-dm' } as const;
+  const binding = await connectPluginImBinding(imInput, 'Helper');
+  const otherBinding = await connectPluginImBinding({ ...imInput, pluginId: 'other-plugin' }, 'Other');
+  const secondBot = await connectPluginImBinding({ ...imInput, botId: 'next-buddy' }, 'Helper');
+  const lane = { botId: 'buddy', target: 'channel', chatType: 'direct', isOwnerLane: true,
+    routeKey: imInput.ownerRouteKey, title: 'Fixture DM', sessionId: 'original-im-task', revision: 1 } as const;
+  await updatePluginImBinding(binding, current => { current.lanes.push(lane); }, () => {});
+  const originalBinding = { ...binding, lanes: [lane] };
+  const readBindings = () => readPluginImBindings().filter(entry => entry.pluginId === from);
   const expectedInstalledApproval = () =>
     ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval);
   const packageFile = await writeTestCindyPackage(path.join(scope.dir, 'same.cindy'), { ...manifest, version: '1.1.0' });
@@ -258,6 +275,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   expect(relocate).not.toHaveBeenCalled();
   expect(readGrant()).toBe(originalGrant);
   expect(readDelegationGrant()).toBe(originalDelegationGrant);
+  expect(readBindings()).toEqual([originalBinding, secondBot]);
 
   const retained = createToolResultRetention();
   const token = 'a'.repeat(16);
@@ -271,6 +289,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
     expectedInstalledApproval: expectedInstalledApproval(), beforePackageCommit: () => {
       expect(readGrant()).toBeUndefined();
       expect(readDelegationGrant()).toBeUndefined();
+      expect(readPluginImBindings()).toEqual([otherBinding]);
       throw new Error('update failed before commit');
     } });
   expect(failure).toMatchObject({ rejection: { reason: 'update failed before commit' } });
@@ -282,25 +301,41 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   expect(readDelegationGrant()).toBeDefined();
   expect(readDelegationGrant()).not.toBe(originalDelegationGrant);
   expect(await retained.companionReader(alias)?.isCurrent()).toBe(false);
+  expect(readBindings()).toEqual([
+    { ...originalBinding, generation: expect.any(String) },
+    { ...secondBot, generation: expect.any(String) },
+  ]);
+  expect(readBindings()[0]?.generation).not.toBe(binding.generation);
+  expect(readBindings()[1]?.generation).not.toBe(secondBot.generation);
+  await expect(updatePluginImBinding(binding, vi.fn(), () => {})).rejects.toThrow('IM_BINDING_REQUIRED');
 
   expect(await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval() })).toMatchObject({ ghost: { manifest: { version: '2.0.0' } } });
   expect(readGrant()).toBeUndefined();
   expect(readDelegationGrant()).toBeUndefined();
   expect(runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin']).toBe(otherGrant);
+  await relocateGhostUserDataResources(from, archive, resources);
+  expect(readPluginImBindings()).toEqual([otherBinding]);
 });
 
-it('keeps task ownership isolated after partial archival and restores it through inverse replay', async () => {
+it('keeps task and IM binding ownership isolated after partial archival and restores it through inverse replay', async () => {
   await seedSourceResources();
-  const archive = '_ns__cindy-archive-test__helper';
+  const archive = 'arch_' + 'b'.repeat(32);
+  const binding = await connectPluginImBinding({ channel: 'plugin', pluginId: from, botId: 'buddy' }, 'Helper');
   await tasks.insert({ id: 'task', pluginId: from, operation: 'create', targetId: '',
     requestKey: 'key', fingerprint: 'hash', payload: '{}', revision: 0, createdAt: 1 });
   await expect(relocateGhostUserDataResources(from, archive, {
     ...resources, secrets: () => { throw new Error('archive interrupted'); },
   })).rejects.toThrow('archive interrupted');
   expect((await tasks.get('task'))?.pluginId).toBe(archive);
+  expect(readPluginImBindings()).toEqual([]);
   await relocateGhostUserDataResources(archive, from, resources);
   expect(await tasks.get('task')).toMatchObject({ pluginId: from, revision: 2 });
+  expect(readPluginImBindings()).toEqual([{ ...binding, generation: expect.any(String) }]);
+  const revived = readPluginImBindings()[0]!;
+  expect(revived.generation).not.toBe(binding.generation);
+  await relocateGhostUserDataResources(archive, from, resources);
+  expect(readPluginImBindings()).toEqual([revived]);
 });
 
 it('completes source replacement and another plugin uninstall without reversing mutation queues', async () => {
@@ -375,6 +410,7 @@ it('completes source replacement and another plugin uninstall without reversing 
     reportRemoval: undefined,
     getPluginSessionCleanupKey: noOp,
     getBotAuthorizationService: noOp,
+    clearPluginImPairingCandidates: noOp,
     pluginDeviceSync: { beginMutation: () => noOp },
     runtime: { stop: noOp },
     stopPluginAppInstance: noOp,

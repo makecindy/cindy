@@ -76,7 +76,7 @@ export interface TaskDigestDeps {
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
-    readQueueBlock?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestWire['queue_block']>;
+    readRuntime?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestActivity | null>;
     readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
@@ -201,7 +201,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         };
       }
       if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '那台电脑上没有这件任务' };
-      const [activity, exchange, prStatus, deviceName, queueState] = await Promise.all([
+      const [listed, exchange, prStatus, deviceName, queueState] = await Promise.all([
         settle(() => remote.readActivity(deviceId, sessionId), null),
         settle(() => remote.readLastExchange(deviceId, sessionId), { lastUserAsk: null, lastAssistantLine: null }),
         settle(() => remote.prStatus(deviceId, sessionId), null),
@@ -211,6 +211,13 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           { queuedCount: null },
         ),
       ]);
+      const checkIdle = !facts.shared && !watched && !!args.callerSessionId
+        && listed?.phase === 'idle' && !listed.currentTurnActive && !listed.currentActionSummary;
+      const checkQueue = !facts.shared && !queueState.queuePaused && !!queueState.queuedCount;
+      const runtime = checkIdle || checkQueue
+        ? await settle(() => remote.readRuntime?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(null), null)
+        : null;
+      const activity = checkIdle && runtime ? runtime : listed;
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
       const error = !facts.shared && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
         ? await settle(() => remote.readError?.(deviceId, sessionId, activity, facts) ?? Promise.resolve(null), null)
@@ -227,9 +234,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
             : await settle(() => remote.deviceName(remoteRoute.provider_device_id!), null);
         }
       }
-      const queueBlock = !facts.shared && !queueState.queuePaused && queueState.queuedCount
-        ? await settle(() => remote.readQueueBlock?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(undefined), undefined)
-        : undefined;
+      const queueBlock = checkQueue ? runtime?.queueBlock : undefined;
       const remoteFacts = remoteRoute === facts.route ? facts : { ...facts, route: remoteRoute };
       return {
         ok: true,

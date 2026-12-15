@@ -157,6 +157,7 @@ mountPage({
           platform: 'darwin',
           settingsSupported: true,
           creationRoot: '/Projects',
+          ...(ctx.case === 'create-device' && { creationRootSource: 'default' }),
           settingsVersion: ctx.data.version ?? 7,
           directories: ctx.data.directories
             ? { 'local:/Projects/Cindy': [{ path: '/Projects/Reference', access: 'read' }] }
@@ -204,6 +205,7 @@ mountPage({
       <DeviceEntry enabled={ctx.case === 'create-device' || !!ctx.data.intro}>
       {(close) => <ProjectSettingsDialog
         create={!!ctx.data.create}
+        navigate={(path) => { Object.assign(window, { projectSettingsRoute: path }); }}
         onClose={close}
         onCreated={(path) => Object.assign(window, { projectCreatedPath: path })}
         project={{

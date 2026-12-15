@@ -182,6 +182,7 @@ export interface AgentSwitchBoundaryContent {
   fromProviderId?: string | null;
   toProviderId?: string | null;
   fromSdkSessionId: string | null;
+  toSdkSessionId?: string;
   fromContextTokens?: number | null;
   fromNativeResumeSupported?: boolean;
   parkedReplayWatermark?: { sdkSessionId: string; createdAt: number; rowid: number; contextTokens?: number | null };
@@ -831,6 +832,7 @@ export async function relocateForFreshStart(
     } : {}),
     resumed: !!nativeId,
     nativeHistory: nativeId ? 'restored' : 'fallback',
+    ...(nativeId ? { toSdkSessionId: nativeId } : {}),
     consumed: handoff.length === 0,
     fromAgentDeviceId,
     toAgentDeviceId: agentDeviceId,
@@ -922,6 +924,7 @@ export async function relocateForFreshStart(
       consumed: full.handoff.length === 0,
       resumed: false,
       nativeHistory: 'fallback',
+      toSdkSessionId: undefined,
     });
     deps.setPendingHandoff(sessionId, full.handoff, handoffGeneration);
   } } : {}) };
@@ -1382,6 +1385,35 @@ export async function performSessionAgentSwitch(
         engineReady: true,
         deferred: result.deferred,
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
+      };
+    }
+    if (toDbKind === 'acp' && !params.applyNow && params.runtimeSource === 'agent' && deps.pendingSwitches) {
+      const stagedEffort = pluginTarget?.effort ?? params.effort;
+      const intent: PendingAgentSwitchIntent = {
+        runtimeSource: 'agent',
+        sameAgentSelection: true,
+        ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
+        ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
+        targetAgentKind: 'acp',
+        model: pluginTarget?.model ?? model,
+        providerId: normalizedProviderId,
+        ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
+        fastMode: false,
+        ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
+      };
+      await deps.pendingSwitches.set(sessionId, intent, params);
+      if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
+        unbindModelGroupSession(sessionId);
+      }
+      deps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+      return {
+        switched: false,
+        agentKind: targetAgentKind,
+        model: intent.model,
+        engineReady: true,
+        deferred: true,
+        pendingSwitchRevision: deps.pendingSwitches.revision?.(sessionId),
       };
     }
     let sameEngineRevision: number | undefined;
@@ -1957,6 +1989,7 @@ export async function performSessionAgentSwitch(
       ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
       resumed: !!(relocatedNativeId || parked),
       ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
+      ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
       consumed: handoff.length === 0,
       fromAgentDeviceId: currentAgentDeviceId,
       ...(relocating
@@ -2035,7 +2068,7 @@ export async function performSessionAgentSwitch(
             consumed: full.handoff.length === 0,
             resumed: false,
             parkedReplayWatermark: undefined,
-            ...(relocatedNativeId ? { nativeHistory: 'fallback' as const } : {}),
+            ...(relocatedNativeId ? { nativeHistory: 'fallback' as const, toSdkSessionId: undefined } : {}),
           };
           let fallbackCommitted = false;
           if (boundaryClientId) {
@@ -2300,7 +2333,7 @@ export function applyPendingAgentSwitchIfIdle(
           assertSelectionCurrent();
           if (!row || row.status === 'deleted' || (row.agentDeviceId ?? null) !== intent.targetAgentDeviceId ||
               (intent.rememberLocalSelection && !!row.remoteHostId) ||
-              normalizeDbAgentKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
+              normalizeDbEngineKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The task location changed; select a model again');
           }
           if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {

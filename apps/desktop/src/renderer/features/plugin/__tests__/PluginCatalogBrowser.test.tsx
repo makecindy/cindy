@@ -56,8 +56,8 @@ function fixture(loadPage: (query: PluginMarketQuery) => Promise<PluginMarketPag
   renderItem: Parameters<typeof PluginCatalogBrowser>[0]['renderItem'] = item => <article>{item.name}</article>) {
   const cache = { current: emptyPluginBrowserCache() };
   const scroll = createRef<HTMLElement | null>();
-  const view = (query = '', visible = true, scope: PluginCatalogFilter = 'all', revision = 'revision', installedGhosts?: InstalledGhost[], installedItems?: PluginMarketItem[], ownerKey = 'owner', reader = loadPage, online = true) => <main ref={scroll}><PluginCatalogBrowser cacheRef={cache}
-    ownerKey={ownerKey} revision={revision} query={query} scope={scope} onScope={() => {}}
+  const view = (query = '', visible = true, scope: PluginCatalogFilter = 'all', revision = 'revision', installedGhosts?: InstalledGhost[], installedItems?: PluginMarketItem[], ownerKey = 'owner', reader = loadPage, online = true, catalogKey = '') => <main ref={scroll}><PluginCatalogBrowser cacheRef={cache}
+    ownerKey={ownerKey} catalogKey={catalogKey} revision={revision} query={query} scope={scope} onScope={() => {}}
     visible={visible} showOrganization={false} scrollRef={scroll} loadPage={reader} online={online}
     installedGhosts={installedGhosts} installedItems={installedItems}
     renderItem={renderItem} /></main>;
@@ -142,6 +142,298 @@ const serverSorts = [
 function sortedBy(input: PluginMarketQuery) {
   return input.sort ? { sort: input.sort === 'default' ? 'updated' : input.sort, sorts: serverSorts } : {};
 }
+function selectSort(name: string) {
+  fireEvent.keyDown(screen.getByRole('combobox', { name: sortLabel }), { key: 'ArrowDown' });
+  fireEvent.keyDown(screen.getByRole('option', { name }), { key: 'Enter' });
+}
+
+it.each(['s4.search', 'legacy-search'])('hides sorting in search with %s and restores the selected browsing sort', async cursor => {
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    const batch = page(input.cursor ? 10 : 0, input.query ? 12 : 1);
+    if (input.counts) return batch;
+    return { ...batch, ...sortedBy(input), nextCursor: batch.nextCursor ? cursor : null };
+  });
+  const { cache, view } = fixture(load, (row, metric) => <article>{row.name} · {metric?.label ?? 'no metric'}</article>);
+  const mounted = render(view());
+  await screen.findByText('Tool 0 · 更新时间');
+  selectSort('最多下载');
+  await screen.findByText('Tool 0 · 下载次数');
+  const list = cache.current;
+
+  mounted.rerender(view('  Tool  '));
+  expect(screen.queryByRole('combobox', { name: sortLabel })).toBeNull();
+  expect(screen.queryByText('Tool 0 · 下载次数')).toBeNull();
+  await waitFor(() => expect(cache.current.metadata).not.toBeNull());
+  await act(async () => intersections.forEach(callback => callback()));
+  await screen.findByText('Tool 10 · no metric');
+  const search = cache.current;
+  expect(JSON.parse(search.key)).toEqual([10, 'owner', '', 'Tool', 'all', 'auto']);
+
+  mounted.rerender(view());
+  expect(cache.current).toBe(list);
+  expect(screen.getByRole('combobox', { name: sortLabel }).textContent).toBe('最多下载');
+  expect(screen.getByText('Tool 0 · 下载次数')).toBeTruthy();
+  mounted.rerender(view('Tool'));
+  expect(cache.current).toBe(search);
+  expect(screen.getByText('Tool 10 · no metric')).toBeTruthy();
+  const reads = load.mock.calls.map(([input]) => input).filter(input => !input.counts);
+  expect(reads.map(input => [input.query, input.sort, input.cursor, input.limit]))
+    .toEqual([['', 'default', null, 100], ['', 'downloads', null, 100], ['Tool', undefined, null, 10], ['Tool', undefined, cursor, 10]]);
+  for (const request of reads.filter(input => input.query)) expect(request).not.toHaveProperty('sort');
+  expect(load.mock.calls.filter(([input]) => input.counts).map(([input]) => [input.scope, input.sort, input.limit]))
+    .toEqual([['all', undefined, 1], ['all', undefined, 1]]);
+});
+
+it('keeps hand-picked updated apart from automatic updated through a catalog remount', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({ ...page(0, 1), ...sortedBy(input),
+    items: [{ ...item(0), name: `order ${input.sort}` }] }));
+  const { cache, view } = fixture(load);
+  const mounted = render(view());
+  await screen.findByText('order default');
+  const automatic = cache.current;
+  selectSort('最多下载');
+  await screen.findByText('order downloads');
+  selectSort('最近更新');
+  await screen.findByText('order updated');
+  const manual = cache.current;
+  mounted.unmount();
+  render(view());
+  expect(cache.current).toBe(manual);
+  expect(cache.current).not.toBe(automatic);
+  expect(screen.getByText('order updated')).toBeTruthy();
+  expect([...cache.current.variants!.keys()].map(key => JSON.parse(key))).toEqual(expect.arrayContaining([
+    [100, 'owner', '', '', 'all', 'auto'], [100, 'owner', '', '', 'all', 'explicit:updated'],
+  ]));
+});
+
+it('keeps downloads across browsing sources but resets it on each owner or catalog change', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({ ...page(0, 1), ...sortedBy(input),
+    items: [{ ...item(0), name: `${input.scope} ${input.query} ${input.sort}` }] }));
+  const { cache, view } = fixture(load);
+  const mounted = render(view());
+  await screen.findByText('all default');
+  selectSort('最多下载');
+  await screen.findByText('all downloads');
+  mounted.rerender(view('Tool', true, 'official'));
+  await screen.findByText('public Tool undefined');
+  mounted.rerender(view('', true, 'community'));
+  await waitFor(() => expect(cache.current.metadata?.sort).toBe('downloads'));
+  expect(JSON.parse(cache.current.key)).toEqual([100, 'owner', '', '', 'public', 'explicit:downloads']);
+  mounted.rerender(view('', true, 'organization'));
+  await screen.findByText('organization downloads');
+  mounted.rerender(view('', true, 'organization', 'revision', undefined, undefined, 'next'));
+  await screen.findByText('organization default');
+  selectSort('最多下载');
+  await screen.findByText('organization downloads');
+  mounted.rerender(view('', true, 'organization', 'revision', undefined, undefined, 'next', load, true, 'en'));
+  await screen.findByText('organization default');
+  expect(cache.current.variants!.size).toBe(1);
+  const previous = load.mock.calls.filter(([input]) => !input.counts).length;
+  mounted.rerender(view('', true, 'organization', 'revision', undefined, undefined, 'next'));
+  await waitFor(() => expect(load.mock.calls.filter(([input]) => !input.counts)).toHaveLength(previous + 1));
+  expect(load.mock.calls.filter(([input]) => !input.counts).at(-1)?.[0]).toMatchObject({ scope: 'organization', sort: 'default' });
+  expect(load.mock.calls.filter(([input]) => !input.counts).slice(0, 5).map(([input]) => [input.scope, input.sort, input.limit]))
+    .toEqual([['all', 'default', 100], ['all', 'downloads', 100], ['public', undefined, 10], ['public', 'downloads', 100], ['organization', 'downloads', 10]]);
+});
+
+it.each(['updated', undefined] as const)('continues with an older server echo of %s and keeps the first-page request automatic', async echo => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({ ...page(input.cursor ? 10 : 0, 12),
+    ...(echo && !input.counts ? { sort: echo, sorts: serverSorts } : {}) }));
+  const { cache, view } = fixture(load);
+  render(view());
+  await screen.findByText('Tool 0');
+  expect(screen.queryByRole('combobox', { name: sortLabel })?.textContent).toBe(echo && '最近更新');
+  await act(async () => intersections.forEach(callback => callback()));
+  await screen.findByText('Tool 10');
+  await act(async () => { await cache.current.refresh!({ force: true }); });
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([['default', null], [echo ?? 'default', '10'], ['default', null], [echo ?? 'default', '10']]);
+  expect(screen.queryByText('settings.ghosts.market.unavailable')).toBeNull();
+});
+
+it('keeps the search cursor through custom-only pages and sends no sort for the custom source', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    const start = Number(input.cursor ?? 0);
+    const batch = page(start, 21);
+    const custom = Boolean(start) || input.scope === 'custom';
+    return { ...batch, ...(!input.counts && !custom ? sortedBy(input) : {}),
+      items: custom ? batch.items.map(row => ({ ...row, sourceType: 'local-market' as const, sourceMarketName: 'Local' })) : batch.items,
+      customSourceNames: ['Local'], nextCursor: input.scope === 'custom' ? null : batch.nextCursor };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view('Tool'));
+  await screen.findByText('Tool 0');
+  for (const index of [1, 2]) {
+    await act(async () => intersections.forEach(callback => callback()));
+    await waitFor(() => expect(cache.current.last).toBe(index));
+    expect(screen.queryByRole('combobox', { name: sortLabel })).toBeNull();
+  }
+  await act(async () => { await cache.current.refresh!({ force: true }); });
+  const order = [[undefined, null], [undefined, '10'], [undefined, '20']];
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor])).toEqual([...order, ...order]);
+  mounted.rerender(view('Tool', true, 'custom'));
+  await waitFor(() => expect(load.mock.calls.filter(([input]) => !input.counts).at(-1)?.[0]).toMatchObject({ scope: 'custom', cursor: null }));
+  expect(load.mock.calls.filter(([input]) => !input.counts).at(-1)?.[0].sort).toBeUndefined();
+  expect(screen.queryByRole('combobox', { name: sortLabel })).toBeNull();
+});
+
+it('does not restore a selection from an offline cached echo', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({ ...page(0, 1), ...sortedBy(input) }));
+  const { view } = fixture(load);
+  const mounted = render(view('', true, 'all', 'revision', undefined, undefined, 'owner', load, false));
+  await screen.findByText('Tool 0');
+  expect(screen.queryByRole('combobox', { name: sortLabel })).toBeNull();
+  mounted.unmount();
+  render(view('', true, 'organization'));
+  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ scope: 'organization', counts: false, sort: 'default' })));
+});
+
+it('discards a sorted continuation after clearing search and committing a manual sort', async () => {
+  let finish!: (result: PluginMarketPage) => void;
+  const continuation = new Promise<PluginMarketPage>(resolve => { finish = resolve; });
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    if (input.counts) return page(0, 1);
+    if (input.cursor) return continuation;
+    const fields = sortedBy(input);
+    return { ...page(0, input.query ? 12 : 1), ...fields,
+      items: [{ ...item(0), name: `${fields.sort ?? 'relevance'} ${input.query || 'browse'}` }] };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view());
+  await screen.findByText('updated browse');
+  mounted.rerender(view('old'));
+  await screen.findByText('relevance old');
+  await waitFor(() => expect(intersections.size).toBe(1));
+  await act(async () => intersections.forEach(callback => callback()));
+  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ query: 'old', counts: false, cursor: '10' })));
+  mounted.rerender(view('queued'));
+  mounted.rerender(view());
+  selectSort('最多下载');
+  await act(async () => finish({ ...page(10, 12), sort: 'relevance', items: [{ ...item(10), name: 'Obsolete continuation' }] }));
+  await screen.findByText('downloads browse');
+  expect(screen.queryByText('Obsolete continuation')).toBeNull();
+  expect(cache.current.last).toBe(0);
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.query, input.sort, input.cursor]))
+    .toEqual([['', 'default', null], ['old', undefined, null], ['old', undefined, '10'], ['', 'downloads', null]]);
+});
+
+it.each([true, false])('restarts a rejected sorted continuation once across a server rollout (new cursor succeeds: %s)', async succeeds => {
+  let upgraded = false;
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    if (input.counts) return page(0, 12);
+    if (upgraded && input.cursor === 'old') throw new Error('[INVALID_PARAMS] invalid cursor');
+    if (!succeeds && input.cursor === 'new') throw new Error('[PLUGIN_LIST_CHANGED] invalid cursor');
+    const fields = sortedBy(input);
+    return { ...page(input.cursor ? 10 : 0, 12), ...fields, nextCursor: input.cursor ? null : upgraded ? 'new' : 'old',
+      items: [{ ...item(input.cursor ? 10 : 0), name: `${upgraded ? 'relevance' : 'updated'} ${input.cursor ? 'tail' : 'head'}` }] };
+  });
+  const { cache, view } = fixture(load);
+  render(view('Tool'));
+  await screen.findByText('updated head');
+  upgraded = true;
+  await act(async () => intersections.forEach(callback => callback()));
+  if (succeeds) {
+    await screen.findByText('relevance tail');
+    expect(screen.queryByText('updated head')).toBeNull();
+  } else {
+    await screen.findByRole('button', { name: 'commonUi.retry' });
+    await act(async () => { await cache.current.refresh!({ force: true }); });
+  }
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([[undefined, null], [undefined, 'old'], [undefined, null], [undefined, 'new']]);
+});
+
+it('restarts from the search head when the service returns an unavailable continuation', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
+    if (input.counts) return page(0, 12);
+    if (input.cursor === 'old') return { ...page(0, 0), counts: null, unavailableReason: 'unavailable' };
+    return { ...page(input.cursor ? 10 : 0, 12), counts: null, nextCursor: input.cursor ? null : 'old' };
+  });
+  render(fixture(load).view('Tool'));
+  await screen.findByText('Tool 0');
+  await waitFor(() => expect(intersections.size).toBe(1));
+  await act(async () => intersections.forEach(callback => callback()));
+  const retry = await screen.findByRole('button', { name: 'commonUi.retry' });
+  expect(screen.getByText('Tool 0')).toBeTruthy();
+  load.mockImplementation(async input => ({ ...page(input.cursor ? 10 : 0, 12), counts: null,
+    nextCursor: input.cursor ? null : 'fresh' }));
+  await act(async () => { fireEvent.click(retry); });
+  await act(async () => intersections.forEach(callback => callback()));
+  await screen.findByText('Tool 10');
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([[undefined, null], [undefined, 'old'], [undefined, null], [undefined, 'fresh']]);
+});
+
+it('rebuilds a sorted revision from its own first page and ignores the previous revision continuation', async () => {
+  let finish!: (result: PluginMarketPage) => void;
+  const pending = new Promise<PluginMarketPage>(resolve => { finish = resolve; });
+  const fresh = (input: PluginMarketQuery, start: number) => ({ ...page(start, 21), ...sortedBy(input),
+    items: [{ ...item(start), name: `Fresh tool ${start}` }], nextCursor: start < 20 ? `fresh:${start + 10}` : null });
+  let changed = false;
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    if (input.counts) return page(0, 21);
+    if (input.cursor === '20') return pending;
+    if (changed) return fresh(input, Number(input.cursor?.split(':')[1] ?? 0));
+    return { ...page(Number(input.cursor ?? 0), 21), ...sortedBy(input) };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view('Tool'));
+  await screen.findByText('Tool 0');
+  await act(async () => intersections.forEach(callback => callback()));
+  await waitFor(() => expect(cache.current.last).toBe(1));
+  await act(async () => intersections.forEach(callback => callback()));
+  changed = true;
+  mounted.rerender(view('Tool', true, 'all', 'fresh'));
+  await act(async () => finish({ ...page(20, 21), sort: 'relevance', items: [{ ...item(20), name: 'Obsolete tool' }] }));
+  await screen.findByText('Fresh tool 10');
+  expect(screen.queryByText('Obsolete tool')).toBeNull();
+  expect(cache.current.cursors.get(2)).toBe('fresh:20');
+  expect([...cache.current.pages.values()].flat().map(row => row.name)).toEqual(['Fresh tool 0', 'Fresh tool 10']);
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([[undefined, null], [undefined, '10'], [undefined, '20'], [undefined, null], [undefined, 'fresh:10']]);
+});
+
+it.each(['updated', 'relevance'])('retries an unavailable %s revision from the first page and continues twice', async sort => {
+  const query = sort === 'relevance' ? 'Tool' : '';
+  const requestSort = query ? undefined : sort;
+  const firstSort = query ? undefined : 'default';
+  let phase: 'initial' | 'unavailable' | 'recovered' = 'initial';
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
+    if (input.counts) return page(0, 31);
+    if (phase === 'unavailable') return { ...page(0, 0), counts: null, unavailableReason: 'unavailable' };
+    const start = Number(input.cursor?.split(':').at(-1) ?? 0);
+    const result = page(start, 31);
+    return { ...result, ...sortedBy(input), counts: null,
+      nextCursor: result.nextCursor ? `${phase}:${result.nextCursor}` : null };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view(query));
+  const first = await screen.findByText('Tool 0');
+  const intersect = () => act(async () => intersections.forEach(callback => callback()));
+  await intersect();
+  await waitFor(() => expect(cache.current.last).toBe(1));
+
+  phase = 'unavailable';
+  load.mockClear();
+  mounted.rerender(view(query, true, 'all', 'changed'));
+  await waitFor(() => expect(cache.current.metadata?.unavailableReason).toBe('unavailable'));
+  mounted.rerender(view(query, true, 'all', 'changed', undefined, undefined, 'owner', load, false));
+  phase = 'recovered';
+  mounted.rerender(view(query, true, 'all', 'changed'));
+  await intersect();
+  expect(screen.getByText('Tool 0')).toBe(first);
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.cursor)).toEqual([null]);
+  fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
+  await waitFor(() => expect(cache.current.refreshedRevision).toBe('changed'));
+  await intersect();
+  await waitFor(() => expect(cache.current.last).toBe(2));
+  await intersect();
+  await waitFor(() => expect(cache.current.last).toBe(3));
+  expect(cache.current.hasNext).toBe(false);
+  expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([[firstSort, null], [firstSort, null], [requestSort, 'recovered:10'], [requestSort, 'recovered:20'], [requestSort, 'recovered:30']]);
+});
 
 it.each(serverSorts)('uses the echoed $key option metric for visible rows', async ({ key, metric }) => {
   const sortValue = metric.kind === 'date' ? '2026-11-22T15:40:00Z' : 286849;
@@ -182,7 +474,9 @@ it('offers sort only after an echo and starts each sort or search at its first p
   await waitFor(() => expect(document.activeElement).toBe(sortTrigger));
   expect(sortTrigger.textContent).toBe('最近热门');
   mounted.rerender(view('Tool'));
-  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'trending', cursor: null, query: 'Tool' })));
+  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ cursor: null, query: 'Tool', counts: false })));
+  expect(load.mock.calls.find(([input]) => input.query === 'Tool' && !input.counts)?.[0]).not.toHaveProperty('sort');
+  expect(screen.queryByRole('combobox', { name: sortLabel })).toBeNull();
 });
 
 it('adopts the server fallback and replaces its offered options without rerequesting it', async () => {
@@ -212,7 +506,7 @@ it('adopts the server fallback and replaces its offered options without rereques
   await waitFor(() => expect(trigger.textContent).toBe('最多下载'));
   expect(screen.getByText('Tool 0 · 综合热度')).toBeTruthy();
   expect(cache.current.last).toBe(0);
-  expect(JSON.parse(cache.current.key).at(-1)).toBe(JSON.stringify(['all', 'downloads']));
+  expect(JSON.parse(cache.current.key)).toEqual([100, 'owner', '', '', 'all', 'explicit:downloads']);
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
   expect(screen.getAllByRole('option').map(row => row.textContent)).toEqual(['最多下载', added.label]);
   fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
@@ -389,6 +683,54 @@ it('publishes new logical offsets when a refreshed sorted page changes size', as
   expect(restoredIndex).toBe(319);
   const shifted = renderedGrid?.renderItem(319);
   expect(isValidElement<{ item?: PluginMarketItem }>(shifted) && shifted.props.item?.pluginId).toBe('plugin-320');
+});
+
+it.each([[false, ''], [true, ''], [true, 'Tool']] as const)('keeps a deep anchor during rebuild (scrolls: %s, query: "%s")', async (scrollsDuringRefresh, query) => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(150);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const row = this.closest<HTMLElement>('[data-index]');
+    const top = this.tagName === 'MAIN' ? 0 : Number(row?.dataset.index ?? 0) * 150 - (this.closest('main')?.scrollTop ?? 0);
+    return new DOMRect(0, top, 800, this.offsetHeight);
+  });
+  let installed = false;
+  let resumeThirdPage!: () => void;
+  const thirdPage = new Promise<void>(resolve => { resumeThirdPage = resolve; });
+  const load = vi.fn(async (input: PluginMarketQuery) => {
+    const start = Number(input.cursor?.split(':').at(-1) ?? 0);
+    if (scrollsDuringRefresh && installed && start === 20) await thirdPage;
+    const batch = page(start, 120);
+    return { ...batch, ...sortedBy(input),
+      nextCursor: batch.nextCursor && installed ? `installed:${batch.nextCursor}` : batch.nextCursor };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view(query));
+  await browseBatches(cache, 9);
+  const scroll = screen.getByRole('main');
+  const scrollTo = (index: number) => act(async () => {
+    fireEvent.scroll(scroll, { target: { scrollTop: index * 75 } });
+    readVisibleRange?.(index, index + 3);
+  });
+  await scrollTo(scrollsDuringRefresh ? 40 : 90);
+  load.mockClear();
+  installed = true;
+  mounted.rerender(view(query, true, 'all', 'installed'));
+  if (scrollsDuringRefresh) {
+    await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'installed:20', counts: false })));
+    await scrollTo(90);
+    expect(screen.getByText('Tool 90')).toBeTruthy();
+    expect(cache.current.refreshedRevision).toBe('revision');
+    await act(async () => { resumeThirdPage(); });
+  }
+  await waitFor(() => expect(cache.current.refreshedRevision).toBe('installed'));
+  expect(cache.current.last).toBe(9);
+  expect(renderedGrid?.count).toBe(100);
+  expect(restoredIndex).toBe(90);
+  expect(scroll.scrollTop).toBe(6750);
+  expect(screen.getByText('Tool 90')).toBeTruthy();
+  expect(cache.current.cursors.get(10)).toBe('installed:100');
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.cursor))
+    .toEqual([null, ...Array.from({ length: 9 }, (_, index) => `installed:${(index + 1) * 10}`)]);
 });
 
 it('reads an evicted page from the visible sorted list while bounded recovery is pending', async () => {
