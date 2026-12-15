@@ -6700,7 +6700,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ipcRenderer.invoke('local-db:bots:workbench:follow-scopes'),
       },
       listSkills: (botId: string, purpose?: 'config-sync'): Promise<import('../shared/botSkill').BotSkillListItem[]> =>
-        ipcRenderer.invoke('local-db:bots:skills:list', botId, ...(purpose === undefined ? [] : [purpose])),
+        purpose === 'config-sync'
+          ? ipcRenderer.invoke('local-db:bots:skills:list-for-sync', botId)
+          : ipcRenderer.invoke('local-db:bots:skills:list', botId),
       skills: {
         core: (): Promise<import('../shared/botSkill').BotCoreSkill> =>
           ipcRenderer.invoke('local-db:bots:skills:core'),

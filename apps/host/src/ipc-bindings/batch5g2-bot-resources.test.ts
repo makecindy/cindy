@@ -213,11 +213,11 @@ test('only config sync reports unreadable current and legacy skills over the Hos
     return read(file, options);
   });
   assert.deepEqual((await h.invoke<BotSkillSummary[]>('skills:list', projectBot)).map(item => item.slug), ['project-skill']);
-  assert.deepEqual(await h.invoke('skills:list', projectBot, 'config-sync'), [
+  assert.deepEqual(await h.invoke('skills:list-for-sync', projectBot), [
     { slug: 'project-skill', name: 'project-skill', description: '', updatedAt: '', unreadable: true },
     { slug: 'legacy-skill', name: 'legacy-skill', description: '', updatedAt: '', unreadable: true },
   ]);
-  await assert.rejects(h.invoke('skills:list', projectBot, 'other'));
+  await assert.rejects(h.invoke('skills:list', projectBot, 'config-sync'));
 });
 
 test('legacy Home and project skills survive Host reopen and can be edited in place', { timeout: 60_000 }, async t => {

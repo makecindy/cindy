@@ -1118,17 +1118,18 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const owner = captureBotOperationOwner();
     return listBotFollowScopes({ ...owner, client: getDbClient() });
   });
-  ipcMain.handle('local-db:bots:skills:list', async (event, rawBotId: unknown, purpose?: unknown) => {
+  const listSkills = (forConfigSync: boolean) => async (event: Electron.IpcMainInvokeEvent, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (purpose !== undefined && purpose !== 'config-sync') throwIpcError('INVALID_PARAMS', 'Invalid skill list purpose');
     const botId = readText(rawBotId, 'botId', 128, true);
     const owner = captureBotOperationOwner();
     await getBotRemoteSettingsSource(botId);
     owner.assertCurrent();
-    const skills = await listBotSkillsForBot(botId, { forConfigSync: purpose === 'config-sync' });
+    const skills = await listBotSkillsForBot(botId, { forConfigSync });
     owner.assertCurrent();
     return skills;
-  });
+  };
+  ipcMain.handle('local-db:bots:skills:list', listSkills(false));
+  ipcMain.handle('local-db:bots:skills:list-for-sync', listSkills(true));
   ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);
     return memory.list(id, query);

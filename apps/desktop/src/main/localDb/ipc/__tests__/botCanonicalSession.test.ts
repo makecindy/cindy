@@ -626,6 +626,7 @@ beforeEach(async () => {
 
 it('rejects an incomplete config sync list through the registered skill IPC without changing display reads', async () => {
   const list = h.handlers.get('local-db:bots:skills:list')!;
+  const syncList = h.handlers.get('local-db:bots:skills:list-for-sync')!;
   const dir = appSessionState.ownerScopedUserDataPath('bots', 'bot-1', 'disabled-skills');
   const readdir = fsPromises.readdir;
   const fault = vi.spyOn(fsPromises, 'readdir').mockImplementation(async (directory, options) => {
@@ -634,8 +635,7 @@ it('rejects an incomplete config sync list through the registered skill IPC with
   });
   try {
     await expect(list({}, 'bot-1')).resolves.toEqual([]);
-    await expect(list({}, 'bot-1', 'config-sync')).rejects.toThrow('Could not list personal skills');
-    await expect(list({}, 'bot-1', 'other')).rejects.toThrow('Invalid skill list purpose');
+    await expect(syncList({}, 'bot-1')).rejects.toThrow('Could not list personal skills');
   } finally { fault.mockRestore(); }
 });
 

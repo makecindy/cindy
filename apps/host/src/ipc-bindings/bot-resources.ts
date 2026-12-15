@@ -242,8 +242,10 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       return result;
     },
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
-    [base + 'skills:list']: ([id, purpose], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
-      const unreadable = purpose === 'config-sync' ? new Set<string>() : undefined;
+    [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>
+      botSkillSettingsList(await listSkills(root, bot))),
+    [base + 'skills:list-for-sync']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
+      const unreadable = new Set<string>();
       return botSkillSettingsList(await listSkills(root, bot, undefined, unreadable), unreadable);
     }),
     [base + 'skills:read']: ([id, slug], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
@@ -289,6 +291,7 @@ export const BOT_RESOURCES_RESULT_FIELDS = {
     'result|1': { ok: 'required', errorCode: 'required', message: 'required' },
   },
   [`${base}skills:core`]: { result: { name: 'required', description: 'required', body: 'required' } satisfies ResultFields<BotCoreSkill> },
-  [`${base}skills:list`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<BotSkillListItem> },
+  [`${base}skills:list`]: { 'result[]': skillFields },
+  [`${base}skills:list-for-sync`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<BotSkillListItem> },
   [`${base}skills:read`]: { result: { ...skillFields, body: 'required' } satisfies ResultFields<BotSkillDetail> },
 } as const;
