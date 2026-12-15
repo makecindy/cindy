@@ -50,6 +50,7 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import { createDbMaintenanceSources } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
@@ -738,9 +739,18 @@ export function batchThreeSources(s: BatchSource, source: {
   });
   const maker = () => s.agentGraph?.maker ?? null;
   const listProviders = async () => (await s.listProviders({ gateway: s.currentGateway(), ownerId: s.runtime.owner })).providers;
+  const dbMaintenance = createDbMaintenanceSources({
+    current: source.current,
+    realm,
+    taskWriteAdmission: s.taskWriteAdmission,
+    agentGraph: () => s.agentGraph,
+    inputQueue: () => s.inputQueue,
+    background: source.background,
+    companionAssembly: () => s.companionAssembly,
+  });
   const untitledAttachment = () => 'Attachment';
   return {
-    captureMaintenance: s.captureMaintenance,
+    dbMaintenance, captureMaintenance: s.captureMaintenance,
     maintenance: {
       heldReason: s.hostWriteRefusal, queue: {
         profileHoldGeneration: s.inputQueue.profileHoldGeneration, isTurnRunning: s.inputQueue.isTurnRunning,

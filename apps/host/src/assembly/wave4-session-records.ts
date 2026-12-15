@@ -1,3 +1,4 @@
+import type { ComposerDraftAttachment, ComposerDraftRecord, ComposerDraftListResult, ComposerDraftMutateResult } from '@cindy/device-link';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView, type ImportScanResult } from '../../../desktop/src/shared/sessionImport.js';
@@ -11,6 +12,15 @@ declare module './family-ports.js' {
     readonly captureSessionRecord?: ReturnType<typeof wireWave4SessionRecords>['captureSessionRecord'];
   }
 }
+
+const draftFields = {
+  sessionKey: 'required', text: 'required', richDoc: 'optional', richDocText: 'optional', attachments: 'required',
+  revision: 'required', updatedAt: 'required', sourceDeviceId: 'optional',
+} satisfies ResultFields<ComposerDraftRecord>;
+const attachmentFields = {
+  id: 'required', name: 'required', mimeType: 'required', size: 'required', ext: 'required', category: 'required',
+  mediaUrl: 'optional', stagedPath: 'optional', originalName: 'optional', addedAt: 'required', sourceDeviceId: 'optional',
+} satisfies ResultFields<ComposerDraftAttachment>;
 
 const jobFields = {
   result: {
@@ -26,6 +36,16 @@ export const wave4SessionRecords = {
   family: 'wave4-session-records',
   ports: { captureSessionRecord: 'lazy' },
   resultFields: {
+    'maker:composer-draft:list': {
+      result: { drafts: 'required', revision: 'required', clearedBySessionKey: 'optional' } satisfies ResultFields<ComposerDraftListResult>,
+      'result.drafts[]': draftFields, 'result.drafts[].attachments[]': attachmentFields,
+    },
+    'maker:composer-draft:mutate': {
+      result: {
+        applied: 'required', draft: 'required', revision: 'required', clearedAt: 'optional', attachment: 'optional',
+      } satisfies ResultFields<ComposerDraftMutateResult>,
+      'result.draft': draftFields, 'result.draft.attachments[]': attachmentFields, 'result.attachment': attachmentFields,
+    },
     'local-db:session-import:relocate': { result: { ok: 'required' } },
     'local-db:session-import:start': jobFields,
     'local-db:session-import:status': jobFields,

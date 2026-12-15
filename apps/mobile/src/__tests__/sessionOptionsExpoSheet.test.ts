@@ -98,7 +98,7 @@ vi.mock('@/session/SessionActionSheetFrame', () => ({
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => createElement('span', null, children) }));
 vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: () => null }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Archive', 'ArchiveRestore', 'Clock', 'Folder', 'GitFork', 'Link2', 'Pencil', 'Pin', 'PinOff', 'Sparkles', 'Trash2']
+  ['Archive', 'ArchiveRestore', 'Clock', 'Folder', 'GitFork', 'Link2', 'Mail', 'Pencil', 'Pin', 'PinOff', 'Sparkles', 'Trash2']
     .map(name => [name, () => null]),
 ));
 vi.mock('@/theme', () => ({

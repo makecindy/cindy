@@ -114,7 +114,10 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
   t.after(owners.retire);
   t.after(gate.resolve);
   const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
+  const mismatches: unknown[] = [];
+  t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ entries, instanceId, readOwnerStamp: readOwner,
+    log: (record: { outcome: string }) => { if (record.outcome === 'result_mismatch') mismatches.push(record); },
     assertWritable: authority.assertWritable, bindings: wave4SessionRecords.bind(assembly) });
   const token = randomUUID();
   const server = createHostServer({ token, instanceId, ipcRoute: route, events, requiresNativeOwnerEvent, isOwnerReady: () => true,

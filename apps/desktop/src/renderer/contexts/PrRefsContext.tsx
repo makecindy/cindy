@@ -51,9 +51,15 @@ import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate
 import { createLogger } from '@/lib/logger';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
+import {
+  computeExponentialBackoffMs,
+  createLocalPrRefsScheduler,
+  isDbWorkerQueueOverloadedError,
+  LOCAL_LIST_ALL_RETRY_BASE_MS,
+  LOCAL_LIST_ALL_RETRY_MAX_MS,
+} from './localPrRefsScheduler';
 
 const log = createLogger('PrRefsContext');
-const MAX_LOCAL_REF_READS = 8;
 const PR_REMOTE_FAILURE_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_REMOTE_BACKOFF_ENTRIES = 256;
 type RemotePeriodicOp = 'refs' | 'statuses';
@@ -435,9 +441,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const waitingForAssignmentRef = useRef(waitingForAssignment);
   waitingForAssignmentRef.current = waitingForAssignment;
   const nativeWindowHiddenRef = useRef<boolean | undefined>(getNativeWindowHidden());
-  const localRefsInFlight = useRef(new Set<string>());
-  const pendingLocalRefs = useRef(new Map<string, boolean>());
-  const localRefsFetchedAt = useRef(new Map<string, number>());
+  const listAllControlRef = useRef<{ pause: () => void; resume: () => void } | null>(null);
+  const fetchStatusesForRefsRef = useRef<
+    (sessionId: string, refs: readonly SessionPrRef[], periodic?: boolean) => void
+  >(() => undefined);
   const hoverStatusInFlight = useRef(new Map<string, number>());
   const hoverStatusFetchedAt = useRef(new Map<string, number>());
   const hoverWatchers = useRef(new Map<string, number>());
@@ -468,13 +475,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const [remoteLanes] = useState(createDeviceLanes);
   const prConsumers = useRef(new Map<string, { deviceId?: string; count: number }>());
 
-  useEffect(() => {
-    isProviderMountedRef.current = true;
-    return () => {
-      isProviderMountedRef.current = false;
-    };
-  }, []);
-
   const isWindowCurrentlyHidden = useRef(() => {
     if (
       typeof document !== 'undefined' &&
@@ -484,6 +484,42 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     }
     return Boolean(nativeWindowHiddenRef.current ?? isWindowHidden());
   }).current;
+
+  const [localRefsScheduler] = useState(() =>
+    createLocalPrRefsScheduler({
+      getOwnerGen: () => ownerGenRef.current,
+      isActive: () => isProviderMountedRef.current && !waitingForAssignmentRef.current,
+      isWindowHidden: () => isWindowCurrentlyHidden(),
+      isWindowFocused: () => typeof document === 'undefined' || document.hasFocus(),
+      isScoped: (sessionId) => gate.isScoped(sessionId),
+      hasLocalConsumer: (sessionId) => {
+        const consumer = prConsumers.current.get(sessionId);
+        return Boolean(consumer && !consumer.deviceId);
+      },
+      hasCachedRefs: (sessionId) => store.getRefs(sessionId).length > 0,
+      hasRefreshError: (sessionId) => store.hasRefreshError(sessionId, 'refs'),
+      listPrRefs: (sessionId) => window.electronAPI.gitContext.listPrRefs(sessionId),
+      onSuccess: (sessionId, refs, periodic) => {
+        store.setRefreshError(sessionId, 'refs', false);
+        store.setSessionRefs(sessionId, refs);
+        if (refs.length > 0 && prConsumers.current.has(sessionId)) {
+          fetchStatusesForRefsRef.current(sessionId, refs, periodic);
+        }
+      },
+      onError: (sessionId, err, fromPush) => {
+        store.setRefreshError(sessionId, 'refs', true);
+        log.warn(fromPush ? 'pr refs refresh failed' : 'local pr refs fetch failed', String(err));
+      },
+    }),
+  );
+
+  useEffect(() => {
+    isProviderMountedRef.current = true;
+    return () => {
+      isProviderMountedRef.current = false;
+      localRefsScheduler.dispose();
+    };
+  }, [localRefsScheduler]);
 
   const canRunRemoteRead = useRef((periodic: boolean) => {
     if (!isProviderMountedRef.current || waitingForAssignmentRef.current) return false;
@@ -576,8 +612,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();
-      pendingLocalRefs.current.clear();
-      localRefsFetchedAt.current.clear();
+      localRefsScheduler.resetForOwnerChange();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
@@ -589,27 +624,98 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    const RETRY_MS = 2_000;
+    let loadFailures = 0;
+    let listAllRetryDeferred = false;
+    let listAllNextRetryAt = 0;
+    let bulkLoadInFlight = false;
+    const dirtyDuringBulkLoad = new Set<string>();
+
+    const scheduleTimerFor = (delayMs: number) => {
+      if (cancelled || retryTimer !== null) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (cancelled) return;
+        if (isWindowCurrentlyHidden()) {
+          listAllRetryDeferred = true;
+          return;
+        }
+        void load();
+      }, Math.max(1, delayMs));
+    };
+
     const scheduleRetry = () => {
       if (cancelled) return;
-      retryTimer = setTimeout(() => void load(), RETRY_MS);
+      loadFailures += 1;
+      const delayMs = computeExponentialBackoffMs(
+        loadFailures,
+        LOCAL_LIST_ALL_RETRY_BASE_MS,
+        LOCAL_LIST_ALL_RETRY_MAX_MS,
+      );
+      listAllNextRetryAt = Date.now() + delayMs;
+      if (isWindowCurrentlyHidden()) {
+        listAllRetryDeferred = true;
+        return;
+      }
+      scheduleTimerFor(delayMs);
     };
+
+    listAllControlRef.current = {
+      pause: () => {
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+          listAllRetryDeferred = true;
+        }
+      },
+      resume: () => {
+        if (cancelled || !listAllRetryDeferred || bulkLoadInFlight || retryTimer !== null) return;
+        listAllRetryDeferred = false;
+        const remainingMs = listAllNextRetryAt - Date.now();
+        if (remainingMs > 0) {
+          scheduleTimerFor(remainingMs);
+          return;
+        }
+        void load();
+      },
+    };
+
     const load = async () => {
+      bulkLoadInFlight = true;
+      dirtyDuringBulkLoad.clear();
+      const loadStartEpoch = localRefsScheduler.getOverloadEpoch();
       try {
         const rows = await window.electronAPI.gitContext.listAllPrRefs();
+        bulkLoadInFlight = false;
         if (cancelled) return;
         if (rows === null) {
           scheduleRetry();
           return;
         }
+        const dirty = new Set(dirtyDuringBulkLoad);
+        dirtyDuringBulkLoad.clear();
+        loadFailures = 0;
+        listAllNextRetryAt = 0;
+        localRefsScheduler.onBulkRecovered(loadStartEpoch);
         const grouped = groupBySession(rows);
+        for (const sid of dirty) {
+          grouped.delete(sid);
+        }
         store.mergeLocalRefs(
           grouped,
           (sid) =>
+            dirty.has(sid) ||
             remoteDeviceBySession.current.has(sid) ||
             (prConsumers.current.has(sid) && !grouped.has(sid)),
         );
+        for (const sid of grouped.keys()) {
+          if (dirty.has(sid) || remoteDeviceBySession.current.has(sid) || gate.isScoped(sid)) {
+            continue;
+          }
+          store.setRefreshError(sid, 'refs', false);
+          localRefsScheduler.markSessionCoveredByBulk(sid);
+        }
         for (const [sid, entry] of prConsumers.current) {
+          if (dirty.has(sid)) continue;
           const refs = grouped.get(sid);
           if (refs) {
             fetchStatusesForRefs(sid, refs);
@@ -617,7 +723,13 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           }
           if (!entry.deviceId) fetchRefsForLocalSession(sid);
         }
+        localRefsScheduler.drain();
       } catch (err) {
+        bulkLoadInFlight = false;
+        if (cancelled) return;
+        if (isDbWorkerQueueOverloadedError(err)) {
+          localRefsScheduler.recordBulkOverload();
+        }
         log.warn('pr refs load failed, will retry', String(err));
         scheduleRetry();
       }
@@ -625,21 +737,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void load();
 
     const unsubscribe = window.electronAPI.gitContext.onPrRefsChanged((data) => {
-      if (gate.isScoped(data.sessionId)) return;
-      void (async () => {
-        try {
-          const refs = await window.electronAPI.gitContext.listPrRefs(data.sessionId);
-          if (cancelled || gate.isScoped(data.sessionId)) return;
-          store.setSessionRefs(data.sessionId, refs);
-          store.setRefreshError(data.sessionId, 'refs', false);
-          if (refs.length > 0 && prConsumers.current.has(data.sessionId)) {
-            fetchStatusesForRefs(data.sessionId, refs);
-          }
-        } catch (err) {
-          if (!cancelled) store.setRefreshError(data.sessionId, 'refs', true);
-          log.warn('pr refs refresh failed', String(err));
-        }
-      })();
+      if (cancelled || gate.isScoped(data.sessionId)) return;
+      if (bulkLoadInFlight) {
+        dirtyDuringBulkLoad.add(data.sessionId);
+      }
+      localRefsScheduler.enqueuePush(data.sessionId);
     });
 
     const unsubscribeStatus = window.electronAPI.gitContext.onPrStatusChanged?.(
@@ -734,6 +836,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      listAllControlRef.current = null;
       if (retryTimer) clearTimeout(retryTimer);
       unsubscribe();
       unsubscribeStatus?.();
@@ -1048,6 +1151,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     })();
   }).current;
+  fetchStatusesForRefsRef.current = fetchStatusesForRefs;
 
   const fetchStatusesForSession = useRef((sessionId: string) => {
     fetchStatusesForRefs(sessionId, store.getRefs(sessionId));
@@ -1137,57 +1241,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     fetchRefsForRemoteSession(sessionId, deviceId);
   }).current;
 
-  const fetchRefsForLocalSession = useRef(function fetchLocalRefs(sessionId: string, periodic = false) {
-    if (gate.isScoped(sessionId)) return;
-    const refsFailed = store.hasRefreshError(sessionId, 'refs');
-    if (store.getRefs(sessionId).length > 0 && !refsFailed) return;
-    const gen = ownerGenRef.current;
-    const key = `${gen}\0${sessionId}`;
-    const active = localRefsInFlight.current;
-    if (active.has(key)) return;
-    const fetchedAt = localRefsFetchedAt.current.get(sessionId);
-    if (
-      !refsFailed &&
-      fetchedAt !== undefined &&
-      Date.now() - fetchedAt < PR_STATUS_REFRESH_INTERVAL_MS - 5_000
-    ) {
-      return;
-    }
-    const pending = pendingLocalRefs.current;
-    if (active.size >= MAX_LOCAL_REF_READS) {
-      pending.set(sessionId, periodic && pending.get(sessionId) !== false);
-      return;
-    }
-    active.add(key);
-    void (async () => {
-      try {
-        const refs = await window.electronAPI.gitContext.listPrRefs(sessionId);
-        if (gen !== ownerGenRef.current || gate.isScoped(sessionId)) return;
-        localRefsFetchedAt.current.set(sessionId, Date.now());
-        store.setRefreshError(sessionId, 'refs', false);
-        store.setSessionRefs(sessionId, refs);
-        if (refs.length > 0 && prConsumers.current.has(sessionId)) {
-          fetchStatusesForRefs(sessionId, refs, periodic);
-        }
-      } catch (err) {
-        if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'refs', true);
-        log.warn('local pr refs fetch failed', String(err));
-      }
-    })().finally(() => {
-      active.delete(key);
-      if (!isProviderMountedRef.current || waitingForAssignmentRef.current) {
-        pending.clear();
-        return;
-      }
-      for (const [nextId, nextPeriodic] of pending) {
-        if (active.size >= MAX_LOCAL_REF_READS) break;
-        pending.delete(nextId);
-        const consumer = prConsumers.current.get(nextId);
-        if (!consumer || consumer.deviceId) continue;
-        if (nextPeriodic && (isWindowCurrentlyHidden() || !document.hasFocus())) continue;
-        fetchLocalRefs(nextId, nextPeriodic);
-      }
-    });
+  const fetchRefsForLocalSession = useRef((sessionId: string, periodic = false) => {
+    localRefsScheduler.enqueueSession(sessionId, periodic);
   }).current;
 
   const refreshConsumer = useRef((sessionId: string, deviceId?: string, periodic = false) => {
@@ -1328,7 +1383,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       if (cur.count <= 1) {
         const releasedDeviceId = cur.deviceId;
         map.delete(sessionId);
-        pendingLocalRefs.current.delete(sessionId);
+        localRefsScheduler.releaseConsumer(sessionId);
         clearRemotePeriodicBackoffForSession(sessionId);
         if (releasedDeviceId) {
           let deviceStillUsed = false;
@@ -1359,8 +1414,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       !(typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) &&
       !(nativeWindowHiddenRef.current ?? isWindowHidden());
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
+      localRefsScheduler.resetForReconnect();
       ownerGenRef.current += 1;
-      pendingLocalRefs.current.clear();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
@@ -1369,6 +1424,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();
+      localRefsScheduler.drain();
       for (const [sessionId, entry] of prConsumers.current) {
         refreshConsumer(sessionId, entry.deviceId);
       }
@@ -1433,13 +1489,35 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         if (entry.deviceId) refreshConsumer(sessionId, entry.deviceId);
       }
     };
-    const onFocus = () => refreshAll();
+    const resumeLocalReadsIfVisible = () => {
+      if (isWindowCurrentlyHidden()) return;
+      listAllControlRef.current?.resume();
+      localRefsScheduler.onWindowShown();
+    };
+    const pauseLocalReads = () => {
+      listAllControlRef.current?.pause();
+      localRefsScheduler.onWindowHidden();
+    };
+    const onFocus = () => {
+      resumeLocalReadsIfVisible();
+      refreshAll();
+    };
     const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) refreshAll();
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseLocalReads();
+        return;
+      }
+      resumeLocalReadsIfVisible();
+      refreshAll();
     };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
       nativeWindowHiddenRef.current = hidden;
-      if (!hidden) refreshAll();
+      if (hidden) {
+        pauseLocalReads();
+      } else {
+        resumeLocalReadsIfVisible();
+        refreshAll();
+      }
     });
     const link = window.electronAPI?.deviceLink;
     const offPresence = link?.onPresenceChanged?.((snapshot) => {
@@ -1496,7 +1574,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [gate, refreshConsumer, waitingForAssignment]);
+  }, [gate, localRefsScheduler, refreshConsumer, waitingForAssignment]);
 
   const actionsValue = useMemo(
     () => ({

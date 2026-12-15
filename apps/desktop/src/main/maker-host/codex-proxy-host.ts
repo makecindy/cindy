@@ -3089,46 +3089,74 @@ function createCodexResponseObserver(): ResponseObserver {
       done = logProviderServiceTier(ctx, evt.data);
     };
 
-    const drainSse = (flush: boolean) => {
-      const chunks = text.split(/\r?\n\r?\n/);
-      text = chunks.pop() ?? '';
-      for (const item of chunks) {
-        processSseFrame(item);
-        if (done) break;
-      }
-      if (!done && flush && text.trim()) {
-        hadTrailingIncompleteFrame = true;
-        processSseFrame(text);
+    const warnOversized = () => {
+      if (skippedOversized) return;
+      skippedOversized = true;
+      log.warn('codex provider service tier observer skipped oversized response', {
+        reqId: ctx.reqId,
+        threadId: selectedThreadIdFromObserver(ctx),
+        status: ctx.status,
+        bytes: total,
+        maxBytes: CODEX_RESPONSE_OBSERVER_MAX_BYTES,
+      });
+    };
+
+    let frameBytes = 0;
+    let separatorPrefix = '';
+    const appendFrame = (part: string) => {
+      if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) return;
+      frameBytes += Buffer.byteLength(part);
+      if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
         text = '';
+        warnOversized();
+        return;
       }
+      text += part;
+    };
+
+    const ingestSse = (decoded: string) => {
+      const input = separatorPrefix + decoded;
+      let start = 0;
+      for (const boundary of input.matchAll(/\r?\n\r?\n/g)) {
+        appendFrame(input.slice(start, boundary.index));
+        if (frameBytes <= CODEX_RESPONSE_OBSERVER_MAX_BYTES) processSseFrame(text);
+        text = '';
+        frameBytes = 0;
+        if (done) return;
+        start = boundary.index + boundary[0].length;
+      }
+      const rest = input.slice(start);
+      separatorPrefix = /\r?\n\r?$|\r$/.exec(rest.slice(-3))?.[0] ?? '';
+      appendFrame(rest.slice(0, rest.length - separatorPrefix.length));
     };
 
     const ingest = (chunk: Buffer) => {
       if (done) return;
       total += chunk.length;
+      if (isSse) {
+        for (let offset = 0; offset < chunk.length && !done; offset += CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
+          ingestSse(utf8Decoder.write(chunk.subarray(offset, offset + CODEX_RESPONSE_OBSERVER_MAX_BYTES)));
+        }
+        return;
+      }
       if (total > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
-        skippedOversized = true;
         done = true;
-        log.warn('codex provider service tier observer skipped oversized response', {
-          reqId: ctx.reqId,
-          threadId: selectedThreadIdFromObserver(ctx),
-          status: ctx.status,
-          bytes: total,
-          maxBytes: CODEX_RESPONSE_OBSERVER_MAX_BYTES,
-        });
+        warnOversized();
         return;
       }
       text += utf8Decoder.write(chunk);
-      if (isSse) drainSse(false);
     };
 
     return {
       onData: ingest,
       onEnd: () => {
         if (done) return;
-        text += utf8Decoder.end();
         if (isSse) {
-          drainSse(true);
+          appendFrame(separatorPrefix + utf8Decoder.end());
+          if (text.trim()) {
+            hadTrailingIncompleteFrame = true;
+            processSseFrame(text);
+          }
           if (!done && !seenTerminalEvent && !skippedOversized) {
             log.warn('codex responses SSE stream closed before terminal event', {
               ...buildSseDiagnosticFields(),
@@ -3138,7 +3166,7 @@ function createCodexResponseObserver(): ResponseObserver {
           }
           return;
         }
-        const body = parseJsonObject(text);
+        const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
         done = logProviderServiceTier(ctx, body);
       },
