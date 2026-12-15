@@ -325,6 +325,7 @@ function RemoteFileBrowserContent() {
     } else {
       void readCachedListing(maker.fileBrowser.cacheScope, workdir, relPath).then((persisted) => {
         if (cancelled || !persisted || rawEntriesRef.current.length > 0) return;
+        if (getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath) !== persisted) return;
         rawEntriesRef.current = persisted;
         setItems(buildFileBrowserGridItems(persisted, sortModeRef.current, Date.now()));
       });

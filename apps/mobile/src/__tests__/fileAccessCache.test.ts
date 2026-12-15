@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { sharedTaskHostPeer } from "@cindy/device-link";
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -12,6 +13,7 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 }));
 import {
   getCachedListingSync,
+  readCachedListing,
   storeCachedListing,
   getCachedPreviewText,
   storeCachedPreviewText,
@@ -42,6 +44,30 @@ describe("file cache identity", () => {
     ).toBeNull();
     expect(getCachedPreviewText("account-a/device-a", "/same", "a", 2, "device-a")?.lines).toEqual(['private']);
   });
+  it.each(["empty", "replaced"])("keeps a fresh %s listing when a disk read finishes last", async state => {
+    const disk = Promise.withResolvers<string | null>();
+    vi.mocked(AsyncStorage.getItem).mockReturnValueOnce(disk.promise);
+    const key = ["device", "/late", state] as const;
+    const previous = { name: "old", relPath: "old", type: "file" as const, size: 1, mtimeMs: 1 };
+    const fresh = state === "empty" ? [] : [{ ...previous, name: "new", relPath: "new" }];
+    const pending = readCachedListing(...key);
+    storeCachedListing(...key, fresh);
+    disk.resolve(JSON.stringify({ entries: [previous] }));
+    expect(await pending).toEqual(fresh);
+    expect(getCachedListingSync(...key)).toEqual(fresh);
+  });
+
+  it("still restores a cold directory when only a different directory was refreshed", async () => {
+    const disk = Promise.withResolvers<string | null>();
+    vi.mocked(AsyncStorage.getItem).mockReturnValueOnce(disk.promise);
+    const entries = [{ name: "saved", relPath: "saved", type: "file", size: 1, mtimeMs: 1 }];
+    const pending = readCachedListing("device", "/late", "cold");
+    storeCachedListing("device", "/late", "other", []);
+    disk.resolve(JSON.stringify({ entries }));
+    expect(await pending).toEqual(entries);
+    expect(getCachedListingSync("device", "/late", "cold")).toEqual(entries);
+  });
+
   it("does not serve or retain shared-task preview bodies across opens", () => {
     const guest = sharedTaskHostPeer("shared-task", "host");
     const scope = JSON.stringify(["account", guest]);

@@ -64,6 +64,8 @@ export async function readCachedListing(
   const raw = await AsyncStorage.getItem(
     listingStorageKey(workdir, relPath),
   ).catch(() => null);
+  const refreshed = listingMemory.get(listingKey(workdir, relPath));
+  if (refreshed) return refreshed;
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as { entries?: FileBrowserRemoteOpEntry[] };
