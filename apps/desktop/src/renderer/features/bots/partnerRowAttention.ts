@@ -14,10 +14,10 @@ function isPartnerOwnedTask(
   const ref = taskDeviceId ? `${taskDeviceId}::${task.id}` : task.id;
   const follows = scope?.sessionIds?.includes(ref) === true;
   if (scope?.delegatedSessionIds?.includes(ref) && !follows) return false;
-  if (taskDeviceId !== member.deviceId) return follows;
-  if (member.releasedSessionIds?.includes(task.id)) return false;
+  const onTaskDevice = taskDeviceId === member.deviceId;
+  if (onTaskDevice && member.releasedSessionIds?.includes(task.id)) return false;
   const creator = task.createdBySession;
-  return follows || member.followingSessionIds?.includes(task.id) === true
+  return follows || (onTaskDevice && member.followingSessionIds?.includes(task.id) === true)
     || (creator?.botId === member.id && !creator.groupId && (creator.deviceId ?? taskDeviceId) === member.deviceId);
 }
 

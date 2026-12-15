@@ -496,6 +496,49 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it('keeps a task created by one remote Cindy and hosted on another device under its creator', async () => {
+    const task = {
+      id: 'cross-device-cindy-error', title: 'Cross-device Cindy error', status: 'active',
+      createdAt: new Date().toISOString(), deviceLinkDeviceId: 'host-device', deviceLinkConnectionStatus: 'connected',
+      createdBySession: { kind: 'session', botId: 'sender-cindy', sessionId: 'sender-chat', deviceId: 'sender-device' },
+    } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => ({
+      sessionId: task.id, phase: 'error', compactDetail: '', attention: true,
+    }));
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['cindy-devices', summary]]));
+    mocks.remoteBots = [
+      remote('sender-device', 'Computer A', {
+        id: 'sender-cindy', templateId: 'cindy', lastReplyAt: 100, readAt: 100,
+        releasedSessionIds: [task.id],
+      }),
+      remote('host-device', 'Computer B', {
+        id: 'host-cindy', templateId: 'cindy', lastReplyAt: 100, readAt: 100,
+      }),
+    ];
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    mocks.params = { deviceId: 'sender-device', botId: 'sender-cindy' };
+    try {
+      const view = await renderSidebar();
+      expect(screen.getByRole('button', { name: 'Cindy · Computer A' }).getAttribute('aria-current')).toBe('page');
+      expect(screen.queryByRole('button', { name: /Cross-device Cindy error/ })).toBeNull();
+
+      mocks.params = {};
+      mocks.pathname = '/cc-agent';
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+
+      mocks.params = { deviceId: 'host-device', botId: 'host-cindy' };
+      mocks.pathname = null;
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: 'Cindy · Computer B' }).getAttribute('aria-current')).toBe('page');
+      expect(screen.queryByRole('button', { name: /Cross-device Cindy error/ })).toBeNull();
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
   it.each([
     { generation: { phase: 'processing' as const, startedAt: 1 } },
     { teammateActivity: { phase: 'running' as const } },
