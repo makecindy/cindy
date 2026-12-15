@@ -185,6 +185,18 @@ export function WorkerTeamView({
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
   const loadingDevices = !devicesReady && !showingProgress;
+  const deviceScope = JSON.stringify([
+    draftMemoryScope?.key ?? lead.name,
+    existingMemberHostId ?? lead.computer?.isCurrent ?? true,
+  ]);
+  const loadedDevices = useRef<{ scope: string; devices: readonly WorkerTeamDevice[] } | null>(null);
+  const previousDevices = loadedDevices.current?.scope === deviceScope ? loadedDevices.current.devices : undefined;
+  const initialDeviceLoading = loadingDevices && previousDevices === undefined;
+  const displayedDevices = loadingDevices ? previousDevices ?? devices : devices;
+  useEffect(() => {
+    if (!open || loadedDevices.current?.scope !== deviceScope) loadedDevices.current = null;
+    if (open && devicesReady && !showingProgress) loadedDevices.current = { scope: deviceScope, devices };
+  }, [open, deviceScope, devicesReady, showingProgress, devices]);
   const creatingTeam = progress?.running ?? Boolean(activeCreationDeviceIds?.size);
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;
   const leadName = progress?.leadTitle ?? lead.name;
@@ -387,8 +399,8 @@ export function WorkerTeamView({
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const existingDeviceIds = existingMembers?.map(({ executionDeviceId }) => executionDeviceId) ?? [];
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices, ...existingDeviceIds]);
-  const availableDevices = devices.filter(({ online, supported }) => online && supported);
-  const singleDevice = devicesReady && lead.computer?.isCurrent !== false
+  const availableDevices = displayedDevices.filter(({ online, supported }) => online && supported);
+  const singleDevice = (devicesReady || (loadingDevices && previousDevices !== undefined)) && lead.computer?.isCurrent !== false
     && draft.pinnedDevices.length === 0
     && availableDevices.length === 0
     && !draft.members.some(({ values }) => values.executionDeviceId !== null)
@@ -400,12 +412,13 @@ export function WorkerTeamView({
   useEffect(() => {
     if (addDeviceId !== undefined && !canKeepAddOpen) setAddDeviceId(undefined);
   }, [addDeviceId, canKeepAddOpen]);
+  const displayedDeviceIds = new Set(displayedDevices.map(({ deviceId }) => deviceId));
   const unavailableDevices: WorkerTeamDevice[] = [...visibleIds]
-    .filter((deviceId): deviceId is string => deviceId !== null && !deviceById.has(deviceId))
+    .filter((deviceId): deviceId is string => deviceId !== null && !displayedDeviceIds.has(deviceId))
     .map((deviceId) => ({
       deviceId, name: t('orca.rolePill.unknownDevice'), platform: null, supported: false, online: false,
     }));
-  const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
+  const visibleDevices = [...displayedDevices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
   const remainingDevices = availableDevices.filter(({ deviceId }) => !visibleIds.has(deviceId));
   const layoutKey = draftMemoryScope && JSON.stringify([draftMemoryScope.key, existingMemberHostId]);
   useEffect(() => {
@@ -418,7 +431,7 @@ export function WorkerTeamView({
     }
   }, [open, layoutKey, devicesReady, showingProgress, availableDevices.length]);
   const previousCount = layoutKey ? deviceCountBySession.get(layoutKey) : undefined;
-  const showDevicePicker = !showingProgress && (loadingDevices
+  const showDevicePicker = !showingProgress && (initialDeviceLoading
     ? previousCount === undefined || previousCount > visibleDevices.length
     : remainingDevices.length > 0);
   const computerCount = visibleDevices.length + 1;
@@ -814,7 +827,7 @@ export function WorkerTeamView({
     const existingResidents = existingMembers?.filter((member) => member.executionDeviceId === deviceId) ?? [];
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
     const residentCount = residents.length + existingResidents.length;
-    if (loadingDevices && device) return <DevicePlaceholder key={deviceId} columns={memberColumns(residentCount)} />;
+    if (initialDeviceLoading && device) return <DevicePlaceholder key={deviceId} columns={memberColumns(residentCount)} />;
     const status = !device ? 'online' : !device.online ? 'offline' : device.supported ? 'online' : 'needsUpdate';
     const creating = creatingDevices?.has(deviceId);
     const subtitle = <DeviceStatus status={status} protocol={device?.protocol} creating={creating}
@@ -1055,7 +1068,7 @@ export function WorkerTeamView({
                       <div className="worker-team-device-grid" ref={deviceGrid} aria-busy={loadingDevices}>
                         {renderDevice(null)}
                         {visibleDevices.map(renderDevice)}
-                        {showDevicePicker && (loadingDevices ? <DevicePlaceholder /> : (
+                        {showDevicePicker && (initialDeviceLoading ? <DevicePlaceholder /> : (
                           <section aria-label={t('orca.teamView.anotherComputer')} className="grid min-w-0 content-start gap-2 rounded-xl border border-dashed border-[var(--text-tertiary)] bg-[var(--canvas-surface)] p-3">
                             <div className="flex min-w-0 items-center gap-2.5 pb-1">
                               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
@@ -1074,7 +1087,7 @@ export function WorkerTeamView({
                                 className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] px-2.5 py-1.5 text-left text-12 hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
                                 aria-label={`${device.name} ${t('orca.createWorker.deviceOnline')}`}
                                 title={device.name}
-                                disabled={!canAdd}
+                                disabled={!canAdd || loadingDevices}
                                 onClick={() => {
                                   setAutoAddPending(false);
                                   setAddDeviceId(device.deviceId);
