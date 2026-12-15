@@ -181,7 +181,7 @@ export function usePluginEngines(enabled = true): readonly PluginEngineView[] {
 }
 
 interface DeviceCatalogue {
-  revalidate(): Promise<PluginEngineRead>;
+  revalidate(isCurrent?: () => boolean): Promise<PluginEngineRead>;
   read(): Promise<void>;
   ensureLoaded(): void;
   recoverTransport(): void;
@@ -411,10 +411,13 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
   };
   const subscribers = new Map<() => void, { prefetchOnReconnect: boolean; activeDemand: boolean; observeOnly: boolean }>();
   const catalogue: DeviceCatalogue = {
-    async revalidate() {
+    async revalidate(isCurrent) {
       const generation = deviceGeneration;
+      const superseded = () => !isDataOwnerGenerationCurrent(owner) || generation !== deviceGeneration || isCurrent?.() === false;
+      if (pending) await pending;
+      if (superseded()) return { kind: 'superseded' };
       await catalogue.read();
-      if (!isDataOwnerGenerationCurrent(owner) || generation !== deviceGeneration) return { kind: 'superseded' };
+      if (superseded()) return { kind: 'superseded' };
       return { kind: 'current', engines: catalogue.snapshot() };
     },
     read() {
@@ -738,8 +741,8 @@ type PluginEngineRead =
   | { kind: 'superseded' }
   | { kind: 'current'; engines: readonly PluginEngineView[] | null };
 
-export function revalidateRemotePluginEngines(deviceId: string): Promise<PluginEngineRead> {
-  return deviceCatalogue(getDataOwnerGeneration(), deviceId).revalidate();
+export function revalidateRemotePluginEngines(deviceId: string, isCurrent?: () => boolean): Promise<PluginEngineRead> {
+  return deviceCatalogue(getDataOwnerGeneration(), deviceId).revalidate(isCurrent);
 }
 
 export function prefetchRemotePluginEngines(deviceId: string): Promise<void> {

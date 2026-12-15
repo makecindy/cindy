@@ -1131,7 +1131,7 @@ export function ScheduleFormDialog({
       const check = Symbol();
       shareCheck.current = check;
       setCheckingShare(true);
-      const result = await revalidateRemotePluginEngines(key);
+      const result = await revalidateRemotePluginEngines(key, () => shareCheck.current === check);
       if (shareCheck.current !== check) return;
       shareCheck.current = null;
       setCheckingShare(false);

@@ -853,8 +853,37 @@ it('waits for the saved share check and lets a replacement host engine save imme
     providerId: 'acp-plugin:host:engine', modelAgentDeviceId: '',
   }), true, host));
   await act(async () => rejectRead(new Error('[REMOTE_AGENT_SHARE_REMOVED] removed')));
+  expect(invoke.mock.calls.filter(([, channel]) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL)).toHaveLength(1);
   expect(state.warning).not.toHaveBeenCalled();
   expect(onSubmit).toHaveBeenCalledOnce();
+});
+
+it('reads again on save when an earlier successful share response is still in flight', async () => {
+  const host = 'automation-host';
+  state.catalogHostDeviceId = host;
+  const onSubmit = vi.fn();
+  const engine = {
+    key: 'agy:engine', providerId: 'acp-plugin:agy:engine', name: 'AGY', ghostId: 'agy', harnessId: 'engine',
+    availability: { state: 'available' }, models: [{ id: 'neon', displayName: 'Neon' }],
+    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+  };
+  let finishOpening!: (engines: typeof engine[]) => void;
+  const opening = new Promise<typeof engine[]>(resolve => { finishOpening = resolve; });
+  const read = vi.fn().mockResolvedValueOnce(opening).mockResolvedValue([]);
+  const invoke = vi.fn(async (_host: string, channel: string) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL ? read() : []);
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  render(<ScheduleFormDialog open initial={schedule({
+    agentKind: 'acp', providerId: engine.providerId, model: 'neon', modelAgentKind: 'acp',
+    agentDeviceId: 'share:team', modelAgentDeviceId: 'share:team',
+  })} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />);
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const save = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  await act(async () => finishOpening([engine]));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable');
 });
 
 it.each([
