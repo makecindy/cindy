@@ -2757,6 +2757,7 @@ function markPeerUntrustedTransport(deviceId: string): void {
   if (untrustedTransportDevices.has(deviceId)) return;
   untrustedTransportDevices.add(deviceId);
   broadcast(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, { deviceId, untrusted: true });
+  responsivenessTracker?.clearDevice(deviceId);
 }
 
 export function clearPeerUntrustedTransport(deviceId: string): void {

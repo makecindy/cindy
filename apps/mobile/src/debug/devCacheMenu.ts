@@ -6,6 +6,7 @@ import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
 import { clearMobileModelQuotaCache } from '@/session/mobileModelQuotaCache';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { clearPluginResultCardCache } from '@/session/pluginResultCardCache';
+import { clearCloudComputerEntryCache } from '@/device-link/cloudComputerEntry';
 import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { clearPersistedRegisteredProjectsCache } from '@/session/registeredProjectsCache';
 import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
@@ -29,6 +30,7 @@ export function registerDevCacheMenu(): void {
         await clearMobileModelQuotaCache().catch(() => undefined);
         await clearPersistedRegisteredProjectsCache().catch(() => undefined);
         clearWorktreeRepoCache();
+        await clearCloudComputerEntryCache();
         DevSettings.reload();
       } catch (error) {
         console.error('[dev-cache-menu] clear caches failed:', error);

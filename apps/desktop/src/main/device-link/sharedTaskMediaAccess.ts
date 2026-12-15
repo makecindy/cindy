@@ -6,6 +6,7 @@ import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 import { getDbClient } from '../localDb/client/current.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
 import { sharedTaskReferencesFile } from './sharedTaskFileReferences.js';
+import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 
 function deny(): never { throw new Error('[PERMISSION_DENIED] Media does not belong to this shared task'); }
 
@@ -40,7 +41,12 @@ export async function assertSharedTaskMedia(url: string, capture: SharedTaskPeer
   if (parsed.searchParams.has('remoteHostId')) deny();
   const requested = parsed.searchParams.get('path');
   if (!requested || !path.isAbsolute(requested)) deny();
-  const [file, root] = await Promise.all([realpath(requested), realpath(snapshot.workingDir)]);
+  const [resolvedFile, root] = await Promise.all([
+    resolveRealpathWithPercentFallback(requested, { realpathFn: realpath }),
+    realpath(snapshot.workingDir),
+  ]);
+  if (!resolvedFile.ok) throw resolvedFile.error;
+  const file = resolvedFile.realPath;
   const relative = path.relative(root, file);
   if (!capture.isCurrent()) deny();
   if (relative.startsWith('..') || path.isAbsolute(relative)) {

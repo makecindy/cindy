@@ -1,5 +1,11 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
+import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
+import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker';
+import type { AgentEvent } from '@cindy/maker-core';
+import { relayRunFailureOf } from '../../remote-agent/host/groupRelay';
+import { decideProviderGroupFailure, mixedPoolRecoveryDisposition } from '../failurePolicy';
 import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
 import { createAutomaticContinueEligibility, type CompanionFailoverSnapshot } from '../../maker-ipc/automaticContinueEligibility';
 
@@ -193,6 +199,46 @@ describe('companion group failover eligibility', () => {
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
     return { ...h, companion, state, eligibility, eligibilityDeps: deps };
   }
+
+  it('keeps a Claude sign-in refusal on the original session even with another connected member', async () => {
+    const h = companionHarness();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      rt: newRuntimeState(), tracker: new UsageTracker(),
+      turn: {
+        text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false, hasEmittedText: false, uiEmittedText: '',
+        pendingApiError: null, interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+      },
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, getModel: () => MODEL, getEffort: () => 'high',
+      getPermissionMode: () => 'auto', onSessionId: vi.fn(), getSdkSessionId: () => undefined, getLogTitle: () => undefined,
+    };
+    translateSdkMessage({
+      type: 'assistant', error: 'invalid_request', apiError: 'stored_login_refused',
+      apiErrorParams: { refusal: 'session_owner_profile', account: 'private-account', organization: 'private-org' },
+      message: { content: [{ type: 'text', text: 'private-account' }] },
+    }, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true }, queue, ctx);
+    queue.end();
+    const relayed = [];
+    for await (const event of queue) {
+      const failure = relayRunFailureOf(event);
+      if (failure) relayed.push(failure);
+    }
+    expect(relayed).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: expect.stringContaining('new session'),
+    }]);
+    expect(JSON.stringify(relayed)).not.toContain('private-');
+    const failure = relayed[0]!;
+    expect(decideProviderGroupFailure(failure, 'run')).toEqual({ action: 'stay', why: 'session-login-mismatch' });
+    expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
+    expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
+    await h.service.onTurnError('s1', failure, 1);
+    await h.service.onTurnError('s1', failure, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+  });
 
   it.each(['canonical', 'thread'])('relocates a failed %s input once without scheduling quota recovery', async role => {
     const h = companionHarness(role);

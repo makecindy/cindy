@@ -1,6 +1,4 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
-import { useState, type ReactElement } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
@@ -14,7 +12,7 @@ import {
 import { toast } from '@/lib/toast';
 import { PERSONAL_FEISHU_CONNECTION_ID, type FeishuReplySetting } from '../../../shared/botImConnection';
 
-function FeishuReplyRows({ id }: { id: string }) {
+export function FeishuReplyRows({ id }: { id: string }) {
   const { t } = useTranslation();
   const api = botImConnectionApi();
   const { payload, apply } = useBotImConnections(api);
@@ -61,41 +59,5 @@ export function PersonalFeishuReplySection() {
         <FeishuReplyRows id={PERSONAL_FEISHU_CONNECTION_ID} />
       </SettingsCard>
     </SettingsSection>
-  );
-}
-
-export function FeishuConnectionDialog({ id, title, companion, onOpenBot, children }: {
-  id: string;
-  title: string;
-  companion: string;
-  onOpenBot?: () => void;
-  children: ReactElement;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Dialog.Root>
-      <Dialog.Trigger asChild>{children}</Dialog.Trigger>
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          onPointerDownOutside={(event) => event.preventDefault()}
-          className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(420px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <Dialog.Title className="min-w-0 break-words text-16 font-medium text-[var(--confirm-title)]">{title}</Dialog.Title>
-            <Dialog.Close aria-label={t('bots.close')} className="-my-1 -mr-1 flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
-              <X size={16} aria-hidden />
-            </Dialog.Close>
-          </div>
-          <SettingsCard className="min-h-0 overflow-y-auto">
-            <FeishuReplyRows id={id} />
-            {onOpenBot && (
-              <SettingsRow title={t('settings.imBot.replyTarget.openCompanion', { name: companion })} chevron onClick={onOpenBot} />
-            )}
-          </SettingsCard>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
   );
 }
