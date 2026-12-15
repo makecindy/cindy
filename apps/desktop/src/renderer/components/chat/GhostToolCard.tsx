@@ -31,6 +31,7 @@ import { GhostCardPromptPanel } from './GhostCardHostPrompts';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 import { toast } from '@/lib/toast';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -286,33 +287,101 @@ function GhostCardCanvas({
   }
   formState.current.values = mergeGhostCardFormValues(formState.current.values, formState.current.base, incoming);
   formState.current.base = incoming;
-  useEffect(() => {
-    if (!mail?.pendingSend || busy?.actionId === `mail:now:${mail.key}`) return;
+  const syncPendingSendCountdownRef = useRef<(() => void) | null>(null);
+  const activeMailCountdownRef = useRef({ mail, busyActionId: busy?.actionId });
+  activeMailCountdownRef.current = { mail, busyActionId: busy?.actionId };
+  useLayoutEffect(() => {
+    if (!mail?.pendingSend || busy?.actionId === `mail:now:${mail.key}`) {
+      syncPendingSendCountdownRef.current = null;
+      return;
+    }
+    const pendingSend = mail.pendingSend;
+    let disposed = false;
+    let shown = isWindowShown();
+    let timer: number | null = null;
     let animatedFill: HTMLElement | null = null;
     let animation: Animation | undefined;
-    const update = () => {
-      const doc = iframeRef.current?.contentDocument;
-      const status = doc?.querySelector('body > div:last-child > div:last-child > span');
-      if (status) status.textContent = mailCardStatus(mail);
-      const track = doc?.querySelector('[data-mail-progress]');
-      const fill = track?.firstElementChild as HTMLElement | null;
-      if (!track || !fill) return;
-      const progress = 1 - mailSendRemainingFraction(mail);
-      track.closest('button')?.setAttribute('aria-label', `${mail.pendingSend!.sendNowLabel}, ${mailCardStatus(mail)}`);
-      fill.style.transform = `scaleX(${progress})`;
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        animation?.cancel();
-        animatedFill = null;
-      } else if (animatedFill !== fill) {
-        animation?.cancel();
-        animatedFill = fill;
-        animation = fill.animate([{ transform: `scaleX(${progress})` }, { transform: 'scaleX(1)' }],
-          { duration: Math.max(0, mail.pendingSend!.deadline - Date.now()), fill: 'forwards' });
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
       }
     };
-    update();
-    const timer = window.setInterval(update, 250);
-    return () => { window.clearInterval(timer); animation?.cancel(); };
+
+    const stopAnimation = () => {
+      animation?.cancel();
+      animation = undefined;
+      animatedFill = null;
+    };
+
+    const sync = () => {
+      clearTimer();
+      if (
+        disposed ||
+        !shown ||
+        activeMailCountdownRef.current.mail !== mail ||
+        activeMailCountdownRef.current.busyActionId === `mail:now:${mail.key}`
+      ) {
+        return;
+      }
+      const now = Date.now();
+      const remainingMs = Math.max(0, pendingSend.deadline - now);
+      const statusText = mailCardStatus(mail, now);
+      const doc = iframeRef.current?.contentDocument;
+      const status = doc?.querySelector('body > div:last-child > div:last-child > span') ?? null;
+      if (status && status.textContent !== statusText) {
+        status.textContent = statusText;
+      }
+      const track = doc?.querySelector('[data-mail-progress]');
+      const fill = track?.firstElementChild as HTMLElement | null;
+      if (track && fill) {
+        const progress = 1 - mailSendRemainingFraction(mail, now);
+        const button = track.closest('button');
+        const ariaLabel = `${pendingSend.sendNowLabel}, ${statusText}`;
+        if (button && button.getAttribute('aria-label') !== ariaLabel) {
+          button.setAttribute('aria-label', ariaLabel);
+        }
+        const targetTransform = `scaleX(${progress})`;
+        if (remainingMs <= 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          stopAnimation();
+          if (fill.style.transform !== targetTransform) {
+            fill.style.transform = targetTransform;
+          }
+        } else if (animatedFill !== fill) {
+          stopAnimation();
+          fill.style.transform = targetTransform;
+          animatedFill = fill;
+          animation = fill.animate([{ transform: targetTransform }, { transform: 'scaleX(1)' }],
+            { duration: remainingMs, fill: 'forwards' });
+        }
+      }
+      if (remainingMs > 0) {
+        const remainder = remainingMs % 1000;
+        const delayMs = remainder === 0 ? 1000 : remainder;
+        timer = window.setTimeout(sync, delayMs);
+      }
+    };
+
+    syncPendingSendCountdownRef.current = sync;
+    const unsubscribeVisibility = subscribeWindowShown((nextShown) => {
+      shown = nextShown;
+      if (!nextShown) {
+        clearTimer();
+        stopAnimation();
+      } else {
+        sync();
+      }
+    });
+    sync();
+
+    return () => {
+      disposed = true;
+      syncPendingSendCountdownRef.current = null;
+      clearTimer();
+      stopAnimation();
+      unsubscribeVisibility();
+    };
   }, [mail, busy?.actionId]);
   useEffect(() => {
     if (!mail) {
@@ -337,7 +406,7 @@ function GhostCardCanvas({
     rect: { top: number; left: number; width: number; height: number };
   } | null>(null);
   const promptSourceElRef = useRef<HTMLElement | null>(null);
-  const [sessionLinks, setSessionLinks] = useState<HTMLElement[]>([]);
+  const [sessionLinks, setSessionLinks] = useState<Array<{ element: HTMLElement; href: string }>>([]);
   const openCardLink = (url: string): void => {
     void window.electronAPI.openExternal(url).then((res) => {
       if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
@@ -764,14 +833,18 @@ function GhostCardCanvas({
         );
       });
     });
-    const taskLinks: HTMLElement[] = [];
+    const taskLinks: Array<{ element: HTMLElement; href: string }> = [];
     if (allowExternalLinks) doc.querySelectorAll<HTMLElement>('[data-ghost-link], [data-ghost-session-link]').forEach((el) => {
-      if (ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '') ||
-          (ghostCardSessionLinkId(el.dataset.ghostLink ?? '') && !el.dataset.ghostAction)) {
+      const sessionHref = ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')
+        ? (el.dataset.ghostSessionLink ?? '')
+        : ghostCardSessionLinkId(el.dataset.ghostLink ?? '') && !el.dataset.ghostAction
+          ? (el.dataset.ghostLink ?? '')
+          : '';
+      if (sessionHref) {
         el.style.cursor = 'pointer';
         el.setAttribute('tabindex', '0');
         el.setAttribute('role', 'link');
-        taskLinks.push(el);
+        taskLinks.push({ element: el, href: sessionHref });
         return;
       }
       if (el.dataset.ghostAction) return;
@@ -798,7 +871,10 @@ function GhostCardCanvas({
         }
       });
     });
-    setSessionLinks(previous => previous.length === taskLinks.length && previous.every((el, i) => el === taskLinks[i]) ? previous : taskLinks);
+    setSessionLinks(previous => previous.length === taskLinks.length
+      && previous.every((entry, i) => entry.element === taskLinks[i].element && entry.href === taskLinks[i].href)
+      ? previous
+      : taskLinks);
     measureHeight();
   }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
   attachClickBridgeRef.current = attachClickBridge;
@@ -838,6 +914,7 @@ function GhostCardCanvas({
     }
     syncSettingsButton(doc);
     attachClickBridge();
+    syncPendingSendCountdownRef.current?.();
     const current = busyRef.current;
     if (current) {
       applyGhostCardBusyVisual(doc, current);
@@ -990,7 +1067,9 @@ function GhostCardCanvas({
               : t('chat.ghostCall.actionUnconfirmed')}
         </div>
       ) : null}
-      {sessionLinks.map((element, index) => <GhostCardSessionLink key={index} element={element} />)}
+      {sessionLinks.map(({ element, href }, index) => (
+        <GhostCardSessionLink key={index} element={element} href={href} defaultDeviceId={remote?.deviceId} />
+      ))}
       {gallerySrcs.map((src, imageIndex) => (
         <span
           key={ghostCardGalleryId(callId, imageIndex)}

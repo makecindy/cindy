@@ -1,14 +1,21 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import {
+  isIndependentSchedulerOrigin,
+  TRUSTED_DESKTOP_QUEUE_ORIGIN,
+  type TrustedDesktopQueueOriginReceipt,
+} from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -76,6 +83,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -119,7 +127,14 @@ import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js'
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
 import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  restoreAutoReviewUserIntent,
+  restoreDelegatedAutoReviewIntent,
+  restoreInterruptedContinuationScope,
+  type AutoReviewHistory,
+} from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
@@ -181,6 +196,7 @@ type MakerSendOptions = {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
@@ -202,7 +218,9 @@ type MakerSendOptions = {
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('@cindy/maker-core').SendOptions[typeof PI_CACHE_RECOVERY_EXPECTATION];
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
+  readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
@@ -245,6 +263,7 @@ type MakerSendOptions = {
     expectedInputGeneration?: unknown;
     autoResume?: unknown;
     automaticReplaySourceClientId?: string;
+    handoffRetryClientId?: string;
     autoResumeInfo?: unknown;
     recoveryCheckpoint?: unknown;
     origin?: unknown;
@@ -456,11 +475,27 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    cleanSafetyRebuild?: {
+      retryClientId?: string;
+      refusedTurnClientId?: string;
+      onlyIfTrailingRefusal?: boolean;
+    };
   }): Promise<void>;
+  prepareCleanSafetyRebuild?(sessionId: string, options?: {
+    retryClientId?: string;
+    refusedTurnClientId?: string;
+    onlyIfTrailingRefusal?: boolean;
+    signal?: AbortSignal;
+  }): Promise<boolean | void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
-  prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
+  prepareUnhealthySession?(
+    sessionId: string,
+    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+    freshInputClientId?: string,
+  ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
+  promoteProjectQuery?(sessionId: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined>;
   peekPendingHandoff?(sessionId: string, retryClientId?: string): Promise<string | null>;
   consumePendingHandoff?(sessionId: string): void;
   peekWorkingDirectoryRecoveryNote?(sessionId: string, workingDir: string): string | null;
@@ -704,9 +739,22 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
   const cause = error.cause;
   if (cause instanceof AcpConnectionClosedError && cause.info.hostStopReason === 'byok-model-relay-revoked') {
     const outcome = createHostSendFailure(code, cause.message);
-    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: byokModelRelayErrorReason(cause.info.byokBindingRemoved) });
     return toCompatibleMakerSendResult(outcome);
   }
+}
+
+function startupFailureMessage(error: unknown, fallback: string): string {
+  if (error instanceof PluginEngineAccountModelUnavailableError) {
+    return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
+  }
+  if (error instanceof DeviceLinkError) {
+    if (error.code === 'CHANNEL_NOT_ALLOWED' || remoteAgentLinkGuidanceCode(error.code)) {
+      return remoteAgentLinkError(error).message;
+    }
+    return error.message.startsWith(`[${error.code}]`) ? error.message : `[${error.code}] ${error.message}`;
+  }
+  return error instanceof Error ? error.message : fallback;
 }
 
 function stoppedSubscriptionAdmission(error: unknown) {
@@ -1019,7 +1067,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'REHYDRATE_FAILED',
-            err instanceof Error ? err.message : 'rehydrate failed',
+            startupFailureMessage(err, 'rehydrate failed'),
             replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
@@ -1162,7 +1210,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
-            err instanceof Error ? err.message : 'lazy create failed',
+            startupFailureMessage(err, 'lazy create failed'),
             replayScope || remoteAgentDeviceId
               ? {
                   ...(replayScope ? { startupReplayScope: replayScope } : {}),
@@ -1256,6 +1304,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const requestedSendOpts = { ...((sendOpts ?? {}) as MakerSendOptions) };
       if (!requestedSendOpts.signal?.aborted) {
         await deps.restoreArchivedSessionForSend?.(sessionId);
+        if (deps.promoteProjectQuery && !requestedSendOpts.signal?.aborted) {
+          const directory = await deps.promoteProjectQuery(sessionId, requestedSendOpts.signal, (createOpts as CreateOpts | undefined)?.workingDir);
+          if (directory) {
+            const original = (createOpts as CreateOpts | undefined) ?? await deps.readWorkingDirectoryRecoveryCreateOpts(sessionId);
+            createOpts = { ...original, id: sessionId, workingDir: directory, resumeSessionId: undefined };
+          }
+        }
       }
       const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
@@ -1272,20 +1327,42 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const clientId = typeof rawClientId === 'string' ? rawClientId : undefined;
       const nextInput = typeof message === 'string' ? message
         : message && typeof message === 'object' && 'content' in message ? message.content : undefined;
-      const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
+      const nextInputText = typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput);
+      const nextInputChars = nextInputText.length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      const safetyRebuild = requestedSendOpts.cleanSafetyRebuild;
+      const isContinueAfterErrorPrompt =
+        !safetyRebuild
+        && (extractPlainText(nextInput).trim() === CONTINUE_AFTER_ERROR_PROMPT
+          || extractPlainText(requestedSendOpts.persistUserMessage?.content).trim() === CONTINUE_AFTER_ERROR_PROMPT);
+      const cleanSafetyRebuildRequest = safetyRebuild || isContinueAfterErrorPrompt
+        ? (() => {
+            const retryClientId = typeof safetyRebuild === 'object'
+              ? safetyRebuild.retryClientId
+              : (requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId);
+            const refusedTurnClientId = typeof safetyRebuild === 'object'
+              ? safetyRebuild.refusedTurnClientId
+              : undefined;
+            return {
+              ...(retryClientId ? { retryClientId } : {}),
+              ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
+              ...(isContinueAfterErrorPrompt ? { onlyIfTrailingRefusal: true as const } : {}),
+            };
+          })()
+        : undefined;
       if (!sessionRuntimeGenerationMatches(sessionId, requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION])) return supersededAcpRetry();
       try {
         await deps.applyPendingAgentSwitch?.(
           sessionId,
-          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume ? {
+          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume || cleanSafetyRebuildRequest ? {
             ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
             ...(scheduled ? { scheduled: true } : {}),
             ...(clientId ? { clientId } : {}),
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(cleanSafetyRebuildRequest ? { cleanSafetyRebuild: cleanSafetyRebuildRequest } : {}),
           } : undefined,
         );
       } catch (error) {
@@ -1293,6 +1370,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
           busySessionIds: error.sessionIds,
         }));
+      }
+      if (cleanSafetyRebuildRequest && !requestedSendOpts.signal?.aborted) {
+        await deps.prepareCleanSafetyRebuild?.(sessionId, {
+          ...cleanSafetyRebuildRequest,
+          ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
+        });
       }
       try {
         const promptPreparation = deps.prepareRuntimePrompt?.(sessionId);
@@ -1320,11 +1403,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
+      const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
+      const freshInputClientId = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
+        !isAutoResume && !isSharedTask && !requestedSendOpts.directSessionRecovery &&
+        !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
+        (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
+        requestedSendOpts.persistUserMessage?.delivery !== 'steer' &&
+        !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
+        ? clientId : undefined;
       try {
         await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined);
+        } : undefined, freshInputClientId);
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
@@ -1676,7 +1767,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
-        ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
+        ? (await deps.peekPendingHandoff?.(
+            sessionId,
+            requestedSendOpts.persistUserMessage?.handoffRetryClientId
+              ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
+          )) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
@@ -1924,7 +2019,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : mainOwnedSendContext?.origin.kind === 'desktop' ? mainOwnedSendContext.rawChannelText : undefined;
       const autoReviewSourceContent = so[AUTO_REVIEW_SOURCE_CONTENT]
         ?? (typeof normalized === 'string' ? normalized : normalized.content) as UserMessage['content'];
-      let restoredAutoReviewIntent = so[AUTO_REVIEW_USER_INTENT];
+      let restoredAutoReviewIntent = persistUserMessage?.sharedTaskAuthor ? '' : so[AUTO_REVIEW_USER_INTENT];
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
@@ -1956,10 +2051,31 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return routineIntent ?? restoreAutoReviewUserIntent(history);
       } : undefined;
       if (resolveScheduledIntent) restoredAutoReviewIntent = undefined;
+      const forwardedReceipt = persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
+      const hasInterruptedReceipt =
+        so[AUTO_REVIEW_INTERRUPTED_CONTINUATION] === true
+        || (typeof forwardedReceipt === 'object'
+          && forwardedReceipt !== null
+          && forwardedReceipt.kind === 'delegated-continuation'
+          && forwardedReceipt.interrupted === true);
+      const interruptedTurnContinuation = !so.origin
+        && !so.feishuGuestScope
+        && !so.channelGuestInput
+        && !persistUserMessage?.sourcePlugin
+        && !persistUserMessage?.sharedTaskAuthor
+        && !persistUserMessage?.botTaskCoordination
+        && hasInterruptedReceipt;
+      let applyInterruptedScope = false;
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
         const history = await deps.readAutoReviewHistory?.(sessionId) ?? [];
-        restoredAutoReviewIntent = restoreAutoReviewUserIntent(history);
+        if (interruptedTurnContinuation) {
+          const restored = restoreInterruptedContinuationScope(history);
+          restoredAutoReviewIntent = restored.intent;
+          applyInterruptedScope = Boolean(deps.readAutoReviewHistory) && (restored.intent === '' || restored.scoped);
+        } else {
+          restoredAutoReviewIntent = restoreDelegatedAutoReviewIntent(history);
+        }
       }
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && isOrdinaryUserTurn && trustedUserText !== undefined
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
@@ -2189,7 +2305,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 return intent;
               } } : {}),
           [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
-          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
+          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !resolveScheduledIntent
+            ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
+            : {}),
           ...(so[INHERITED_CAPABILITY_SELECTION] !== undefined
             ? { [INHERITED_CAPABILITY_SELECTION]: so[INHERITED_CAPABILITY_SELECTION] }
             : {}),
@@ -2290,6 +2408,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(dispatchRoute ? { dispatchRoute } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
+                        ...(so.feishuGuestScope && !additionalPersistRows.includes(row) ? { feishuGuestScope: so.feishuGuestScope } : {}),
+                        ...(so.channelGuestInput && !additionalPersistRows.includes(row) ? { channelGuestInput: true } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true
                           ? { voiceDictation: true }
@@ -2298,13 +2418,23 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
                         ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),
                         ...(additionalPersistRows.length ? { queuedBatchHeadClientId: headBatchClientId } : {}),
-                        ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
-                          ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
-                          : scheduledOrigin
+                        ...(scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
-                          : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
-                            ? { autoReviewUserText: { kind: 'delegated-continuation' } }
-                          : rowAuthoredText !== undefined ? { autoReviewUserText: rowAuthoredText } : {}),
+                          : persistUserMessage[FORWARDED_REQUEST_RECEIPT]
+                            ? {
+                                autoReviewUserText: interruptedTurnContinuation
+                                  && typeof persistUserMessage[FORWARDED_REQUEST_RECEIPT] === 'object'
+                                  && persistUserMessage[FORWARDED_REQUEST_RECEIPT].kind === 'delegated-continuation'
+                                  ? { ...persistUserMessage[FORWARDED_REQUEST_RECEIPT], interrupted: true }
+                                  : persistUserMessage[FORWARDED_REQUEST_RECEIPT],
+                              }
+                            : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
+                              ? {
+                                  autoReviewUserText: interruptedTurnContinuation
+                                    ? { kind: 'delegated-continuation', interrupted: true }
+                                    : { kind: 'delegated-continuation' },
+                                }
+                            : rowAuthoredText !== undefined ? { autoReviewUserText: rowAuthoredText } : {}),
                         sdkSessionId: persistUserMessage.sdkSessionId,
                         ...(persistUserMessage.delivery
                           ? { delivery: persistUserMessage.delivery }
@@ -2423,11 +2553,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               err: err instanceof Error ? err.message : String(err),
             });
           }
+          if (pendingHandoff !== null) deps.consumePendingHandoff?.(sessionId);
+          wireNotePlan?.commit();
         }
-        if (attachedHandoff.attached && sendResult.accepted) {
-          deps.consumePendingHandoff?.(sessionId);
-        }
-        if (sendResult.accepted) wireNotePlan?.commit();
         if (workdirRecoveryNote && sendResult.accepted) {
           deps.consumeWorkingDirectoryRecoveryNote?.(sessionId, workdirRecoveryNote);
         }

@@ -66,6 +66,30 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
+  it.each(['request', 'cancel', 'delete'])('rejects a retired %s while another migration still holds the lock', async kind => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      let valid = true;
+      const check = () => { if (!valid) throw new Error('original grant retired'); };
+      const remove = vi.fn(async () => {});
+      const waiting = kind === 'cancel' ? cancelWorkspaceMove(owner, bot, check)
+        : kind === 'delete' ? withWorkspaceMoveDeletion(owner, bot, check, remove)
+        : requestWorkspaceMove(owner, bot, target, check);
+      valid = false;
+      await expect(waiting).rejects.toThrow('original grant retired');
+      expect(remove).not.toHaveBeenCalled();
+      expect((await workspaceMoveStatus(owner, bot)).phase).toBe('none');
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
   it('publishes a managed receipt only after pairing and checks it under the writer lock before every recovery mutation', async () => {
     await expect(requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
       throw new Error('lost coverage');
@@ -252,6 +276,12 @@ describe('offline workspace relocation', () => {
     expect(await fs.realpath(source)).toBe(await fs.realpath(target));
   });
 
+  async function sameReceipt(candidate: string, journal: string) {
+    if (path.basename(candidate) !== path.basename(journal)) return false;
+    const [actual, expected] = await Promise.all([candidate, journal].map(file => fs.stat(path.dirname(file), { bigint: true })));
+    return actual.dev === expected.dev && actual.ino === expected.ino;
+  }
+
   it.each(['other', 'default'] as const)('restores the last committed location when committing %s fails', async (destination) => {
     await moveTo(target);
     const nextTarget = destination === 'default' ? source : path.join(path.dirname(target), 'second-move');
@@ -260,7 +290,7 @@ describe('offline workspace relocation', () => {
     const journal = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === journal.file) {
+      if (await sameReceipt(String(to), journal.file)) {
         const value = JSON.parse(await fs.readFile(from, 'utf8'));
         if (value.phase === 'completed') throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       }
@@ -328,7 +358,7 @@ describe('offline workspace relocation', () => {
     const { file } = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === file) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      if (await sameReceipt(String(to), file)) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       return rename(from, to);
     });
     await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
@@ -366,7 +396,7 @@ describe('offline workspace relocation', () => {
       const { file } = await receipt();
       const rename = fs.rename.bind(fs);
       vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (String(to) === file) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        if (await sameReceipt(String(to), file)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
         return rename(from, to);
       });
       await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
@@ -394,7 +424,7 @@ describe('offline workspace relocation', () => {
     const { file } = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === file && JSON.parse(await fs.readFile(from, 'utf8')).phase === 'completed')
+      if (await sameReceipt(String(to), file) && JSON.parse(await fs.readFile(from, 'utf8')).phase === 'completed')
         throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       return rename(from, to);
     });

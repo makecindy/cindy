@@ -115,7 +115,11 @@ vi.mock('../BotDeleteDialog', () => ({
     bot ? <div data-testid="bot-delete-dialog">{bot.name}</div> : null,
 }));
 
-import { TeammatesSection } from '../TeammatesSection';
+import type { Session } from '@/lib/ccAgent.types';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+import * as sidebarVisibility from '../companionSidebarVisibility';
+import * as workspaceData from '../useBotWorkspaceData';
+import { TeammatesSection, localCompanionAvatarProps } from '../TeammatesSection';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
@@ -153,8 +157,8 @@ function bot(fixture: BotFixture) {
 
 let messageListeners: Array<(payload: unknown) => void> = [];
 
-async function renderSidebar() {
-  const view = render(<TeammatesSection />);
+async function renderSidebar(props?: Parameters<typeof TeammatesSection>[0]) {
+  const view = render(<TeammatesSection {...props} />);
   await waitFor(() => expect(view.container.querySelector('button')).not.toBeNull());
   return view;
 }
@@ -226,6 +230,43 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('local companion avatar props', () => {
+  it('keeps only the fields the avatar state machine reads', () => {
+    const profile = bot({ id: 'writer', name: 'Writer' }) as unknown as import('../botStore').BotProfile;
+    const activities = new Map([
+      ['writer-chat', {
+        sessionId: 'writer-chat',
+        phase: 'completed',
+        workingPhase: 'thinking',
+        lastActivityAtMs: 5000,
+        turnGeneration: 7,
+        gracefulStopState: 'none',
+        currentActionSummary: '整理回复',
+        compactDetail: '整理回复',
+        attention: true,
+        workflow: null,
+        startedAtMs: 1000,
+        source: 'local',
+      }],
+    ]) as unknown as ReadonlyMap<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity>;
+    const activity = localCompanionAvatarProps(profile, activities);
+    expect(activity).toEqual({
+      phase: 'completed',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 5000,
+      gracefulStopState: 'none',
+      turnGeneration: 7,
+      sessionId: 'writer-chat',
+    });
+    expect(activities.size).toBe(1);
+  });
+
+  it('returns null when the companion has no session activity', () => {
+    const profile = bot({ id: 'writer', name: 'Writer' }) as unknown as import('../botStore').BotProfile;
+    expect(localCompanionAvatarProps(profile, new Map())).toBeNull();
+  });
+});
+
 describe('one Cindy entry across devices', () => {
   it('keeps cloud recovery separate from the legacy Cindy picker', async () => {
     mocks.profiles = [{ ...bot({ id: 'legacy-local', name: 'Legacy local' }), templateId: 'cindy' },
@@ -240,6 +281,59 @@ describe('one Cindy entry across devices', () => {
   const remote = (deviceId: string, deviceName: string, extra = {}) => ({
     id: 'cindy-default', deviceId, deviceName, name: 'Cindy', avatar: '🤖', avatarColor: 'violet',
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const project = (hasPendingChoice: boolean) => {
+      if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR, lastMessageRole: 'assistant', hasPendingChoice }];
+      if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR, teammateActivity: { phase: 'completed' }, hasPendingChoice })];
+    };
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      project(true);
+      const view = await renderSidebar();
+      expect(view.container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
+      project(false);
+      view.rerender(<TeammatesSection />);
+      expect(view.container.querySelector('[data-companion-live-cat="awaiting"]')).toBeNull();
+    } finally { visible.mockRestore(); }
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('reflects a nested pending decision in the %s badge and avatar', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';
+    if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR }];
+    if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set(), new Map([[child.id, 'awaiting']]), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[rowKey, summary]]));
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      const { container } = await renderSidebar();
+      expect(container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+      expect(container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
+      const toggle = screen.getByTestId('bot-nested-toggle');
+      const childButton = { name: /Child/ };
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByRole('button', childButton)).toBeTruthy();
+      const row = screen.getByTestId('bot-nested-task-row');
+      const setData = vi.fn();
+      fireEvent.dragStart(row, { dataTransfer: { setData } });
+      expect(setData).toHaveBeenCalledWith(expect.any(String), child.id);
+      fireEvent.dragEnd(row);
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('button', childButton)).toBeNull();
+    } finally {
+      tasks.mockRestore();
+      visible.mockRestore();
+    }
   });
 
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
@@ -924,17 +1018,17 @@ describe('TeammatesSection rows', () => {
     expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
     expect(screen.getByText(preview)).toBeTruthy();
     const taskButton = { name: (name: string) => name.includes(task.title) };
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
-
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', taskButton)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
     expect(screen.getByText(preview)).toBeTruthy();
 
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', taskButton)).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
@@ -1729,7 +1823,22 @@ it('opens local Cindy directly to canonical chat from the merged device row', as
   });
 });
 
-it('keeps a collapsed active partner tasks entry reachable when the teammates section is collapsed', async () => {
+it('hides partner tasks when collapsing the teammates section across icons and list modes', async () => {
+  const unreadTask = {
+    id: 'partner-unread-task',
+    title: 'Unread partner task',
+    status: 'active',
+    workingDir: '/tmp/app',
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T00:30:00.000Z',
+    lastActivityAt: '2026-12-08T00:30:00.000Z',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'unread-bot-chat',
+      botId: 'unread-bot',
+      botName: 'Unread Bot',
+    },
+  };
   const runningTask = {
     id: 'partner-active-1',
     title: 'Build partner release',
@@ -1745,17 +1854,21 @@ it('keeps a collapsed active partner tasks entry reachable when the teammates se
       botName: 'Quiet Bot',
     },
   };
+  const listSessions = vi.fn(async () => [unreadTask, runningTask]);
   (window.electronAPI.localDb as Record<string, unknown>).sessions = {
-    list: vi.fn(async () => [runningTask]),
+    list: listSessions,
   };
-  mocks.running = new Map([['partner-active-1', { isRunning: true }]]);
+  mocks.running = new Map([
+    ['partner-unread-task', { isRunning: true }],
+    ['partner-active-1', { isRunning: true }],
+  ]);
   mocks.profiles = [
-    bot({ id: 'unread-bot', name: 'Unread Bot' }),
-    bot({ id: 'quiet-bot', name: 'Quiet Bot' }),
+    bot({ id: 'unread-bot', name: 'Unread Bot', lastMessageAt: 20 }),
+    bot({ id: 'quiet-bot', name: 'Quiet Bot', lastMessageAt: 10 }),
   ];
   mocks.unread = { 'unread-bot': 2 };
   writeTeammatesViewMode('fixture-owner', 'icons');
-  writeTeammatesSectionCollapsed('fixture-owner', true);
+  writeTeammatesSectionCollapsed('fixture-owner', false);
 
   await renderSidebar();
 
@@ -1765,15 +1878,48 @@ it('keeps a collapsed active partner tasks entry reachable when the teammates se
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByText('Build partner release')).toBeTruthy();
 
+  fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
+  expect(screen.queryByTestId('bot-icons-active-toggle')).toBeNull();
+  expect(screen.queryByText('Build partner release')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
+  const reopenedToggle = await screen.findByTestId('bot-icons-active-toggle');
+  expect(reopenedToggle.getAttribute('aria-expanded')).toBe('false');
+
   writeTeammatesViewMode('fixture-owner', 'list');
   writeCollapsedTeammateAvatars('fixture-owner', false);
+  writeTeammatesSectionCollapsed('fixture-owner', false);
   cleanup();
   await renderSidebar();
 
-  const listCollapsedToggle = await screen.findByTestId('bot-icons-active-toggle');
-  expect(listCollapsedToggle.getAttribute('aria-expanded')).toBe('false');
-  fireEvent.click(listCollapsedToggle);
-  expect(screen.getByText('Build partner release')).toBeTruthy();
+  const nestedToggles = await screen.findAllByTestId('bot-nested-toggle');
+  expect(nestedToggles).toHaveLength(2);
+  fireEvent.click(nestedToggles[0]!);
+  fireEvent.click(nestedToggles[1]!);
+  expect(nestedToggles[0]!.getAttribute('aria-expanded')).toBe('true');
+  expect(nestedToggles[1]!.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('button', { name: /Unread partner task/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Build partner release/ })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
+  expect(screen.queryByTestId('bot-icons-active-toggle')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Unread partner task/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Build partner release/ })).toBeNull();
+  expect(screen.getByTestId('bot-nested-toggle').getAttribute('aria-expanded')).toBe('false');
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
+  const reopenedNestedToggles = await screen.findAllByTestId('bot-nested-toggle');
+  expect(reopenedNestedToggles).toHaveLength(2);
+  expect(reopenedNestedToggles.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true);
+
+  writeCollapsedTeammateAvatars('fixture-owner', true);
+  writeTeammatesSectionCollapsed('fixture-owner', true);
+  cleanup();
+  await renderSidebar();
+
+  expect(await screen.findByRole('button', { name: 'Quiet Bot · bots.workspace.summaryInProgress:{"count":1}' })).toBeTruthy();
+  expect(screen.queryByTestId('bot-icons-active-toggle')).toBeNull();
+  expect(screen.queryByText('Build partner release')).toBeNull();
 });
 
 it('resets a target partner glance tab back to overview on click even when switching from another partner', async () => {
@@ -1838,8 +1984,9 @@ it('does not expand a collapsed teammates section or steal scroll when opening a
       botName: 'Quiet Bot',
     },
   };
+  const listSessions = vi.fn(async () => [runningTask]);
   (window.electronAPI.localDb as Record<string, unknown>).sessions = {
-    list: vi.fn(async () => [runningTask]),
+    list: listSessions,
   };
   mocks.running = new Map([['partner-active-open', { isRunning: true }]]);
   mocks.profiles = [bot({ id: 'quiet-bot', name: 'Quiet Bot' })];
@@ -1849,12 +1996,14 @@ it('does not expand a collapsed teammates section or steal scroll when opening a
   const scrollSpy = vi.mocked(HTMLElement.prototype.scrollIntoView);
   scrollSpy.mockClear();
 
+  const onNestedTaskKeys = vi.fn();
   mocks.pathname = '/cc-agent/partner-active-open';
   try {
-    await renderSidebar();
+    await renderSidebar({ onNestedTaskKeys });
 
-    const toggle = await screen.findByTestId('bot-icons-active-toggle');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await waitFor(() => expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set([':partner-active-open'])));
+    expect(screen.queryByTestId('bot-icons-active-toggle')).toBeNull();
+    expect(screen.queryByText('Partner project fix')).toBeNull();
     expect(screen.getByRole('button', { name: 'bots.list.sectionExpand' }).getAttribute('aria-expanded')).toBe('false');
     expect(scrollSpy).not.toHaveBeenCalled();
   } finally {

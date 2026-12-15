@@ -1,13 +1,13 @@
 ---
 id: connections
 title: Connecting external accounts
-summary: External accounts (the Gmail / Google Drive / Google Calendar / Google Sheets plugins, GitHub, GitLab, and Jira / Confluence via XD Atlassian for organizations that provide it) are connected on each plugin's detail page under Plugins; Slack, Telegram, X and personal chat bots are set up under Settings > IM bots; ChatGPT / Claude / Grok subscriptions and Cindy AI live in Settings > Providers.
+summary: External accounts (Slack, Gmail / Google Drive / Google Calendar / Google Sheets, GitHub, GitLab, and Jira / Confluence via XD Atlassian for organizations that provide it) are connected on each plugin's detail page under Plugins; Slack, Telegram, X and personal chat bots for receiving tasks are set up under Settings > IM bots; ChatGPT / Claude / Grok subscriptions and Cindy AI live in Settings > Providers.
 ---
 There is no separate "Third-Party Platforms" settings page any more — each integration lives on its own plugin detail page under **Plugins**, and the plugin's tools use the account you connect there. Chat apps are set up under **Settings > IM bots**, and model accounts under **Settings > Providers**.
 
 **Where to connect what:**
 
-- **Slack** — **Settings > IM bots > Slack** (requires a Cindy account). Turn on Slack to authorize; use **Add Slack workspace** to bind more workspaces. Each workspace has **Slack Communications on This Device** when the server supports it: multiple authorized devices can search, read, and post as the Slack user, while only one device receives Bot chats and sessions. Turning off local communications does not revoke the account or affect other devices. Enabling communications on a previously displaced device may open Slack authorization, but never takes over the Bot.
+- **Slack** — install the standalone **Slack** plugin under **Plugins** to search, read, upload files, and post across multiple computers without affecting Bot binding (connect one or more workspaces on its detail page). To receive Slack Bot chats and dispatch tasks on one device, set up **Settings > IM bots > Slack** (requires a Cindy account); each bound workspace also keeps **Slack Communications on This Device** when the server supports it and the standalone Slack plugin is not enabled.
 - **Telegram (official bot)** — **Settings > IM bots > Telegram**, **Cindy official bot**: turn it on and choose **Link Telegram**. Open the one-time link, start the official Cindy bot, and confirm if prompted. The same section lets you cancel, retry, open the bot, add it to a group, or unlink; no personal bot token is required.
 - **X (Twitter)** — **Settings > IM bots > X**: authorize your X account, then mention the Cindy bot in a post to send a session to this device. Replies are posted publicly, so use it only for public questions.
 - **Your own chat bots** — **Settings > IM bots**, then the app: **WeChat**, **WeCom**, **Feishu / Lark** (App ID / App Secret; see the Feishu bot topic), **DingTalk**, **Discord**, and **Telegram** (your own bot token). You manage these credentials yourself.

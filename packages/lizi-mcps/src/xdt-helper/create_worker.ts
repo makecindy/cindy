@@ -1,3 +1,4 @@
+import type { SavedTeamWorkerCreation } from '../orca/savedTeamCreation.js';
 import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
@@ -36,7 +37,12 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
-  | 'DELIVERY_UNKNOWN';
+  | 'DELIVERY_UNKNOWN'
+  | 'USER_CANCELLED'
+  | 'CONFIRM_TIMEOUT'
+  | 'PERMISSION_DENIED'
+  | 'TEAM_ENDED_SKIPPED'
+  | 'CONFLICT';
 
 export const LOCAL_AGENT_DEVICE = 'local';
 
@@ -76,7 +82,7 @@ export interface WorkerCreationResolved {
   fastMode: boolean | 'ultrafast';
 }
 export interface WorkerCreationDefaults {
-  source: 'memory' | 'original-policy' | 'explicit';
+  source: 'memory' | 'original-policy' | 'explicit' | 'remote-default';
   fallbackReason?: string;
 }
 export interface CreateWorkerSuccessData {
@@ -113,7 +119,7 @@ export interface CreateWorkerDeps extends OrcaRosterReceipt {
     model?: string;
     providerId?: string;
     modelGroup?: string;
-    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
     fast?: boolean | 'ultrafast';
     label: string;
     workingDir?: string;
@@ -123,6 +129,7 @@ export interface CreateWorkerDeps extends OrcaRosterReceipt {
     initialTask?: string;
     initialTaskImages?: string[];
     retryRejectedInitialTask?: boolean;
+    savedTeam?: SavedTeamWorkerCreation;
   }) => Promise<CreateWorkerControlResult>;
 }
 
@@ -154,7 +161,7 @@ export const createWorkerSpecSchema = z.object({
   agent: z
     .enum(['claude-code', 'codex', 'pi', 'acp'])
     .optional()
-    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
+    .describe('可选，跨电脑有 remote_worker_default 时省略即可使用该默认值。其他情况省略时使用适用的手工组合，无法确定时需指定 agent。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
   model: z
     .string()
     .optional()
@@ -174,7 +181,7 @@ export const createWorkerSpecSchema = z.object({
     .optional()
     .describe('可选，自定义路由 / 模型组 id(取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id；跨电脑建 Worker 时先查目标 execution_device_id 的 list_available_models)。按路由自动选路并持续托管该 Worker；不能与 agent / model / provider_id / agent_device_id 同传，可搭配 execution_device_id / effort / fast。'),
   effort: z
-    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
     .optional()
     .describe('可选, reasoning/thinking 强度。Codex GPT worker 支持 low/medium/high/xhigh，部分模型(如 GPT-5.6 Sol)还支持 max/ultra；Claude 支持到 max。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选档。'),
   fast: z
@@ -251,8 +258,11 @@ export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Re
   };
 }
 
+export const REMOTE_WORKER_DEFAULT_HINT = '跨电脑派活前先查 get_workspace_info。若有 remote_worker_default，普通 Worker 优先用该默认配置，优先级高于自动匹配的路由和手工记忆。传 execution_device_id 和任务参数，省略 agent、model、provider_id、agent_device_id、model_group 和 effort，由任务所在电脑填入默认值。用户指定的参数照传。默认模型不可用时告知用户，不要自行替换。';
+
 const DESCRIPTION = [
   '在当前 workflow 内创建新 worker session。',
+  REMOTE_WORKER_DEFAULT_HINT,
   '注:create_worker 建的是 Orca worker(session 级、持久、UI 可见),不是 subagent。若用户要的是 subagent(一次性、用完即弃),请用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task 工具),不要用 create_worker。' +
   'Orca worker 永远不是 subagent 的替代品;你没有原生 subagent 机制时,如实告知用户并请他决定,不要拿 worker 顶替。',
   '用户一次要求创建 2 个及以上 Worker 时必须改用 create_workers；不要并行或连续多次调用 create_worker。',

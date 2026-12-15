@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
 import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import * as creationState from '../orcaMemberCreationState';
+import { startNewTaskTeam } from '../startNewTaskTeam';
 import type { CreateWorkerForm } from '../workerFormDraft';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
 
@@ -42,9 +45,148 @@ afterEach(() => {
   setDataOwnerGeneration(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('Orca team enable progress', () => {
+  it('uses the first Worker to enable a new task, then appends through the existing queue', async () => {
+    const createWorker = hostCreation();
+    const leadId = 'new-task';
+    const enableOrca = vi.fn(async () => firstCreated(leadId));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam)
+      .mockResolvedValue(teamWithFirst());
+
+    const team = { version: 1 as const, draft, members };
+    const first = await startNewTaskTeam(leadId, team, 'First note to Lead');
+    const run = orcaTeamEnableRuns.getSnapshot().runs[0];
+
+    expect(first).toMatchObject({ workerSessionId: 'first-session' });
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith(leadId, expect.objectContaining({ role: 'reviewer' }));
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+    expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(false);
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
+    expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(true);
+    await run.queue.start();
+    expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: leadId }));
+    orcaTeamEnableRuns.background(viewId);
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+  });
+
+  it('dispatches the first Worker task exactly once when a retry succeeds after Lead acceptance', async () => {
+    hostCreation();
+    const leadId = 'new-task-retry';
+    const enableOrca = vi.fn()
+      .mockRejectedValueOnce(new Error('[INVALID_PARAMS] Worker model unavailable'))
+      .mockResolvedValueOnce({ ...firstCreated(leadId), dispatched: false, uiAssignmentSnapshotBeforeMs: 55 });
+    const assignmentReceipt = Promise.withResolvers<{ ok: true }>();
+    const dispatchOrcaUiAssignment = vi.fn(() => assignmentReceipt.promise);
+    Object.assign(window.electronAPI, { maker: { enableOrca, dispatchOrcaUiAssignment } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    const team = {
+      version: 1 as const,
+      draft,
+      members: [{ id: 'first', form: { ...form, initialTask: 'Review the changes' } }],
+    };
+
+    expect(await startNewTaskTeam(leadId, team, 'First note to Lead')).toBeUndefined();
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members[0].progress.status).toBe('not-created');
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
+    expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
+
+    await run.queue.retry(['first']);
+    await run.queue.retry(['first']);
+    expect(enableOrca).toHaveBeenCalledTimes(2);
+    expect(enableOrca).toHaveBeenLastCalledWith(leadId, expect.objectContaining({ deferDelegateTask: true }));
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadId, 'first-session', 'Review the changes', 55, false,
+    );
+    expect(orcaTeamEnableRuns.hasConfirmedFirstAssignment(run)).toBe(false);
+    const inFlight = dispatchDeferredUiAssignment(leadId, undefined);
+    assignmentReceipt.resolve({ ok: true });
+    await inFlight;
+    expect(orcaTeamEnableRuns.hasConfirmedFirstAssignment(run)).toBe(true);
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the first assignment unconfirmed when the deferred request returns without a receipt', async () => {
+    hostCreation();
+    const leadId = 'new-task-unconfirmed-assignment';
+    const receipt = Promise.withResolvers<undefined>();
+    const dispatchOrcaUiAssignment = vi.fn(() => receipt.promise);
+    const enableOrca = vi.fn(async () => ({ ...firstCreated(leadId), dispatched: false, uiAssignmentSnapshotBeforeMs: 55 }));
+    Object.assign(window.electronAPI, { maker: { enableOrca, dispatchOrcaUiAssignment } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    await dispatchDeferredUiAssignment(leadId, undefined);
+    expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
+    await startNewTaskTeam(leadId, {
+      version: 1, draft, members: [{ id: 'first', form: { ...form, initialTask: 'Review the changes' } }],
+    }, 'First note to Lead');
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+
+    expect(orcaTeamEnableRuns.hasConfirmedFirstAssignment(run)).toBe(false);
+
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
+    const inFlight = dispatchDeferredUiAssignment(leadId, undefined);
+    receipt.resolve(undefined);
+    await inFlight;
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledOnce();
+    expect(orcaTeamEnableRuns.hasConfirmedFirstAssignment(run)).toBe(false);
+  });
+
+  it('dispatches the assignment when the Lead acceptance outlasts its finished progress panel', async () => {
+    hostCreation();
+    const leadId = 'new-task-dismiss';
+    const enableOrca = vi.fn(async () => ({ ...firstCreated(leadId), dispatched: false, uiAssignmentSnapshotBeforeMs: 55 }));
+    const dispatchOrcaUiAssignment = vi.fn(async () => {});
+    Object.assign(window.electronAPI, { maker: { enableOrca, dispatchOrcaUiAssignment } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    await startNewTaskTeam(leadId, {
+      version: 1, draft, members: [{ id: 'first', form: { ...form, initialTask: 'Review the changes' } }],
+    }, 'First note to Lead');
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+    const acceptLeadInput = orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!;
+    await run.queue.start();
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(orcaTeamEnableRuns.findChatCardRun(leadId, run.id)).toBe(run);
+    expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
+
+    acceptLeadInput();
+    acceptLeadInput();
+
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadId, 'first-session', 'Review the changes', 55, true,
+    );
+  });
+
+  it('shows an unconfirmed first creation after Lead acceptance and never retries it', async () => {
+    const append = hostCreation();
+    const leadId = 'new-task-uncertain';
+    const enableOrca = vi.fn().mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] creation reply lost'));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    vi.spyOn(creationState, 'readOrcaCreationRoster').mockResolvedValue({ teamId: null, workers: [] });
+
+    expect(await startNewTaskTeam(leadId, { version: 1, draft, members }, 'First note to Lead')).toBeUndefined();
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
+    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+    expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
+    expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(true);
+    await run.queue.retry(['first']);
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it('retries a rejected member on its original Lead after the same companion creates another team', async () => {
     const createWorker = hostCreation().mockRejectedValueOnce(new Error('[WORKER_LIMIT_HARD_EXCEEDED] No slot'));
     const source = 'companion-source';
@@ -70,12 +212,78 @@ describe('Orca team enable progress', () => {
     readTeamA.mockClear();
     orcaTeamEnableRuns.view(teamA, viewId);
 
-    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(teamA);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run: teamA, viewId });
     expect(teamA.queue.canRetry('next')).toBe(true);
     const retried = await teamA.queue.retry(['next']);
     expect(readTeamA).toHaveBeenCalledExactlyOnceWith(leadA);
     expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: leadA }));
     expect(retried.members.map(({ progress }) => progress.status)).toEqual(['created', 'created']);
+  });
+
+  it.each([false, true])('releases an append only when the dropped receipt is reconciled (%s)', async found => {
+    hostCreation();
+    setDataOwnerGeneration('append-reconciliation');
+    const leadSessionId = 'remote-lead';
+    const appendTeam = { id: 'old-team', existingMembers: [] };
+    const roster = teamWithFirst();
+    const created = { workerId: 'landed-worker', sessionId: 'landed-session', label: 'reviewer-2', status: 'idle' as const };
+    const readRoster = vi.fn()
+      .mockResolvedValueOnce({ ...roster, workers: roster.workers })
+      .mockResolvedValue({ ...roster, workers: found ? [...roster.workers, created] : roster.workers });
+    const append = vi.fn(async (): Promise<OrcaMemberCreationResult> => ({
+      status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Connection dropped before receipt') },
+    }));
+    const input = {
+      leadSessionId, leadDeviceId: 'remote-device', expectedTeamId: appendTeam.id,
+      members: members.slice(0, 1), readActiveTeamState: async () => roster, readRoster, append,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId, appendTeam })!;
+    await run.queue.start();
+    expect(append).toHaveBeenCalledOnce();
+    expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
+    expect(orcaTeamEnableRuns.start(input, draft, undefined, { viewId, appendTeam })).toBeNull();
+
+    const matches = await run.queue.reconcileUncertain();
+    expect(matches).toEqual(found ? [{ memberId: 'first', worker: created }] : []);
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(!found);
+    const nextAppend = vi.fn(async () => firstCreated(leadSessionId));
+    const next = orcaTeamEnableRuns.start({ ...input, append: nextAppend }, draft, undefined, { viewId, appendTeam });
+    if (found) {
+      await next?.queue.start();
+      expect(nextAppend).toHaveBeenCalledOnce();
+    } else {
+      expect(next).toBeNull();
+      expect(nextAppend).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['ended', 'replaced'] as const)('keeps an append run on its original team when it is %s', async state => {
+    const createWorker = hostCreation();
+    const leadSessionId = 'existing-lead';
+    const readStarted = Promise.withResolvers<void>();
+    const roster = Promise.withResolvers<OrcaActiveTeamCreationState>();
+    const appendTeam = { id: 'old-team', existingMembers: [{ id: 'first-worker', name: 'Existing member', executionDeviceId: null }] };
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, members, expectedTeamId: appendTeam.id, append: requestCreateOrcaMember,
+      readActiveTeamState: () => {
+        readStarted.resolve();
+        return roster.promise;
+      },
+    }, draft, undefined, { viewId, appendTeam })!;
+    const finishing = run.queue.start();
+    await readStarted.promise;
+    if (state === 'ended') orcaTeamEnableRuns.confirmTeamEnd(leadSessionId);
+    roster.resolve({ ...teamWithFirst(), teamId: state === 'ended' ? 'old-team' : 'replacement' });
+
+    const result = await finishing;
+    expect(createWorker).not.toHaveBeenCalled();
+    expect(result.members.map(({ progress }) => progress))
+      .toEqual(members.map(() => ({ status: 'not-started', reason: 'team-changed' })));
+    expect(run.appendTeam).toBe(appendTeam);
+    orcaTeamEnableRuns.background(viewId);
+    orcaTeamEnableRuns.view(run, 'chat');
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId: 'chat' });
   });
 
   it('does not append after the team ends, even when the old roster arrives after a replacement team exists', async () => {

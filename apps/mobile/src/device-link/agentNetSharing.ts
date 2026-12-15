@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { DeviceLinkClient, parseSharedTaskPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
+import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingTransport, AgentNetSocket, NativeTransport, PortableAgentNetClient,
   encodeAgentNetSharingInvitation, parseAgentNetSharingInvitation, syncAgentNetSharingOrigins, toBase64Url, utf8,
   type AgentNetSharingInvitation, type BinarySocket, type SessionConfig, type SessionHandle, type SharingRequestOptions } from '@cindy/agent-net/portable';
@@ -17,6 +17,7 @@ import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNati
 import { getMobileAgentNetPreferences, mobileAgentNetAllowsLegacy, subscribeMobileAgentNetPreferences } from './agentNetPreferences';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation, verifyMobileAgentNetSignature } from './agentNetProtocol';
 import { getActiveSelfHostedRelay, isAgentNetOnlyRoute } from './selfHostedRelayRouting';
+import { isNativeBackgroundUploadSupported, uploadBytesInBackground } from '@/session/nativeBackgroundUpload';
 
 export interface MobileSharingContext {
   deviceId: string;
@@ -28,6 +29,7 @@ interface SharingRoutes { routes: Route[]; origins?: SharingOrigin[]; }
 interface Book extends SharingRoutes { version: RouteVersion; }
 type SharingSource = SharingOrigin & { v?: RouteVersion; privateMember?: true };
 interface OwnedPrivateTask { origin: SharingSource; subject: string; hostDeviceId: string; }
+type OrdinaryOwnedTaskSource = Pick<SharedTaskIdentity, 'ownerAccountId' | 'hostDeviceId' | 'sessionId'> & { origin: SharingSource };
 interface Live {
   api: PortableAgentNetClient; native: NativeAgentNetOptions; signer: MobileAgentNetEngine;
   lease: AgentNetSharingTransport; socket?: AgentNetSocket;
@@ -36,6 +38,8 @@ interface State {
   key: string; context: MobileSharingContext; book: SharingRoutes; storage: Record<RouteVersion, string>; seed: string; guard(): void;
   business: Map<string, { api: AgentNetSharingClient; signer: MobileAgentNetEngine }>;
   ownedPrivateTasks: Map<string, OwnedPrivateTask>;
+  ordinaryOwnedTaskSources: { sequence: number; tasks: Map<string, OrdinaryOwnedTaskSource> };
+  listSequence: number;
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   binding?: { client: RoutedDeviceLinkClient; options: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
   writes: Promise<void>;
@@ -168,6 +172,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!seed) { seed = toBase64Url(getRandomBytes(32)); await setSecureItem(identityKey, seed, { thisDeviceOnly: true }); guard(); }
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
+      ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
       live: new Map(), pins: new Map(), connections: new Map(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
@@ -234,6 +239,12 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
   legacy: () => Promise<unknown>): Promise<unknown | null> {
   const state = await stateFor(context);
   if (path === '/api/device-link/shared-tasks' && options.method === 'GET') {
+    const sequence = ++state.listSequence;
+    const ordinaryOwnedTaskSources = new Map<string, OrdinaryOwnedTaskSource>();
+    const publishOrdinaryOwnedTaskSources = () => {
+      state.guard();
+      if (sequence > state.ordinaryOwnedTaskSources.sequence) state.ordinaryOwnedTaskSources = { sequence, tasks: ordinaryOwnedTaskSources };
+    };
     await syncOrigins(state);
     const member = currentMobileAgentNetIdentity()?.api;
     const privateMember = mobileAgentNetSharingEnabled() && member && !member.delegation && member.certificate.networkId.startsWith('private:')
@@ -253,6 +264,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     }
     if (!origins.size) {
       if (!mobileAgentNetAllowsLegacy()) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+      publishOrdinaryOwnedTaskSources();
       return null;
     }
     const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
@@ -287,12 +299,16 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         : route?.v === 3 ? 'guest:' + (await business(state, route)).options.signer.identity.signingKey
         : route ? agentNetSharingSubject(accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) : accountId;
       for (const item of items) {
-        const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown }, rid = row?.sharedTaskId;
+        const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown; sessionId?: unknown }, rid = row?.sharedTaskId;
         if (!id(rid) || rows.has(rid)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
         if (route?.privateMember && typeof subject === 'string' && row.ownerAccountId === subject && id(row.hostDeviceId)) {
           ownedPrivateTasks.set(rid, { origin: route, subject, hostDeviceId: row.hostDeviceId });
           rows.set(rid, { ...row, ownerAccountId: accountId });
         } else rows.set(rid, item);
+        if (route && route.v !== 3 && row.ownerAccountId === subject && row.ownerAccountId === accountId && id(row.sessionId)) {
+          ordinaryOwnedTaskSources.set(rid, { origin: route, ownerAccountId: accountId,
+            hostDeviceId: sharedTaskDeviceId(row.hostDeviceId), sessionId: row.sessionId });
+        }
         if (route && !route.privateMember && row.ownerAccountId !== subject && id(row.hostDeviceId)
           && !state.book.routes.some(r => r.resourceId === rid && !r.retired)) {
           try {
@@ -306,7 +322,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         }
       }
     }
-    state.guard();
+    publishOrdinaryOwnedTaskSources();
     for (const [resourceId, task] of ownedPrivateTasks) {
       state.ownedPrivateTasks.delete(resourceId);
       state.ownedPrivateTasks.set(resourceId, task);
@@ -319,6 +335,19 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
   }
   const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
   const resourceId = match && decodeURIComponent(match[1]);
+  const ordinary = resourceId && options.method === 'GET' && match?.[0] === path
+    ? state.ordinaryOwnedTaskSources.tasks.get(resourceId) : undefined;
+  if (ordinary) {
+    const detail = await (await business(state, ordinary.origin)).request<SharedTaskIdentity>(path, options);
+    state.guard();
+    const latest = resourceId && state.ordinaryOwnedTaskSources.tasks.get(resourceId);
+    if (!latest || originKey(latest.origin) !== originKey(ordinary.origin)
+      || latest.ownerAccountId !== ordinary.ownerAccountId || latest.hostDeviceId !== ordinary.hostDeviceId || latest.sessionId !== ordinary.sessionId
+      || detail?.sharedTaskId !== resourceId || detail.ownerAccountId !== ordinary.ownerAccountId
+      || detail.hostDeviceId !== ordinary.hostDeviceId || detail.sessionId !== ordinary.sessionId)
+      throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+    return detail;
+  }
   const owned = resourceId && state.ownedPrivateTasks.get(resourceId);
   if (owned) {
     if (options.method !== 'GET') throw new Error('AGENT_NET_SHARING_HOST_REQUIRED');
@@ -395,7 +424,18 @@ function guestApi(route: Route, signer: MobileAgentNetEngine, delegation: Delega
   return new PortableAgentNetClient(route.server, signer, delegation.issuerCertificate, route.rootPublicKey, {
     delegation, assertCurrent: guard, sha256: bytes => toBase64Url(sha256(bytes)), createWebSocket: binarySocket,
     verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
-    mediaRoute: mobileAgentNetMediaRoute(route.server) });
+    mediaRoute: mobileAgentNetMediaRoute(route.server),
+    ...(isNativeBackgroundUploadSupported()
+      ? {
+          directUpload: (target, body, opts) => uploadBytesInBackground(target.url, body, target.headers, {
+            method: target.method,
+            timeoutMs: opts.timeoutMs,
+            signal: opts.signal,
+            disableRedirects: true,
+          }),
+        }
+      : {}),
+  });
 }
 function install(state: State, route: Route): void {
   if (!state.binding || state.pins.has(routeKey(route))) return;

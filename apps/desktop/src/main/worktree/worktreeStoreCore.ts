@@ -18,7 +18,7 @@ interface SafeDirectoryCleanupStoreShape {
 
 export interface WorktreesStoreBackend {
   get(key: 'worktrees', defaultValue: WorktreesStoreShape['worktrees']): WorktreesStoreShape['worktrees'];
-  set(key: 'worktrees', value: WorktreesStoreShape['worktrees']): void;
+  set(key: 'worktrees', value: WorktreesStoreShape['worktrees'], beforeWrite?: () => void): void;
 }
 
 export interface SafeDirectoryCleanupStoreBackend {
@@ -89,8 +89,8 @@ function readMap(): Record<string, WorktreeMeta> {
   return normalizeWorktreeRegistry(storePorts().getStore().get('worktrees', {}));
 }
 
-function writeMap(map: Record<string, WorktreeMeta>): void {
-  storePorts().getStore().set('worktrees', map);
+function writeMap(map: Record<string, WorktreeMeta>, beforeWrite?: () => void): void {
+  storePorts().getStore().set('worktrees', map, beforeWrite);
 }
 
 export function getAll(): WorktreeMeta[] {
@@ -276,6 +276,6 @@ async function mutateRegistry(
       }
       const map = admittedMap();
       mutate(map);
-      writeMap(map);
+      writeMap(map, guards.assertWriteAllowed);
     });
 }

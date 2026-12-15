@@ -107,6 +107,41 @@ it.each(['file', 'inline', 'handle'])('checks the captured member generation ins
   }
 });
 
+it.each(['file', 'inline', 'handle'])('rolls back side-chat promotion on lease loss at commit in %s mode', async mode => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-promotion-tx-'));
+  const dbPath = path.join(dir, 'promotion.db');
+  const drizzleDir = path.join(dir, 'migrations');
+  fs.mkdirSync(drizzleDir);
+  const observer = new Database(dbPath);
+  let client: DbClient | undefined;
+  try {
+    const workerScriptPath = mode === 'file' ? await buildDbWorkerBundle(path.join(dir, 'build')) : undefined;
+    client = mode === 'handle' ? createDbClientForHandle({ db: observer, drizzle: drizzle(observer, { schema }) })
+      : await createDbClient({ dbPath, drizzleDir, workerScriptPath, useInlineWorker: mode === 'inline',
+        betterSqliteModulePath: require.resolve('better-sqlite3') });
+    await client.query('SELECT 1');
+    observer.exec(`CREATE TABLE sessions (id TEXT, source TEXT, status TEXT, side_chat_promoted INTEGER, parent_session_id TEXT);
+      CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT);
+      CREATE TABLE orca_workers (id TEXT, team_id TEXT);
+      INSERT INTO sessions VALUES ('lead', 'side-chat', 'active', 0, 'parent');
+      INSERT INTO orca_teams VALUES ('team', 'lead');
+      INSERT INTO orca_workers VALUES ('worker', 'team');`);
+    const args = { sessionId: 'lead', teamId: 'team', workerId: 'worker' };
+    const assertCommit = vi.fn(() => undefined);
+    assertCommit.mockImplementationOnce(() => undefined);
+    if (mode !== 'handle') assertCommit.mockImplementationOnce(() => undefined);
+    assertCommit.mockImplementationOnce(() => { throw new Error('Lease expired'); });
+    await expect(client.tx('orca.promoteSideChatLead', args, [], assertCommit)).rejects.toThrow(/expired/i);
+    expect(observer.prepare('SELECT side_chat_promoted FROM sessions').pluck().get()).toBe(0);
+    await expect(client.tx('orca.promoteSideChatLead', args, [], assertCommit)).resolves.toEqual({ parentSessionId: 'parent' });
+    expect(observer.prepare('SELECT side_chat_promoted FROM sessions').pluck().get()).toBe(1);
+  } finally {
+    await client?.dispose();
+    observer.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe('runtime SQLite corruption containment', () => {
   it.each(['inline', 'file', 'handle'])('isolates a damaged instance and preserves other databases (%s)', async (mode) => {
     const useInlineWorker = mode === 'inline';

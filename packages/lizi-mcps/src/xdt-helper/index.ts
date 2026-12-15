@@ -36,6 +36,11 @@ export {
   type SessionSteerFallbackReason,
 } from './send_to_session.js';
 export {
+  createSendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicatorOptions,
+} from './sendToSessionCreateIdempotency.js';
+export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
   registerPinSessionsTools,
@@ -147,6 +152,31 @@ export {
   registerListSessionsTool,
   type ListSessionsToolDeps,
 } from './list_sessions.js';
+export {
+  registerListTasksTool,
+  boundTaskListItems,
+  LIST_TASKS_MAX_BYTES,
+  type HistoryTaskCallerOwner,
+  type HistoryTaskItem,
+  type HistoryTaskListCounts,
+  type HistoryTaskListResult,
+  type HistoryTaskPhaseFilter,
+  type HistoryTaskScope,
+  type HistoryTaskView,
+  type ListTasksArgs,
+  type ListTasksToolDeps,
+} from './list_tasks.js';
+export {
+  registerCompleteSessionsTool,
+  type CompleteSessionItem,
+  type CompleteSessionsDeps,
+  type CompleteSessionsResult,
+} from './complete_sessions.js';
+export {
+  registerOpenSessionTool,
+  type OpenSessionDeps,
+  type OpenSessionResult,
+} from './open_session.js';
 export {
   registerListSessionQueueTool,
   type SessionQueueDeps,

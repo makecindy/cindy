@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import {
   Mail,
   CalendarDays,
@@ -39,7 +40,6 @@ import {
   Pressable,
   Switch,
   StyleSheet,
-  Modal,
   Linking,
   ScrollView,
   type GestureResponderEvent,
@@ -858,7 +858,7 @@ function RichDocumentView({
       {doc.issues ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
-      {expanded ? <Modal visible animationType="slide" presentationStyle="pageSheet"
+      {expanded ? <NativePreviewModal visible animationType="slide" presentationStyle="pageSheet"
         onRequestClose={() => setExpanded(null)}>
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
@@ -875,7 +875,7 @@ function RichDocumentView({
             </View>
           </ScrollView>
         </View>
-      </Modal> : null}
+      </NativePreviewModal> : null}
     </View>
   );
 }
@@ -960,17 +960,28 @@ function AnswerLayout({
     : aside
       ? [0.7, 1.8]
       : [];
+  const wideColumns = Math.max(
+    1,
+    Math.round(weights.length || richNumber(node, "columns", 2)),
+  );
   const columns =
     visual.flexDirection === "column"
       ? 1
-      : Math.max(
-          1,
-          Math.round(
-            mobile
-              ? richNumber(node, "mobileColumns", 1)
-              : weights.length || richNumber(node, "columns", 2),
-          ),
-        );
+      : mobile
+        ? Math.max(1, Math.round(richNumber(node, "mobileColumns", 1)))
+        : wideColumns;
+  const addsRows =
+    width > 0 && mobile &&
+    visual.flexDirection !== "column" && visual.flexDirection !== "column-reverse" &&
+    visual.flexWrap !== "nowrap" &&
+    Math.ceil(node.children.length / columns) > Math.ceil(node.children.length / wideColumns);
+  const { height, minHeight = 0, maxHeight = Infinity } = visual;
+  const wrappedHeight: ViewStyle | undefined =
+    addsRows && style && typeof height === "number" && height > 0 &&
+    typeof minHeight === "number" && typeof maxHeight === "number" &&
+    Math.max(height, minHeight) <= maxHeight
+      ? { height: "auto", minHeight: Math.max(height, minHeight) }
+      : undefined;
   const gap = Number(visual.gap ?? spacing.sm);
   const horizontalPadding =
     Number(visual.paddingLeft ?? visual.padding ?? 0) +
@@ -984,7 +995,7 @@ function AnswerLayout({
   );
   return (
     <View
-      style={[{ flexDirection: "row", flexWrap: "wrap", gap }, style]}
+      style={[{ flexDirection: "row", flexWrap: "wrap", gap }, style, wrappedHeight]}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
     >
       {node.children.map((id, i) => (

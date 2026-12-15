@@ -1,0 +1,630 @@
+import path from 'node:path';
+import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
+import { isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
+import { getSessionRowSnapshot } from '../../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { getSessionProvider } from '../../../../desktop/src/main/maker-host/session-provider-store.js';
+import type { ImServices } from './im.js';
+import type { HostAuxiliaryModels } from '../../agent/auxiliary-models.js';
+import { homedir, tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { loadCatalogWithSource } from '@cindy/model-providers';
+import { DEFAULT_APPEARANCE_SETTINGS } from '../../../../desktop/src/shared/appearanceSettings.js';
+import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
+import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
+import { readHostDeviceName } from '../../platform/machine-status.js';
+import { hostAuthFetch } from '../../auth-fetch.mjs';
+import { hostOutbound } from '../../outbound.mjs';
+import { readAuthEndpoints } from '../../auth/endpoints.mjs';
+import { hostPackageRegion } from '../../auth/region-policy.js';
+import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
+import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
+import { wireRemoteSsh } from './remote-ssh.js';
+import { MakerMemoryManager } from '@cindy/maker-core';
+import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
+import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import type { createCredentialStore } from '../../credentials/store.mjs';
+import type { createHostDeviceLink } from '../../device-link.js';
+import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import type { BatchOnePorts, BatchTwoPorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { createMaintenanceServices } from '../maintenance-services.js';
+import type { createHostConfirmations } from '../../host-confirmations.js';
+import type { createHostModelAccess } from '../../agent/model-access.js';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { RequestDocumentScope } from '../request-document.js';
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { createLogger } from '../../../../desktop/src/main/logger.js';
+import type { User as AccountUser } from '../../../../desktop/src/shared/authUser.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { createInputQueue } from '../../agent/input-queue.mjs';
+import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
+import type { createHostWriteAdmission, createProfileHoldNotifier } from '../../agent/profile-hold.js';
+import type { createProviderCatalog } from '../../agent/providers.mjs';
+import type { createHostAgentGraph } from '../../agent/runtime.js';
+import type { SessionControlAdmission } from '../../agent/session-control-admission.js';
+import type { createEventHub } from '../../events.mjs';
+import type { createHostMessageStore } from '../../message-store.js';
+import type { createHostServerApi } from '../../server-api.js';
+import type { createHostSshRuntime } from '../../ssh/runtime.js';
+import type { HostAssemblySources } from '../context.js';
+
+type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
+export interface SharedWiringServices extends LivePorts {
+  captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
+  registerWave4OwnerPorts?: ReturnType<typeof createWave4RuntimeOwners>['registerOwnerPorts'];
+  registerWave4Window?: ReturnType<typeof createWave4RuntimeOwners>['registerSessionWindow'];
+  bindWave4SignedOutRequest?: ReturnType<typeof createWave4RuntimeOwners>['bindSignedOutRequest'];
+  registerWave4Media: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
+  captureOfficialIm(): ReturnType<Awaited<ReturnType<typeof import('../../telegram-runtime.js').createHostTelegramRuntime>>['captureOfficialConnection']>;
+  readonly pluginSkillProjection: import('../../../../desktop/src/main/scheduler-host/hookCommandCore.js').PluginSkillProjectionRemapTarget | undefined;
+  readonly captureMaintenance: ReturnType<typeof createMaintenanceServices>['capture'];
+  captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
+  readonly targetedConfirmations: Pick<ReturnType<typeof createHostConfirmations>, 'confirmDocument' | 'installDocument'> | null;
+  readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
+  readonly account: { authenticated: boolean; realm: string | null };
+  readonly accountUser: AccountUser | null;
+  readonly admission: AdmissionLease | null;
+  readonly agentGraph: ReturnType<typeof createHostAgentGraph> | null;
+  readonly currentGateway: NonNullable<HostAssemblySources['learn']>['readGateway'];
+  readonly documentScope: { readonly signal: AbortSignal; assertCurrent(): void } | null;
+  readonly eventHub: ReturnType<typeof createEventHub>;
+  readonly hostLog: ReturnType<typeof createLogger>;
+  readonly hostSsh: ReturnType<typeof createHostSshRuntime> | null;
+  readonly hostWriteRefusal: ReturnType<typeof createHostWriteAdmission>['reason'];
+  readonly inputQueue: ReturnType<typeof createInputQueue>;
+  readonly insertSessionMessage: ReturnType<typeof createHostMessageStore>;
+  readonly listProviders: ReturnType<typeof createProviderCatalog>;
+  readonly ownerBoundary: ReturnType<typeof createOwnerBoundaryStop>;
+  readonly profileDir: string;
+  readonly profileHolds: ReturnType<typeof createProfileHoldNotifier>;
+  readonly readSessionOwnerStamp: () => HostIpcOwnerStamp | null;
+  readonly runtime: HostAssemblySources['runtime'] & { readonly state: string };
+  readonly serverApi: ReturnType<typeof createHostServerApi>;
+  readonly sessionControlAdmission: SessionControlAdmission | undefined;
+  readonly taskWriteAdmission: HostAssemblySources['localDbAdmission'];
+}
+
+type SessionLease = NonNullable<ReturnType<SessionControlAdmission['current']>> & { assertDeliveryCurrent?(): void };
+
+export function createSessionControlAdmission(
+  lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'> & { assertDeliveryCurrent?(): void } | null | undefined,
+  readOwner: () => HostIpcOwnerStamp | null,
+  onInvalidated: (listener: () => void) => () => void,
+): (SessionControlAdmission & { dispose(): void }) | undefined {
+  if (!lease) return undefined;
+  let epoch: { readonly key: string; readonly lease: SessionLease } | null = null;
+  let closed = false;
+  const ownerKey = () => {
+    const owner = readOwner();
+    return owner?.dataOwnerId ? `${owner.ownerGeneration}\u0000${owner.dataOwnerId}` : null;
+  };
+  const stopListening = onInvalidated(() => { epoch = null; });
+  return {
+    profile: lease.profile,
+    dispose() {
+      closed = true;
+      epoch = null;
+      stopListening();
+    },
+    current() {
+      const key = closed ? null : ownerKey();
+      if (key === null) return epoch = null;
+      if (epoch?.key === key) return epoch.lease;
+      const checkOwner = () => {
+        if (epoch?.lease !== issued || ownerKey() !== key) {
+          if (epoch?.lease === issued) epoch = null;
+          throwIpcError('PRECONDITION_FAILED', 'Session writer lease retired');
+        }
+      };
+      const issued: SessionLease = {
+        profile: lease.profile,
+        assertCurrent() {
+          checkOwner();
+          lease.assertCurrent();
+        },
+        assertDeliveryCurrent() {
+          checkOwner();
+          if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+          else lease.assertCurrent();
+        },
+      };
+      epoch = { key, lease: issued };
+      return issued;
+    },
+  };
+}
+
+export function createModelOperationScope() {
+  const operation = new AsyncLocalStorage<() => void>();
+  return {
+    current: () => operation.getStore(),
+    run<T>(check: () => void, task: () => T) { return operation.run(check, task); },
+    capture(sync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'>, check: () => void, deliver: () => void = check) {
+      return { async rotate() {
+        check();
+        const result = await operation.run(check, () => sync.rotate());
+        deliver();
+        return result;
+      } };
+    },
+  };
+}
+
+type Check = () => void;
+type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'encrypt' | 'decrypt' | 'read' | 'write' | 'remove'>;
+type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write' | 'remove'): void };
+type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
+type DeviceLink = ReturnType<typeof createHostDeviceLink>;
+type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
+};
+type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
+type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
+type RuntimeBinding = { credentials: Credentials; current(): boolean; accountSnapshot?(): {
+  owner: string; generation: number; realm: string; passportId?: string | null;
+  savedAccounts: ReturnType<typeof import('../../../../desktop/src/main/authAccountVaultCore.js').listSavedAccountsFromVault>;
+} };
+
+export function createLiveRuntimePorts(source: {
+  lease(): { assertCurrent(): void; assertDeliveryCurrent(): void } | null;
+  holdGeneration(): number; assertWritable(): void;
+  device(): Link | null; memory(): Memory | null; gateway(): Gateway | null;
+  pluginRevision(plugin: string, namespace?: string): string | null;
+  protection(): ((id: string) => boolean) | null;
+}) {
+  let binding: RuntimeBinding | null = null;
+  let generation = 0;
+  function retire() { binding = null; generation++; }
+  function beginStartup() {
+    retire();
+    const epoch = generation;
+    return (ready: RuntimeBinding) => {
+      if (epoch === generation) binding = ready;
+    };
+  }
+  function capture<T>(read: () => T | null, authorize: Check) {
+    const ready = binding;
+    const epoch = generation;
+    const lease = source.lease();
+    if (!ready || !lease) return null;
+    const instance = read();
+    if (!instance) return null;
+    const hold = source.holdGeneration();
+    const deliver = () => {
+      if (generation !== epoch || ready !== binding || !ready.current() || lease !== source.lease() || read() !== instance)
+        throwIpcError('PRECONDITION_FAILED', 'Host service retired');
+      lease.assertDeliveryCurrent();
+      authorize();
+    };
+    const check = () => {
+      deliver();
+      if (source.holdGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Profile writer changed');
+      lease.assertCurrent();
+      source.assertWritable();
+    };
+    try { check(); } catch { return null; }
+    return { instance, deliver, check, sameHold: () => source.holdGeneration() === hold };
+  }
+  function captureOwnerCredentials(grant: 'codec', authorize: Check): Pick<Credentials, 'encrypt' | 'decrypt'> | null;
+  function captureOwnerCredentials(grant: KeyGrant & { access: 'read' }, authorize: Check): { read(): string | null } | null;
+  function captureOwnerCredentials(grant: KeyGrant & { access: 'write' }, authorize: Check): {
+    read(): string | null; write(value: string): void; remove(): void;
+  } | null;
+  function captureOwnerCredentials(grant: 'codec' | (KeyGrant & { access: 'read' | 'write' }), authorize: Check) {
+    const c = capture(() => binding?.credentials ?? null, authorize);
+    if (!c) return null;
+    if (grant === 'codec') {
+      const apply = (method: 'encrypt' | 'decrypt', value: string) => {
+        c.deliver();
+        const result = c.instance[method](value);
+        c.deliver();
+        return result;
+      };
+      return { encrypt: (v: string) => apply('encrypt', v), decrypt: (v: string) => apply('decrypt', v) };
+    }
+    const { key, authorize: allow } = grant;
+    const read = () => {
+      c.deliver(); allow(key, 'read');
+      const value = c.instance.read(key);
+      c.deliver(); allow(key, 'read');
+      return value;
+    };
+    if (grant.access === 'read') return { read };
+    return {
+      read,
+      write(value: string) {
+        const admit = () => { c.check(); allow(key, 'write'); };
+        admit(); c.instance.write(key, value, admit); c.deliver(); allow(key, 'write');
+      },
+      remove() {
+        const admit = () => { c.check(); allow(key, 'remove'); };
+        admit(); c.instance.remove(key, admit); c.deliver(); allow(key, 'remove');
+      },
+    };
+  }
+  return { retire, beginStartup, ports: {
+    captureOwnerCredentials,
+    captureAccountSnapshot(authorize: Check) {
+      const c = capture(() => binding?.accountSnapshot ?? null, authorize);
+      return c && (() => { c.deliver(); const snapshot = c.instance(); c.deliver(); return snapshot; });
+    },
+    captureDeviceAuthority(peer: string, access: 'read' | 'write', authorize: Check) {
+      const origin = getDeviceLinkInvokeContext();
+      if (access === 'write' && (!origin || origin.controllerDeviceId !== peer || origin.sharedTask)) return null;
+      const c = capture(source.device, authorize);
+      if (!c) return null;
+      const catalog = c.instance.captureOrcaCatalogAuthority()(peer);
+      if (!catalog?.()) return null;
+      const guard = c.instance.captureRemoteAgentAccess(peer, access === 'read');
+      const checkConnection = () => {
+        if (!catalog() || (access === 'write' && origin !== getDeviceLinkInvokeContext()))
+          throwIpcError('PERMISSION_DENIED', 'Original device connection retired');
+      };
+      const check = () => {
+        c.check();
+        checkConnection();
+        guard();
+      };
+      const assertDeliveryCurrent = () => {
+        c.deliver();
+        checkConnection();
+        if (typeof guard.assertDeliveryCurrent !== 'function') return check();
+        guard.assertDeliveryCurrent();
+      };
+      check();
+      return { check, assertDeliveryCurrent, catalogCurrent() { try { check(); return true; } catch { return false; } } };
+    },
+    captureMakerMemory(directory: string, authorize: (operation: 'read' | 'update' | 'reset', path?: string, opening?: boolean) => void) {
+      const c = capture(source.memory, () => {});
+      if (!c) return null;
+      const guard = (operation: 'read' | 'update' | 'reset') => (path?: string, opening?: boolean) => {
+        c.check();
+        authorize(operation, path, opening);
+        c.check();
+      };
+      const store = () => c.instance.getStore(directory, { skipDisabledCheck: true, createIfMissing: false });
+      return {
+        async read(filename: string) {
+          const original = await MakerMemoryManager.withRequestAdmission(guard('read'), store);
+          const deliverRead = (path?: string) => { c.deliver(); authorize('read', path); };
+          const result = original && await MakerMemoryManager.withRequestAdmission(deliverRead, () => original.read(filename));
+          c.deliver(); authorize('read'); return result;
+        },
+        async update(filename: string, revision: string, changes: Parameters<Store['update']>[2]) {
+          const result = await MakerMemoryManager.withRequestAdmission(guard('update'), async () => {
+            const original = await store();
+            if (!original) throwIpcError('MAKER_MEMORY_NOT_READY', 'Memory store unavailable');
+            guard('update')();
+            return original.update(filename, revision, changes, () => {
+              if (!c.sameHold()) { c.deliver(); authorize('update'); return false; }
+              guard('update')();
+              return true;
+            });
+          });
+          c.deliver(); authorize('update'); return result;
+        },
+        async resetAll() {
+          const admit = guard('reset');
+          admit();
+          const result = await c.instance.resetAll(admit);
+          c.deliver(); authorize('reset'); return result;
+        },
+      };
+    },
+    capturePluginAnswer(caller: string, session: string, request: unknown, authorize: NonNullable<Parameters<Gateway['answerPluginCall']>[3]>) {
+      const c = capture(source.gateway, () => {});
+      if (!c) return null;
+      try { authorize(); } catch { return null; }
+      const input = parseAnswerPluginCall(request);
+      if (!input) return null;
+      const original = structuredClone(input);
+      const revision = source.pluginRevision(original.plugin, original.namespace);
+      if (!revision) return null;
+      const assertRevision = () => {
+        if (source.pluginRevision(original.plugin, original.namespace) !== revision)
+          throwIpcError('PRECONDITION_FAILED', 'Plugin approval changed');
+      };
+      const check = (confirmed?: Parameters<typeof authorize>[0]) => {
+        c.check(); assertRevision(); authorize(confirmed);
+      };
+      const receipt = authorize.receipt;
+      const scoped = Object.assign(check, { receipt: receipt && {
+        get committed() { return receipt.committed; },
+        set committed(value: boolean) { receipt.committed = value; },
+        assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
+        ...(receipt.assertDeliveryCurrent && { assertDeliveryCurrent(confirmed?: Parameters<typeof authorize>[0]) {
+          c.deliver(); assertRevision(); receipt.assertDeliveryCurrent!(confirmed);
+        } }),
+      } });
+      return () => { check(); return c.instance.answerPluginCall(caller, session, original, scoped); };
+    },
+    captureWorktreeProtection() {
+      const c = capture(source.protection, () => {});
+      return c && ((id: string) => {
+        try { c.check(); return c.instance(id) !== false; } catch { return true; }
+      });
+    },
+  } };
+}
+
+type BatchAccount = NonNullable<BatchOnePorts['account']>;
+type BatchModels = NonNullable<BatchOnePorts['models']>;
+type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market']>, 'inputQueue'> & {
+  readonly currentDeviceId: string | null;
+  readonly companionAssembly: ReturnType<NonNullable<BatchOnePorts['records']>['companion']>;
+  readonly orca: ReturnType<NonNullable<BatchOnePorts['sessions']>['orca']>;
+  readonly plugins: ReturnType<NonNullable<BatchOnePorts['plugin']>>;
+};
+
+function missing(): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Original Host service unavailable');
+}
+
+export function batchAccount(services: BatchSource, store: BatchAccount['store'], deviceId: BatchAccount['deviceId'],
+  auth: Pick<BatchAccount, 'withRefreshFlight' | 'profile' | 'publishAccessToken' | 'commitSignedOut'>): BatchAccount {
+  return {
+    ...auth, store, buildRegion: hostPackageRegion(), deviceId, deviceName: readHostDeviceName,
+    configDir: services.layout.configDir, authFetch: (url, init) => hostAuthFetch(url, init),
+    logWarn: message => services.hostLog.warn(message),
+    owner() {
+      const { dataOwnerId: id, ownerGeneration: epoch } = services.taskWriteAdmission.readOwnerStamp();
+      const { realm, authenticated } = services.account;
+      if (!id && !authenticated) return { id, epoch, realm: realm === 'cn' || realm === 'global' ? realm : hostPackageRegion(), passportId: null };
+      const user = services.accountUser;
+      if (!authenticated || !user || user.id !== id || (realm !== 'cn' && realm !== 'global')) missing();
+      return { id, epoch, realm, passportId: user.passportId ?? null };
+    },
+    accessToken(account) {
+      if (!services.account.authenticated || services.accountUser?.id !== account.id ||
+          services.accountUser.passportId !== account.passportId || services.account.realm !== account.realm) missing();
+      return services.currentSessionToken || missing();
+    },
+  };
+}
+
+function batchWallpaper(s: BatchSource, realm: () => 'cn' | 'global', current: () => boolean): NonNullable<BatchOnePorts['wallpaper']> {
+  const input = { dataDir: s.profileDir, ownerId: s.runtime.owner ?? null };
+  const check = () => { if (!current() || input.ownerId !== s.runtime.owner) missing(); };
+  const snapshotOf = () => {
+    check();
+    const snapshot = readProfileSettings(input);
+    if (snapshot.sources.appearance.status === 'invalid') missing();
+    return snapshot;
+  };
+  const read = () => snapshotOf().appearance;
+  return {
+    assertWriterCurrent: check,
+    source: { mode: 'host', temp: tmpdir(), guardedFetch: hostOutbound.guardedOutboundFetch,
+      cdn: () => readAuthEndpoints(realm(), s.layout.configDir).cdnBaseUrl,
+      appearance: {
+        read, referencedWallpapers() {
+          const value = read();
+          return [value.customWallpaperUrl, value.customWallpaperFallbackUrl].filter((url): url is string => !!url);
+        },
+        async updateAtomic(update, options) {
+          const { appearance: before, sources } = snapshotOf();
+          const keys = sources.appearance.status === 'missing' ? [] : Object.keys(before);
+          const patch = update({ value: before, defaults: DEFAULT_APPEARANCE_SETTINGS,
+            isCustomized: keys.length > 0, customizedKeys: keys });
+          if (!patch) return before;
+          return writeAppearanceSettingsPatch(input, patch, () => {
+            check();
+            options?.assertWritable?.();
+            if (JSON.stringify(read()) !== JSON.stringify(before)) missing();
+          });
+        },
+      },
+    },
+  };
+}
+
+export function batchOneSources(s: BatchSource, source: {
+  current(): boolean;
+  account: BatchAccount;
+  modelAccess: BatchModels['modelAccess'];
+  config: BatchModels['config'];
+  modelGroups: BatchModels['modelGroups'];
+  fallback: BatchModels['runtimeSelection']['fallback'];
+  observeControl: BatchModels['projection']['observeControl'];
+  invalidateBot(id: string): void;
+  discovery?: Partial<BatchModels['discovery']>;
+  onClaudeModels?: BatchModels['onClaudeModels'];
+  icons?: BatchOnePorts['icons'];
+}): BatchOnePorts {
+  const realm = () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
+  const originalQueue = s.inputQueue;
+  type Queue = NonNullable<ReturnType<NonNullable<BatchOnePorts['sessions']>['queue']>>;
+  const queue: Queue = { sessionControls: writer =>
+    originalQueue.sessionControls(writer) };
+  const market: NonNullable<BatchOnePorts['market']> = {
+    profileDir: s.profileDir, admission: s.admission, sessionControlAdmission: s.sessionControlAdmission,
+    layout: s.layout, hostWriteRefusal: s.hostWriteRefusal, serverApi: s.serverApi,
+    get plugins() { return s.plugins; }, get account() { return s.account; },
+    get accountUser() { return s.accountUser; }, get currentSessionToken() { return s.currentSessionToken; },
+    inputQueue: { profileHoldGeneration: () => originalQueue.profileHoldGeneration(),
+      profileHoldReason: () => originalQueue.profileHoldReason() },
+  };
+  const graph = s.agentGraph;
+  const token = () => s.currentSessionToken;
+  const publish = (channel: string, payload: unknown) => {
+    if (!source.current()) missing();
+    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const ssh = wireRemoteSsh(s);
+  const database = getCurrentDbClientSnapshot();
+  const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
+    scope => (source.discovery?.[kind] ?? missing())(scope);
+  return {
+    realm, market, account: source.account,
+    icons: source.icons, plugin: () => s.plugins,
+    sessions: { queue: () => s.inputQueue === originalQueue ? queue : null, orca: () => s.orca, publish },
+    records: { companion: () => s.companionAssembly, publish, invalidateBot: source.invalidateBot },
+    wallpaper: batchWallpaper(s, realm, source.current),
+    cloud: {
+      configDir: s.layout.configDir, outboundFetch: hostOutbound.outboundFetch,
+      committed() {
+        const userId = s.accountUser?.id, deviceId = s.currentDeviceId, region = s.account.realm, accessToken = token();
+        if (!source.current() || !s.account.authenticated || !userId || !deviceId || !accessToken ||
+            (region !== 'cn' && region !== 'global')) return null;
+        return { userId, deviceId, realm: region, accessToken };
+      },
+    },
+    ssh(request) {
+      const { runtime } = ssh.sshManagement(request);
+      const management = runtime.management ?? missing();
+      return {
+        active: () => s.hostSsh === runtime && runtime.management === management && source.current()
+          ? { runtime: management, pool: runtime.pool } : null,
+        directory: { profileDir: s.profileDir, homeDir: homedir(), captureWriteAdmission() {
+          return captureHostTaskWriteAdmission(s.taskWriteAdmission, { owner: s.taskWriteAdmission.readOwnerStamp() });
+        } },
+        noSessionReferences(id) {
+          if (!database || database !== getCurrentDbClientSnapshot() || !database.client.withMemberDatabase) missing();
+          const row = database.client.withMemberDatabase(db => db.prepare(
+            "SELECT 1 FROM sessions WHERE remote_host_id=? AND status != 'deleted' LIMIT 1").get(id));
+          if (row) throwIpcError('PRECONDITION_FAILED', 'SSH host still in use');
+        },
+        async loadModel() {
+          if (!graph || graph !== s.agentGraph) missing();
+          return ({ prompt, ...options }) => graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt,
+            { ...options, source: 'worktree-name' });
+        },
+      };
+    },
+    models: graph ? {
+      agentGraph: graph, config: source.config, modelAccess: source.modelAccess,
+      modelGroups: source.modelGroups, runtimeSelection: { fallback: source.fallback },
+      listProviders: options => s.listProviders(options), readRecovery: id => s.inputQueue.projection(id).recovery,
+      projection: { observeControl: source.observeControl,
+        broadcastSessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch }) },
+      subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
+        : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
+      onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
+      async prepareCodexModels(id, models) {
+        if (id !== 'openai') missing();
+        const mapped = mapCodexAppServerModelsToCatalog(models);
+        return () => setDiscoveredCodexModels(mapped, { source: 'list' });
+      },
+      discovery: { anthropic: discovery('anthropic'), xai: discovery('xai'), openaiMedia: discovery('openaiMedia'), xaiMedia: discovery('xaiMedia') },
+      async catalog(scope) {
+        const result = await loadCatalogWithSource({
+          baseUrl: readAuthEndpoints(realm(), s.layout.configDir).modelAccessApiBaseUrl,
+          url: process.env.XDT_MODELS_URL, localPath: process.env.XDT_MODELS_PATH,
+          disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
+        }, {
+          readFile: file => readFile(file, 'utf8'),
+          async fetchText(url, timeout) {
+            const response = await hostOutbound.outboundFetch(url, {
+              redirect: 'error', signal: AbortSignal.any([scope.signal, AbortSignal.timeout(timeout)]),
+              headers: { 'cache-control': 'no-cache' },
+            }, scope.assertBeforeCommit);
+            if (!response.ok) missing();
+            return response.text();
+          },
+        });
+        if (result.source !== 'local' && result.source !== 'remote') missing();
+        return () => {
+          const before = getActiveCatalogRevision();
+          setActiveCatalog(result.catalog, result);
+          return { changed: before !== getActiveCatalogRevision() };
+        };
+      },
+    } : undefined,
+  };
+}
+
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, source: {
+  current(): boolean;
+  credentials: BatchTwoPorts['credentials'];
+  config: NonNullable<ReturnType<BatchTwoPorts['scripts']['model']>>['providerConfig'];
+  plugins: BatchTwoPorts['plugins'];
+  appPath: string;
+  auxiliary: HostAuxiliaryModels;
+  members: BatchTwoPorts['members'];
+  listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
+}): BatchTwoPorts {
+  const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
+  const check = () => {
+    if (!source.current() || s.agentGraph !== graph || s.inputQueue !== queue) missing();
+  };
+  const publish = (event: Record<string, unknown>) => {
+    check();
+    s.eventHub.publish({ ...event, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const getMaker = () => { check(); return graph?.maker ?? missing(); };
+  const model = graph && { userDataDir: profileDir, getMaker, providerConfig: source.config,
+    gateway: s.currentGateway(), auxiliary: source.auxiliary, logger: s.hostLog };
+  const busy = (id: string) => queue.isTurnRunning(id) || queue.hasPendingQueuedWork(id)
+    || !!getMaker().getSession(id)?.isTurnRunning();
+  const engine: ReturnType<BatchTwoPorts['engine']> = graph && {
+    getMaker,
+    assertWritable(session) {
+      check();
+      s.taskWriteAdmission.assertWritable();
+      if (busy(session.id) || getMaker().getSession(session.id) !== session) missing();
+    },
+    drain: () => queue.drainHistories(),
+    async publish(session, ids, deliver) {
+      deliver();
+      if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
+    },
+  };
+  function original() {
+    check();
+    if (!telegram || s.telegram !== telegram) missing();
+    return telegram;
+  }
+  return {
+    device() { check(); return s.currentDeviceId === device ? device : null; },
+    captureDeviceAuthority: (peer, access, authorize) => s.captureDeviceAuthority(peer, access, authorize),
+    members: source.members,
+    records: { busy, publish: (sessionId, patch) => publish({ type: 'session_changed', sessionId, patch }) },
+    credentials: source.credentials, publish,
+    android: { getPath: name => name === 'temp' ? tmpdir() : homedir(), probe: null,
+      getAppPath: () => source.appPath,
+      resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
+      outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
+    setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
+    plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
+    engine: () => { check(); return engine; },
+    scripts: {
+      model: () => { check(); return model; },
+      resolveSessionWorkDir: async id => (await getSessionRowSnapshot(id))?.workingDir ?? undefined,
+      getSessionProvider, listProviders: async () => (await s.listProviders({ gateway: s.currentGateway(), ownerId: s.runtime.owner })).providers,
+      fallbackDir: () => path.join(profileDir, 'schedule-hooks'), pluginSkillProjection: () => s.pluginSkillProjection,
+    },
+    outbound: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize),
+    official: { isCompanionShadowed, publish: payload =>
+      publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
+    assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    async personal(name, payload, grant) {
+      const runtime = original();
+      const scope = { nativeClient: true, assertWritable() { grant.assertBeforeCommit(); original(); },
+        assertDelivery() { grant.assertCurrent(); original(); } };
+      scope.assertWritable();
+      grant.signal.throwIfAborted();
+      const data = (payload ?? {}) as Record<string, unknown>;
+      const connect = { action: 'connect', token: data.token, ownerUserId: data.ownerUserId };
+      async function control() {
+        switch (name) {
+          case 'telegramBot:set-config': return runtime.control(connect, scope);
+          case 'telegramBot:set-online':
+            if (typeof data.online !== 'boolean') throwIpcError('INVALID_PARAMS', 'Online flag required');
+            return runtime.control({ action: data.online ? 'online' : 'offline' }, scope);
+          case 'telegramBot:disconnect': return runtime.control({ action: 'remove' }, scope);
+          case 'feishuBot:clear': return runtime.feishuControl({ action: 'remove' }, scope);
+          case 'discordBot:set-config': return runtime.discordControl(connect, scope);
+          case 'discordBot:disconnect': return runtime.discordControl({ action: 'remove' }, scope);
+          case 'discordBot:reconnect': return runtime.discordControl({ action: 'reconnect' }, scope);
+          default: return missing();
+        }
+      }
+      const result = await control();
+      scope.assertDelivery();
+      return result;
+    },
+  };
+}

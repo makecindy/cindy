@@ -5,25 +5,50 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import ts from 'typescript';
-import { composerSlashInvocationName, detectComposerTrigger } from '@/session/composerPalette';
+import { mergeMobileLocalSlashCommands } from '@/session/systemCard';
+import { mergeMobileGoalCommand } from '@/session/desktopSlashCommands';
+import { composerSlashInvocationName, detectComposerTrigger, filterSlashCommands } from '@/session/composerPalette';
 import { composerDocumentProjectedText, mentionComposerNode, replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { buildComposerRichInputHtml } from '@/session/composerRichInputHtml';
 import { parseComposerWebMessage } from '@/session/composerRichInputProtocol';
 import { createVoiceDraftTapTracker } from '@/session/voiceDraftTapToStop';
 
 const pageTree = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function pageCallback(name: string, bindings: Record<string, unknown>) {
+function pageCallback(name: string, bindings: Record<string, unknown>, page = pageTree) {
   let initializer: ts.Expression | undefined;
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(pageTree) === name) initializer = node.initializer;
+    if (ts.isVariableDeclaration(node) && node.name.getText(page) === name) initializer = node.initializer;
     ts.forEachChild(node, visit);
   }
-  visit(pageTree);
+  visit(page);
   if (!initializer) throw new Error('Missing production composer callback ' + name);
   const expression = ts.isCallExpression(initializer) ? initializer.arguments[0] : initializer;
-  const code = ts.transpileModule('const callback = ' + expression.getText(pageTree), { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule('const callback = ' + expression.getText(page), { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(bindings), code + '\nreturn callback;')(...Object.values(bindings));
 }
+
+it.each(['existing', 'new'])('offers every loaded skill in the %s task slash palette', (entry) => {
+  const page = entry === 'existing' ? pageTree : ts.createSourceFile('new.tsx',
+    readFileSync(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const skills = Array.from({ length: 32 }, (_, i) => ({
+    kind: 'agent-skill' as const,
+    name: `review-${i}`,
+    source: 'skill' as const,
+  }));
+  const visible = pageCallback('visibleSlashCommands', {
+    canUseComposer: true,
+    canUseSideChats: false,
+    composerTrigger: detectComposerTrigger('/'),
+    slashCommands: skills,
+    filterSlashCommands,
+    mergeMobileLocalSlashCommands,
+    mergeMobileGoalCommand,
+    t: (key: string) => key,
+  }, page)();
+  expect(visible.filter((command: { kind: string }) => command.kind === 'agent-skill'))
+    .toEqual([...skills].sort((a, b) => a.name.localeCompare(b.name)));
+
+});
 
 it.each([false, true])('atomically applies a selected slash command while queue editing=%s', (editing) => {
   const apply = vi.fn(); const placeCaret = vi.fn(); const focus = vi.fn();
@@ -176,18 +201,18 @@ describe('mobile composer rich input HTML', () => {
     expect(measure(root, 1)).toEqual({ textLength: 4, atomCount: 0 });
   });
 
-  it('scans a collapsed prefix once and deduplicates selection messages without losing edits or snapshots', () => {
-    const androidHtml = buildComposerRichInputHtml({ ...config, platform: 'android' });
+  it.each(['android', 'ios'] as const)('deduplicates selection messages without losing edits or background snapshots on %s', (platform) => {
+    const html = buildComposerRichInputHtml({ ...config, platform });
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
     const window = frame.contentWindow! as Window & typeof globalThis;
-    window.document.documentElement.innerHTML = androidHtml;
+    window.document.documentElement.innerHTML = html;
     const messages: Array<Record<string, unknown>> = [];
     Object.assign(window, {
       ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) },
     });
     try {
-      runInNewContext(androidHtml.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
         window, document: window.document, Node: window.Node,
         ResizeObserver: class { observe() {} },
       });
@@ -247,6 +272,8 @@ describe('mobile composer rich input HTML', () => {
       window.document.dispatchEvent(new window.Event('visibilitychange'));
       window.document.dispatchEvent(new window.Event('selectionchange'));
       expect(messages.map(message => message.type)).toEqual(['hidden-snapshot', 'selection']);
+      expect(messages[0]).toMatchObject({ documentId: 7, pendingPaste: false,
+        document: { ...draft, nodes: [...draft.nodes.slice(0, 2), { type: 'text', text: '改文' }] } });
 
       root.dispatchEvent(new window.Event('focus'));
       messages.length = 0;

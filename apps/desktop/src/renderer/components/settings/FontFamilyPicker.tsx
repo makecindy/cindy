@@ -680,6 +680,7 @@ export function FontFamilyPicker({
           <div className="flex flex-col gap-2">
             <div
               data-testid="font-family-preview"
+              data-wallpaper-opaque={highlightedPreviewHtml ? 'true' : undefined}
               className={cn(
                 'relative shrink-0 overflow-hidden rounded-xl border',
                 !isMultilinePreview && 'min-h-[52px]',

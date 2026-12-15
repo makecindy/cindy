@@ -1,5 +1,5 @@
 import type { AgentEvent, Session } from '@cindy/maker-core';
-import { forgetSilentContinuationProjection, markSessionTurnEnded } from '../localDb/sessionActiveTurn.js';
+import { forgetSilentContinuationProjection, markSessionTurnEndedIfStarted } from '../localDb/sessionActiveTurn.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 
 type TerminalIdentity = Pick<AgentEvent, 'sessionInstanceId' | 'sessionTurnGeneration' | 'turnScope'>;
@@ -51,7 +51,7 @@ export function createAutoResumeTurnEnd(deps: {
       noteTurnEndHeldForAutoResume(session.id, terminal);
     } else {
       clearHeldTurnEndForAutoResume(session.id);
-      markSessionTurnEnded(session.id, undefined, terminal);
+      markSessionTurnEndedIfStarted(session.id, terminal);
     }
     forgetSilentContinuationProjection(session.id, session.instanceId);
   }
