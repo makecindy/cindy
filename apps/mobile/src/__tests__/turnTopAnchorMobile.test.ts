@@ -1897,8 +1897,6 @@ function productionHarness(options: {
       }
       if (inlineEditor) h.callbacks.keepInlineKeyboard();
       if (browsesHistory) h.callbacks.handleLoadEarlierPress();
-      // The final content fits and offset remains zero. Native ScrollView is not
-      // required to send onScroll merely because its layout became taller.
       h.callbacks.handleListLayout({ nativeEvent: { layout: { width: 380, height: 720 } } });
       if (!contentFirst) h.callbacks.handleContentSize(380, 560);
       expect(h.nearBottomRef.current).toBe(following);

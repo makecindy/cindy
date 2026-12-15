@@ -3130,8 +3130,6 @@ export function MessageRenderer({
         ? Dimensions.get('screen') : null;
       const tabletDisclosureMetrics = screen && Math.min(screen.width, screen.height) >= 600
         ? normalizeMessageScrollMetrics(scrollMetricsRef.current) : null;
-      // A tablet split resize can report the wrapping change before the new viewport.
-      // If all content now fits at the same offset, Android need not emit a scroll event.
       const resumeFittingDisclosure = tabletDisclosureMetrics !== null
         && historyPositioningRef.current && historyActiveRef.current
         && tabletDisclosureMetrics.contentHeight > 0
