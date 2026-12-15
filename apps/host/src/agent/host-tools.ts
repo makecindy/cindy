@@ -6,7 +6,8 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLiziMcpProviders, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -70,6 +71,7 @@ interface Options {
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
   orca?: OrcaMcpDeps;
+  taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   turnNotification?: TurnNotificationCallbacks;
@@ -82,6 +84,9 @@ interface Options {
 }
 
 export function createHostToolService(options: Options) {
+  const sendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
+    getScopeKey: () => activeOwnerScopeKey(),
+  });
   const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
   let closed = false;
   const current = () => !closed && options.current();
@@ -253,8 +258,10 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
+        () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
-      ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
+      ...(options.groupTasks ? { sendToSession: options.groupTasks, sendToSessionCreateDeduplicator } : {}),
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(

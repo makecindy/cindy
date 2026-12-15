@@ -1,4 +1,5 @@
 import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type WorkerDefaultsResolution } from './orcaWorkerDefaults';
+import type { OrcaCollaborationSettings } from '@cindy/maker-shared/orca-team';
 import type { OrcaRemoteWorkerCompanionSummary } from '@cindy/device-link';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerWorktreeRequest, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
@@ -209,6 +210,7 @@ export interface OrcaWorkerProviderRoutingContext {
   remoteWorkerDefaults?: (lead: OrcaLeadSessionSnapshot, agent: AgentKind) => OrcaWorkerDefaultsSnapshot;
   availability: Record<AgentKind, OrcaWorkerProviderSnapshot[]>;
   resolveDefaultProviderIdForModel(agent: AgentKind, model: string): string | null;
+  getVisibleProviderResolver?(agent: AgentKind): Promise<(model: string) => string | null>;
 }
 
 export interface OrcaWorkerModelCapabilities {
@@ -357,7 +359,7 @@ export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
-type WorkerLimits = { workerSoftLimit: number; workerHardLimit: number };
+type WorkerLimits = Pick<OrcaCollaborationSettings, 'workerSoftLimit' | 'workerHardLimit' | 'remoteWorkerModel'>;
 
 export interface OrcaWorkerCreationDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
@@ -554,23 +556,6 @@ type ResolveWorkerModelIdResult =
   | { ok: false; message: string };
 
 const ORCA_MANAGED_GATEWAY_PROVIDER_ID = 'xd';
-
-function selectWorkerModel(params: {
-  input: OrcaWorkerCreateParams;
-  lead: OrcaLeadSessionSnapshot;
-  defaults: OrcaWorkerDefaultsSnapshot;
-  inheritLeadModel?: boolean;
-  availableModels: readonly OrcaWorkerModelCapabilities[];
-  providers: readonly OrcaWorkerProviderSnapshot[];
-}): string {
-  const { input, lead, defaults, inheritLeadModel = true } = params;
-  return input.model
-    ?? defaults.model
-    ?? (input.agent === lead.agentKind && inheritLeadModel ? lead.model : undefined)
-    ?? params.availableModels.find((model) =>
-      params.providers.some((provider) => provider.models.includes(model.id)))?.id
-    ?? '';
-}
 
 function resolveWorkerModelId(params: {
   agent: AgentKind;
@@ -1183,7 +1168,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (!admission.ok) return admission;
     const lead = await deps.getLeadSessionRow(request.leadSessionId);
     if (!lead) return { ok: false, errorCode: 'NOT_FOUND', message: 'Lead session not found' };
-    const selection = await resolveWorkerCreationDefaults(request, lead, deps);
+    const selection = await resolveWorkerCreationDefaults(request, lead, deps, admission.settings.remoteWorkerModel);
     if (!selection.ok) return selection;
     await assertCurrent?.();
     const result = await createResolvedWorkerInTeam({ ...request, ...selection.params }, assertCurrent, onCreated,
@@ -1491,14 +1476,22 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       params.model === undefined
       && defaults.model !== undefined
       && defaults.model !== null;
-    const selectedModel = explicitModelResolution?.model ?? selectWorkerModel({
-      input: params,
-      lead,
-      defaults,
-      inheritLeadModel: sameLocationAsLead || availableModels.some((model) => model.id === lead.model),
-      availableModels,
-      providers: agentProviders,
-    });
+    const canInheritLead = params.agent === lead.agentKind && (availableModels.some(m => m.id === lead.model)
+      || (sameLocationAsLead && !providerRouting.remoteWorkerDefaults));
+    let selectedModel = explicitModelResolution?.model ?? defaults.model ?? (canInheritLead ? lead.model : undefined);
+    let visibleProviderForModel: ((model: string) => string | null) | undefined;
+    if (selectedModel == null) {
+      if (explicitSourceId === null) {
+        visibleProviderForModel = await providerRouting.getVisibleProviderResolver?.(params.agent);
+      }
+      const sources = explicitSourceId === null ? agentProviders : agentProviders.filter(p => p.id === explicitSourceId);
+      selectedModel = availableModels.find(model => visibleProviderForModel
+        ? visibleProviderForModel(model.id) !== null
+        : sources.some(provider => provider.models.includes(model.id)))?.id ?? '';
+      if (!selectedModel && visibleProviderForModel) {
+        return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: `${params.agent} 没有可见的可用模型。` };
+      }
+    }
     const leadProviderId =
       params.agent === routeLead.agentKind && typeof routeLead.providerId === 'string' && routeLead.providerId.trim()
         ? routeLead.providerId.trim()
@@ -1581,10 +1574,6 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (!resolvedConfig.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: resolvedConfig.message };
     }
-    const defaultProviderId = providerRouting.resolveDefaultProviderIdForModel(
-      params.agent,
-      resolvedConfig.model,
-    );
     const cachedProviderRouteIsStale = params.model === undefined
       && inheritedProviderComesFromDefaults
       && workerDefaultProviderId !== null
@@ -1599,6 +1588,14 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     const inheritedProvider = inheritedProviderSnapshot?.models.includes(resolvedConfig.model)
       ? inheritedProviderSnapshot
       : undefined;
+    const needsImplicitSource = explicitSourceId === null && !inheritedProvider && !inheritedLeadProviderUnusable;
+    if (needsImplicitSource && !visibleProviderForModel) {
+      visibleProviderForModel = await providerRouting.getVisibleProviderResolver?.(params.agent);
+    }
+    const visibleDefault = needsImplicitSource && visibleProviderForModel;
+    const defaultProviderId = visibleDefault
+      ? visibleDefault(resolvedConfig.model)
+      : providerRouting.resolveDefaultProviderIdForModel(params.agent, resolvedConfig.model);
     const resolved = {
       ...resolvedConfig,
       providerId: explicitSourceId
@@ -1681,7 +1678,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
 
     if (
-      params.model !== undefined
+      (params.model !== undefined || visibleDefault)
       && defaultProviderId === null
       && explicitSourceId === null
     ) {

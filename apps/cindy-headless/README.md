@@ -165,7 +165,7 @@ Generate a portable profile directly from the bundle manifest, then validate it:
 
 ```powershell
 node apps/cindy-headless/dist/cli.cjs profile generate --manifest apps/cindy-headless/bundle/linux-x64/bundle-manifest.json --harness codex --output apps/cindy-headless/bundle/linux-x64/effective-profiles/codex.json
-node apps/cindy-headless/dist/cli.cjs profile validate --profile apps/cindy-headless/bundle/linux-x64/effective-profiles/codex.json
+node apps/cindy-headless/dist/cli.cjs profile validate --profile apps/cindy-headless/bundle/linux-x64/effective-profiles/codex.json --bundle-dir apps/cindy-headless/bundle/linux-x64
 ```
 
 Use `--features` with a comma-separated list to opt into declared boolean switches.
@@ -174,9 +174,9 @@ profile defaults and are not exposed as web switches. A
 custom Pi model additionally requires `--provider`, `--base-url`, `--api`,
 `--context-limit`, and `--max-output-tokens`; the generator writes the matching
 `nativeProviders` entry so the result remains valid and reproducible.
-Keep generated profiles inside the bundle before upload. Their binary and
-prompt paths are intentionally relative to the profile location so the whole
-bundle remains relocatable in the Harbor task container.
+Keep generated profiles inside the bundle before upload. Cindy resolves the
+agent binary and prompt paths in these profiles relative to the bundle root.
+If you move the bundle, pass its new root to `--bundle-dir`.
 
 Validate a profile and inspect compatibility:
 

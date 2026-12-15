@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Buffer } from 'node:buffer';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { translateSdkMessage, newRuntimeState, type TurnState } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
@@ -512,6 +513,15 @@ it.each([
     for await (const event of queue) {
       if (event.type !== 'done') continue;
       const done = event.data as { usageSegments?: unknown; usageSegmentsComplete?: boolean };
+      if (!cache && ['proxy', 'sdk-and-proxy', 'sdk-only-total', 'sdk-only-total-mismatch'].includes(mode)) {
+        const raw = done.usageSegments as Array<{ model: string; [MODEL_REQUEST_SOURCE]?: unknown; [MODEL_SUBAGENT_USAGE]?: unknown }>;
+        const children = raw.filter(row => row.model === model);
+        expect(children).toHaveLength(1);
+        expect(children[0]![MODEL_REQUEST_SOURCE]).toEqual({ agent: 'claude-code', messageId: 'msg-child' });
+        expect(children[0]![MODEL_SUBAGENT_USAGE]).toEqual({
+          childId: 'tool-a', includedInTurnTotal: mode === 'sdk-only-total-mismatch' ? undefined : mode !== 'sdk-only-total',
+        });
+      }
       segments = normalizeTurnUsageSegments(done.usageSegments);
       complete = done.usageSegmentsComplete === true;
     }
@@ -902,4 +912,203 @@ it('retains an accepted billing receipt when the card registry evicts its task',
     { id: 'msg-1', inputTokens: 3, outputTokens: 1 },
   ]);
   expect(bridge.getTaskUsage('task-1', sdkSessionId)?.billing).toBeUndefined();
+});
+
+it.each([
+  {
+    name: 'partial-cache with block replay',
+    startUsage: { input_tokens: 183_375, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    deltas: [
+      { output_tokens: 3 },
+      { input_tokens: 11_744, output_tokens: 4_091, cache_read_input_tokens: 201_010, cache_creation_input_tokens: 0 },
+    ],
+    replayProvisional: true,
+    alsoStreamToSdk: false,
+    expectedSegment: { inputTokens: 11_744, outputTokens: 4_091, cacheReadTokens: 201_010, cacheCreateTokens: 0, complete: true },
+    expectedAmount: (11_744 * 20 + 201_010 * 1) / 1_000_000,
+  },
+  {
+    name: 'partial-cache sdk and proxy parity',
+    startUsage: { input_tokens: 183_375, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    deltas: [
+      { output_tokens: 3 },
+      { input_tokens: 11_744, output_tokens: 4_091, cache_read_input_tokens: 201_010, cache_creation_input_tokens: 0 },
+    ],
+    replayProvisional: true,
+    alsoStreamToSdk: true,
+    expectedSegment: { inputTokens: 11_744, outputTokens: 4_091, cacheReadTokens: 201_010, cacheCreateTokens: 0, complete: true },
+    expectedAmount: (11_744 * 20 + 201_010 * 1) / 1_000_000,
+  },
+  {
+    name: 'fully-cached zero input',
+    startUsage: { input_tokens: 42_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    deltas: [{ input_tokens: 0, output_tokens: 120, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 2_000 }],
+    replayProvisional: false,
+    alsoStreamToSdk: false,
+    expectedSegment: { inputTokens: 0, outputTokens: 120, cacheReadTokens: 40_000, cacheCreateTokens: 2_000, complete: true },
+    expectedAmount: (40_000 * 1 + 2_000 * 5) / 1_000_000,
+  },
+  {
+    name: 'delta-only prompt snapshot',
+    startUsage: { output_tokens: 0 },
+    deltas: [{ input_tokens: 37, output_tokens: 120, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 2_000 }],
+    replayProvisional: false,
+    alsoStreamToSdk: false,
+    expectedSegment: { inputTokens: 37, outputTokens: 120, cacheReadTokens: 40_000, cacheCreateTokens: 2_000, complete: true },
+    expectedAmount: (37 * 20 + 40_000 * 1 + 2_000 * 5) / 1_000_000,
+  },
+  {
+    name: 'partial delta without cache_read preserves message_start input',
+    startUsage: { input_tokens: 100, output_tokens: 0, cache_read_input_tokens: 20, cache_creation_input_tokens: 0 },
+    deltas: [{ input_tokens: 0, output_tokens: 10 }],
+    replayProvisional: false,
+    alsoStreamToSdk: false,
+    expectedSegment: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 20, cacheCreateTokens: 0, complete: true },
+    expectedAmount: (100 * 20 + 20 * 1) / 1_000_000,
+  },
+])('reconciles provisional message_start prompt estimates against final message_delta ($name)', async ({
+  startUsage,
+  deltas,
+  replayProvisional,
+  alsoStreamToSdk,
+  expectedSegment,
+  expectedAmount,
+}) => {
+  const { bridge, queue, sdkSessionId, ctx } = billingFixture();
+  const model = 'child-model';
+  const prompt = 'Summarize repository';
+  const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
+  emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool-a', input: { prompt } }] } });
+  emit({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'tool-a', content: 'launched' }] },
+    tool_use_result: { isAsync: true, agentId: 'agent-a', resolvedModel: model, prompt },
+  });
+  createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+    reqId: 1,
+    method: 'POST',
+    url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'agent-a' },
+  });
+  const sink = openObservation(bridge, 1, model, prompt);
+  const frames: Array<Record<string, unknown>> = [
+    { type: 'message_start', message: { id: 'msg-relay', model, usage: startUsage } },
+    ...deltas.map((usage) => ({ type: 'message_delta', usage })),
+    ...(replayProvisional
+      ? [
+          { type: 'message_start', message: { id: 'msg-relay', model, usage: startUsage } },
+          { type: 'message_delta', usage: { input_tokens: startUsage.input_tokens } },
+          { type: 'message_delta', usage: deltas.at(-1) },
+        ]
+      : []),
+    { type: 'message_stop' },
+  ];
+  sink?.onData?.(Buffer.from(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  sink?.onEnd?.();
+  if (alsoStreamToSdk) {
+    for (const event of frames) {
+      emit({ type: 'stream_event', parent_tool_use_id: 'tool-a', event });
+    }
+  }
+  emit({
+    type: 'result',
+    result: 'done',
+    usage: {
+      input_tokens: expectedSegment.inputTokens,
+      output_tokens: expectedSegment.outputTokens,
+      cache_read_input_tokens: expectedSegment.cacheReadTokens,
+      cache_creation_input_tokens: expectedSegment.cacheCreateTokens,
+    },
+  });
+  queue.end();
+  let segments = normalizeTurnUsageSegments([]);
+  let complete = false;
+  for await (const event of queue) {
+    if (event.type !== 'done') continue;
+    const done = event.data as { usageSegments?: unknown; usageSegmentsComplete?: boolean };
+    segments = normalizeTurnUsageSegments(done.usageSegments);
+    complete = done.usageSegmentsComplete === true;
+  }
+  expect(complete).toBe(true);
+  expect(segments).toMatchObject([{ model, ...expectedSegment }]);
+  const { perModel } = resolveClaudeTurnCostSinks(
+    [{
+      model,
+      inputTokensDelta: expectedSegment.inputTokens,
+      outputTokensDelta: expectedSegment.outputTokens,
+      cacheReadTokensDelta: expectedSegment.cacheReadTokens,
+      cacheCreateTokensDelta: expectedSegment.cacheCreateTokens,
+      costUsdDelta: 0,
+    }],
+    {
+      supplier: {
+        [model]: {
+          modelId: model,
+          providerId: 'supplier',
+          source: 'user-override',
+          currency: 'USD',
+          approximate: true,
+          inputPerMtok: 20,
+          outputPerMtok: 0,
+          cacheReadPerMtok: 1,
+          cacheCreatePerMtok: 5,
+          cacheCreate1hPerMtok: 20,
+        },
+      },
+    },
+    { providerId: 'supplier', billingRoute: 'provider-api', region: 'global' },
+    segments,
+    complete,
+  );
+  expect(perModel).toHaveLength(1);
+  expect(perModel[0]?.money?.amount).toBeCloseTo(expectedAmount, 10);
+});
+
+it.each([
+  { name: 'omitted cache write keeps provisional split', fields: {}, expected: { inputTokens: 0, cacheCreateTokens: 60, cacheCreate1hTokens: 40 } },
+  { name: 'zero cache write bounds provisional 1h split', fields: { cache_creation_input_tokens: 0 }, expected: { inputTokens: 0, cacheCreateTokens: 0, cacheCreate1hTokens: 0 } },
+  { name: 'lower cache write bounds provisional 1h split', fields: { cache_creation_input_tokens: 20 }, expected: { inputTokens: 0, cacheCreateTokens: 20, cacheCreate1hTokens: 20 } },
+  { name: 'explicit zero 1h split overrides provisional 1h split', fields: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } }, expected: { inputTokens: 0, cacheCreateTokens: 50, cacheCreate1hTokens: 0 } },
+  { name: 'invalid final 1h split exceeding total is rejected', fields: { cache_creation_input_tokens: 20, cache_creation: { ephemeral_1h_input_tokens: 40 } }, expected: undefined },
+])('reconciles cache-write splits on final message_delta ($name)', ({ fields, expected }) => {
+  const bridge = new ClaudeSubagentUsageBridge();
+  const sdkSessionId = 'sdk-cache-split';
+  const model = 'child-model';
+  const prompt = 'Check cache write split';
+  bridge.registerTask({ taskId: 'agent-a', parentToolUseId: 'tool-a', prompt, model });
+  createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+    reqId: 1,
+    method: 'POST',
+    url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'agent-a' },
+  });
+  const sink = openObservation(bridge, 1, model, prompt);
+  const frames = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg-cache',
+        model,
+        usage: {
+          input_tokens: 500,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 60,
+          cache_creation: { ephemeral_1h_input_tokens: 40 },
+        },
+      },
+    },
+    {
+      type: 'message_delta',
+      usage: { input_tokens: 0, output_tokens: 10, cache_read_input_tokens: 0, ...fields },
+    },
+    { type: 'message_stop' },
+  ];
+  sink?.onData?.(Buffer.from(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  sink?.onEnd?.();
+  const segments = bridge.getTaskUsage('agent-a', sdkSessionId)?.billing?.segments;
+  if (expected === undefined) {
+    expect(segments).toBeUndefined();
+  } else {
+    expect(segments).toMatchObject([expected]);
+  }
 });

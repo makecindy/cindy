@@ -37,6 +37,7 @@ export interface PeerAppUpdateStatus {
   platform?: string;
   errorCode?: string;
   lastErrorCode?: string;
+  channelChecked?: boolean;
   autoRelaunchOnIdle?: boolean;
   autoUpdateWindow?: AutoUpdateWindow | null;
   unattendedInstallSupported?: boolean;
@@ -188,6 +189,7 @@ export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | 
       : {}),
     ...(typeof root.platform === 'string' && root.platform.trim() ? { platform: root.platform.trim() } : {}),
     ...(typeof root.errorCode === 'string' && root.errorCode.trim() ? { errorCode: root.errorCode.trim() } : {}),
+    ...(root.channelChecked === true ? { channelChecked: true } : {}),
     ...(typeof root.lastErrorCode === 'string' && root.lastErrorCode.trim() ? { lastErrorCode: root.lastErrorCode.trim() } : {}),
     ...(typeof root.autoRelaunchOnIdle === 'boolean' ? { autoRelaunchOnIdle: root.autoRelaunchOnIdle } : {}),
     ...(hasAutoUpdateWindow && parsedWindow !== undefined ? { autoUpdateWindow: parsedWindow } : {}),

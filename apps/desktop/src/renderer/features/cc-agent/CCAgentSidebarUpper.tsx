@@ -1,9 +1,7 @@
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
-import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
-import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
@@ -53,7 +51,8 @@ import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
 import { toast } from '@/lib/toast';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useSyncActiveSessionList } from './hooks/useSyncActiveSessionList';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
@@ -146,11 +145,7 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
-import {
-  consumePendingProjectFocus,
-  markProjectLocated,
-  usePendingProjectFocus,
-} from '@/state/pendingProjectFocus';
+import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
 import {
   requestConversationSearch,
   useConversationSearchRequest,
@@ -168,7 +163,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
+import { useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
 import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
@@ -215,7 +210,6 @@ import {
 import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
-  findProjectRepresentativeKey,
   isProjectHidden,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
@@ -364,11 +358,9 @@ import {
   useRemoteDevices,
   useRemoteProjectSessions,
   useRemoteRecentWorkdirs,
-  useInitialRemoteRecentWorkdirsLoading,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   selectVisibleSessions,
-  setSelectedMachineIdTransient,
   MACHINE_ALL,
   MACHINE_LOCAL,
 } from '@/features/device-link/selectedMachineStore';
@@ -1170,6 +1162,14 @@ function ExpandedView({
 
   const pendingRunCleanupsRef = useRef<Map<string, () => void>>(new Map());
   const pendingRunNowIdsRef = useRef<Set<string>>(new Set());
+  const [scheduleRunRetry] = useState(createScheduleRunRetryConfirmation);
+  useLayoutEffect(() => {
+    const unsubscribe = subscribeDataOwnerGeneration(scheduleRunRetry.clear);
+    return () => {
+      unsubscribe();
+      scheduleRunRetry.clear();
+    };
+  }, [scheduleRunRetry]);
   useEffect(() => {
     return () => {
       pendingRunCleanupsRef.current.forEach((c) => c());
@@ -1212,13 +1212,29 @@ function ExpandedView({
             scheduleId,
           ]);
         } catch (e) {
-          toast.error(
-            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-          );
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+            );
+          }
         } finally {
           pendingRunNowIdsRef.current.delete(busyKey);
         }
         return;
+      }
+
+      const retryOwner = getDataOwnerGeneration();
+      let retryApproval: Awaited<ReturnType<typeof scheduleRunRetry.confirm>> = null;
+      if (action === 'run' && scheduleRunRetry.needsConfirmation(scheduleId)) {
+        if (pendingRunNowIdsRef.current.has(scheduleId)) return;
+        retryApproval = await scheduleRunRetry.confirm(scheduleId, (signal) => confirmDialog({
+          title: scheduleName,
+          description: t('scheduler.toast.runOutcomeUnknown'),
+          confirmText: t('scheduler.button.runNow'),
+        }, signal));
+        if (!retryApproval?.isCurrent() || !isDataOwnerGenerationCurrent(retryOwner)) return;
       }
 
       if (action === 'run') {
@@ -1267,13 +1283,17 @@ function ExpandedView({
         } catch (e) {
           cleanup();
           if (isUnknownRunNowOutcome(e)) {
+            if (!isDataOwnerGenerationCurrent(retryOwner)) return;
+            scheduleRunRetry.markUnknown(scheduleId);
             toast.info(t('scheduler.toast.runOutcomeUnknown'));
-          } else {
+          } else if (isDataOwnerGenerationCurrent(retryOwner)) {
             toast.error(
               t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
             );
           }
+          return;
         }
+        if (isDataOwnerGenerationCurrent(retryOwner)) retryApproval?.markResolved();
         return;
       }
 
@@ -1844,59 +1864,16 @@ function ExpandedView({
     [projectUniverse.projects],
   );
 
-  const pendingFocus = usePendingProjectFocus();
-  const initialRemoteCatalogsLoading = useInitialRemoteRecentWorkdirsLoading();
-  const selfDeviceId = useOptionalAuthDeviceId();
-  const isLoadingSessions = sessionsHook.isLoading;
-  useEffect(() => {
-    if (!pendingFocus) return;
-    if (isLoadingSessions) return;
-    const targetDir = pendingFocus.workingDir;
-    const opensSession = Boolean(pendingFocus.sessionId);
-    const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
-    const representativeKey = findProjectRepresentativeKey(
-      groupsWithPinnedProjects.projects,
-      targetKey,
-      projectKeyScope,
-    );
-    if (representativeKey) {
-      collapse.expand(representativeKey);
-      if (!opensSession) {
-        requestAnimationFrame(() => {
-          scrollProjectGroupIntoView(
-            sidebarScrollRef.current,
-            document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
-          );
-          markProjectLocated(representativeKey);
-        });
-      }
-    } else if (opensSession) {
-    } else if (selectedMachineId !== MACHINE_ALL) {
-      setSelectedMachineIdTransient(MACHINE_ALL);
-      return;
-    } else if (
-      targetKey.startsWith('device:') &&
-      (isLoadingSidebarSessions || [...initialRemoteCatalogsLoading.keys()].some(
-        (deviceId) => targetKey.startsWith(deviceLinkProjectKey(deviceId, '')),
-      ))
-    ) {
-      return;
-    } else {
-      toast.warning(t('ccAgent.sidebar.deepLink.projectNotFound'));
-    }
-    consumePendingProjectFocus();
-  }, [
-    pendingFocus,
-    selfDeviceId,
-    isLoadingSidebarSessions,
-    initialRemoteCatalogsLoading,
-    groupsWithPinnedProjects.projects,
-    collapse,
-    isLoadingSessions,
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
+  useSidebarProjectFocus({
+    projects: groupsWithPinnedProjects.projects,
     projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
     selectedMachineId,
-    t,
-  ]);
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   useEffect(
     () =>
@@ -2375,7 +2352,6 @@ function ExpandedView({
   const selectionAnchorSessionIdRef = useRef(selectionAnchorSessionId);
   selectionAnchorSessionIdRef.current = selectionAnchorSessionId;
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
-  const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent) => {
     event.preventDefault();

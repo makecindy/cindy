@@ -846,6 +846,25 @@ describe('StorageManagementCard database cleanup', () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    ['[DB_SCAN_TIMEOUT] database scan timed out', 'ipcError.DB_SCAN_TIMEOUT'],
+    ['[INTERNAL] SELECT secret FROM private.db', 'settings.about.storage.dbSlimmingScanFailed'],
+    ['private.db', 'settings.about.storage.dbSlimmingScanFailed'],
+  ])('shows a safe persistent scan failure and unlocks retry for %s', async (message, key) => {
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'local-db:maintenance:scan': Error: ${message}`),
+    );
+    render(<StorageManagementCard />);
+    const button = screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' });
+    fireEvent.click(button);
+    expect((await screen.findByRole('alert')).textContent).toBe(key);
+    expect(document.body.textContent).not.toContain('private.db');
+    expect(document.body.dataset.appInteractionLocked).not.toBe('1');
+    fireEvent.click(button);
+    await screen.findByText('settings.about.storage.dbSlimmingReportTasks');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('locks the full window while a database scan is running, then shows results in a dialog', async () => {
     let resolveScan!: (value: Awaited<ReturnType<ReturnType<typeof maintenanceApi>['scan']>>) => void;
     vi.mocked(window.electronAPI.localDb.maintenance.scan).mockImplementationOnce(

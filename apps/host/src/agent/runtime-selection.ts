@@ -194,7 +194,11 @@ export interface HostRuntimeSelectionDeps {
   getMakerIfReady(): Maker | null;
   publish(event: Record<string, unknown>): void;
   cancelWorktreeProvisioning?(sessionId: string): void;
-  createDbMessage(sessionId: string, body: Record<string, unknown>): Promise<unknown>;
+  createDbMessage(
+    sessionId: string,
+    body: Record<string, unknown>,
+    opts?: { assertCommit?: () => void; shouldBroadcast?: () => boolean },
+  ): Promise<unknown>;
   pendingHandoff: {
     set(
       sessionId: string,
@@ -223,6 +227,7 @@ export interface HostRuntimeSelectionDeps {
     isHeldForDesktop(): boolean;
     profileRouteStartupSignal(): AbortSignal;
     retryTurnSettlement(sessionId: string): void;
+    accountSelectionReplay: AgentInputCoordinator['accountSelectionReplay'];
     wakeSession: AgentInputCoordinator['wakeSession'];
     refreshQueuedRoute: AgentInputCoordinator['refreshQueuedRoute'];
     cancelUsageLimitWait(sessionId: string): void;
@@ -249,7 +254,7 @@ export interface HostRuntimeSelectionDeps {
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
   'cancelUsageLimitWait', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
-  'profileRouteStartupSignal',
+  'profileRouteStartupSignal', 'accountSelectionReplay',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
 const everyQueueMemberListed: [UnlistedQueueMembers] extends [never] ? true : never = true;
@@ -317,11 +322,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     pinExclusiveSessionProvider: (agent, model, providerId) =>
       pinExclusiveSessionProviderWithProviders(() => deps.listProviderViews(), agent, model, providerId),
   }));
-  const projectModelGroupBinding = deps.modelGroups
-    ? (
-        sessionId: string,
-        target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
-      ) => deps.modelGroups!.projectBinding(sessionId, target)
+  const { modelGroups } = deps;
+  const projectModelGroupBinding: Parameters<typeof createSessionRuntimeProjection>[0]['projectModelGroupBinding'] = modelGroups
+    ? (sessionId, target) => ({
+        modelGroupBinding: modelGroups.projectBinding(sessionId, target),
+        modelGroupCurrentBinding: null,
+      })
     : undefined;
   const { broadcastSessionRuntimeProjection: publishProjection, projectScheduledPreferences } = createSessionRuntimeProjection(explicitPorts<Parameters<typeof createSessionRuntimeProjection>[0]>({
     broadcastSessionPatched,
@@ -335,7 +341,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     projectScheduledPreferences,
     runtimePluginsSelected: id => !!readRuntimePluginSettings(id),
     pendingWorkerQuestion: undefined,
-    projectModelGroupBinding,
+    projectModelGroupBinding: (sessionId, target) => {
+      const binding = projectModelGroupBinding?.(sessionId, target);
+      return binding?.modelGroupBinding ? binding : undefined;
+    },
   }));
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
     forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
@@ -440,6 +449,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
+    assertStoredLocalModelAvailable: undefined,
     assertAgentDeviceRouteUsable: undefined,
     describeAgentDevice: undefined,
     cancelPendingRemoteStart: undefined,
@@ -502,13 +512,22 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId, targetProviderId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId, targetProviderId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(
-      (sessionId, patch) => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
-        { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }),
+      (sessionId, patch, commit, admission) => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
+        { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, commit, admission),
       deps.resolveConfiguredContextWindow,
     ),
     setSessionProvider,
-    insertBoundaryMessage: createAgentSwitchBoundaryInsert((sessionId, body) => deps.createDbMessage(sessionId, body)),
-    applyResumeFallbackAtomically: (sessionId, boundaryClientId, content) =>
+    insertBoundaryMessage: createAgentSwitchBoundaryInsert((sessionId, body, _publication, admission) =>
+      admission?.assertCurrent
+        ? deps.createDbMessage(sessionId, body, {
+            assertCommit: admission.assertCurrent,
+            shouldBroadcast: () => {
+              try { (admission.assertDeliveryCurrent ?? admission.assertCurrent)?.(); return true; }
+              catch { return false; }
+            },
+          })
+        : deps.createDbMessage(sessionId, body)),
+    applyResumeFallbackAtomically: (sessionId, boundaryClientId, content, admission) =>
       applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, {
         captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
         rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
@@ -518,7 +537,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               deps.publish({ type: 'message_created', sessionId: rowSessionId, messageId: message.id, message }),
           }), sessionId, boundaryClientId, ownerScope ?? null),
         log: deps.log,
-      }),
+      }, admission),
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
@@ -817,6 +836,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
         scheduled: options?.scheduled,
+        accountReplay: deps.inputQueue.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
     } catch (error) {
