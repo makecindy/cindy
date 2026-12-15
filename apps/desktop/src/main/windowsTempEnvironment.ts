@@ -35,7 +35,8 @@ export function planWindowsTempCorrection(
   const segments = normalizePath(localAppData).split('\\');
   const userTemp = path.parse(localAppData).root.length > 1 && !/%[^%]+%/.test(localAppData)
     ? path.join(localAppData, 'Temp') : null;
-  const temp = classifyTemp(read('TEMP'), userTemp, systemTemps);
+  const tempPath = read('TEMP');
+  const temp = classifyTemp(tempPath, userTemp, systemTemps);
   const tmp = classifyTemp(read('TMP'), userTemp, systemTemps);
   const categories = { temp, tmp };
   const replaceTemp = temp === 'system' || temp === 'missing';
@@ -47,9 +48,17 @@ export function planWindowsTempCorrection(
   if (processKind === 'service' || !localAppData || segments.includes('systemprofile')
     || segments.includes('serviceprofiles')) return skip('service');
   if (processKind === 'unknown') return skip('identity-unavailable');
-  if (temp === 'custom' && tmp === 'missing') return skip('already-configured');
-  if (!userTemp || !directoryWritable) return skip('user-directory-unavailable');
-  return { ...categories, kind: 'correct' as const, userTemp, replaceTemp, replaceTmp };
+  const customFallback = temp === 'custom' && tmp === 'missing';
+  if (customFallback && !/^\s+$/.test(variables.TMP ?? '')) return skip('already-configured');
+  if (customFallback && (!path.isAbsolute(tempPath) || /%[^%]+%/.test(tempPath))) {
+    return skip('user-directory-unavailable');
+  }
+  const target = customFallback ? tempPath : userTemp;
+  if (!target || !directoryWritable) return skip('user-directory-unavailable');
+  return {
+    ...categories, kind: 'correct', userTemp: target, replaceTemp, replaceTmp,
+    reason: customFallback ? 'blank-tmp' : 'none',
+  } as const;
 }
 
 function probeTempDirectory(directory: string): boolean {
@@ -79,7 +88,7 @@ export function correctWindowsTempEnvironment(
 ) {
   const decision = planWindowsTempCorrection(env, processKind, true);
   const { temp, tmp } = decision;
-  const summary = (reason: SkipReason | 'none', corrected = false) => ({ temp, tmp, corrected, reason });
+  const summary = (reason: typeof decision.reason, corrected = false) => ({ temp, tmp, corrected, reason });
 
   if (decision.kind === 'skip') return summary(decision.reason);
   if (!probe(decision.userTemp)) return summary('user-directory-unavailable');
@@ -92,5 +101,5 @@ export function correctWindowsTempEnvironment(
   }
   if (decision.replaceTemp) env.TEMP = decision.userTemp;
   if (decision.replaceTmp) env.TMP = decision.userTemp;
-  return summary('none', true);
+  return summary(decision.reason, true);
 }
