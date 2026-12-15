@@ -1,11 +1,19 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { providerShareHostPeer } from '@cindy/device-link';
 import { createNativeHistoryRelocator } from '../controller/relocateNativeHistory';
+import { NATIVE_HISTORY_ACCOUNT_MISMATCH } from '../nativeHistoryTransfer';
 
 const h = vi.hoisted(() => ({ generation: 1, caps: vi.fn(), remote: vi.fn(), transfer: vi.fn(), local: vi.fn(), backup: vi.fn() }));
 vi.mock('../../appSessionState', () => ({ getActiveAppSession: () => ({ generation: h.generation }) }));
 vi.mock('../nativeHistoryStorage', () => ({ nativeHistoryStorage: () => ({}) }));
-vi.mock('../nativeHistoryTransfer', () => ({ createNativeHistoryTransfer: () => h.local, transferNativeHistory: h.transfer }));
+vi.mock('../nativeHistoryTransfer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../nativeHistoryTransfer')>();
+  return {
+    ...actual,
+    createNativeHistoryTransfer: () => h.local,
+    transferNativeHistory: h.transfer,
+  };
+});
 vi.mock('../controller/nativeHistoryBackup', () => ({ readNativeHistoryBackupEndpoint: h.backup }));
 vi.mock('../controller/runClient', () => ({
   remoteAgentInvoker: (device: string) => async (args: unknown[]) => h.remote(device, args),
@@ -56,6 +64,48 @@ it('routes the entire transfer through the source and target of this task', asyn
     ['studio', [{ op: 'native-history', sessionId: 'task', command: { action: 'export', kind: 'codex', nativeId: 'native' } }]],
     ['mini', [{ op: 'native-history', sessionId: 'task', command: { action: 'restore', id: 'handle' } }]],
   ]);
+});
+
+it('returns null on Claude account mismatch so the switch falls back to handoff replay', async () => {
+  h.caps.mockResolvedValue({ nativeHistoryTransfer: true, nativeHistoryClaudeAccountCheck: true });
+  h.transfer.mockRejectedValue(new Error(`[IPC_ERROR] ${NATIVE_HISTORY_ACCOUNT_MISMATCH}`));
+  expect(await createNativeHistoryRelocator('/test-user-data', vi.fn())({
+    ...input, kind: 'claude-code', providerId: 'anthropic',
+  })).toBeNull();
+  expect(h.transfer).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Function),
+    'claude-code',
+    'native',
+    expect.any(Function),
+    undefined,
+    { providerId: 'anthropic', targetSupportsClaudeAccountCheck: true },
+  );
+});
+
+it.each(['anthropic', 'anthropic-sub-1234abcd'])('skips remote-to-remote Claude %s transfer when neither peer can verify Claude accounts', async providerId => {
+  h.caps.mockResolvedValue({ nativeHistoryTransfer: true });
+  expect(await createNativeHistoryRelocator('/test-user-data', vi.fn())({
+    ...input, kind: 'claude-code', providerId, fromDevice: 'studio', toDevice: 'mini',
+  })).toBeNull();
+  expect(h.transfer).not.toHaveBeenCalled();
+});
+
+it('passes targetSupportsClaudeAccountCheck=false to transfer when relocating Claude to an old target', async () => {
+  h.caps.mockResolvedValue({ nativeHistoryTransfer: true });
+  h.transfer.mockRejectedValue(new Error(NATIVE_HISTORY_ACCOUNT_MISMATCH));
+  expect(await createNativeHistoryRelocator('/test-user-data', vi.fn())({
+    ...input, kind: 'claude-code', providerId: 'anthropic', fromDevice: null, toDevice: 'mini',
+  })).toBeNull();
+  expect(h.transfer).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Function),
+    'claude-code',
+    'native',
+    expect.any(Function),
+    undefined,
+    { providerId: 'anthropic', targetSupportsClaudeAccountCheck: false },
+  );
 });
 
 it('rejects a late capability result from a previous account', async () => {

@@ -336,6 +336,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   listCompanionSessionIds?(sessionId: string): Promise<{ sessionIds: string[]; chatsTruncated: boolean } | undefined>;
   relocateNativeHistory?(input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
+    providerId?: string | null;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
     onProgress?: () => void;
   }): Promise<string | null>;
@@ -800,7 +801,7 @@ export async function relocateForFreshStart(
   if (dbKind !== 'acp' && !params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
     try {
       nativeId = await deps.relocateNativeHistory({ sessionId, kind: dbToMakerAgentKind(dbKind),
-        nativeId: row.sdkSessionId, workingDir: row.workingDir, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
+        nativeId: row.sdkSessionId, workingDir: row.workingDir, providerId, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
     } catch (error) {
       assertCurrent();
       deps.log.warn('agent-switch: native history unavailable on startup relocation', { sessionId, error: String(error) });
@@ -1750,6 +1751,7 @@ export async function performSessionAgentSwitch(
         try {
           relocatedNativeId = await readBeforeAgentSwitch(deps.relocateNativeHistory({
             sessionId, kind: builtinTarget, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
+            providerId: effectiveProviderId,
             fromDevice: currentAgentDeviceId, toDevice: targetAgentDeviceId, assertCurrent: assertTransferCurrent,
             onProgress: params.onNativeHistoryProgress,
           }), signal);
