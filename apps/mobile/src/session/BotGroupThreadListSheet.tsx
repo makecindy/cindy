@@ -400,6 +400,7 @@ export function BotGroupThreadListSheet({
               status: 'ready',
               refreshing: false,
               loadingMore: merged.paginationReset ? false : previous.loadingMore,
+              loadMoreError: previous.loadMoreError && !merged.paginationReset && previous.nextBefore === merged.nextBefore,
               items: merged.items,
               olderItems: merged.olderItems,
               hasMore: merged.hasMore,
