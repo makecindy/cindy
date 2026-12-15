@@ -5,13 +5,12 @@ import { mobileSessionMessageDisplayText, sentSessionMessageChipLabel } from './
 import type { SessionDeepLinkTarget } from './sessionLinks';
 import type { MobileMarkdownInline } from './messageMarkdown';
 
-/** Shared live label and app-owned navigation for native and document links. */
 export function useMarkdownSessionLink({ inline, session, sessionLinkTitles, onOpenSessionLink }: {
   inline: Extract<MobileMarkdownInline, { type: 'link' }>;
   session: SessionDeepLinkTarget;
   sessionLinkTitles?: Readonly<Record<string, string>>;
   onOpenSessionLink?: (url: string) => void;
-}): { text: string; onPress?: () => void } {
+}): { title: string; text: string; onPress?: () => void } {
   const messages = useRemoteSessionMessages(session.sessionId);
   const explicit = inline.text.trim() && inline.text.trim() !== inline.url ? inline.text.trim() : null;
   const targetMessage = session.messageClientId
@@ -24,6 +23,6 @@ export function useMarkdownSessionLink({ inline, session, sessionLinkTitles, onO
   const title = session.messageClientId
     ? messageLabel || i18n.t('message.renderer.messageChipFallback')
     : explicit ?? sessionLinkTitles?.[session.sessionId] ?? i18n.t('message.renderer.sessionChipFallback');
-  return { text: `${session.messageClientId ? '❝' : '↳'} ${title}`,
+  return { title, text: `${session.messageClientId ? '❝' : '↳'}\u00a0${title}`,
     onPress: onOpenSessionLink ? () => onOpenSessionLink(inline.url) : undefined };
 }

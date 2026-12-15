@@ -1,24 +1,4 @@
-/**
- * feishu/incomingContent.ts
- * ---------------------------------------------------------------------------
- * 解析飞书 im.message.receive_v1 事件的 message.content（JSON 字符串），
- * 把不同 msg_type 统一成 `{ text, attachments, unsupported }`。
- *
- * 路由器只关心三件事：
- *   - text         有没有文本（拼进 prompt）
- *   - attachments  有没有可下载的资源（image_key / file_key）
- *   - unsupported  有没有用户**显式**发了但模型一定处理不了的（语音）
- *
- * 设计取舍：
- *   1. 解析阶段**不**判断附件文件能否进模型——那需要扩展名判断 + 下载后落盘
- *      路径，是 attachmentDownloader 的事。这里只有 audio(语音)这种"消息类型
- *      本身"处理不了的才直接进 unsupported; 视频(media)作为文件附件下载。
- *   2. sticker/location 这种用户大概率是**误发**或仅为表达情绪 → silently drop。
- *   3. post（富文本）按"扁平化"处理。
- */
-
 export type AttachmentRef = {
-  /** Resource owner for attachments inside a merged forward. */
   messageId?: string;
 } & (
   | { kind: 'image'; imageKey: string }
@@ -27,7 +7,6 @@ export type AttachmentRef = {
       fileKey: string;
       fileName: string;
       fileSize?: number;
-      /** 视频消息(msg_type=media / 富文本 media 节点): 下载后入媒体总仓。 */
       video?: boolean;
     });
 
@@ -48,18 +27,12 @@ const EMPTY_RESULT: ParsedIncoming = {
   unsupported: [],
 };
 
-/**
- * Text Feishu events carry for a directly received merged forward. It is a channel-generated
- * placeholder, not words the user typed; the forwarded messages arrive as the reply context.
- */
 export const FEISHU_MERGE_FORWARD_PLACEHOLDER = '[合并转发消息]';
 
 export function parseIncoming(
   msgType: string,
   rawContent: string,
 ): ParsedIncoming {
-  // Feishu's merge envelope may contain a literal string rather than JSON.
-  // Its children must be fetched with message.get, never inferred from content.
   if (msgType === 'merge_forward') {
     return { text: FEISHU_MERGE_FORWARD_PLACEHOLDER, attachments: [], unsupported: [] };
   }
@@ -210,13 +183,6 @@ function parsePost(c: Record<string, unknown>): ParsedIncoming {
   };
 }
 
-/**
- * Bot 答案走 interactive 卡片(v2 markdown / v1 lark_md)。引用回复需要把卡片
- * 正文抽出来,抽不出(模板卡等)就留空,让 resolveReplyMessage 返回 null 走群历史。
- * 这个空结果不能给入站门禁用: 直接转发的第三方卡片会在那里被静默丢掉, 入站侧
- * 另记 unsupported(#9245)。卡片图只当上下文标记,不当可下载附件——image_key
- * 在卡片里,下载协议与消息图不同。
- */
 function parseInteractive(c: Record<string, unknown>): ParsedIncoming {
   const parts: string[] = [];
   const body = c.body;

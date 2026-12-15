@@ -1,23 +1,18 @@
-/**
- * 远程 Agent 执行器的命令执行(控制端)。
- *
- * 命令在本机执行，进程组可整体结束；输出合并 stdout/stderr(与终端里看到的顺序一致)。
- *  - `runOnce`：一次性执行，给 Pi 的 bash 用(Pi 自己负责截断与超时提示)；
- *  - `ShellSession`：给 Claude Code 风格的 Bash 用，跨调用保留当前目录(环境变量不保留，
- *    与 Claude Code 一致)，默认 2 分钟、最长 10 分钟超时，输出超过 30000 字符时保留首尾；
- *    支持后台命令，输出写到本机临时文件，可查看增量输出、可结束。
- */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
+import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
+export const CC_BASH_BACKGROUND_WORK_DEFAULT_TIMEOUT_MS = 60 * 60_000;
+export const CC_BASH_BACKGROUND_WORK_MAX_TIMEOUT_MS = 2 * 60 * 60_000;
 export const CC_BASH_MAX_OUTPUT_CHARS = 30_000;
-/** 一次性执行的输出上限(超出部分丢弃头部，保留最新输出)。 */
 const RUN_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const KILL_GRACE_MS = 2_000;
 const MAX_BACKGROUND_JOBS = 32;
@@ -26,7 +21,6 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** PATH 上的可执行文件(Windows)。 */
 function findOnWindowsPath(name: string, env: NodeJS.ProcessEnv): string | null {
   for (const dir of (env.PATH ?? env.Path ?? '').split(';')) {
     if (!dir) continue;
@@ -36,12 +30,7 @@ function findOnWindowsPath(name: string, env: NodeJS.ProcessEnv): string | null 
   return null;
 }
 
-/**
- * Windows 上的 Git Bash(Agent 的命令都是 bash 写法；与 Claude Code 在 Windows 上的要求一致)：
- * CLAUDE_CODE_GIT_BASH_PATH → PATH 上 git.exe 旁的 bin\bash.exe → 常见安装位置。找不到返回 null。
- */
 export function findWindowsGitBash(env: NodeJS.ProcessEnv = process.env): string | null {
-  // 只接受名为 bash.exe 的现存文件，避免环境变量里的任意字符串被当成可执行体。
   const valid = (value: string | undefined): string | null =>
     value && /[/\\]bash\.exe$/i.test(value) && fs.existsSync(value) ? value : null;
   const explicit = valid(env.CLAUDE_CODE_GIT_BASH_PATH);
@@ -65,19 +54,15 @@ export function findWindowsGitBash(env: NodeJS.ProcessEnv = process.env): string
   return null;
 }
 
-/** 脚本方言：bash 系与 cmd 的包装语法完全不同，按方言生成脚本。 */
 export type ExecutorShellDialect = 'bash' | 'cmd';
 
 export interface ExecutorShell {
   file: string;
   dialect: ExecutorShellDialect;
-  /** 脚本文件名(固定值；执行目录即脚本所在目录)。 */
   scriptName: string;
-  /** 执行脚本文件的命令行参数(只放固定字符串，脚本内容与路径都不进命令行)。 */
   args: string[];
 }
 
-/** 本机用于执行命令的 shell。 */
 export function resolveExecutorShell(): ExecutorShell {
   if (process.platform === 'win32') {
     const gitBash = findWindowsGitBash();
@@ -86,7 +71,6 @@ export function resolveExecutorShell(): ExecutorShell {
       file: process.env.ComSpec || 'cmd.exe',
       dialect: 'cmd',
       scriptName: 'script.cmd',
-      // Do not depend on cwd executable search (disabled by NoDefaultCurrentDirectoryInExePath).
       args: ['/d', '/s', '/c', '.\\script.cmd'],
     };
   }
@@ -97,9 +81,26 @@ export function resolveExecutorShell(): ExecutorShell {
   return { file, dialect: 'bash', scriptName: 'script.sh', args: ['script.sh'] };
 }
 
+function killProcessGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+  }
+}
+
+function isProcessGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === 'EPERM';
+  }
+}
+
 function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (child.pid === undefined) return;
   if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       .on('error', () => undefined);
     return;
@@ -107,19 +108,30 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
   try {
     process.kill(-child.pid, signal);
   } catch {
-    try {
-      child.kill(signal);
-    } catch {
-      // 进程已退出。
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch {
+      }
     }
   }
 }
 
 function terminate(child: ChildProcess): void {
+  const pid = child.pid;
   killTree(child, 'SIGTERM');
-  const timer = setTimeout(() => killTree(child, 'SIGKILL'), KILL_GRACE_MS);
+  const timer = setTimeout(() => {
+    if (process.platform !== 'win32' && pid !== undefined) {
+      killProcessGroup(pid, 'SIGKILL');
+    }
+    killTree(child, 'SIGKILL');
+  }, KILL_GRACE_MS);
   timer.unref?.();
-  child.once('exit', () => clearTimeout(timer));
+  child.once('exit', () => {
+    if (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid)) {
+      clearTimeout(timer);
+    }
+  });
 }
 
 export interface RunResult {
@@ -129,7 +141,6 @@ export interface RunResult {
   aborted: boolean;
 }
 
-/** 有上限的输出缓冲：超过上限时丢弃最早的内容。 */
 class OutputBuffer {
   private chunks: Buffer[] = [];
   private size = 0;
@@ -161,18 +172,10 @@ export interface RunOptions {
 }
 
 interface ScriptFile {
-  /** 脚本所在目录(执行时作为 cwd，脚本里再 cd 到真正的命令目录)。 */
   dir: string;
   cleanup(): Promise<void>;
 }
 
-/**
- * 把脚本内容写成临时脚本文件，交给 shell 按文件执行。
- *
- * 脚本内容与任何动态路径都不进命令行(命令行只带固定脚本文件名)：既避免路径里的
- * 引号 / 空格 / 元字符改变命令行语义，也绕开 Windows 命令行长度上限；bash 与 cmd
- * 各按自己的方言包装开头的 `cd`(脚本目录是临时目录，命令目录在脚本里切过去)。
- */
 async function writeScriptFile(
   baseDir: string,
   shell: ExecutorShell,
@@ -190,7 +193,6 @@ async function writeScriptFile(
   };
 }
 
-/** 执行一条 shell 命令直到结束；超时 / 取消时结束整个进程组。 */
 export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) {
@@ -206,8 +208,6 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         reject(error);
         return;
       }
-      // Cancellation can arrive during asynchronous filesystem preparation,
-      // before a child exists and before its abort listener is installed.
       if (opts.signal?.aborted) {
         try { await file.cleanup(); }
         catch (error) { reject(error); return; }
@@ -264,7 +264,6 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
   });
 }
 
-/** 超过上限时保留首尾，中间注明省略了多少行。 */
 export function truncateOutput(text: string, max = CC_BASH_MAX_OUTPUT_CHARS): string {
   if (text.length <= max) return text;
   const half = Math.floor(max / 2);
@@ -287,26 +286,59 @@ export interface ShellCommandResult {
   isError: boolean;
 }
 
+export interface LocalBackgroundJobReconnectSummary {
+  id: string;
+  status: 'running' | 'completed' | 'timed_out' | 'failed';
+  exitCode: number | null;
+}
+
+export interface LocalBackgroundTaskLifecycleUpdate {
+  taskId: string;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  backgroundCommandKind: 'work' | 'service';
+  title: string;
+  command: string;
+  summary?: string;
+  outputFile: string;
+}
+
 interface BackgroundJob {
   id: string;
   command: string;
+  label?: string;
+  kind: 'work' | 'service';
   outputPath: string;
   child: ChildProcess;
+  cleanupScript: () => Promise<void>;
   exitCode: number | null;
   done: boolean;
+  exited: boolean;
   killed: boolean;
+  timedOut: boolean;
+  errored: boolean;
   readOffset: number;
+  notifyOnExit: boolean;
+  startedEpoch: number;
+  completedObserved: boolean;
+  exitNotified: boolean;
+  terminalTaskUpdateEmitted: boolean;
+  timeoutTimer?: ReturnType<typeof setTimeout>;
+  timeoutFallbackTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface ShellSessionOptions {
+  env?: () => NodeJS.ProcessEnv;
   workingDir: string;
-  /** 当前目录离开这些目录时重置回工作目录(与 Claude Code 一致)。 */
   isAllowedCwd: (cwd: string) => boolean;
-  /** 后台命令输出文件所在目录(本机)。 */
   tempDir?: string;
+  backgroundWorkTimeoutMs?: number;
+  backgroundNotificationEpoch?: () => number;
+  onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
+  onBackgroundJobObserved?: (id: string) => void;
+  onBackgroundWorkChanged?: (workingCount: number) => void;
+  onBackgroundTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
 }
 
-/** Git Bash 的 pwd 使用 MSYS 挂载路径，权限与后续文件工具必须回到 Windows 本机路径。 */
 export function normalizeShellCwd(cwd: string): string {
   if (process.platform !== 'win32') return cwd;
   if (/^\/tmp(?:\/|$)/.test(cwd)) return path.join(os.tmpdir(), cwd.slice(4));
@@ -319,6 +351,7 @@ export class ShellSession {
   private readonly jobs = new Map<string, BackgroundJob>();
   private readonly tempDir: string;
   private closed = false;
+  private reportedWork = 0;
 
   constructor(private readonly opts: ShellSessionOptions) {
     this.cwd = opts.workingDir;
@@ -333,22 +366,19 @@ export class ShellSession {
     return this.tempDir;
   }
 
-  /** 执行一条命令；命令结束后记下它所在的目录，下一条命令从那里开始。 */
   async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const timeout = Math.min(Math.max(1, Math.floor(timeoutMs ?? CC_BASH_DEFAULT_TIMEOUT_MS)), CC_BASH_MAX_TIMEOUT_MS);
     await fsp.mkdir(this.tempDir, { recursive: true });
     const cwdFile = path.join(this.tempDir, `cwd-${randomUUID()}`);
     const shell = resolveExecutorShell();
-    // 开头的 `cd` 到命令目录由 runOnce 按方言包装；cmd 没有 eval 也没有 /dev/null
-    // 重定向，脚本体按方言分别生成(cmd 不跟踪 cwd，与 cmd 回退路径的既有行为一致)。
     const script = shell.dialect === 'cmd'
       ? command
       : `eval ${shellQuote(command)} < /dev/null; __cindy_status=$?; pwd -P >| ${shellQuote(cwdFile)}; exit $__cindy_status`;
     const started = Date.now();
     let result: RunResult;
     try {
-      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal });
+      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
     } catch (error) {
       await fsp.rm(cwdFile, { force: true });
       return { text: `Failed to run command: ${(error as Error).message}`, isError: true };
@@ -364,7 +394,6 @@ export class ShellSession {
         }
       }
     } catch {
-      // 命令中途退出(exit / 超时 / 取消)时没有写出目录，保持原目录。
     } finally {
       await fsp.rm(cwdFile, { force: true });
     }
@@ -381,19 +410,24 @@ export class ShellSession {
     return { text: `${output}${resetNote}`.trim() || '(No output)', isError: false };
   }
 
-  /** 后台执行：立即返回编号与输出文件位置。 */
-  async startBackground(command: string, startCwd: string): Promise<ShellCommandResult> {
+  async startBackground(
+    command: string,
+    startCwd: string,
+    startedEpochOverride?: number,
+    timeoutMs?: number,
+    label?: string,
+  ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
+    const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
     this.pruneJobs();
     if ([...this.jobs.values()].filter((job) => !job.done).length >= MAX_BACKGROUND_JOBS) {
       return { text: `Too many background commands are running (limit ${MAX_BACKGROUND_JOBS}). Stop one with KillShell first.`, isError: true };
     }
     await fsp.mkdir(this.tempDir, { recursive: true });
+    if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const id = `bash_${randomUUID().slice(0, 8)}`;
     const outputPath = path.join(this.tempDir, `${id}.output`);
     const shell = resolveExecutorShell();
-    // 后台命令同样按方言生成脚本(cmd 没有 eval / /dev/null)：脚本写临时文件，
-    // 命令行只带固定脚本文件名，脚本内容与路径都不进命令行。
     const body = shell.dialect === 'cmd' ? command : `eval ${shellQuote(command)} < /dev/null`;
     let file: ScriptFile;
     try {
@@ -401,12 +435,16 @@ export class ShellSession {
     } catch (error) {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
-    const out = fs.openSync(outputPath, 'w');
+    if (this.closed) {
+      void file.cleanup();
+      return { text: 'The shell session has ended.', isError: true };
+    }
+    const out = fs.openSync(outputPath, 'a');
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {
         cwd: file.dir,
-        env: process.env,
+        env: this.opts.env?.() ?? process.env,
         stdio: ['ignore', out, out],
         detached: process.platform !== 'win32',
         windowsHide: true,
@@ -417,24 +455,124 @@ export class ShellSession {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
     fs.closeSync(out);
-    const job: BackgroundJob = { id, command, outputPath, child, exitCode: null, done: false, killed: false, readOffset: 0 };
-    child.once('exit', (code) => {
-      job.exitCode = code;
+    const kind = classifyBackgroundCommand(command);
+    const notifyOnExit = this.opts.onBackgroundJobExit !== undefined && kind === 'work';
+    const workTimeoutMs = kind === 'work'
+      ? this.resolveBackgroundWorkTimeoutMs(timeoutMs)
+      : undefined;
+    const job: BackgroundJob = {
+      id,
+      command,
+      ...(label ? { label } : {}),
+      kind,
+      outputPath,
+      child,
+      cleanupScript: file.cleanup,
+      exitCode: null,
+      done: false,
+      exited: false,
+      killed: false,
+      timedOut: false,
+      errored: false,
+      readOffset: 0,
+      notifyOnExit,
+      startedEpoch,
+      completedObserved: false,
+      exitNotified: false,
+      terminalTaskUpdateEmitted: false,
+    };
+    const clearTimers = (): void => {
+      if (job.timeoutTimer) {
+        clearTimeout(job.timeoutTimer);
+        job.timeoutTimer = undefined;
+      }
+      if (job.timeoutFallbackTimer) {
+        clearTimeout(job.timeoutFallbackTimer);
+        job.timeoutFallbackTimer = undefined;
+      }
+    };
+    const emitExit = (exitCode: number | null, errored: boolean): void => {
+      if (job.exitNotified || this.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
+      job.exitNotified = true;
+      this.opts.onBackgroundJobExit?.(
+        { id, exitCode, errored, ...(job.timedOut ? { timedOut: true } : {}) },
+        job.startedEpoch,
+      );
+    };
+    const finalize = (exitCode: number | null, errored: boolean): void => {
+      if (job.done) return;
+      clearTimers();
+      job.exitCode = exitCode;
+      job.errored = errored;
       job.done = true;
+      if (job.timedOut && workTimeoutMs !== undefined) {
+        try {
+          fs.appendFileSync(
+            job.outputPath,
+            `\n[Background command timed out after ${formatDuration(workTimeoutMs)}]\n`,
+          );
+        } catch {
+        }
+      }
+      this.syncBackgroundWork();
+      if (!job.killed) {
+        const terminalStatus = errored || job.timedOut || (exitCode !== null && exitCode !== 0)
+          ? 'failed'
+          : 'completed';
+        this.emitBackgroundTaskUpdate(job, terminalStatus);
+      }
+      emitExit(exitCode, errored);
+    };
+    child.once('exit', (code) => {
+      job.exited = true;
       void file.cleanup();
+      finalize(code, false);
     });
     child.once('error', () => {
-      job.done = true;
+      job.exited = true;
       void file.cleanup();
+      finalize(null, true);
     });
+    if (workTimeoutMs !== undefined) {
+      job.timeoutTimer = setTimeout(() => {
+        job.timeoutTimer = undefined;
+        if (this.closed || job.done || job.killed) return;
+        job.timedOut = true;
+        terminate(job.child);
+        job.timeoutFallbackTimer = setTimeout(() => {
+          job.timeoutFallbackTimer = undefined;
+          if (!job.exited) killTree(job.child, 'SIGKILL');
+          finalize(null, false);
+        }, KILL_GRACE_MS + 500);
+        job.timeoutFallbackTimer.unref?.();
+      }, workTimeoutMs);
+      job.timeoutTimer.unref?.();
+    }
     this.jobs.set(id, job);
+    this.syncBackgroundWork();
+    this.emitBackgroundTaskUpdate(job, 'running');
+    const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
+      || this.opts.backgroundNotificationEpoch() === startedEpoch;
+    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
+      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+      : '';
     return {
-      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.`,
+      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
   }
 
-  /** 读取后台命令自上次读取以来的新输出。 */
+  private resolveBackgroundWorkTimeoutMs(requestedMs?: number): number | undefined {
+    const base = this.opts.backgroundWorkTimeoutMs !== undefined
+      ? Math.floor(this.opts.backgroundWorkTimeoutMs)
+      : CC_BASH_BACKGROUND_WORK_DEFAULT_TIMEOUT_MS;
+    if (!Number.isFinite(base) || base <= 0) return undefined;
+    if (requestedMs !== undefined && Number.isFinite(requestedMs) && requestedMs > base) {
+      return Math.min(Math.floor(requestedMs), CC_BASH_BACKGROUND_WORK_MAX_TIMEOUT_MS);
+    }
+    return Math.min(base, CC_BASH_BACKGROUND_WORK_MAX_TIMEOUT_MS);
+  }
+
   async readBackground(id: string, filter?: string): Promise<ShellCommandResult> {
     const job = this.jobs.get(id);
     if (!job) return { text: `No background command found with ID: ${id}`, isError: true };
@@ -464,7 +602,11 @@ export class ShellSession {
         return { text: `Invalid filter regular expression: ${filter}`, isError: true };
       }
     }
-    const status = job.killed ? 'killed' : job.done ? 'completed' : 'running';
+    const status = job.killed ? 'killed' : !job.done ? 'running' : job.timedOut ? 'timed_out' : 'completed';
+    if (job.done && !job.completedObserved) {
+      job.completedObserved = true;
+      this.opts.onBackgroundJobObserved?.(id);
+    }
     const lines = [
       `<status>${status}</status>`,
       ...(job.done && job.exitCode !== null ? [`<exit_code>${job.exitCode}</exit_code>`] : []),
@@ -476,18 +618,144 @@ export class ShellSession {
   killBackground(id: string): ShellCommandResult {
     const job = this.jobs.get(id);
     if (!job) return { text: `No background command found with ID: ${id}`, isError: true };
-    if (job.done) return { text: `Background command ${id} has already finished.`, isError: false };
+    if (job.timeoutTimer) {
+      clearTimeout(job.timeoutTimer);
+      job.timeoutTimer = undefined;
+    }
+    if (job.timeoutFallbackTimer) {
+      clearTimeout(job.timeoutFallbackTimer);
+      job.timeoutFallbackTimer = undefined;
+    }
+    if (job.done) {
+      if (!job.completedObserved) {
+        job.completedObserved = true;
+        this.opts.onBackgroundJobObserved?.(id);
+      }
+      return { text: `Background command ${id} has already finished.`, isError: false };
+    }
     job.killed = true;
+    job.completedObserved = true;
+    this.opts.onBackgroundJobObserved?.(id);
     terminate(job.child);
+    this.syncBackgroundWork();
+    this.emitBackgroundTaskUpdate(job, 'stopped');
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
   }
 
-  /** 任务结束：结束所有后台命令并清理输出文件。 */
+  private emitBackgroundTaskUpdate(
+    job: BackgroundJob,
+    status: LocalBackgroundTaskLifecycleUpdate['status'],
+  ): void {
+    if (status !== 'running') {
+      if (job.terminalTaskUpdateEmitted) return;
+      job.terminalTaskUpdateEmitted = true;
+    }
+    try {
+      const exitSummary = status === 'completed' || status === 'failed'
+        ? job.timedOut
+          ? 'Timed out'
+          : job.exitCode !== null ? `Exit code ${job.exitCode}` : undefined
+        : undefined;
+      this.opts.onBackgroundTaskUpdate?.({
+        taskId: job.id,
+        status,
+        backgroundCommandKind: job.kind,
+        title: job.label ?? job.command,
+        command: job.command,
+        ...(exitSummary ? { summary: exitSummary } : {}),
+        outputFile: job.outputPath,
+      });
+    } catch {
+    }
+  }
+
+  stopBackgroundTask(id: string): boolean {
+    if (!this.jobs.has(id)) return false;
+    this.killBackground(id);
+    return true;
+  }
+
+  listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
+    if (this.closed) return [];
+    const snapshots: BackgroundTaskSnapshot[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.done || job.killed) continue;
+      snapshots.push({
+        taskId: job.id,
+        taskType: 'local_bash',
+        backgroundCommandKind: job.kind,
+        title: job.label ?? job.command,
+        outputFile: job.outputPath,
+      });
+    }
+    return snapshots;
+  }
+
+  findBackgroundTaskOutputFile(id: string): string | undefined {
+    if (this.closed) return undefined;
+    return this.jobs.get(id)?.outputPath;
+  }
+
+  listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
+    if (this.closed) return [];
+    const epoch = this.opts.backgroundNotificationEpoch?.();
+    const items: LocalBackgroundJobReconnectSummary[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.killed) continue;
+      if (epoch !== undefined && job.startedEpoch !== epoch) continue;
+      if (job.done && job.completedObserved) continue;
+      const status = !job.done
+        ? 'running'
+        : job.timedOut
+          ? 'timed_out'
+          : job.errored
+            ? 'failed'
+            : 'completed';
+      items.push({
+        id: job.id,
+        status,
+        exitCode: job.done ? job.exitCode : null,
+      });
+    }
+    return items;
+  }
+
+  syncBackgroundWork(): void {
+    let working = 0;
+    if (!this.closed) {
+      const epoch = this.opts.backgroundNotificationEpoch?.();
+      for (const job of this.jobs.values()) {
+        if (job.done || job.killed || !job.notifyOnExit) continue;
+        if (epoch !== undefined && job.startedEpoch !== epoch) continue;
+        working += 1;
+      }
+    }
+    if (working === this.reportedWork) return;
+    this.reportedWork = working;
+    try {
+      this.opts.onBackgroundWorkChanged?.(working);
+    } catch {
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
-      if (!job.done) terminate(job.child);
+      if (job.timeoutTimer) {
+        clearTimeout(job.timeoutTimer);
+        job.timeoutTimer = undefined;
+      }
+      if (job.timeoutFallbackTimer) {
+        clearTimeout(job.timeoutFallbackTimer);
+        job.timeoutFallbackTimer = undefined;
+      }
+      if (!job.done && !job.killed) {
+        this.emitBackgroundTaskUpdate(job, 'stopped');
+      }
+      if (!job.exited) terminate(job.child);
+      await job.cleanupScript();
       await fsp.rm(job.outputPath, { force: true });
     }
     this.jobs.clear();
@@ -496,21 +764,19 @@ export class ShellSession {
   private pruneJobs(): void {
     if (this.jobs.size < MAX_BACKGROUND_JOBS * 2) return;
     for (const [id, job] of this.jobs) {
-      if (job.done) {
+      if (job.done && job.exited) {
         void fsp.rm(job.outputPath, { force: true });
         this.jobs.delete(id);
       }
     }
   }
 
-  /** 批准前确定目录，执行时沿用同一路径，即使其他命令中途切换目录。 */
   async resolveCwd(): Promise<string> {
     const cwd = this.cwd;
     try {
       const stat = await fsp.stat(cwd);
       if (stat.isDirectory()) return cwd;
     } catch {
-      // 目录被删时退回工作目录。
     }
     if (this.cwd === cwd) this.cwd = this.opts.workingDir;
     return this.opts.workingDir;

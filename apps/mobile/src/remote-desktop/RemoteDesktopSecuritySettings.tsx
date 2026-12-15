@@ -8,7 +8,6 @@ import {
 } from "@/platform/chrome/NativePullDownMenu";
 import {
   ActivityIndicator,
-  ActionSheetIOS,
   Pressable,
   Platform,
   StyleSheet,
@@ -17,9 +16,12 @@ import {
 import { LockKeyhole, ScanFace } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
-import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { NativeSwitch } from "@/platform/chrome/NativeSwitch";
-import { supportsAutoUnlock } from "./autoUnlockSupport";
+import { showActionMenu } from "@/platform/chrome/showActionMenu";
+import {
+  biometricVerificationLabelKey,
+  supportsAutoUnlock,
+} from "./autoUnlockSupport";
 import {
   iconSize,
   iconStroke,
@@ -42,9 +44,7 @@ export interface RemoteDesktopSecuritySettingsProps {
   onBiometricVerification(value: boolean): void;
   idleTimeoutMinutes?: number;
   idleTimeoutAvailable?: boolean;
-  /** The host applies its own away time (docs/product-rules/privacy-screen.md); no idle setting here. */
   hostIdle?: boolean;
-  /** How the host protects itself on exit; decides the wording. */
   exitProtection?: "privacy-screen" | "lock";
   onIdleTimeout?(minutes: number): void;
   lockOnExit?: boolean;
@@ -54,23 +54,17 @@ export interface RemoteDesktopSecuritySettingsProps {
   privacyActive?: boolean;
   privacyAvailable?: boolean;
   onPrivacy?(value: boolean): void;
-  clipboardSync?: boolean;
-  clipboardSyncAvailable?: boolean;
-  onClipboardSync?(value: boolean): void;
-  onClipboardSyncRetry?(): void;
   hostMute?: boolean;
   hostMuteAvailable?: boolean;
   onHostMute?(value: boolean): void;
   safetyNotice?: string | null;
 }
 
-/** Values are confirmed native vault state, never optimistic password-save state. */
 export function RemoteDesktopSecuritySettings(
   props: RemoteDesktopSecuritySettingsProps,
 ) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
-  // 说明档(13/18,二级字色);报错说明同字号改用 errorText。
+  const { colors, mode } = useTheme();
   const hint = {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
@@ -96,9 +90,7 @@ export function RemoteDesktopSecuritySettings(
     flexDirection: "row" as const,
     alignItems: "center" as const,
   };
-  const biometricLabel = t(
-    `remoteDesktop.${Platform.OS === "ios" ? "faceIdVerification" : "biometricVerification"}`,
-  );
+  const biometricLabel = t(biometricVerificationLabelKey());
   const idleLabel = (minutes: number) =>
     minutes === 0
       ? t("remoteDesktop.idleNever")
@@ -248,7 +240,6 @@ export function RemoteDesktopSecuritySettings(
             )}
           </Text>
           {props.lockOnExitAvailable && props.exitProtection === "lock" && (
-            // The host offers a privacy screen but it is off: say where to turn it on.
             <Text style={hint}>{t("remoteDesktop.lockedEnablePrivacyHint")}</Text>
           )}
         </View>
@@ -263,7 +254,6 @@ export function RemoteDesktopSecuritySettings(
           />
         </View>
       </View>
-      {/* Hosts with their own away time decide idle protection themselves. */}
       {!props.hostIdle && (
         <View style={{ padding: spacing.md, gap: spacing.sm }}>
           <Text
@@ -296,20 +286,25 @@ export function RemoteDesktopSecuritySettings(
                 ),
               }}
               onPress={() => {
-                if (Platform.OS === "ios" && !usesNativePullDownMenu())
-                  ActionSheetIOS.showActionSheetWithOptions(
-                    {
-                      options: [
-                        ...REMOTE_DESKTOP_IDLE_MINUTES.map(idleLabel),
-                        t("devices.common.cancel"),
-                      ],
-                      cancelButtonIndex: REMOTE_DESKTOP_IDLE_MINUTES.length,
-                    },
-                    (index) => {
-                      const minutes = REMOTE_DESKTOP_IDLE_MINUTES[index];
-                      if (minutes !== undefined) props.onIdleTimeout?.(minutes);
-                    },
-                  );
+                if (Platform.OS === "ios" && !usesNativePullDownMenu()) {
+                  const uiStyle =
+                    mode === "dark" || mode === "light" ? mode : undefined;
+                  void showActionMenu({
+                    cancelLabel: t("devices.common.cancel"),
+                    items: REMOTE_DESKTOP_IDLE_MINUTES.map((minutes) => ({
+                      key: String(minutes),
+                      label: idleLabel(minutes),
+                    })),
+                    ...(uiStyle ? { userInterfaceStyle: uiStyle } : {}),
+                  })
+                    .then((result) => {
+                      if (result.kind !== "action") return;
+                      const minutes = Number(result.key);
+                      if (Number.isFinite(minutes))
+                        props.onIdleTimeout?.(minutes);
+                    })
+                    .catch(() => undefined);
+                }
               }}
               style={{ minHeight: 44, justifyContent: "center" }}
             >
@@ -347,13 +342,6 @@ export function RemoteDesktopSecuritySettings(
             available: props.privacyAvailable,
             change: props.onPrivacy,
             hint: props.privacyActive ? "privacyActive" : "privacyScreenHint",
-          },
-          {
-            key: "clipboardSync",
-            value: props.clipboardSync,
-            available: props.clipboardSyncAvailable,
-            change: props.onClipboardSync,
-            hint: "clipboardSyncHint",
           },
           {
             key: "hostMute",
@@ -407,15 +395,6 @@ export function RemoteDesktopSecuritySettings(
           {t(`remoteDesktop.${props.safetyNotice}`)}
         </Text>
       )}
-      {props.clipboardSync &&
-        props.safetyNotice?.startsWith("clipboardSync") && (
-          <MainWindowActionButton
-            action={{
-              label: t("remoteDesktop.clipboardSyncRetry"),
-              onPress: props.onClipboardSyncRetry,
-            }}
-          />
-        )}
     </View>
   );
 }

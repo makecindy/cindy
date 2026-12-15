@@ -31,7 +31,6 @@ export function eligiblePluginDevices(
       d.platform !== 'android',
   );
 }
-/** Presence is independent of where the page-heading picker is mounted. */
 export function usePluginDeviceDirectory(selected: { deviceId: string; name: string } | null) {
   const devices = useDeviceLinkDeviceList();
   const revoked = useSyncExternalStore(
@@ -68,11 +67,9 @@ export type CatalogDeviceControl = {
   selected: { deviceId: string; name: string } | null;
   onSelect(device: { deviceId: string; name: string } | null): void;
   directory: ReturnType<typeof usePluginDeviceDirectory>;
-  /** The page belongs to this one computer: the menu offers no computers, only the project scope. */
   fixed?: boolean;
 };
 
-/** One host menu owns its optional project submenu. Presence never rewrites the selection. */
 export function PluginDevicePicker({
   selected,
   onSelect,
@@ -87,7 +84,6 @@ export function PluginDevicePicker({
     ? (target?.name ?? selected.name)
     : t('settings.ghosts.remote.thisComputer');
   const scopeLabel = projectLabel ?? t('settings.ghosts.scopePicker.globalScope');
-  // A fixed page already names its computer; the button then only says which scope is shown.
   const label = projectMenu ? (fixed ? scopeLabel : `${computerName} / ${scopeLabel}`) : computerName;
   const offlineLabel = selected && !online ? t('settings.ghosts.remote.offline') : undefined;
   const [trigger, iconOnly] = useCompactPluginControl(360, '.plugin-management-content-frame');

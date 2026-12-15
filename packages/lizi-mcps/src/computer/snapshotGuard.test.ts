@@ -72,7 +72,6 @@ describe('WindowSnapshotTracker', () => {
     });
     expect(tracker.validate('s1', id, 100, 2)).toMatchObject({ ok: false, reason: 'window_mismatch' });
     expect(tracker.validate('s1', id, 200, 1)).toMatchObject({ ok: false, reason: 'window_mismatch' });
-    // window_id omitted by the action → only pid is checked.
     expect(tracker.validate('s1', id, 100)).toEqual({ ok: true });
   });
 
@@ -320,8 +319,6 @@ describe("opaque element credentials", () => {
       expect(await h.call("click", action)).toMatchObject({
         errorCode: "STALE_SNAPSHOT",
       });
-      // click, the failed read, plus the one window-state discovery every unavailable
-      // observation of a known window now gets.
       expect(dispatch).toHaveBeenCalledTimes(4);
     } finally {
       await h.cleanup();
@@ -403,16 +400,17 @@ describe('computer snapshot guard', () => {
     await h.cleanup();
   });
 
-  it('registers tokens from a Markdown-plus-elements read and keeps only Markdown for the model', async () => {
+  it('registers tokens from a Markdown-plus-elements read and preserves the revision and link targets for the model', async () => {
     const callTool = vi.fn(async (name: string) => {
       if (name === 'get_window_state') {
         return {
           ok: true,
           snapshot_id: 's0000002d',
-          tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXButton (7)',
+          ui_tree_revision: 17,
+          tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXLink "Docs"',
           elements: [
             { element_index: 0, element_token: 's0000002d:0' },
-            { element_index: 1, element_token: 's0000002d:1' },
+            { element_index: 1, element_token: 's0000002d:1', url: 'https://example.test/docs' },
           ],
         };
       }
@@ -422,9 +420,11 @@ describe('computer snapshot guard', () => {
 
     const observed = await h.call('get_window_state', { pid: 100, window_id: 1 });
     expect(observed.data).toEqual({
+      ui_tree_revision: 17,
+      links: [{ element_index: 1, url: 'https://example.test/docs' }],
       ok: true,
       snapshot_id: 's0000002d',
-      tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXButton (7)',
+      tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXLink "Docs"',
     });
 
     expect((await h.call('click', { pid: 100, window_id: 1, element_token: 's0000002d:1' })).ok).toBe(true);
@@ -749,13 +749,9 @@ describe('computer snapshot guard', () => {
         });
         expect(observed.ok).toBe(ok);
         expect(Boolean(observed.snapshot_id)).toBe(ok);
-        // The model reads Markdown rows; the structured duplicate stays host-side.
         const { elements: _elements, ...markdownOnly } = state as Record<string, unknown>;
         const hasMarkdown = "tree_markdown" in state && typeof state.tree_markdown === "string" && state.tree_markdown.trim() !== "";
         expect(observed.data).toEqual(ok && hasMarkdown ? markdownOnly : state);
-        // An unavailable observation of a known window discovers windows once (so a
-        // minimized or other-Space window is told apart from a driver fault), but never
-        // replays the observation, switches the target, or restarts the driver.
         const rediscovered = !ok;
         expect(callTool.mock.calls.map(([name]) => name)).toEqual(
           rediscovered
@@ -770,14 +766,11 @@ describe('computer snapshot guard', () => {
 });
 
 describe('password fields', () => {
-  // MCP entry, unit tier: follow-up observations must retain OS hit-test frames;
-  // ordinary explicit reads alone did not cover the action + observation path.
   it.each([false, true])('refuses typing into passwords, including action observations (observe=%s)', async (observe) => {
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
       ? {
           elements: [
             { element_index: 0, element_token: 'w:0', role: 'AXTextField', frame: { x: 10, y: 20, w: 100, h: 20 } },
-            // cua-driver reports password fields as plain AXTextField; only the OS knows.
             { element_index: 1, element_token: 'w:1', role: 'AXTextField', frame: { x: 10, y: 60, w: 100, h: 20 } },
           ],
         }
@@ -790,7 +783,7 @@ describe('password fields', () => {
       const state = observe
         ? (await h.call('click', { pid: 1, window_id: 2, x: 1, y: 1, observe: {} })).observation as Record<string, unknown>
         : await h.call('get_window_state', { pid: 1, window_id: 2 });
-      for (const [tool, extra] of [['type_text', { text: 'synthetic' }], ['set_value', { value: 'synthetic' }]] as const) {
+      for (const [tool, extra] of [['type_text', { text: 'synthetic', literal: true }], ['set_value', { value: 'synthetic' }]] as const) {
         expect(await h.call(tool, { pid: 1, window_id: 2, element_token: 'w:1', ...extra })).toMatchObject({
           ok: false,
           errorCode: 'SECURE_FIELD',
@@ -801,14 +794,75 @@ describe('password fields', () => {
       }
       expect(isSecureTarget).toHaveBeenCalledWith({ pid: 1, point: { x: 60, y: 70 } });
       expect(dispatch).toHaveBeenCalledTimes(observe ? 2 : 1);
-      expect(await h.call('type_text', { pid: 1, window_id: 2, element_token: 'w:0', text: 'someone@example.test' }))
+      expect(await h.call('type_text', { pid: 1, window_id: 2, element_token: 'w:0', text: 'sample</text>', literal: true }))
         .toMatchObject({ ok: true });
-      // Plain typing lands in the focused element.
+      expect(dispatch).toHaveBeenLastCalledWith('type_text', expect.objectContaining({ text: 'sample</text>', literal: true }), expect.anything());
+      expect(await h.call('hotkey', { pid: 1, window_id: 2, keys: ['cmd', 'v'] })).toMatchObject({ ok: true });
       focusedSecure = true;
       expect(await h.call('type_text', { pid: 1, text: 'synthetic' })).toMatchObject({ errorCode: 'SECURE_FIELD' });
       expect(isSecureTarget).toHaveBeenLastCalledWith({ pid: 1 });
+      for (const paste of [
+        ['hotkey', { keys: ['cmd', 'v'] }], ['hotkey', { keys: ['Control', 'V'] }], ['hotkey', { keys: ['shift', 'insert'] }],
+        ['press_key', { key: 'v', modifiers: ['command'] }],
+      ] as const) {
+        expect(await h.call(paste[0], { pid: 1, window_id: 2, ...paste[1] })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      }
+      expect(await h.call('hotkey', { pid: 1, window_id: 2, keys: ['cmd', 'c'] })).toMatchObject({ ok: true });
     } finally {
       await h.cleanup();
+    }
+  });
+
+  it('fails closed when the secure-target probe throws and checks AX secure roles and printable press_key', async () => {
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          snapshot_id: 'sec-1',
+          elements: [
+            { element_index: 0, element_token: 'sec-1:0', role: 'AXSecureTextField' },
+            { element_index: 1, element_token: 'sec-1:1', role: 'AXTextField', frame: { x: 10, y: 20, w: 100, h: 20 } },
+          ],
+        }
+      : { effect: 'confirmed' });
+    const axOnly = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-ax' });
+    try {
+      await axOnly.call('get_window_state', { pid: 1, window_id: 2 });
+      expect(await axOnly.call('set_value', { pid: 1, window_id: 2, element_token: 'sec-1:0', value: 'pw' }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a' }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a', modifiers: ['option'] }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      for (const keys of [{ key: 'Escape' }, { key: 'Return' }, { key: 'w', modifiers: ['cmd'] }]) {
+        expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', ...keys }))
+          .toMatchObject({ ok: true });
+      }
+      expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'press_key', 'press_key', 'press_key']);
+    } finally {
+      await axOnly.cleanup();
+    }
+
+    const failingProbe = vi.fn(async () => {
+      throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE');
+    });
+    const hostGuard = await makeHarness({ getStatus: vi.fn(), callTool: dispatch, isSecureTarget: failingProbe }, { sessionId: 'secure-fail-closed' });
+    try {
+      expect(await hostGuard.call('type_text', { pid: 1, text: 'secret' })).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+      });
+      expect(await hostGuard.call('press_key', { pid: 1, key: 's' })).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+      });
+      expect(await hostGuard.call('hotkey', { pid: 1, keys: ['cmd', 'v'] })).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+      });
+      expect(await hostGuard.call('press_key', { pid: 1, key: 'Escape' })).toMatchObject({ ok: true });
+      expect(await hostGuard.call('press_key', { pid: 1, key: 'w', modifiers: ['cmd'] })).toMatchObject({ ok: true });
+    } finally {
+      await hostGuard.cleanup();
     }
   });
 });

@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：SessionOriginMark（侧边栏来源图标）与 SessionOriginChip（任务头部来源按钮），
- *   验证 orcaRemoteLead、createdBySession 与普通用户任务的渲染差异以及点击回跳行为。
- * - Bug／规则依据：补齐 orcaRemoteLead 在侧边栏缺失的来源标记，并为 send_to_session 新建任务提供
- *   不打扰普通用户任务的克制来源标示与可点击回跳。
- * - 现有覆盖缺口：此前无任何测试覆盖侧边栏 orcaRemoteLead 标记或会话级 createdBySession 渲染与回跳。
- * - 最小失败输入：三条最小 Session（普通任务、createdBySession 任务、orcaRemoteLead 任务）。
- * - tier：unit（jsdom）。
- */
 
 import type { ReactNode } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -20,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   openCrossDeviceTarget: vi.fn(async () => {}),
   pinSessionOrigin: vi.fn(),
-  delegatingBot: null as { id: string; name: string } | null,
+  delegatingBot: null as { id: string; name: string; sessions?: Array<{ id: string; role: string }> } | null,
   navigationMode: 'route-owner' as 'route-owner' | 'sidebar-embedded' | 'split-pane',
   liveTitle: null as string | null,
 }));
@@ -184,8 +174,8 @@ describe('SessionOriginChip', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/parent-1');
   });
 
-  it('uses deep-link navigation for cross-computer createdBySession and hides when a buddy owner chip owns the header', () => {
-    const session = makeSession({
+  it('uses deep-link navigation for cross-computer createdBySession and keeps the origin link unless BotTaskOwnerChip opens the same canonical chat', () => {
+    const remoteChild = makeSession({
       id: 'remote-child',
       createdBySession: {
         kind: 'session',
@@ -195,12 +185,43 @@ describe('SessionOriginChip', () => {
         deviceName: 'Office Mac',
       },
     });
-    const { rerender } = render(<SessionOriginChip session={session} />);
+    const { rerender } = render(<SessionOriginChip session={remoteChild} />);
     fireEvent.click(screen.getByTestId('session-header-origin-remote-child'));
     expect(mocks.openCrossDeviceTarget).toHaveBeenCalledWith(false);
 
-    mocks.delegatingBot = { id: 'bot-1', name: 'Alex' };
-    rerender(<SessionOriginChip session={session} />);
-    expect(screen.queryByTestId('session-header-origin-remote-child')).toBeNull();
+    mocks.delegatingBot = {
+      id: 'bot-1',
+      name: 'Alex',
+      sessions: [{ id: 'bot-canonical', role: 'canonical' }],
+    };
+    rerender(<SessionOriginChip session={remoteChild} />);
+    expect(screen.getByTestId('session-header-origin-remote-child')).toBeTruthy();
+
+    const topicChild = makeSession({
+      id: 'topic-child',
+      createdBySession: {
+        kind: 'session',
+        sessionId: 'topic-session-1',
+        title: 'Topic #42',
+        botId: 'bot-1',
+        botName: 'Alex',
+      },
+    });
+    rerender(<SessionOriginChip session={topicChild} />);
+    fireEvent.click(screen.getByTestId('session-header-origin-topic-child'));
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/topic-session-1');
+
+    const canonicalChild = makeSession({
+      id: 'canonical-child',
+      createdBySession: {
+        kind: 'session',
+        sessionId: 'bot-canonical',
+        title: 'Alex',
+        botId: 'bot-1',
+        botName: 'Alex',
+      },
+    });
+    rerender(<SessionOriginChip session={canonicalChild} />);
+    expect(screen.queryByTestId('session-header-origin-canonical-child')).toBeNull();
   });
 });

@@ -113,4 +113,17 @@ describe('SkillHub data-owner bootstrap', () => {
 
     expect(result.current.learnSkillEnabled).toBe(false);
   });
+
+  it('publishes partial results and clears their diagnostics after a healthy refresh', async () => {
+    reset();
+    const skill = { id: 'global', name: 'global' } as SkillhubSkill;
+    const sources = [{ kind: 'skill', scope: 'project', path: '/denied',
+      status: { state: 'error', message: 'not owned' } }];
+    scan.mockResolvedValueOnce({ success: true, skills: [skill], sources });
+    const { result } = renderHook(() => useSkillhub());
+    await act(async () => { await refresh(); });
+    expect(result.current).toMatchObject({ skills: [skill], sources, error: null });
+    await act(async () => { await refresh(); });
+    expect(result.current.sources).toEqual([]);
+  });
 });

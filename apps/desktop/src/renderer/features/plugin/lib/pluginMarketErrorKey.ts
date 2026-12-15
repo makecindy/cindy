@@ -1,6 +1,6 @@
 import { extractIpcError } from '@/utils/ipcError';
+import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 
-/** Stable Plugin Market IPC error codes → localized renderer copy keys. */
 export function pluginMarketOrganizationAccessErrorKey(
   code: string | null | undefined,
 ): string | null {
@@ -19,6 +19,8 @@ export function pluginMarketOrganizationAccessErrorKey(
 
 export function pluginMarketErrorKey(error: unknown): string {
   const code = extractIpcError(error)?.code;
+  const recovery = ghostReinstallCleanupErrorKey(code);
+  if (recovery) return recovery;
   switch (code) {
     case 'PLUGIN_NAMESPACE_CLIENT_REQUIRED':
     case 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE':
@@ -52,18 +54,14 @@ export function pluginMarketErrorKey(error: unknown): string {
       return 'settings.ghosts.market.errors.brokerRedirectPortRequired';
     case 'GHOST_HOST_UNSUPPORTED':
       return 'settings.ghosts.errors.hostUnsupported';
-    case 'GHOST_REINSTALL_CLEANUP_PENDING':
-      return 'settings.ghosts.errors.reinstallCleanupPending';
     default:
       return 'settings.ghosts.market.errors.generic';
   }
 }
 
-/** 自定义市场源管理（添加 / 刷新 / 移除）的 IPC 错误码 → 本地化文案 key。 */
 export function marketplaceSourceErrorKey(error: unknown): string {
   switch (extractIpcError(error)?.code) {
     case 'MARKET_SOURCE_INVALID':
-      // addSource 把 parse 的子码放进 detail 透传；内嵌凭证有独立引导文案。
       if (extractIpcError(error)?.message === 'CREDENTIALS_NOT_ALLOWED') {
         return 'settings.ghosts.market.sources.errors.credentialsNotAllowed';
       }

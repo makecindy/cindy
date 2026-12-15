@@ -65,8 +65,6 @@ describe('shared session usage summaries', () => {
     });
   });
 
-  // Cross-device contract: a diagnostic text estimate must not alter native totals
-  // or masquerade as exact category usage, including payloads from newer hosts.
   it('labels estimated sources independently and ignores unknown estimate methods', () => {
     const base = { totalTokens: 100, maxTokens: 1000 };
     const textEstimate = { method: 'text-heuristic', items: [{ source: 'tools', tokens: 300 }] };
@@ -166,7 +164,6 @@ describe('summarizeCodexRateLimitReset', () => {
 });
 
 describe('summarizeAccountRateLimits', () => {
-  // 2026-07-12 12:00:00 UTC 固定基准,避免用例受运行时钟影响。
   const NOW_MS = Date.UTC(2026, 6, 12, 12, 0, 0);
 
   it('renders window rows with labels derived from upstream windowMinutes (5h + weekly)', () => {
@@ -197,7 +194,6 @@ describe('summarizeAccountRateLimits', () => {
       { label: '2小时', value: '剩余 60% · 已用 40%' },
       { label: '周', value: '剩余 90% · 已用 10%' },
     ]);
-    // The window length reaches the label so a countdown can cap at it.
     expect(resetLabel).toHaveBeenCalledWith(resetsAt, 300);
     expect(resetLabel).toHaveBeenCalledWith(resetsAt + 1, 10080);
   });
@@ -209,7 +205,6 @@ describe('summarizeAccountRateLimits', () => {
       secondary: { usedPercent: 10, windowMinutes: 10080 },
     }, NOW_MS, undefined, () => 'unused');
     expect(summary!.rows).toEqual([{ label: '周', value: '剩余 90% · 已用 10%' }]);
-    // Without countdown labels the existing reset-time rendering is unchanged.
     const legacy = summarizeAccountRateLimits({
       primary: { usedPercent: 40, windowMinutes: 300, resetsAt: past },
     }, NOW_MS);
@@ -255,8 +250,6 @@ describe('summarizeAccountRateLimits', () => {
 });
 
 describe('selectCodexUsageForModel (per-model bucket selection)', () => {
-  // 与 desktop 同源的问题: 账号同时有主配额桶与模型专属促销桶时, 手机端的
-  // 用量详情不能显示别的模型的桶(PR #379 / issue #382)。
   const NOW = 1_785_000_000_000;
   const future = Math.floor((NOW + 3 * 24 * 60 * 60 * 1000) / 1000);
   const MAIN = { limitId: 'codex', primary: { usedPercent: 63, resetsAt: future } };
@@ -322,8 +315,6 @@ describe('generic bucket alias priority', () => {
   const future = Math.floor((NOW + 3 * 24 * 60 * 60 * 1000) / 1000);
 
   it('prefers the explicit codex bucket over the legacy __default__ alias', () => {
-    // 旧快照没带 limitId → 落到 __default__; 之后真正的 codex 通知新建第二个通用桶。
-    // 按插入序查找会一直返回旧的缺省桶(review 反馈)。
     const legacyDefault = { primary: { usedPercent: 5, resetsAt: future } };
     const currentCodex = { limitId: 'codex', primary: { usedPercent: 71, resetsAt: future } };
     const picked = selectCodexUsageForModel({
@@ -359,14 +350,10 @@ describe('generic bucket alias priority', () => {
       limitName: 'GPT-5.3-Codex-Spark',
       primary: { usedPercent: 100, resetsAt },
     };
-    // 陈旧判据是严格 `<`: staleAt 这一毫秒仍有效, staleAt + 1 才陈旧。
     expect(isCodexBucketStale(promo, staleAt)).toBe(false);
     expect(isCodexBucketStale(promo, staleAt + 1)).toBe(true);
-    // 定时器正是在返回的那一刻回调, 因此这里仍须给出 staleAt, 否则面板不再重选。
     expect(nextCodexBucketStaleAtMs({ codex_bengalfox: promo }, staleAt)).toBe(staleAt);
     expect(nextCodexBucketStaleAtMs({ codex_bengalfox: promo }, staleAt + 1)).toBeNull();
-    // 选桶同理: staleAt 这一毫秒仍能选中 promo, 再下一毫秒才被排除 —— 否则这条断言
-    // 只是因为桶表匹配不到模型而恒为 null, 证明不了过期桶被排除。
     expect(selectCodexUsageForModel({
       byLimitId: { codex_bengalfox: promo },
       modelId: 'gpt-5.3-codex-spark',
@@ -387,7 +374,6 @@ describe('overlapping bucket names', () => {
   const SPARK = { limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 0, resetsAt: future } };
 
   it('prefers the longest matching bucket name over insertion order', () => {
-    // 'GPT-5.3-Codex' 先插入时不得抢走 Spark 会话(review 反馈)
     const picked = selectCodexUsageForModel({
       byLimitId: { codex_base: BASE, codex_bengalfox: SPARK },
       modelId: 'gpt-5.3-codex-spark',
@@ -422,7 +408,6 @@ describe('resolveCodexBucketTable (selector / timer must agree)', () => {
   const MAIN = { limitId: 'codex', primary: { usedPercent: 40, resetsAt: future } };
 
   it('falls back past an empty authoritative table (not just null/undefined)', () => {
-    // `a ?? b` 会把 {} 当有效表 —— 选桶与定时器就此漂移(review 反馈)
     const table = resolveCodexBucketTable({ byLimitId: {}, appServerBuckets: { codex: MAIN } });
     expect(table).not.toBeNull();
     expect(Object.keys(table ?? {})).toEqual(['codex']);

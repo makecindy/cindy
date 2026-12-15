@@ -12,10 +12,6 @@ import {
   type ComposerDocument,
 } from '@/session/composerDocument';
 
-// §3.2: edit-last-message on mobile must use the same host contract as the desktop
-// edit box. A dropped requireLatestUser would let the host soft-delete newer turns;
-// retrying a non-running failure would re-run a non-idempotent rewind; reusing a
-// message's host references as phone uploads would make the outbox demand local bytes.
 describe('commitMessageEditRewind', () => {
   it('stops the running turn only at send time, waits it out and binds the latest-message guard', async () => {
     const running = Object.assign(new Error('turn still running'), { code: 'SESSION_RUNNING' });
@@ -91,8 +87,6 @@ describe('buildMessageEditAttachments', () => {
   });
 });
 
-// 回退提交后页面已离场:任务草稿库终态只能由库内状态推导。旧补丁用「发送是否受理」推导,
-// 离场受理时库里仍是暂存草稿,再追加一次就复制两遍。
 describe('mergeMessageEditDraft', () => {
   const stash = textComposerDocument('原草稿');
   const replacement = textComposerDocument('改后的消息');

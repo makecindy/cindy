@@ -16,7 +16,8 @@ const fileCache = vi.hoisted(() => ({ readLatest: vi.fn(), readInline: vi.fn(), 
 vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: async () => null }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async () => fileCache }));
 import { isDirectPreviewableMediaUrl, resolveMobileRemoteMedia } from "@/session/remoteMedia";
-import { fetchRemoteAbsFileOnce } from '@/session/remoteAbsFileFetch';
+import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
+import { fetchRemoteAbsFileToUrl, fetchRemoteAbsFileOnce } from '@/session/remoteAbsFileFetch';
 import {
   setMobileAuthOwner,
   __testing as authOwnerTesting,
@@ -40,11 +41,140 @@ function harness() {
   };
 }
 
+describe('complete absolute file downloads', () => {
+  const version = 'a'.repeat(64);
+  const path = 'C:/work/video.mp4';
+  const bytes = Buffer.alloc(FILE_INLINE_MAX_BYTES + 1, 17);
+  const metadata = { size: bytes.length, version, mimeType: 'video/mp4', ossKey: '', transferRequired: true, supportsFileExport: true };
+
+  it.each(['offline', 'cancel', 'switch', 'changed', 'stalled', 'presign', 'lateSwitch', 'accept'] as const)(
+    'does not replay or deliver an interrupted transfer on %s', async mode => {
+      vi.useFakeTimers();
+      const uninstall = installPeerFileDownload(async () => null);
+      let cancelled = false;
+      const remove = vi.fn();
+      const actions: string[] = [];
+      const presignGet = vi.fn(async () => {
+        if (mode === 'presign') throw new Error('NETWORK_UNAVAILABLE');
+        if (mode === 'lateSwitch') setMobileAuthOwner('other');
+        return { getUrl: 'https://example.com/video', expiresAt: '2099-01-01T00:00:00Z' };
+      });
+      let started!: () => void;
+      const ready = new Promise<void>(resolve => { started = resolve; });
+      const invoke = vi.fn(async (_device, _channel, [request]) => {
+        if (request.prepareOnly) return metadata;
+        const action = request.fileExport.action;
+        actions.push(action);
+        if (action === 'start') {
+          started();
+          return { transferId: 'transfer', uploaded: 0 };
+        }
+        if (action === 'accept' && mode === 'accept') throw new Error('INVOKE_TIMEOUT');
+        if (action !== 'status') return {};
+        if (mode === 'offline') throw new Error('NOT_CONNECTED');
+        if (mode === 'switch') setMobileAuthOwner('other');
+        if (mode === 'cancel') cancelled = true;
+        if (mode === 'stalled' || mode === 'cancel') {
+          await new Promise(resolve => setTimeout(resolve, 5000));
+          return { transferId: 'transfer', uploaded: 0 };
+        }
+        return { size: mode === 'changed' ? bytes.length - 1 : bytes.length, version, mimeType: metadata.mimeType, ossKey: 'video' };
+      });
+      try {
+        const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+        const done = fetchRemoteAbsFileToUrl({
+          maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet,
+          isCancelled: () => cancelled, deleteOssObject: remove,
+        }, path);
+        const check = expect(done).rejects.toThrow();
+        await ready;
+        await vi.advanceTimersByTimeAsync(100_000);
+        await check;
+        expect(actions.filter(action => action === 'start')).toHaveLength(1);
+        expect(actions.filter(action => action === 'status').length).toBeLessThanOrEqual(18);
+        if (mode === 'switch' || mode === 'lateSwitch') expect(actions).not.toContain('cancel');
+        else if (mode !== 'presign') expect(actions).toContain('cancel');
+        if (mode === 'presign' || mode === 'accept') expect(remove).toHaveBeenCalledExactlyOnceWith('video');
+        else expect(remove).not.toHaveBeenCalled();
+        expect(presignGet).toHaveBeenCalledTimes(mode === 'presign' || mode === 'lateSwitch' ? 1 : 0);
+      } finally { uninstall(); vi.useRealTimers(); authOwnerTesting.reset(); }
+    },
+  );
+
+  it('keeps an old Host on its existing single full fetch after a direct miss', async () => {
+    const uninstall = installPeerFileDownload(async () => null);
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      expect(request).not.toHaveProperty('fileExport');
+      return request.prepareOnly ? { ...metadata, supportsFileExport: undefined }
+        : { size: bytes.length, version, mimeType: metadata.mimeType, ossKey: 'legacy' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = async () => ({ getUrl: 'https://example.com/legacy', expiresAt: '2099-01-01T00:00:00Z' });
+      expect(await fetchRemoteAbsFileToUrl({ maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet }, path))
+        .toBe('https://example.com/legacy');
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally { uninstall(); }
+  });
+
+  it.each([23_820, 31_000, 91_000, 135_000])('delivers one intact upload after %i ms without extending an invoke', async delay => {
+    vi.useFakeTimers();
+    const uninstall = installPeerFileDownload(async () => null);
+    const uploaded = Buffer.alloc(bytes.length);
+    const start = vi.fn();
+    let prepared!: () => void;
+    const ready = new Promise<void>(resolve => { prepared = resolve; });
+    const began = Date.now();
+    const invoke = vi.fn(async (_device, channel, [request]) => {
+      const budget = resolveMobileInvokeTimeoutMs(channel, [request])!;
+      expect(budget).toBe(30_000);
+      if (request.prepareOnly) { prepared(); return metadata; }
+      const action = request.fileExport?.action;
+      if (action === 'accept') return { ok: true };
+      if (action !== 'status') start();
+      if (action === 'start') {
+        expect(request.fileExport.version).toBe(version);
+        return { transferId: 'transfer', uploaded: 0 };
+      }
+      const wait = Math.min(action === 'status' ? 5000 : budget, delay - (Date.now() - began));
+      await new Promise(resolve => setTimeout(resolve, wait));
+      if (wait >= budget) throw new Error('INVOKE_TIMEOUT');
+      const sent = Math.floor(bytes.length * (Date.now() - began) / delay);
+      bytes.copy(uploaded, 0, 0, sent);
+      return sent < bytes.length ? { transferId: 'transfer', uploaded: sent }
+        : { size: sent, version, mimeType: metadata.mimeType, ossKey: 'video' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = vi.fn(async () => ({ getUrl: 'https://example.com/video', expiresAt: '2099-01-01T00:00:00Z' }));
+      const done = fetchRemoteAbsFileToUrl({ maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet }, path);
+      const check = expect(done).resolves.toBe('https://example.com/video');
+      await ready;
+      await vi.advanceTimersByTimeAsync(delay + 1000);
+      await check;
+      expect(start).toHaveBeenCalledOnce();
+      expect(presignGet).toHaveBeenCalledExactlyOnceWith('video');
+      expect(uploaded.equals(bytes)).toBe(true);
+    } finally { uninstall(); vi.useRealTimers(); }
+  });
+});
+
 describe("mobile maker transport", () => {
-  // #8332, unit: readBytes must return shared workdir content across the inline
-  // boundary. Existing shared tests only cover direct three-byte media reads;
-  // 65,537 bytes with readBytes' owner export fallback reproduced the rejection.
-  // Standalone file: 2.60s Vitest / 3.68s command wall time on Windows.
+  it("confirms the Host's ambiguous creation precheck against the same task's deletion status", async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, [id]: unknown[]) =>
+      id === 'absent' ? null : { id, status: 'deleted' });
+    const maker = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as RemoteInvoke });
+    const missing = new Error('session not found');
+    expect(await maker.confirmMissingCreationSession('absent', missing)).toBe(true);
+    expect(await maker.confirmMissingCreationSession('deleted', missing)).toBe(false);
+    expect(await maker.confirmMissingCreationSession('denied', Object.assign(new Error('session not found'), { code: 'PERMISSION_DENIED' }))).toBe(false);
+    expect(await maker.confirmMissingCreationSession('other', new Error('read failed'))).toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      ['host', 'local-db:sessions:delete-status:v1', ['absent']],
+      ['host', 'local-db:sessions:delete-status:v1', ['deleted']],
+    ]);
+  });
+
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -93,8 +223,6 @@ describe("mobile maker transport", () => {
     } finally { uninstall(); }
   });
 
-  // Unit: validate the real transport's versioned Host protocol, including an
-  // older Host rejection. Creating a side chat is never retried as a new task.
   it('uses versioned side-chat channels and surfaces unsupported hosts without fallback', async () => {
     const calls: string[] = [];
     const maker = createMobileMakerTransport({ deviceId: 'side-host', invoke: (async (_device, channel, args) => {
@@ -120,8 +248,6 @@ describe("mobile maker transport", () => {
     await expect(maker.setCodexResetAutoUse({ enabled: true }, 'bound-account', 'openai-b')).rejects.toThrow('Account scope changed');
   });
 
-  // Unit: a visible text snapshot is already cached by the reader. Its refresh
-  // must await the Host, while retaining the existing confirmed-version cache.
   it('revalidates text without returning stale bytes or invalidating a confirmed version', async () => {
     setMobileAuthOwner('text-revalidation');
     const stale = { ossKey: '', size: 3, mimeType: 'text/plain', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -167,8 +293,6 @@ describe("mobile maker transport", () => {
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
     } finally { authOwnerTesting.reset(); vi.clearAllMocks(); }
   });
-  // #6292 + #6299, unit: HTML owns its visible cache. Its background fetch must
-  // return fresh bytes, not re-store the transport's stale snapshot indefinitely.
   it('refreshes HTML from the host even when the transfer cache contains an older copy', async () => {
     setMobileAuthOwner('html-refresh-owner');
     const cached = { ossKey: '', size: 3, mimeType: 'text/html', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -389,8 +513,6 @@ describe("mobile maker transport", () => {
       uninstall();
     }
   });
-  // Unit: exercise the complete HTML fetch adapter chain. A failed partial direct
-  // download must clear its percentage while the existing OSS fallback prepares.
   it('forwards receiver progress through HTML fetching and resets it on upload fallback', async () => {
     const progress = vi.fn();
     const metadata = { ossKey: '', size: 100, mimeType: 'text/html' };
@@ -488,6 +610,7 @@ describe("mobile maker transport", () => {
     expect(MOBILE_MAKER_CHANNELS).toEqual([
       "ghosts:composer-list",
       "maker:create-session",
+      "maker:session:create-and-enqueue",
       "maker:get-capabilities",
       "maker:provider:list",
       "local-db:sessions:get",
@@ -516,6 +639,9 @@ describe("mobile maker transport", () => {
       "maker:set-session-model-pref",
       "maker:apply-new-maker-draft-pref",
       "maker:get-new-maker-defaults",
+      "maker:composer-draft:get",
+      "maker:composer-draft:list",
+      "maker:composer-draft:mutate",
       "maker:apply-new-maker-worktree-pref",
       "maker:get-new-maker-worktree-branch-pref",
       "maker:apply-new-maker-worktree-branch-pref",
@@ -560,13 +686,17 @@ describe("mobile maker transport", () => {
       "maker:session:enable-orca",
       "maker:session:disable-orca",
       "maker:worker:create",
+      "maker:worker:dispatch-ui-assignment",
       "maker:orca:execution-devices",
       "maker:worker:switch-focus",
+      "maker:worker:idle",
       "maker:worker:acknowledge-done",
       "maker:worker:archive",
+      "maker:worker:update",
       "maker:collaboration-settings:get",
       "maker:worker-roles:get",
       "maker:worker-roles:apply",
+      "maker:worker-permission-preference",
       "local-db:orca-workflows:list-workers-by-lead",
       "local-db:orca-workflows:get-by-worker-session",
       "maker:schedule:list",
@@ -603,12 +733,14 @@ describe("mobile maker transport", () => {
       "maker:input:set-expanded",
       "maker:input:set-interaction-lock",
       "maker:input:set-edit-lock",
+      "maker:input:set-hold",
       "maker:input:clear-session",
       "fs:list-dir",
       "fs:stat-path",
       "fs:mkdir-p",
       "worktree:detect-cwd",
       "worktree:list-branches",
+      "worktree:list-sparse-profiles",
       "worktree:suggest-name",
       "worktree:create",
       "worktree:discard-precreated",
@@ -654,11 +786,14 @@ describe("mobile maker transport", () => {
     await maker.orca.getCollabPolicy("/repo", "project");
     await maker.orca.enable("lead-1", options);
     await maker.orca.createWorker({ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" });
+    await maker.orca.dispatchUiAssignment("lead-1", "worker-1", "Run tests", 1234, false);
     await maker.orca.listWorkers("lead-1");
     await maker.orca.getTeamByWorkerSession("worker-1");
     await maker.orca.switchFocus("lead-1", "w-1");
+    await maker.orca.idleWorker("lead-1", "w-1");
     await maker.orca.acknowledgeDone("lead-1", "w-1");
     await maker.orca.archiveWorker("lead-1", "w-1");
+    await maker.orca.updateWorker({ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" });
     await maker.orca.getCollaborationSettings();
     await maker.orca.getWorkerRoles();
     await maker.orca.applyWorkerRoles({ kind: "forget", role: "tester" });
@@ -669,11 +804,14 @@ describe("mobile maker transport", () => {
       { channel: "maker:plugins:get-state", args: ["collab", "/repo", "project"] },
       { channel: "maker:session:enable-orca", args: ["lead-1", options] },
       { channel: "maker:worker:create", args: [{ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" }] },
+      { channel: "maker:worker:dispatch-ui-assignment", args: ["lead-1", "worker-1", "Run tests", 1234, false] },
       { channel: "local-db:orca-workflows:list-workers-by-lead", args: ["lead-1"] },
       { channel: "local-db:orca-workflows:get-by-worker-session", args: ["worker-1"] },
       { channel: "maker:worker:switch-focus", args: [{ leadSessionId: "lead-1", workerIdOrLabel: "w-1" }] },
+      { channel: "maker:worker:idle", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:acknowledge-done", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:archive", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
+      { channel: "maker:worker:update", args: [{ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" }] },
       { channel: "maker:collaboration-settings:get", args: [] },
       { channel: "maker:worker-roles:get", args: [] },
       { channel: "maker:worker-roles:apply", args: [{ kind: "forget", role: "tester" }] },
@@ -898,7 +1036,6 @@ describe("mobile maker transport", () => {
     expect(calls.map((call) => call.args)).toEqual([
       ["s1", "claude-code", "claude-sonnet-4-6", "anthropic", "high", false, { agentDeviceId: null }],
       ["s1", "codex", "gpt-5.5", null, null, null, { agentDeviceId: null }],
-      // 未给位置 = 位置不变:与旧 6 参 wire 完全一致,旧被控端无感。
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
     ]);
@@ -968,7 +1105,17 @@ describe("mobile maker transport", () => {
     await maker.compactSession("s1", "");
     await maker.compactSession("s1", "focus on API design");
     await maker.input.retryLastError("s1");
+    await maker.input.retryLastError("s1", { ownerConfirmed: true });
+    await maker.input.retryLastError("s1", {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
+    });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" });
+    await maker.input.retryLastError("s1", { expectedTailRecoveryId: "t-1" });
     await maker.input.clearError("s1");
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "t-1" });
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "" });
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
     await maker.input.updateContent("s1", "queued-1", {
@@ -976,6 +1123,8 @@ describe("mobile maker transport", () => {
     } as never);
     await maker.input.setEditLock("s1", "queued-1", true);
     await maker.input.setEditLock("s1", "queued-1", false);
+    await maker.input.move("s1", "queued-2", 0);
+    await maker.input.move("s1", "queued-2", 0, { beforeClientId: "queued-1" });
     await maker.fs.readTextFilePreview("/repo/spec.md");
     await maker.getModelPricing();
     await maker.getCodexRateLimits();
@@ -1040,13 +1189,20 @@ describe("mobile maker transport", () => {
         ],
       ],
       ["device-link:voice:dictionary:get", []],
-      ["maker:input:stop", ["s1", { pauseQueue: true }]],
+      ["maker:input:stop", ["s1", { pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) }]],
       ["maker:input:compact", ["s1"]],
       ["maker:compact-session", ["s1"]],
       ["maker:compact-session", ["s1", ""]],
       ["maker:compact-session", ["s1", "focus on API design"]],
       ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:retry-last-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
       ["maker:input:clear-error", ["s1"]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "" }]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],
       [
@@ -1055,6 +1211,8 @@ describe("mobile maker transport", () => {
       ],
       ["maker:input:set-edit-lock", ["s1", "queued-1", true]],
       ["maker:input:set-edit-lock", ["s1", "queued-1", false]],
+      ["maker:input:move", ["s1", "queued-2", 0]],
+      ["maker:input:move", ["s1", "queued-2", 0, { beforeClientId: "queued-1" }]],
       ["text-file:read-preview", [{ filePath: "/repo/spec.md" }]],
       ["maker:usage:model-pricing", []],
       ["maker:usage:codex-rate-limits", []],
@@ -1250,13 +1408,27 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("passes the existing device map option for legacy text edits, including an explicit empty map", async () => {
+    const { calls, maker } = harness();
+    const text = "cindy://session/source";
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, { source: "dev-source" });
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, {});
+
+    expect(calls.map((call) => [call.channel, call.args])).toEqual([
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: { source: "dev-source" } }]],
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: {} }]],
+    ]);
+  });
+
   it("routes the session read receipt with desktop preload argument order", async () => {
     const { calls, maker } = harness();
 
     await maker.clearSessionAttention("s1", "explicit");
+    await maker.clearSessionAttention("s1", "explicit", "manual:tok-1");
 
     expect(calls.map((call) => [call.channel, call.args])).toEqual([
       ["notification:clear-session-attention", ["s1", "explicit"]],
+      ["notification:clear-session-attention", ["s1", "explicit", "manual:tok-1"]],
     ]);
   });
 

@@ -1,18 +1,11 @@
-// 5-field cron parser + IANA-timezone-aware nextRun + cronToHuman.
-// Zero npm dependencies (uses Intl.DateTimeFormat for tz wall-clock conversion).
-//
-// Field order: minute hour dayOfMonth month dayOfWeek
-// Supports: '*', 'N', 'N-M', 'N-M/S', '*/S', 'N,M,O' (combination), dayOfWeek 7=Sun.
-// Vixie-cron day matching: when both DOM and DOW are restricted, OR; else only the restricted one.
-
 export type CronField = readonly number[];
 
 export interface ParsedCron {
-  minute: CronField; // 0-59
-  hour: CronField; // 0-23
-  dayOfMonth: CronField; // 1-31
-  month: CronField; // 1-12
-  dayOfWeek: CronField; // 0-6 (Sun=0)
+  minute: CronField;
+  hour: CronField;
+  dayOfMonth: CronField;
+  month: CronField;
+  dayOfWeek: CronField;
   domRestricted: boolean;
   dowRestricted: boolean;
   expr: string;
@@ -38,7 +31,7 @@ export function parseCron(expr: string): ParsedCron {
     throw new Error(`Invalid cron expression (need 5 fields): ${expr}`);
   }
   const [mi, h, dom, mo, dow] = parts;
-  const dowField = parseField(dow, RANGES.dayOfWeek, /* allowDowSeven */ true);
+  const dowField = parseField(dow, RANGES.dayOfWeek, true);
   return {
     minute: parseField(mi, RANGES.minute),
     hour: parseField(h, RANGES.hour),
@@ -92,7 +85,6 @@ function parseField(token: string, range: FieldRange, allowDowSeven = false): nu
         throw new Error(`Invalid value "${rangePart}" in "${part}"`);
       }
       lo = v;
-      // "N/S" expands as "N,N+S,N+2S,...,max"
       hi = stepPart !== undefined ? effectiveMax : v;
     }
     if (lo < range.min || hi > effectiveMax) {
@@ -109,8 +101,6 @@ function parseField(token: string, range: FieldRange, allowDowSeven = false): nu
 function parseDecimalInteger(value: string): number {
   return /^\d+$/.test(value) ? Number(value) : Number.NaN;
 }
-
-// ---------- timezone helpers ----------
 
 const FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 
@@ -153,8 +143,6 @@ const DOW_MAP: Record<string, number> = {
   Sat: 6,
 };
 
-// Exported so siblings (monthlyClamp) can build wall-clock-aware logic without
-// duplicating the Intl.DateTimeFormat plumbing. Not part of the public package API.
 export function wallClock(epochMs: number, tz: string): WallClock {
   const parts = getFormatter(tz).formatToParts(epochMs);
   const map: Record<string, string> = {};
@@ -164,7 +152,7 @@ export function wallClock(epochMs: number, tz: string): WallClock {
     }
   }
   let h = parseInt(map.hour, 10);
-  if (h === 24) h = 0; // some impls return "24" for midnight
+  if (h === 24) h = 0;
   return {
     y: parseInt(map.year, 10),
     mo: parseInt(map.month, 10),
@@ -176,7 +164,6 @@ export function wallClock(epochMs: number, tz: string): WallClock {
   };
 }
 
-// ms-offset between wall-clock-as-UTC and the actual epoch (positive = tz ahead of UTC)
 function tzOffsetMs(epochMs: number, tz: string): number {
   const w = wallClock(epochMs, tz);
   const wallAsUtc = Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, w.s);
@@ -184,7 +171,6 @@ function tzOffsetMs(epochMs: number, tz: string): number {
   return wallAsUtc - epochSec;
 }
 
-// Whether the epoch instant reads exactly (y,mo,d,h,mi) on the wall clock in tz.
 function wallClockEquals(
   epochMs: number,
   y: number,
@@ -198,29 +184,12 @@ function wallClockEquals(
   return w.y === y && w.mo === mo && w.d === d && w.h === h && w.mi === mi;
 }
 
-// Convert wall-clock (y,mo,d,h,mi) in tz back to epoch ms.
-//
-// DST edges:
-//  - Overlap (fall-back, wall time occurs twice): resolves to the LATER
-//    occurrence. nextRun/nextMonthlyFire compare candidates against a strictly
-//    increasing "from" instant; the earlier occurrence can lie in the past when
-//    `from` is already inside the repeated hour, which made the scheduler
-//    re-fire a finished schedule every tick until the wall clock left the
-//    repeated hour.
-//  - Gap (spring-forward, wall time never occurs): returns the instant the wall
-//    clock reads the requested time plus the gap size (the post-transition
-//    interpretation). Returning the pre-transition side made nextRun re-derive
-//    the missing slot forever and exhaust MAX_ITERATIONS (~4.4s of blocking
-//    Intl calls), quarantining the schedule and stalling the host tick loop.
-// Exported for sibling use (see wallClock comment above).
 export function fromWallClock(y: number, mo: number, d: number, h: number, mi: number, tz: string): number {
   const guess = Date.UTC(y, mo - 1, d, h, mi, 0);
   const off1 = tzOffsetMs(guess, tz);
   const candidate = guess - off1;
   const off2 = tzOffsetMs(candidate, tz);
   if (off2 === off1) {
-    // Offsets agree, but a fall-back transition within the next hour can make
-    // this wall time occur a second time; prefer that later occurrence.
     const offAfter = tzOffsetMs(candidate + 3600_000, tz);
     if (offAfter !== off1) {
       const later = guess - offAfter;
@@ -230,21 +199,52 @@ export function fromWallClock(y: number, mo: number, d: number, h: number, mi: n
   }
   const corrected = guess - off2;
   if (wallClockEquals(corrected, y, mo, d, h, mi, tz)) return corrected;
-  // Nonexistent wall time: spring-forward gaps shrink the day, so the offset
-  // that applies after the jump is the larger one — clamping there guarantees
-  // the returned instant is at/after the transition, letting walkers exit the
-  // gap instead of re-entering it.
   return guess - Math.min(off1, off2);
 }
 
-// ---------- nextRun ----------
+const MAX_ITERATIONS = 366 * 24 * 60;
 
-const MAX_ITERATIONS = 366 * 24 * 60; // safety cap; smart walk converges much faster
+function isOwnWallInstant(ms: number, tz: string): boolean {
+  const w = wallClock(ms, tz);
+  return fromWallClock(w.y, w.mo, w.d, w.h, w.mi, tz) === ms;
+}
+
+function skipFirstPass(ms: number, tz: string): number {
+  const w = wallClock(ms, tz);
+  const later = fromWallClock(w.y, w.mo, w.d, w.h, w.mi, tz);
+  if (later <= ms) return ms;
+  let lo = ms;
+  let hi = later;
+  while (hi - lo > 60_000) {
+    const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+    if (isOwnWallInstant(mid, tz)) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
+function wallClockAtOrAfter(y: number, mo: number, d: number, h: number, mi: number, tz: string): number {
+  const clamped = fromWallClock(y, mo, d, h, mi, tz);
+  if (wallClockEquals(clamped, y, mo, d, h, mi, tz)) return clamped;
+  const target = Date.UTC(y, mo - 1, d, h, mi, 0);
+  const wallKey = (ms: number): number => {
+    const w = wallClock(ms, tz);
+    return Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, 0);
+  };
+  let lo = clamped - 3 * 3600_000;
+  let hi = clamped;
+  if (wallKey(lo) >= target || wallKey(hi) < target) return clamped;
+  while (hi - lo > 60_000) {
+    const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+    if (wallKey(mid) >= target) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
 
 export function nextRun(expr: string, fromMs: number, tz: string): number {
   const cron = parseCron(expr);
-  // Snap to next minute boundary (cron resolution is 1 min)
-  const startMs = Math.floor(fromMs / 60_000) * 60_000 + 60_000;
+  const startMs = skipFirstPass(Math.floor(fromMs / 60_000) * 60_000 + 60_000, tz);
   let cur = startMs;
 
   for (let i = 0; i < MAX_ITERATIONS; i++) {
@@ -253,29 +253,27 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
     if (!cron.month.includes(w.mo)) {
       const next = nextOrWrap(cron.month, w.mo);
       const wrapsYear = next <= w.mo;
-      cur = fromWallClock(wrapsYear ? w.y + 1 : w.y, next, 1, 0, 0, tz);
+      cur = wallClockAtOrAfter(wrapsYear ? w.y + 1 : w.y, next, 1, 0, 0, tz);
       continue;
     }
 
     if (!matchesDay(cron, w)) {
-      // Advance to start-of-next-day in tz
       const sod = fromWallClock(w.y, w.mo, w.d, 0, 0, tz);
-      const nextDay = sod + 26 * 3600 * 1000; // +26h ensures we cross any DST gap
+      const nextDay = sod + 26 * 3600 * 1000;
       const w2 = wallClock(nextDay, tz);
-      cur = fromWallClock(w2.y, w2.mo, w2.d, 0, 0, tz);
+      cur = wallClockAtOrAfter(w2.y, w2.mo, w2.d, 0, 0, tz);
       continue;
     }
 
     if (!cron.hour.includes(w.h)) {
       const next = nextOrWrap(cron.hour, w.h);
       if (next > w.h) {
-        cur = fromWallClock(w.y, w.mo, w.d, next, 0, tz);
+        cur = wallClockAtOrAfter(w.y, w.mo, w.d, next, 0, tz);
       } else {
-        // wrap into next day
         const sod = fromWallClock(w.y, w.mo, w.d, 0, 0, tz);
         const nextDay = sod + 26 * 3600 * 1000;
         const w2 = wallClock(nextDay, tz);
-        cur = fromWallClock(w2.y, w2.mo, w2.d, next, 0, tz);
+        cur = wallClockAtOrAfter(w2.y, w2.mo, w2.d, next, 0, tz);
       }
       continue;
     }
@@ -283,16 +281,8 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
     if (!cron.minute.includes(w.mi)) {
       const next = nextOrWrap(cron.minute, w.mi);
       if (next > w.mi) {
-        cur = fromWallClock(w.y, w.mo, w.d, w.h, next, tz);
+        cur = wallClockAtOrAfter(w.y, w.mo, w.d, w.h, next, tz);
       } else {
-        // A sub-hour fall-back can leave us in the same wall-clock hour after
-        // the UTC +1h hop below. Try every cron minute in the current wall
-        // hour only for this wrap case: fromWallClock resolves an overlap to
-        // its later occurrence, so a minute that wrapped numerically (for
-        // example 01:45 after 01:50) can still be future in the repeated
-        // segment. Gap conversion is accepted only when it round-trips to the
-        // requested wall minute; otherwise the same clamped instant would be
-        // selected on every iteration.
         const sameHourCandidates = cron.minute
           .map((minute) => fromWallClock(w.y, w.mo, w.d, w.h, minute, tz))
           .filter(
@@ -305,19 +295,14 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
           continue;
         }
 
-        // Wrap into the next distinct wall-clock hour. A plain +1h UTC hop
-        // can remain inside a repeated hour after a 30-minute fall-back, so
-        // advance by at most four hourly probes until the wall hour changes.
-        // The bound covers the DST transitions supported by this walker while
-        // preventing an unbounded search inside a malformed schedule.
-        const nextHourStart = fromWallClock(w.y, w.mo, w.d, w.h, 0, tz) + 3600_000;
+        const nextHourStart = cur + (60 - w.mi) * 60_000;
         let probe = nextHourStart;
         let w2 = wallClock(probe, tz);
         for (let step = 0; step < 4 && sameWallHour(w2, w); step++) {
           probe += 3600_000;
           w2 = wallClock(probe, tz);
         }
-        cur = fromWallClock(w2.y, w2.mo, w2.d, w2.h, next, tz);
+        cur = wallClockAtOrAfter(w2.y, w2.mo, w2.d, w2.h, next, tz);
       }
       continue;
     }
@@ -345,13 +330,6 @@ function sameWallHour(a: WallClock, b: WallClock): boolean {
   return a.y === b.y && a.mo === b.mo && a.d === b.d && a.h === b.h;
 }
 
-// ---------- cronToHuman ----------
-//
-// English-only by design. Phase 6 (renderer UI) wraps this with an i18n layer
-// (`apps/desktop/src/renderer/features/scheduler/lib/cronToHuman.ts`) that key-maps
-// these strings to localized output. Do not add locale switches here — keep this
-// pure and stable so the engine remains zero-dep.
-
 const DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -364,7 +342,6 @@ export function cronToHuman(expr: string): string {
   }
   const trimmed = expr.trim();
 
-  // Common patterns
   switch (trimmed) {
     case '* * * * *':
       return 'Every minute';

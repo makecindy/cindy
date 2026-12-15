@@ -57,6 +57,7 @@ describe('gateway Codex deferred restart', () => {
 
   it('coalesces rotations while busy and refreshes on the next local start', async () => {
     const h = harness();
+    expect(await h.service.flushBeforeLocalCodexSessionStart()).toBe(false);
     h.busy.add('gateway-a');
     h.keys.splice(1);
     h.service.schedule();
@@ -64,8 +65,9 @@ describe('gateway Codex deferred restart', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.restart).not.toHaveBeenCalled();
     h.busy.clear();
-    await h.service.flushBeforeLocalCodexSessionStart();
+    expect(await h.service.flushBeforeLocalCodexSessionStart()).toBe(true);
     expect(h.applied).toEqual(['gateway-a']);
+    expect(await h.service.flushBeforeLocalCodexSessionStart()).toBe(false);
     expect(h.restart).toHaveBeenCalledOnce();
     h.service.clear();
   });

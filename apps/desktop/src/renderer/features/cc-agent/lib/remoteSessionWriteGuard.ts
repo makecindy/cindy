@@ -5,11 +5,6 @@ interface DeviceLinkWriteState {
   deviceLinkConnectionStatus?: DeviceLinkConnectionStatus | null;
 }
 
-/**
- * Device-link entities stay selectable while cached offline or still unverified
- * (`connecting`: cold-start cache seed / relay reconnect), but writes must wait for a
- * confirmed connection.
- */
 export function isDeviceLinkWriteBlocked(
   target: DeviceLinkWriteState | null | undefined,
 ): boolean {
@@ -20,7 +15,6 @@ export function isDeviceLinkWriteBlocked(
   );
 }
 
-/** Device-link sessions stay selectable while cached offline, but writes must wait for reconnection. */
 export function isRemoteSessionWriteBlocked(
   session: Pick<Session, 'deviceLinkDeviceId' | 'deviceLinkConnectionStatus'> | null | undefined,
 ): boolean {

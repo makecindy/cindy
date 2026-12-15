@@ -1,8 +1,3 @@
-// Manual Electron E2E. Unit tests stub the tab close and navigation. This script
-// drives both through the real renderer and verifies the same SQLite-backed
-// task can be reopened from the list after its first worker becomes visible.
-// Requires agent-browser and a checkout without a running Desktop dev instance.
-// --preview leaves the checked app and its loopback fixture alive until Electron exits.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -128,7 +123,6 @@ function controls(session) {
 
 async function launchDesktop(port, sandbox, evidenceDir) {
   const env = { ...process.env, XDT_CDP_PORT: String(port) };
-  // Let the trusted launcher derive the isolated profile from the fresh name.
   delete env.XDT_USER_DATA_DIR;
   delete env.XDT_USER_DATA_DIR_EPOCH;
   delete env.XDT_ISOLATED_NAME;
@@ -393,8 +387,6 @@ async function exercise(ui, baseUrl, workdir, evidenceDir, { preview, heldWorker
           ?.querySelector('.tiptap[contenteditable="true"]')?.textContent.includes(draft);
     }, side.id, side.tabId, sidebarDraft));
 
-  // E2E: use the existing composer action/confirmation. A linked task should
-  // retain an ordinary entry after the active team ends, with the same route.
   await toggleCollaboration();
   await clickControl('confirm ending collaboration', /button "(结束协同|Stop collaboration)"/i);
   await until('the same linked task remains listed after collaboration ends', async () =>
@@ -404,7 +396,6 @@ async function exercise(ui, baseUrl, workdir, evidenceDir, { preview, heldWorker
         && Boolean(document.querySelector(selector));
     }, side.id, rowSelector(side.id)));
   await until('ordinary conversation action and left task list hint', async () => {
-    // The unfiltered snapshot includes the visible hint as ordinary text.
     const snapshot = await cli('snapshot');
     return /button "(打开对话|Open conversation)"/.test(snapshot)
       && /也可从左侧任务列表打开|Also available in the task list on the left/.test(snapshot)
@@ -416,8 +407,6 @@ async function exercise(ui, baseUrl, workdir, evidenceDir, { preview, heldWorker
     location.hash.split('?')[0] === '#/cc-agent/' + id && !history.state?.usr?.orcaWorkersReveal, side.id));
   await returnToSideChat();
   await until('return from the ordinary conversation preserves the side chat', async () => await readActiveSideChat() === side.tabId);
-  // Use the real initial assignment to keep the second Worker streaming.
-  // Sending after a completed turn competes with normal idle reclamation.
   await startCollaboration(preview ? workerRequest : runningWorkerRequest);
   await openCollaboration();
   const restartedWorker = await until('re-enabled collaboration reveals a new worker for the same task', async () => {
@@ -462,8 +451,6 @@ async function exercise(ui, baseUrl, workdir, evidenceDir, { preview, heldWorker
     const row = document.querySelector('[data-testid="linked-side-chat-origin"]');
     return row && !row.querySelector('button') && document.body.innerText.includes(reply);
   }, sideReply));
-  // Reuse the existing status endpoint for explicit restore; the archived
-  // history should open the same task, with no previous team resurrected.
   await evaluate(async id => { await window.electronAPI.localDb.sessions.update(id, { status: 'active' }); }, side.id);
   await clickControl('open the restored side chat', /button "(重新打开侧边追问|Reopen side chat)"/);
   assert.notEqual(await until('restored follow-up on the same original parent', readActiveSideChat), side.tabId);
@@ -486,12 +473,9 @@ const ui = controls(sandbox);
 let startedAgentBrowser = false;
 let ownsSandbox = false;
 try {
-  // The launcher's refusal guard leaves any running development instance alone.
   await run('agent-browser', ['--version'], { timeout: 5000 });
   await mkdir(profile, { mode: 0o700 });
   ownsSandbox = true;
-  // Use the production disconnect marker in this fresh profile so startup
-  // cannot adopt a CLI or Keychain subscription on the test machine.
   await writeFile(path.join(profile, 'native-provider-auth.json'), JSON.stringify({
     revoked: { anthropic: 'side-chat-orca-e2e', openai: 'side-chat-orca-e2e', xai: 'side-chat-orca-e2e' },
   }), { flag: 'wx', mode: 0o600 });

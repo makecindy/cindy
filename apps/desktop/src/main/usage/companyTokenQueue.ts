@@ -1,3 +1,4 @@
+import { publicUsagePolicyModel } from '../../shared/usageModelIdentity.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -34,8 +35,9 @@ export function projectUsage(
   model: string,
   counts: CompanyTokenCounts,
 ): DailyTokens | null {
+  const canonical = publicUsagePolicyModel(models, model);
   if (
-    !models.has(model) ||
+    !canonical ||
     !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
     !counters.every((k) => Number.isSafeInteger(counts[k]) && counts[k] >= 0) ||
     counters.every((k) => counts[k] === 0)
@@ -43,7 +45,7 @@ export function projectUsage(
     return null;
   return {
     day,
-    model,
+    model: canonical,
     input: counts.input,
     output: counts.output,
     cacheRead: counts.cacheRead,
@@ -51,7 +53,6 @@ export function projectUsage(
   };
 }
 
-/** Single main-process writer. A rename commits the aggregate and its outbox together. */
 export class CompanyTokenQueue {
   constructor(private readonly file: string) {}
 
@@ -89,7 +90,6 @@ export class CompanyTokenQueue {
   add(policy: CompanyPolicy, rows: readonly DailyTokens[]) {
     if (!rows.length) return;
     const data = this.read(policy);
-    // UTC day has fixed width. Only index open rows; a pending batch is immutable.
     const byBucket = new Map(data.rows.map(row => [row.day + row.model, row]));
     for (const row of rows) {
       const key = row.day + row.model;

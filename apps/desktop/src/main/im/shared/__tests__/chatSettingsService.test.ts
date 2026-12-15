@@ -1,13 +1,3 @@
-/**
- * 设置页「群聊」总表的读写(2026-11-23 用户需求: 内置飞书按群设置项目、模型、权限; 2026-11-24 主人裁决:
- * 推广到各平台, 加「群成员也能提问」, Telegram / 钉钉升级前用过的群保持回答群成员)。
- *
- * 生产入口: listImChatSettingsForUi / saveImChatSettings / resumeImChatMembers, 存储是真实文件(临时目录),
- * 本机任务记录是真 SQLite。覆盖缺口: 群名单读不到时的退回、项目只能按侧栏清单选、损坏文件
- * 不被覆盖、绑定项目在「项目与模型」里的设置带给界面 —— adapter 用例只验证已保存的设置如何被
- * 建任务读到。tier: unit。
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,13 +13,13 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
-vi.mock('../../ownerScopedStorage', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-1', ...parts),
+vi.mock('../../../appSessionState', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-1', ...parts),
 }));
 vi.mock('../controlProjects', () => ({
   listProjectsForControl: vi.fn(async () => h.projects),
 }));
-// 项目路由解析只在拿不到推理强度时问模型目录; 渠道设置只取群聊权限档。
 vi.mock('../../defaultSessionSettings', () => ({ getImDefaultEffortFor: vi.fn(() => 'high') }));
 vi.mock('../../defaultSettingsStore', () => ({ readImDefaultSettings: () => ({ groupPermissionMode: 'auto' }) }));
 vi.mock('../../../logger', () => ({
@@ -37,13 +27,18 @@ vi.mock('../../../logger', () => ({
   maskPath: (p: string) => p,
 }));
 
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readImDefaultSettings } from '../../defaultSettingsStore';
+
+bindImRuntimeFixture({ readDefaults: readImDefaultSettings });
+
 let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));
 
-const { encodeFeishuLaneUserId } = await import('@cindy/im');
+const { encodeFeishuLaneUserId, encodeWecomGroupLane } = await import('@cindy/im');
 const { sessions } = await import('../../../localDb/schema');
 const { parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
-const { imChatRouteOverride } = await import('../chatOverrides');
+const { imChatRouteOverride, withImChatOverrides } = await import('../chatOverrides');
 const { listImChatSettingsForUi, saveImChatSettings, resumeImChatMembers, ImChatSettingsError } =
   await import('../chatSettingsService');
 const { projectToken } = await import('../projectToken');
@@ -68,7 +63,6 @@ function createTableSql(): string {
   return `CREATE TABLE "${config.name}" (${cols.join(', ')})`;
 }
 
-/** 飞书个人机器人的名单来源(同 im/chatSourcesWiring.ts), 接口由替身给出。 */
 function fakeIm(callApi: (args: unknown) => Promise<Record<string, unknown>>) {
   const im = { callApi: vi.fn(callApi) };
   registerImChatSource('feishu', {
@@ -78,6 +72,10 @@ function fakeIm(callApi: (args: unknown) => Promise<Record<string, unknown>>) {
     cachedAvatar: cachedFeishuGroupAvatar,
   });
   return im;
+}
+
+function groupsOf<T extends { kind: string }>(list: { chats: T[] }): T[] {
+  return list.chats.filter((chat) => chat.kind !== 'dm');
 }
 
 let projectDir = '';
@@ -118,13 +116,25 @@ describe('im chat settings service', () => {
 
     expect(list.source).toBe('local');
     expect(list.listError).toBe('permission');
-    expect(list.chats.map((g) => [g.chatId, g.name])).toEqual([
+    expect(groupsOf(list).map((g) => [g.chatId, g.name])).toEqual([
       ['oc_used', '飞书 · 用过的群'],
       ['oc_saved', '旧群'],
     ]);
-    expect(list.chats[1]!.project).toMatchObject({ available: false, name: 'gone' });
-    // 界面拿到的是项目标记与名字, 不是本机路径。
+    expect(groupsOf(list)[1]!.project).toMatchObject({ available: false, name: 'gone' });
     expect(JSON.stringify(list)).not.toContain(h.root);
+  });
+
+  it('企微列表保留群和设置，仅展示群来源提供的名称', async () => {
+    const chatId = 'wrk-group-1';
+    await db.insert(sessions).values({
+      id: 'wecom_task', title: '向机器人打招呼', source: 'wecom',
+      imBotContextId: 'bot', imUserId: encodeWecomGroupLane(chatId), createdAt: 1, updatedAt: 1,
+    } as typeof sessions.$inferInsert);
+    writeImChatSettings('wecom', 'bot', chatId, { members: true }, '旧任务标题');
+    registerImChatSource('wecom', { botId: () => 'bot', connected: () => true });
+    expect(groupsOf(await listImChatSettingsForUi('wecom'))).toMatchObject([
+      { chatId, name: null, members: true },
+    ]);
   });
 
   it('飞书名单带回群头像(只收 https); 30 秒内复用名单, 点刷新才重新读', async () => {
@@ -140,7 +150,7 @@ describe('im chat settings service', () => {
     }));
 
     const list = await listImChatSettingsForUi('feishu');
-    expect(list.chats.map((g) => [g.chatId, g.avatarUrl])).toEqual([
+    expect(groupsOf(list).map((g) => [g.chatId, g.avatarUrl])).toEqual([
       ['oc_a', 'https://s1-imfile.feishucdn.com/static-resource/a'],
       ['oc_b', null],
       ['oc_c', null],
@@ -150,7 +160,6 @@ describe('im chat settings service', () => {
     expect(callApi).toHaveBeenCalledTimes(1);
     await listImChatSettingsForUi('feishu', { refresh: true });
     expect(callApi).toHaveBeenCalledTimes(2);
-    // 保存不重新拉名单, 返回的群仍带着上次读到的头像。
     const saved = await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'plan' }, '有头像');
     expect(saved.avatarUrl).toBe('https://s1-imfile.feishucdn.com/static-resource/a');
   });
@@ -168,7 +177,7 @@ describe('im chat settings service', () => {
     );
     expect(saved.project).toMatchObject({ name: 'project-a', available: true });
     expect(saved.permissionMode).toBe('plan');
-    expect((await listImChatSettingsForUi('feishu')).chats[0]!.permissionMode).toBe('plan');
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))[0]!.permissionMode).toBe('plan');
 
     const cleared = await saveImChatSettings('feishu', 'oc_g1', { projectToken: null, permissionMode: null }, null);
     expect(cleared).toMatchObject({ project: null, route: null, permissionMode: null, members: false });
@@ -214,7 +223,6 @@ describe('im chat settings service', () => {
     const im = fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
 
     const saved = await saveImChatSettings('feishu', 'oc_g1', { projectToken: projectToken(projectDir) }, '项目群');
-    // 没填权限的那一行按完全访问(同插件与官方机器人)。
     expect(saved.project?.config).toEqual({
       route: { agentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: null, effort: 'xhigh' },
       permissionMode: 'bypassPermissions',
@@ -225,23 +233,18 @@ describe('im chat settings service', () => {
       ['project-a', 'bypassPermissions'],
       ['project-b', 'auto'],
     ]);
-    expect(list.chats[0]!.project?.config?.route?.model).toBe('claude-opus-5-5');
+    expect(groupsOf(list)[0]!.project?.config?.route?.model).toBe('claude-opus-5-5');
     expect(resolveProject).toHaveBeenCalledTimes(1);
     expect(resolveProject).toHaveBeenCalledWith('project-a', [], { dryRun: true });
     expect(syncProjectWorkspaces).toHaveBeenCalled();
 
-    // 打开飞书卡片时的概要(2026-11-23 用户反馈收起时的群数与头像要展开一次才出现): 仍认得这个群
-    // 单独绑了项目, 但不为显示群数去解析项目模型(要列供应商、可能问另一台电脑), 也不重复读群名单。
     resolveProject.mockClear();
     const summary = await listImChatSettingsForUi('feishu', { summary: true });
-    expect(summary.chats[0]!.project).toMatchObject({ name: 'project-a', available: true, config: null });
+    expect(groupsOf(summary)[0]!.project).toMatchObject({ name: 'project-a', available: true, config: null });
     expect(resolveProject).not.toHaveBeenCalled();
     expect(im.callApi).toHaveBeenCalledTimes(1);
   });
 
-  // 2026-11-24 主人裁决: 钉钉升级前就回答群成员, 保持现状——第一次整理时把机器人用过的群记为
-  // 「群成员也能提问」, 之后新加进的群默认不勾; 飞书等原本只认主人的平台默认不勾。
-  // 最小失败输入: 一个有任务记录的钉钉群, 整理后再出现一个新群。
   it('钉钉: 升级前用过的群保持群成员可提问, 整理后新群默认不勾; 飞书默认不勾', async () => {
     await db.insert(sessions).values({
       id: 'dingtalk_old',
@@ -256,19 +259,16 @@ describe('im chat settings service', () => {
     registerImChatSource('dingtalk', { botId: () => 'ding1', connected: () => true, known: async () => known });
 
     const first = await listImChatSettingsForUi('dingtalk');
-    expect(first.chats.map((c) => [c.chatId, c.name, c.members])).toEqual([['cid-old', '老群', true]]);
+    expect(groupsOf(first).map((c) => [c.chatId, c.name, c.members])).toEqual([['cid-old', '老群', true]]);
 
     known = [...known, { chatId: 'cid-new', name: '新群', avatarUrl: null, kind: 'group' as const }];
     const second = await listImChatSettingsForUi('dingtalk');
-    expect(second.chats.map((c) => [c.chatId, c.members])).toEqual([['cid-old', true], ['cid-new', false]]);
+    expect(groupsOf(second).map((c) => [c.chatId, c.members])).toEqual([['cid-old', true], ['cid-new', false]]);
 
     fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
-    expect((await listImChatSettingsForUi('feishu')).chats[0]).toMatchObject({ chatId: 'oc_g1', members: false });
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))[0]).toMatchObject({ chatId: 'oc_g1', members: false });
   });
 
-  // 2026-11-24 用户实测: Telegram 私聊批准卡写着「批准后群成员可以召唤」, 若勾选框另存一份, 批准后成员
-  // 仍被挡住。Telegram 的「群成员也能提问」读写的就是群准入, 不写设置文件。
-  // 最小失败输入: 一个已批准、一个待批准的 Telegram 群, 在设置里勾上待批准的那个。
   it('Telegram: 群成员也能提问就是群准入, 勾选即批准, 不另存', async () => {
     const approval = new Map<string, boolean>([['-100111', true], ['-100222', false]]);
     const set = vi.fn((chatId: string, on: boolean) => { approval.set(chatId, on); return true; });
@@ -283,11 +283,10 @@ describe('im chat settings service', () => {
     });
 
     const list = await listImChatSettingsForUi('telegram');
-    expect(list.chats.map((c) => [c.chatId, c.members])).toEqual([['-100111', true], ['-100222', false]]);
+    expect(groupsOf(list).map((c) => [c.chatId, c.members])).toEqual([['-100111', true], ['-100222', false]]);
 
     expect(await saveImChatSettings('telegram', '-100222', { members: true }, '待批准')).toMatchObject({ members: true });
     expect(set).toHaveBeenCalledExactlyOnceWith('-100222', true, '待批准');
-    // 设置文件里没有另存一份群成员开关。
     const file = path.join(h.root, 'owners', 'owner-1', 'telegram-chat-settings.json');
     expect(JSON.parse(await fs.readFile(file, 'utf8')).bots).toEqual({});
   });
@@ -296,17 +295,13 @@ describe('im chat settings service', () => {
     fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
     expect(await saveImChatSettings('feishu', 'oc_g1', { members: true }, '项目群')).toMatchObject({ members: true, membersPaused: false });
     writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { membersPaused: true }, null);
-    expect((await listImChatSettingsForUi('feishu')).chats[0]).toMatchObject({ members: true, membersPaused: true });
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))[0]).toMatchObject({ members: true, membersPaused: true });
     expect(await resumeImChatMembers('feishu', 'oc_g1', '项目群')).toMatchObject({ members: true, membersPaused: false });
 
     writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { membersPaused: true }, null);
     expect(await saveImChatSettings('feishu', 'oc_g1', { members: false }, '项目群')).toMatchObject({ members: false, membersPaused: false });
   });
 
-  // 依据: 群聊覆盖路由支持插件引擎(acp, 允许 effort='' 且强校验 providerId 必须为 acp-plugin:*)。
-  // 缺口: 上述用例只覆盖内置模型覆盖，未验证 acp 路由持久化与非法 providerId fail-closed。
-  // 最小失败输入: 保存合法 Antigravity acp 路由后回读，以及传入无 acp-plugin 前缀的 acp 路由被拒。
-  // tier: unit
   it('按群模型支持保存和回读插件引擎(acp)路由并拒绝非法 providerId', async () => {
     fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
     const acpRoute = {
@@ -325,5 +320,48 @@ describe('im chat settings service', () => {
         route: { ...acpRoute, providerId: 'not-a-plugin-provider' },
       }),
     ).toThrow('IM_CHAT_SETTINGS_INVALID');
+  });
+
+  it('私聊固定在第一行, 可单独设模型与权限; 不影响群, 不能勾群成员, 访客档位不被放宽', async () => {
+    fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
+    const first = await listImChatSettingsForUi('feishu');
+    expect(first.chats[0]).toMatchObject({ chatId: '@dm', kind: 'dm', name: null, route: null, members: false });
+
+    const route = {
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-5-5',
+      providerId: null,
+      agentDeviceId: null,
+      effort: 'high' as const,
+    };
+    const saved = await saveImChatSettings('feishu', '@dm', { route, permissionMode: 'plan' }, null);
+    expect(saved).toMatchObject({ chatId: '@dm', kind: 'dm', route, permissionMode: 'plan' });
+    expect(imChatRouteOverride('feishu', 'cli_bot', 'ou_owner')).toEqual(route);
+    expect(imChatRouteOverride('feishu', 'cli_bot', encodeFeishuLaneUserId('oc_g1'))).toBeNull();
+    await expect(saveImChatSettings('feishu', '@dm', { members: true }, null)).rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+
+    const ns = (own: string | null) => withImChatOverrides('feishu', {
+      permissionModeFor: () => own,
+    } as never, () => false);
+    expect(ns(null).permissionModeFor!('ou_owner', null, 'cli_bot')).toBe('plan');
+    expect(ns('ask').permissionModeFor!('ou_guest', null, 'cli_bot')).toBe('ask');
+  });
+
+  it('私聊或群只改模型时, 新任务仍用项目的权限档', async () => {
+    fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
+    await listImChatSettingsForUi('feishu');
+    const route = {
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-5-5',
+      providerId: null,
+      agentDeviceId: null,
+      effort: 'high' as const,
+    };
+    await saveImChatSettings('feishu', '@dm', { route }, null);
+    await saveImChatSettings('feishu', 'oc_g1', { route }, null);
+    const ns = withImChatOverrides('feishu', { permissionModeFor: () => null } as never, () => false);
+    expect(ns.permissionModeFor!('ou_owner', 'plan', 'cli_bot')).toBe('plan');
+    expect(ns.permissionModeFor!(encodeFeishuLaneUserId('oc_g1'), 'plan', 'cli_bot')).toBe('plan');
+    expect(ns.permissionModeFor!('ou_owner', null, 'cli_bot')).toBeNull();
   });
 });

@@ -29,7 +29,6 @@ function unwrapMediaKey(api: AgentNetClient, header: Buffer, binding?: string): 
     return Buffer.concat([decipher.update(capsule.subarray(0, 32)), decipher.final()]);
   } finally { wrapping.fill(0); }
 }
-/** Independent AEAD blocks allow authenticated seeks without downloading an entire video. */
 export async function uploadEncryptedMedia(api: AgentNetClient, recipient: string, transportKey: string, size: number,
   read: (offset: number, length: number) => Promise<Uint8Array>, options: { signal?: AbortSignal; onProgress?(bytes: number): void; assertCurrent?(): void; binding?: string } = {},
 ): Promise<{ id: string; sha256: string; headerSha256: string }> {
@@ -41,9 +40,21 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
   const key = randomBytes(32), hash = createHash('sha256');
   const check = () => { options.signal?.throwIfAborted(); options.assertCurrent?.(); };
   let id: string | undefined;
+  let inFlight: Promise<void> | null = null;
+  let inFlightError: unknown = null;
+  const drainInFlight = async () => {
+    if (!inFlight) return;
+    const pending = inFlight;
+    inFlight = null;
+    await pending;
+    if (inFlightError !== null) {
+      const error = inFlightError;
+      inFlightError = null;
+      throw error;
+    }
+  };
   try {
   check();
-  // The uploader can reopen its own attachment; the relay has neither wrapping private key.
   for (const [index, publicKey] of [api.identity.transportKey, transportKey].entries()) {
     const offset = 61 + index * 80, publicBytes = Buffer.from(publicKey, 'base64url');
     if (publicBytes.length !== 32) throw new Error('INVALID_MEDIA_RECIPIENT_KEY');
@@ -56,29 +67,46 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
     } finally { wrapping.fill(0); }
   }
   const headerSha256 = createHash('sha256').update(header).digest('hex');
-    const created = await api.createMedia(recipient, encryptedSize(size), options.signal);
+    const totalEncrypted = encryptedSize(size);
+    const created = await api.createMedia(recipient, totalEncrypted, options.signal);
     id = created.id; check();
     if (!Number.isSafeInteger(created.chunkBytes) || created.chunkBytes < BLOCK + tagBytes || created.chunkBytes > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('MEDIA_STREAM_UNSUPPORTED');
-    let batch: Buffer[] = [header], bytes = header.length, written = 0;
+    let batch: Buffer[] = [header], bytes = header.length, queued = 0, written = 0;
     const flush = async () => {
-      check(); const body = Buffer.concat(batch, bytes);
-      const result = await api.putMediaChunk(id!, written, body, options.signal); check();
-      written += bytes; if (result.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+      await drainInFlight();
+      check();
+      const body = Buffer.concat(batch, bytes);
+      const offset = queued;
+      queued += bytes;
       batch = []; bytes = 0;
+      const pending = (async () => {
+        const result = await api.putMediaChunk(id!, offset, body, options.signal);
+        check();
+        written += body.length;
+        if (result.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+      })();
+      inFlight = pending.catch((error) => { inFlightError = error; });
     };
     for (let offset = 0, index = 0; offset < size; offset += BLOCK, index++) {
-      check(); const plain = await read(offset, Math.min(BLOCK, size - offset)); check();
+      check();
+      if (inFlightError !== null) await drainInFlight();
+      const plain = await read(offset, Math.min(BLOCK, size - offset)); check();
       if (plain.byteLength !== Math.min(BLOCK, size - offset)) throw new Error('MEDIA_SOURCE_CHANGED');
       hash.update(plain);
       const cipher = createCipheriv('aes-256-gcm', key, nonceFor(header, index)); cipher.setAAD(aadFor(header, index));
       const encrypted = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
-      if (bytes + encrypted.length > created.chunkBytes) await flush();
+      const limit = api.directUploadChunkLimit
+        ? api.directUploadChunkLimit(id, created.chunkBytes, totalEncrypted, queued)
+        : created.chunkBytes;
+      if (bytes + encrypted.length > limit) await flush();
       batch.push(encrypted); bytes += encrypted.length; options.onProgress?.(Math.min(size, offset + plain.length));
     }
     if (bytes) await flush();
-    if (written !== encryptedSize(size)) throw new Error('MEDIA_SIZE_MISMATCH');
+    await drainInFlight();
+    if (written !== totalEncrypted) throw new Error('MEDIA_SIZE_MISMATCH');
     return { id, sha256: hash.digest('hex'), headerSha256 };
   } catch (error) {
+    if (inFlight) await inFlight.catch(() => undefined);
     if (id) await api.request('DELETE', '/media/' + encodeURIComponent(id), undefined, { signal: AbortSignal.timeout(3000) }).catch(() => undefined);
     throw error;
   } finally { key.fill(0); }
@@ -91,66 +119,151 @@ function rangeFor(value: string | undefined, size: number): { start: number; end
   const end = parsed[1] && parsed[2] ? Math.min(size - 1, Number(parsed[2])) : size - 1;
   return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && start < size ? { start, end } : null;
 }
-/** Ciphertext always stays in the relay; plaintext is streamed to the caller's existing media/file store. */
+function declaredObjectSize(response: Response, whole: boolean): number | undefined {
+  if (whole && response.status === 200) {
+    const length = response.headers.get('content-length');
+    return length !== null && /^\d+$/.test(length) ? Number(length) : undefined;
+  }
+  const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
+  if (response.status !== 206 || !range) return undefined;
+  const total = Number(range[2]);
+  return Number(range[1]) === (whole ? total - 1 : HEADER - 1) ? total : undefined;
+}
+
+function ciphertextReader(body: ReadableStream<Uint8Array>, check: () => void, onByteProgress?: (bytes: number) => void) {
+  const reader = body.getReader();
+  let pending: Uint8Array = new Uint8Array(0);
+  async function nextChunk() {
+    for (;;) {
+      const chunk = await reader.read();
+      check();
+      if (chunk.done) return undefined;
+      if (chunk.value.byteLength) {
+        onByteProgress?.(chunk.value.byteLength);
+        return chunk.value;
+      }
+    }
+  }
+  return {
+    async take(length: number, shortRead: string) {
+      const bytes = Buffer.allocUnsafe(length);
+      let offset = 0;
+      while (offset < length) {
+        if (pending.byteLength === 0) {
+          const chunk = await nextChunk();
+          if (!chunk) throw new Error(shortRead);
+          if (offset + chunk.byteLength > 2 * (BLOCK + tagBytes)) throw new Error('MEDIA_STREAM_OVERFLOW');
+          pending = chunk;
+        }
+        const count = Math.min(length - offset, pending.byteLength);
+        bytes.set(pending.subarray(0, count), offset);
+        pending = pending.subarray(count);
+        offset += count;
+      }
+      return bytes;
+    },
+    async expectEnd(error: string) {
+      if (pending.byteLength || await nextChunk()) throw new Error(error);
+    },
+    async cancel(reason?: unknown) {
+      pending = new Uint8Array(0);
+      await reader.cancel(reason).catch(() => undefined);
+      reader.releaseLock();
+    },
+  };
+}
+
 export async function openEncryptedMedia(api: AgentNetClient, id: string, headerSha256: string, range: string | undefined, contentType: string,
-  options: { signal?: AbortSignal; assertCurrent?(): void; binding?: string } = {},
+  options: { signal?: AbortSignal; assertCurrent?(): void; binding?: string; onByteProgress?(bytes: number): void } = {},
 ): Promise<Response> {
   const check = () => { options.signal?.throwIfAborted(); options.assertCurrent?.(); };
-  check(); const first = await api.mediaResponse(id, `bytes=0-${HEADER - 1}`, options.signal); check();
-  if (first.status !== 206 || !first.body || !/^bytes 0-220\/\d+$/.test(first.headers.get('content-range') ?? '')) {
-    await first.body?.cancel(); throw new Error('INVALID_MEDIA_HEADER');
-  }
-  const headReader = first.body.getReader(), header = Buffer.alloc(HEADER); let headBytes = 0;
+  const headerRange = `bytes=0-${HEADER - 1}`;
+  let whole = range === undefined;
+  check();
+  let response = await api.mediaResponse(id, whole ? undefined : headerRange, options.signal);
+  let input: ReturnType<typeof ciphertextReader> | undefined;
+  let key: Buffer | undefined;
+  let onAbort: (() => void) | undefined;
+  const dispose = async (reason?: unknown) => {
+    if (onAbort) options.signal?.removeEventListener('abort', onAbort);
+    key?.fill(0);
+    if (input) await input.cancel(reason);
+    else await response.body?.cancel(reason).catch(() => undefined);
+  };
   try {
-    while (headBytes < HEADER) {
-      const chunk = await headReader.read(); check();
-      if (chunk.done || chunk.value.length > HEADER - headBytes) throw new Error('INVALID_MEDIA_HEADER');
-      header.set(chunk.value, headBytes); headBytes += chunk.value.length;
+    check();
+    let total = declaredObjectSize(response, whole);
+    if (whole && total === undefined && (response.status === 206 || (response.status === 200 && !response.headers.has('content-length')))) {
+      await dispose();
+      check();
+      whole = false;
+      response = await api.mediaResponse(id, headerRange, options.signal);
+      check();
+      total = declaredObjectSize(response, false);
     }
-  } finally { await headReader.cancel().catch(() => undefined); }
-  if (header[0] !== 3 || header.readUInt32BE(49) !== BLOCK || createHash('sha256').update(header).digest('hex') !== headerSha256) throw new Error('INVALID_MEDIA_HEADER');
-  const size = Number(header.readBigUInt64BE(53));
-  if (!Number.isSafeInteger(size) || size < 0 || size > maxPlaintext || encryptedSize(size) > MAX_MEDIA_OBJECT_BYTES
-    || first.headers.get('content-range') !== `bytes 0-${HEADER - 1}/${encryptedSize(size)}`) throw new Error('INVALID_MEDIA_HEADER');
-  const selected = rangeFor(range, size);
-  if (!selected) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}`, 'cache-control': 'no-store' } });
-  const key = unwrapMediaKey(api, header, options.binding);
-  if (size === 0) {
-    key.fill(0);
-    return new Response(null, { status: 200, headers: { 'content-type': contentType, 'content-length': '0',
-      'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
-  }
-  const firstBlock = Math.floor(selected.start / BLOCK), lastBlock = Math.floor(selected.end / BLOCK);
-  const cipherStart = HEADER + firstBlock * (BLOCK + tagBytes);
-  const cipherEnd = HEADER + lastBlock * (BLOCK + tagBytes) + Math.min(BLOCK, size - lastBlock * BLOCK) + tagBytes - 1;
-  let response: Response | undefined;
-  try {
-    response = await api.mediaResponse(id, `bytes=${cipherStart}-${cipherEnd}`, options.signal); check();
-    if (response.status !== 206 || response.headers.get('content-range') !== `bytes ${cipherStart}-${cipherEnd}/${encryptedSize(size)}` || !response.body) throw new Error('INVALID_MEDIA_RANGE');
-  } catch (error) { key.fill(0); await response?.body?.cancel(); throw error; }
-  const reader = response.body!.getReader(); let buffered = Buffer.alloc(0), index = firstBlock, done = false;
-  const dispose = async (reason?: unknown) => { if (!done) { done = true; key.fill(0); await reader.cancel(reason).catch(() => undefined); } };
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        check(); const plainSize = Math.min(BLOCK, size - index * BLOCK), needed = plainSize + tagBytes;
-        while (buffered.length < needed) {
-          const chunk = await reader.read(); check();
-          if (chunk.done) throw new Error('MEDIA_INCOMPLETE');
-          buffered = Buffer.concat([buffered, chunk.value]);
-          if (buffered.length > BLOCK * 2 + tagBytes * 2) throw new Error('MEDIA_STREAM_OVERFLOW');
-        }
-        const encrypted = buffered.subarray(0, needed); buffered = buffered.subarray(needed);
-        const decipher = createDecipheriv('aes-256-gcm', key, nonceFor(header, index));
-        decipher.setAAD(aadFor(header, index)); decipher.setAuthTag(encrypted.subarray(plainSize));
-        const plain = Buffer.concat([decipher.update(encrypted.subarray(0, plainSize)), decipher.final()]);
-        const from = Math.max(0, selected.start - index * BLOCK), to = Math.min(plain.length, selected.end - index * BLOCK + 1);
-        controller.enqueue(plain.subarray(from, to)); index++;
-        if (index > lastBlock) { await dispose(); controller.close(); }
-      } catch (error) { await dispose(error); controller.error(error); }
-    },
-    cancel: dispose,
-  });
-  return new Response(stream, { status: range ? 206 : 200, headers: { 'content-type': contentType, 'content-length': String(selected.end - selected.start + 1),
-    'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(range ? { 'content-range': `bytes ${selected.start}-${selected.end}/${size}` } : {}) } });
+    if (!response.body || total === undefined || !Number.isSafeInteger(total) || total < HEADER || total > MAX_MEDIA_OBJECT_BYTES) throw new Error('INVALID_MEDIA_HEADER');
+    input = ciphertextReader(response.body, check, options.onByteProgress);
+    const header = await input.take(HEADER, 'INVALID_MEDIA_HEADER');
+    check();
+    if (header[0] !== 3 || header.readUInt32BE(49) !== BLOCK || createHash('sha256').update(header).digest('hex') !== headerSha256) throw new Error('INVALID_MEDIA_HEADER');
+    const size = Number(header.readBigUInt64BE(53));
+    if (!Number.isSafeInteger(size) || size > maxPlaintext || total !== encryptedSize(size)) throw new Error('INVALID_MEDIA_HEADER');
+    if (!whole || size === 0) await input.expectEnd('INVALID_MEDIA_HEADER');
+    const selected = rangeFor(range, size);
+    if (!selected) {
+      await dispose();
+      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}`, 'cache-control': 'no-store' } });
+    }
+    const contentKey = unwrapMediaKey(api, header, options.binding);
+    key = contentKey;
+    const headers = { 'content-type': contentType, 'content-length': String(selected.end - selected.start + 1),
+      'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(range ? { 'content-range': `bytes ${selected.start}-${selected.end}/${size}` } : {}) };
+    if (size === 0) {
+      await dispose();
+      return new Response(null, { headers });
+    }
+    const firstBlock = Math.floor(selected.start / BLOCK), lastBlock = Math.floor(selected.end / BLOCK);
+    if (!whole) {
+      await input.cancel();
+      input = undefined;
+      check();
+      const cipherStart = HEADER + firstBlock * (BLOCK + tagBytes);
+      const cipherEnd = HEADER + lastBlock * (BLOCK + tagBytes) + Math.min(BLOCK, size - lastBlock * BLOCK) + tagBytes - 1;
+      response = await api.mediaResponse(id, `bytes=${cipherStart}-${cipherEnd}`, options.signal);
+      check();
+      if (!response.body || response.status !== 206 || response.headers.get('content-range') !== `bytes ${cipherStart}-${cipherEnd}/${total}`) throw new Error('INVALID_MEDIA_RANGE');
+      input = ciphertextReader(response.body, check, options.onByteProgress);
+    }
+    const ciphertext = input;
+    let index = firstBlock;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (!options.signal) return;
+        onAbort = () => {
+          controller.error(options.signal?.reason);
+          void dispose(options.signal?.reason);
+        };
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        if (options.signal.aborted) onAbort();
+      },
+      async pull(controller) {
+        try {
+          check();
+          const plainSize = Math.min(BLOCK, size - index * BLOCK);
+          const encrypted = await ciphertext.take(plainSize + tagBytes, 'MEDIA_INCOMPLETE');
+          if (index === lastBlock) await ciphertext.expectEnd('MEDIA_STREAM_OVERFLOW');
+          check();
+          const decipher = createDecipheriv('aes-256-gcm', contentKey, nonceFor(header, index));
+          decipher.setAAD(aadFor(header, index)); decipher.setAuthTag(encrypted.subarray(plainSize));
+          const plain = Buffer.concat([decipher.update(encrypted.subarray(0, plainSize)), decipher.final()]);
+          const from = Math.max(0, selected.start - index * BLOCK), to = Math.min(plain.length, selected.end - index * BLOCK + 1);
+          controller.enqueue(plain.subarray(from, to));
+          index++;
+          if (index > lastBlock) { await dispose(); controller.close(); }
+        } catch (error) { await dispose(error); controller.error(error); }
+      },
+      cancel: dispose,
+    });
+    return new Response(stream, { status: range ? 206 : 200, headers });
+  } catch (error) { await dispose(error); throw error; }
 }

@@ -3,8 +3,8 @@ import { ServerApiError } from '../serverApiClient.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   BYOK_CREDENTIALS_PATH,
-  BYOK_PROVIDERS_PATH,
-  BYOK_PROVIDERS_V1_PATH,
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_PROVIDERS_PATHS,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
   type ByokCredential,
@@ -13,9 +13,7 @@ import {
 } from '@cindy/model-providers';
 
 export interface ByokOwner {
-  /** Include the auth generation and region, not just a membership ID. */
   scope: string;
-  /** Stable identity + region for encrypted restart snapshots, excluding the process generation. */
   cacheScope?: string;
   organizationId: string;
 }
@@ -26,32 +24,19 @@ export interface ByokConnection {
 }
 export interface ByokSyncDependencies {
   cache?: ByokCache;
-  fetch(path: string, options: { method: 'GET'; cache: 'no-store' }): Promise<unknown>;
-  /** Synchronous, Main-only transaction: stage secrets, then publish matching routes.
-   * On failure leave no partially updated route/secret pair; never forward this payload to IPC.
-   */
+  onDirectoryAccepted?(): void;
+  fetch(path: string, options: { method: 'GET'; cache: 'no-store'; headers?: Record<string, string> }): Promise<unknown>;
   replace(
     owner: ByokOwner | null,
     connections: readonly ByokConnection[],
     directory?: readonly ByokProvider[],
+    liveDirectory?: boolean,
+    authoritativeDirectory?: boolean,
   ): void;
 }
 import type { ByokStatus as ByokSyncStatus } from '../../shared/modelAccess.js';
 
 const TIMEOUT_MS = 20_000;
-/**
- * `pending` 是服务端明确表示的中间态(旧 Key 已撤销、新 Key 尚未签发,见
- * MAS byok/credentials.ts 的 revoke / recover 分支),不是失败。这一轮不会安装路由,
- * 所以需要一个有界的自愈重试把连接补回来。
- *
- * 间隔取 30 秒:大于服务端签发宽限期 `ISSUE_RECOVERY_GRACE_MS`(默认
- * `MODEL_GATEWAY_TIMEOUT_MS × 2` = 20 秒),所以每次重试都已越过宽限期,不会被
- * 宽限期空转掉。recover 分支需要「先撤销再签发」两次请求才能收敛,3 次预算足够。
- * 重试有上限,不构成常驻轮询;定时器 unref,不阻止进程退出。
- *
- * 重试只重读凭据端点:目录此时已发布且未变,重拉目录只会多占一次
- * `byok-member-access` 限流额度(默认 60 秒 10 次,含用户手动刷新)。
- */
 export const PENDING_RETRY_DELAY_MS = 30_000;
 export const PENDING_RETRY_LIMIT = 3;
 function deadline<T>(promise: Promise<T>): Promise<T> {
@@ -65,7 +50,45 @@ function deadline<T>(promise: Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Identity-scoped synchronization. The caller owns persistence and active-catalog publication. */
+function preserveBindingProjection(
+  previous: readonly ByokProvider[],
+  next: readonly ByokProvider[],
+  incompatibleModels: Map<string, Set<string>>,
+): ByokProvider[] {
+  const out = next.map<ByokProvider>(({ pluginEngine: _binding, invalidPluginEngine: _invalid, ...ordinary }) => ({
+    ...ordinary,
+    models: ordinary.models.filter(model => model.agents?.length || model.mode === 'image_generation')
+      .map(({ pluginEngine: _route, invalidPluginEngineModel: _invalidModel, ...model }) => model),
+  }));
+  for (const prior of previous) {
+    if (!prior.pluginEngine && !prior.invalidPluginEngine) continue;
+    const target = out.find(provider => provider.id === prior.id);
+    const bindingModels = prior.models.filter(model => model.pluginEngine || model.invalidPluginEngineModel);
+    const models = target?.models ?? [];
+    const reported = next.find(provider => provider.id === prior.id);
+    let incompatible = incompatibleModels.get(prior.id);
+    for (const model of bindingModels) {
+      const current = models.find(m => m.id === model.id);
+      const { pluginEngine, newSessionDefault: _default, ...metadata } = model;
+      const nativeApi = (current ?? reported?.models.find(m => m.id === model.id))?.nativeApi;
+      if (pluginEngine && nativeApi !== undefined && nativeApi !== pluginEngine.wireProtocol) {
+        if (!incompatible) incompatibleModels.set(prior.id, (incompatible = new Set()));
+        incompatible.add(model.id);
+      }
+      const route = pluginEngine && !incompatible?.has(model.id)
+        ? { pluginEngine }
+        : { invalidPluginEngineModel: true as const };
+      if (current) Object.assign(current, route);
+      else models.push({ ...metadata, ...route, agents: [], perAgent: {} });
+    }
+    const projection = { ...(prior.pluginEngine ? { pluginEngine: prior.pluginEngine } : {}),
+      ...(prior.invalidPluginEngine ? { invalidPluginEngine: prior.invalidPluginEngine } : {}), models };
+    if (target) Object.assign(target, projection);
+    else out.push({ ...prior, ...projection, imageBinding: undefined });
+  }
+  return out.filter(provider => provider.models.length || provider.invalidPluginEngine || provider.pluginEngine);
+}
+
 export function createByokSync(deps: ByokSyncDependencies) {
   let owner: ByokOwner | null = null;
   let epoch = 0;
@@ -73,23 +96,30 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let connections: ByokConnection[] = [];
   let status: ByokSyncStatus = { state: 'idle', providers: [] };
   let queue = Promise.resolve();
-  let inflight: Promise<void> | null = null;
+  let inflight: Promise<boolean> | null = null;
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRetryAttempts = 0;
+  let directoryVersion = 0;
+  let directoryCapabilities: readonly string[] = [];
+  let liveDirectory = false;
+  let authoritativeDirectory = false;
+  let lastResponseCatalog: ByokProvidersResponse | null = null;
+  let retainedBindings: readonly ByokProvider[] = [];
+  const incompatibleModels = new Map<string, Set<string>>();
 
   function current(generation: number) {
     return generation === epoch && owner !== null;
   }
   function publish(next: ByokConnection[], directory = catalog?.providers ?? [], persist = true) {
     try {
-      deps.replace(owner, next, directory);
+      deps.replace(owner, next, directory, liveDirectory, authoritativeDirectory);
     } catch (error) {
       connections = [];
       throw error;
     }
     connections = next;
-    if (persist && owner && catalog)
-      deps.cache?.save(owner, { ...catalog, providers: [...directory] }, next);
+    if (persist && owner && catalog && (authoritativeDirectory || retainedBindings.length === 0))
+      deps.cache?.save(owner, { ...catalog, providers: [...directory] }, next, directoryCapabilities);
   }
   function updateStatus(state: ByokSyncStatus['state']) {
     status = {
@@ -102,24 +132,18 @@ export function createByokSync(deps: ByokSyncDependencies) {
       })),
     };
   }
-  function enqueue(operation: () => Promise<void>) {
+  function enqueue<T>(operation: () => Promise<T>) {
     const run = queue.then(operation);
-    queue = run.catch(() => undefined);
+    queue = run.then(() => {}, () => {});
     return run;
   }
   function clearPendingRetry() {
     if (pendingRetryTimer) clearTimeout(pendingRetryTimer);
     pendingRetryTimer = null;
   }
-  /** 只在服务端明确返回 pending 时排自愈重试;其他状态(含 failed)都不排。 */
   function hasPendingProvider(): boolean {
     return status.providers.some((item) => item.state === 'pending');
   }
-  /**
-   * 重试只重读凭据端点:目录已发布且未变,重拉目录既无意义也会多占限流额度。
-   * 预算由最近一次 sync 重置,重试自身递增,所以每轮最多补 3 次,
-   * 既不会累积成无限轮询,也不会把不同一轮的 pending 累加成一个上限。
-   */
   function schedulePendingRetry(generation: number) {
     clearPendingRetry();
     if (
@@ -140,12 +164,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
           );
           if (!current(generation)) return;
           applyCredentials(raw);
-          // 仍然 pending 就继续用剩余预算补;已收敛则不再排。
           if (hasPendingProvider()) schedulePendingRetry(generation);
         } catch {
-          // 瞬时失败不能走 updateStatus('failed'):它只重建 ready|unavailable,
-          // 会把 pending 叠层抹掉,hasPendingProvider() 变 false,剩余预算作废。
-          // 已有可用连接这条路径本来就不会被 publish 掉。
           if (current(generation) && hasPendingProvider()) schedulePendingRetry(generation);
         }
       }).catch(() => undefined);
@@ -153,32 +173,60 @@ export function createByokSync(deps: ByokSyncDependencies) {
     pendingRetryTimer.unref?.();
   }
   async function refresh(generation: number) {
-    if (!current(generation)) return;
+    if (!current(generation)) return false;
     status = { ...status, state: 'syncing' };
+    let confirmed = false;
     try {
       const options = { method: 'GET', cache: 'no-store' } as const;
-      const raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATH, options)).catch((error: unknown) => {
-        if (current(generation) && error instanceof ServerApiError && error.statusCode === 400) {
-          return deadline(deps.fetch(BYOK_PROVIDERS_V1_PATH, options));
+      let version = directoryVersion;
+      let raw: unknown;
+      for (;;) {
+        try {
+          raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, version === 0
+            ? { ...options, headers: { "X-Cindy-Model-Capabilities": BYOK_PLUGIN_ENGINES_CAPABILITY } } : options));
+          break;
+        } catch (error) {
+          if (
+            current(generation) &&
+            version + 1 < BYOK_PROVIDERS_PATHS.length &&
+            error instanceof ServerApiError &&
+            error.statusCode === 400
+          ) {
+            version++;
+            continue;
+          }
+          throw error;
         }
-        throw error;
-      });
-      if (!current(generation)) return;
-      const parsed = parseByokProvidersResponse(raw);
+      }
+      if (!current(generation)) return false;
+      const capabilities = version === 0 ? [BYOK_PLUGIN_ENGINES_CAPABILITY] : [];
+      const parsed = parseByokProvidersResponse(raw, capabilities);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');
-      // A directory may switch versions or update presentation while keeping its routing revision.
+      directoryVersion = version;
       if (
-        catalog?.revision === parsed.value.revision &&
+        lastResponseCatalog?.revision === parsed.value.revision &&
+        isDeepStrictEqual(directoryCapabilities, capabilities) &&
+        isDeepStrictEqual(lastResponseCatalog.capabilities, parsed.value.capabilities) &&
         !isDeepStrictEqual(
-          catalog.providers.map((provider) => ({ ...provider, icon: undefined })),
+          lastResponseCatalog.providers.map((provider) => ({ ...provider, icon: undefined })),
           parsed.value.providers.map((provider) => ({ ...provider, icon: undefined })),
         )
       ) {
         throw new Error('BYOK_DIRECTORY_REVISION_CONFLICT');
       }
-      const nextCatalog = parsed.value;
-      // Revoke removed routes and invalidate changed connections before fetching any new key.
+      const accepted = parsed.value.schemaVersion === 3 && parsed.value.capabilities?.includes(BYOK_PLUGIN_ENGINES_CAPABILITY) === true;
+      authoritativeDirectory = accepted;
+      if (accepted) {
+        incompatibleModels.clear();
+        liveDirectory = true;
+        retainedBindings = parsed.value.providers.filter(provider => provider.pluginEngine || provider.invalidPluginEngine);
+      }
+      lastResponseCatalog = parsed.value;
+      const nextCatalog = accepted ? parsed.value : {
+        ...parsed.value,
+        providers: preserveBindingProjection(retainedBindings, parsed.value.providers, incompatibleModels),
+      };
       const retained = nextCatalog.providers.flatMap((provider) => {
         const existing = connections.find(
           (entry) =>
@@ -187,24 +235,26 @@ export function createByokSync(deps: ByokSyncDependencies) {
         );
         return existing ? [{ provider, credential: existing.credential }] : [];
       });
-      // Publish the new directory atomically, then persist it after `catalog` points at the same
-      // snapshot. Otherwise `publish` briefly writes the old revision with the new provider list.
+      directoryCapabilities = capabilities;
       publish(retained, nextCatalog.providers, false);
       catalog = nextCatalog;
-      if (owner) deps.cache?.save(owner, catalog, connections);
+      confirmed = accepted;
+      if (authoritativeDirectory) deps.onDirectoryAccepted?.();
+      if (owner && (authoritativeDirectory || retainedBindings.length === 0)) deps.cache?.save(owner, catalog, connections, directoryCapabilities);
       if (catalog.providers.length === 0) {
         updateStatus('ready');
-        return;
+        return confirmed;
       }
       const rawCredentials = await deadline(
         deps.fetch(BYOK_CREDENTIALS_PATH, { method: 'GET', cache: 'no-store' }),
       );
-      if (!current(generation)) return;
+      if (!current(generation)) return false;
       applyCredentials(rawCredentials);
       schedulePendingRetry(generation);
     } catch {
       if (current(generation)) updateStatus('failed');
     }
+    return confirmed && current(generation);
   }
   function applyCredentials(raw: unknown) {
     const parsed = parseByokCredentialsResponse(raw);
@@ -213,9 +263,12 @@ export function createByokSync(deps: ByokSyncDependencies) {
     const next: ByokConnection[] = [];
     for (const provider of catalog!.providers) {
       const credential = parsed.value.credentials.find((entry) => entry.providerId === provider.id);
+      if (!credential && !authoritativeDirectory && liveDirectory && retainedBindings.some(p => p.id === provider.id)) {
+        const existing = connections.find(entry => entry.provider.id === provider.id && entry.credential.connectionRevision === provider.connectionRevision);
+        if (existing) next.push({ provider, credential: existing.credential });
+      }
       if (credential?.connectionRevision !== provider.connectionRevision) continue;
       if (credential.status === 'ready') next.push({ provider, credential });
-      // A declared failure or missing item is not permission to keep using an old key.
     }
     publish(next);
     updateStatus('ready');
@@ -230,11 +283,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
   }
 
   return {
-    /** Call on logout/account/region generation changes before any new network request. */
     setOwner(next: ByokOwner | null) {
       if (owner?.scope === next?.scope && owner?.organizationId === next?.organizationId) return;
       epoch++;
-      // Clear the old routes while the old owner is still installed.
       deps.replace(owner, []);
       owner = next;
       catalog = null;
@@ -242,13 +293,22 @@ export function createByokSync(deps: ByokSyncDependencies) {
       status = { state: 'idle', providers: [] };
       queue = Promise.resolve();
       inflight = null;
-      // 旧身份的 pending 重试预算不能带到新身份;定时器也必须停掉。
       clearPendingRetry();
       pendingRetryAttempts = 0;
+      directoryVersion = 0;
+      directoryCapabilities = [];
+      liveDirectory = false;
+      authoritativeDirectory = false;
+      retainedBindings = [];
+      incompatibleModels.clear();
+      lastResponseCatalog = null;
       if (next) {
         const cached = deps.cache?.load(next);
         if (cached) {
           catalog = cached.catalog;
+          lastResponseCatalog = cached.catalog;
+          retainedBindings = cached.catalog.providers.filter(provider => provider.pluginEngine || provider.invalidPluginEngine);
+          directoryCapabilities = cached.capabilities ?? [];
           try {
             publish(cached.connections, cached.catalog.providers, false);
             updateStatus('idle');
@@ -260,11 +320,10 @@ export function createByokSync(deps: ByokSyncDependencies) {
         }
       }
     },
-    sync(): Promise<void> {
-      if (!owner) return Promise.resolve();
+    sync(): Promise<boolean> {
+      if (!owner) return Promise.resolve(false);
       if (inflight) return inflight;
       const generation = epoch;
-      // 每次显式同步重置 pending 重试预算,并作废上一轮尚未触发的重试。
       clearPendingRetry();
       pendingRetryAttempts = 0;
       const run = enqueue(() => refresh(generation));

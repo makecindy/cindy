@@ -1,0 +1,1 @@
+Document the name normalization built into `model-prices` matching: dated Claude wire ids (`claude-sonnet-4-6-20260701`, with or without a provider prefix) resolve to stable route ids, and bare family aliases (`opus` / `sonnet` / `haiku`) map to the first `claude-<family>-` route in directory declaration order.

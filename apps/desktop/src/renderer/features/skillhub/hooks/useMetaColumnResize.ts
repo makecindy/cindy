@@ -1,14 +1,6 @@
-/**
- * useMetaColumnResize — SkillHub 详情页左侧「使用表现 + 文件树」列宽状态。
- *
- * 与主侧边栏的 resize hook 形态相近,但使用独立 localStorage key 和边界值:
- * 详情页左栏的默认宽度、最小宽度都和主导航侧栏不是同一类交互。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const STORAGE_KEY = 'skillhub.metaColumnWidth.v1';
-// 左栏现在放「使用表现 + 文件树」。默认宽度保持紧凑,避免挤压正文阅读区。
 const DEFAULT_WIDTH = 196;
 const MIN_WIDTH = 160;
 const MAX_WIDTH = 520;
@@ -29,7 +21,6 @@ function getInitialWidth(): number {
       }
     }
   } catch {
-    // localStorage not available — fall through
   }
   return DEFAULT_WIDTH;
 }
@@ -38,7 +29,6 @@ function persistWidth(width: number): void {
   try {
     localStorage.setItem(STORAGE_KEY, String(width));
   } catch {
-    // silently ignore
   }
 }
 

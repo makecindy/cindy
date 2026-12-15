@@ -1,10 +1,4 @@
-/**
- * GhostHandoffFilesSection — 插件详情页「对话中交给插件的文件」(本机)。
- * ---------------------------------------------------------------------------
- * 列出宿主为该插件保存的对话文件副本(7 天未使用后自动删除),逐个删除前确认。
- * 只在有副本或有工具声明接收时渲染;不显示本机路径,可在访达 / 资源管理器中打开副本目录。
- */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, FolderOpen, RefreshCw } from 'lucide-react';
 
@@ -13,14 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
-import { cn } from '@/lib/utils';
-import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { SettingsCard } from '@/components/ui/settings-rows';
 import type { GhostHandoffFile } from '../../../shared/ghost';
 import { PluginLimitedList } from './PluginPermissionList';
 
 const SECTION_CLASS = 'mt-10';
-const SURFACE_CLASS =
-  'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 const DANGER_BUTTON_CLASS =
   'shrink-0 text-13 font-medium text-[var(--error-fg)] transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -35,11 +26,9 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
   const [files, setFiles] = useState<GhostHandoffFile[] | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  // Copies are account data: reload on an account switch and ignore late answers.
   const ownerGeneration = useOptionalDataOwnerGeneration();
   const request = useRef(0);
-  // A delete started for a previous plugin refreshes through its old closure;
-  // skip it before it takes a request number, or it could overwrite this plugin.
+  const receipt = useRef<string | null>(null);
   const shownGhost = useRef(ghostId);
   useLayoutEffect(() => {
     shownGhost.current = ghostId;
@@ -48,42 +37,55 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
   const refresh = useCallback(async () => {
     if (shownGhost.current !== ghostId) return;
     const current = ++request.current;
+    setFolder(null);
+    let source: string | null;
     try {
-      const [next, nextFolder] = await Promise.all([
-        window.electronAPI.ghosts.handoffList(ghostId),
-        window.electronAPI.ghosts.handoffFolder(ghostId),
-      ]);
-      if (current !== request.current) return;
-      setFiles(next);
-      setFolder(nextFolder);
+      const result = await window.electronAPI.ghosts.handoffList(ghostId, true);
+      source = Array.isArray(result) ? null : result.source;
+      if (current !== request.current) {
+        if (source) void window.electronAPI.ghosts.handoffList(ghostId, source).catch(() => {});
+        return;
+      }
+      receipt.current = source;
+      setFiles(Array.isArray(result) ? result : result.files);
       setFailed(false);
     } catch {
       if (current === request.current) setFailed(true);
+      return;
     }
+    if (source && await window.electronAPI.ghosts.handoffFolder(ghostId, source).catch(() => null)
+      && current === request.current) setFolder(source);
   }, [ghostId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const api = window.electronAPI.ghosts;
     setFiles(null);
     setFolder(null);
     setFailed(false);
     void refresh();
-  }, [refresh, ownerGeneration]);
+    return () => {
+      ++request.current;
+      if (receipt.current) void Promise.resolve(api.handoffList(ghostId, receipt.current)).catch(() => {});
+      receipt.current = null;
+    };
+  }, [refresh, ghostId, ownerGeneration]);
 
-  // 不接收交接的插件只在仍有副本时显示;声明接收的插件读取失败要说明。
   if (!declared && (failed || !files?.length)) return null;
-  return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} failed={failed} refresh={refresh} />;
+  return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} clearFolder={source => setFolder(current => current === source ? null : current)} failed={failed} refresh={refresh} />;
 }
 
 function HandoffFilesBody({
   ghostId,
   files,
   folder,
+  clearFolder,
   failed,
   refresh,
 }: {
   ghostId: string;
   files: GhostHandoffFile[] | null;
   folder: string | null;
+  clearFolder: (source: string) => void;
   failed: boolean;
   refresh: () => Promise<void>;
 }) {
@@ -100,11 +102,9 @@ function HandoffFilesBody({
   );
   const openFolder = () => {
     if (!folder) return;
-    void window.electronAPI.openPath(folder).then(
-      (result) => {
-        if (shouldShowOpenPathError(result)) toast.error(t('settings.ghosts.errors.generic'));
-      },
-      () => toast.error(t('settings.ghosts.errors.generic')),
+    void window.electronAPI.ghosts.handoffFolder(ghostId, folder, true).then(
+      result => { if (!result) clearFolder(folder); },
+      () => { clearFolder(folder); toast.error(t('settings.ghosts.errors.generic')); },
     );
   };
 
@@ -131,7 +131,7 @@ function HandoffFilesBody({
 
   return (
     <section className={SECTION_CLASS} aria-labelledby="ghost-handoff-title">
-      <div className="flex max-w-[760px] items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <h3 id="ghost-handoff-title" className="flex items-center gap-2 text-18 font-medium leading-[1.444] text-[var(--text-primary)]">
           <FileText size={18} className="shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
           {t('settings.ghosts.handoff.title')}
@@ -164,9 +164,8 @@ function HandoffFilesBody({
           </Tip>
         </div>
       </div>
-      <p className="mt-2 max-w-[760px] text-13 text-[var(--text-secondary)]">{t('settings.ghosts.handoff.description')}</p>
-
-      <div className={cn(SURFACE_CLASS, 'mt-4 max-w-[760px] rounded-xl')}>
+      <SettingsCard className="mt-4">
+        <p className="plugin-wallpaper-note px-4 pt-4 text-13 leading-[1.54] text-[var(--text-secondary)] last:pb-4">{t('settings.ghosts.handoff.description')}</p>
         {failed ? (
           <p className="p-4 text-13 text-[var(--warning-fg)]">{t('settings.ghosts.handoff.loadFailed')}</p>
         ) : files === null ? null : files.length === 0 ? (
@@ -201,7 +200,7 @@ function HandoffFilesBody({
               </li>
           )} />
         )}
-      </div>
+      </SettingsCard>
     </section>
   );
 }

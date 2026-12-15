@@ -1,22 +1,15 @@
-/**
- * remoteSessionActivityStore.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖:控制端 device-link 远程会话活动镜像的保留语义(与手机端
- * remoteSessionStore.applySessionActivity 对齐)——
- *   running / needs-interaction 写入;completed / error 未读(attention=true)保留;
- *   已读收尾包删除;设备级清扫与全清。
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
   dropStaleRemoteTerminalActivity,
+  getRemoteLiveGeneration,
   getRemoteSessionActivity,
   isRemoteSessionActivityActive,
   removeRemoteSessionActivityEntry,
   removeRemoteSessionActivityForDevice,
+  remoteLiveGenerationStatsForTests,
 } from '../features/device-link/remoteSessionActivityStore';
 
 describe('remoteSessionActivityStore', () => {
@@ -45,7 +38,6 @@ describe('remoteSessionActivityStore', () => {
       interactionKind: 'ask_user_question',
     });
 
-    // 完成未读:保留(右槽绿点)
     applyRemoteSessionActivity('dev-1', {
       sessionId: 's1',
       phase: 'completed',
@@ -57,7 +49,6 @@ describe('remoteSessionActivityStore', () => {
       attention: true,
     });
 
-    // 出错未读:保留(右槽红点)
     applyRemoteSessionActivity('dev-1', {
       sessionId: 's1',
       phase: 'error',
@@ -69,7 +60,6 @@ describe('remoteSessionActivityStore', () => {
       attention: true,
     });
 
-    // 已读收尾包(attention=false 终态)→ 删除,行回落时间
     applyRemoteSessionActivity('dev-1', {
       sessionId: 's1',
       phase: 'completed',
@@ -166,6 +156,107 @@ describe('remoteSessionActivityStore', () => {
     applyRemoteSessionActivity('dev-1', { sessionId: 's1', phase: 'running', compactDetail: 'x' });
     expect(getRemoteSessionActivity('s1', 'dev-1')).toBe(first);
   });
+  it('issues a fresh generation when a device first stores live data and keeps it for entry removals', () => {
+    const device = 'gen-dev';
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    expect(getRemoteLiveGeneration(null)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    const first = getRemoteLiveGeneration(device);
+    expect(first).toBeGreaterThan(0);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'completed', attention: true });
+    expect(getRemoteLiveGeneration(device)).toBe(first);
+    removeRemoteSessionActivityEntry('s1', device);
+    expect(getRemoteLiveGeneration(device)).toBe(first);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'error', attention: true });
+    dropStaleRemoteTerminalActivity('s1', device);
+    expect(getRemoteLiveGeneration(device)).toBe(first);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    expect(getRemoteLiveGeneration(device)).toBe(first);
+  });
+
+  it('drops the device registration when a device is dropped whole and hands out a never-used generation next', () => {
+    const device = 'gen-reset-dev';
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    const first = getRemoteLiveGeneration(device);
+    expect(first).toBeGreaterThan(0);
+    removeRemoteSessionActivityForDevice(device);
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    const second = getRemoteLiveGeneration(device);
+    expect(second).toBeGreaterThan(first);
+
+    clearRemoteSessionActivity((deviceId) => deviceId === device);
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    const third = getRemoteLiveGeneration(device);
+    expect(third).toBeGreaterThan(second);
+
+    clearRemoteSessionActivity();
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    expect(getRemoteLiveGeneration(device)).toBeGreaterThan(third);
+  });
+
+  it('releases a registration whose entries were removed one by one only when the device follows', () => {
+    const device = 'gen-empty-dev';
+    removeRemoteSessionActivityForDevice('gen-never-dev');
+    expect(getRemoteLiveGeneration('gen-never-dev')).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+    const first = getRemoteLiveGeneration(device);
+    removeRemoteSessionActivityEntry('s', device);
+    expect(getRemoteLiveGeneration(device)).toBe(first);
+    removeRemoteSessionActivityForDevice(device);
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+    const second = getRemoteLiveGeneration(device);
+    expect(second).toBeGreaterThan(first);
+    removeRemoteSessionActivityEntry('s', device);
+    clearRemoteSessionActivity((deviceId) => deviceId === device);
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+    expect(getRemoteLiveGeneration(device)).toBeGreaterThan(second);
+    clearRemoteSessionActivity();
+    expect(getRemoteLiveGeneration(device)).toBe(0);
+    expect(getRemoteLiveGeneration('gen-never-dev')).toBe(0);
+  });
+
+  it('tracks live generations per device', () => {
+    const first = 'gen-a';
+    const second = 'gen-b';
+    applyRemoteSessionActivity(first, { sessionId: 's', phase: 'running' });
+    applyRemoteSessionActivity(second, { sessionId: 's', phase: 'running' });
+    const firstGeneration = getRemoteLiveGeneration(first);
+    const secondGeneration = getRemoteLiveGeneration(second);
+    expect(firstGeneration).toBeGreaterThan(0);
+    expect(secondGeneration).toBeGreaterThan(0);
+    expect(secondGeneration).not.toBe(firstGeneration);
+    removeRemoteSessionActivityForDevice(first);
+    expect(getRemoteLiveGeneration(first)).toBe(0);
+    expect(getRemoteLiveGeneration(second)).toBe(secondGeneration);
+  });
+
+  it('keeps the registration table sized by live devices instead of device history', () => {
+    for (let index = 0; index < 100; index += 1) {
+      const device = `churn-${index}`;
+      applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+      expect(remoteLiveGenerationStatsForTests().registered).toBe(1);
+      if (index % 2 === 0) removeRemoteSessionActivityForDevice(device);
+      else clearRemoteSessionActivity((deviceId) => deviceId === device);
+      expect(remoteLiveGenerationStatsForTests().registered).toBe(0);
+    }
+    applyRemoteSessionActivity('churn-final-a', { sessionId: 's', phase: 'running' });
+    applyRemoteSessionActivity('churn-final-b', { sessionId: 's', phase: 'running' });
+    expect(remoteLiveGenerationStatsForTests().registered).toBe(2);
+    clearRemoteSessionActivity();
+    expect(remoteLiveGenerationStatsForTests().registered).toBe(0);
+    applyRemoteSessionActivity('churn-final-a', { sessionId: 's', phase: 'running' });
+    expect(remoteLiveGenerationStatsForTests().registered).toBe(1);
+    removeRemoteSessionActivityEntry('s', 'churn-final-a');
+    expect(remoteLiveGenerationStatsForTests().registered).toBe(1);
+    removeRemoteSessionActivityForDevice('churn-final-a');
+    expect(remoteLiveGenerationStatsForTests().registered).toBe(0);
+  });
+
   it('isolates local tasks and identical session IDs on different devices', () => {
     applyRemoteSessionActivity('a', { sessionId: 'same', phase: 'running' });
     applyRemoteSessionActivity('b', { sessionId: 'same', phase: 'error', attention: true });

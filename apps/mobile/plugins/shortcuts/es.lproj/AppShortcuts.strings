@@ -1,0 +1,14 @@
+"Start a voice task in ${applicationName}" = "Iniciar tarea por voz en ${applicationName}";
+"Voice task in ${applicationName}" = "Tarea por voz en ${applicationName}";
+"Dictate a task in ${applicationName}" = "Dictar una tarea en ${applicationName}";
+"Talk to ${applicationName}" = "Hablar con ${applicationName}";
+"Start a voice call in ${applicationName}" = "Iniciar llamada de voz en ${applicationName}";
+"Call my Buddy in ${applicationName}" = "Llamar a mi Amigo en ${applicationName}";
+"Send a task to ${applicationName}" = "Enviar tarea a ${applicationName}";
+"Ask ${applicationName} to work on something" = "Pedir una tarea a ${applicationName}";
+"Check task status in ${applicationName}" = "Consultar estado de tareas en ${applicationName}";
+"What is ${applicationName} working on" = "En qué trabaja ${applicationName}";
+"Check subscription quota in ${applicationName}" = "Consultar cuota de suscripción en ${applicationName}";
+"How much quota is left in ${applicationName}" = "Cuánta cuota queda en ${applicationName}";
+"Open pending tasks in ${applicationName}" = "Abrir tareas pendientes en ${applicationName}";
+"Show ${destination} in ${applicationName}" = "Mostrar ${destination} en ${applicationName}";

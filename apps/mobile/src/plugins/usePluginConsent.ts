@@ -13,7 +13,6 @@ export interface PluginManagementConfirmationProps {
   deviceName: string;
   active: boolean;
 }
-/** A late sheet callback cannot answer a different request or replacement controller. */
 export function usePluginConsent({
   state,
   controller,
@@ -26,9 +25,11 @@ export function usePluginConsent({
   const consent = state.receipt?.consent;
   const requestId = consent?.requestId;
   const operationId = state.operationId;
+  const visible = active && state.outcome === "confirmation" && Boolean(consent);
+  useEffect(() => { if (visible && requestId) controller.markConsentShown?.(requestId); }, [visible, requestId, controller]);
   return {
     consent,
-    visible: active && state.outcome === "confirmation" && Boolean(consent),
+    visible,
     answer: (accepted: boolean) => {
       const current = controller.getState();
       if (
@@ -37,6 +38,7 @@ export function usePluginConsent({
         !isMobileAuthOwnerCurrent(owner) ||
         !current.online ||
         current.busy ||
+        !!current.answerHeld ||
         current.outcome !== "confirmation" ||
         current.operationId !== operationId ||
         current.receipt?.consent?.requestId !== requestId

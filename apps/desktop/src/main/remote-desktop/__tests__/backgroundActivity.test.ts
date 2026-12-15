@@ -30,11 +30,6 @@ describe('capture background activity is isolated from the chat window', () => {
 });
 
 describe('remote desktop state polling', () => {
-  // Regression: plugin live screens reused the desktop lease and showed a false
-  // desktop-control warning. The notice is now only the desktop overlay, decided
-  // by syncControlledOverlay; the in-app banner and its `active` state are gone.
-  // Unit: run the production decision with the same active lease, with and
-  // without a plugin session; real desktop viewing/control must remain visible.
   it.each([false, true])(
     'excludes plugin screens from the desktop notice (controlling=%s)',
     (controlling) => {
@@ -46,8 +41,9 @@ describe('remote desktop state polling', () => {
             'syncControlledOverlay();',
           {
             remoteDesktop: { state: active, displayId: '1' },
+            getActiveRemoteDaemonBridge: () => null,
             x11LocalCapture: false,
-            supportsPrivacyScreen: true,
+            supportsNativePrivacyScreen: () => true,
             liveSession,
             privacyRequested: false,
             controllerDirectory: { name: () => 'Mac' },
@@ -60,7 +56,6 @@ describe('remote desktop state polling', () => {
       }
     },
   );
-  // Unit: the mounted settings page requests service status even while its row is hidden.
   it('checks fresh Windows status only when explicitly requested for an enabled desktop', async () => {
     let enabled = true;
     const readWindowsDesktopSupport = vi.fn(async () => 'ready');
@@ -75,6 +70,7 @@ describe('remote desktop state polling', () => {
       DESKTOP_LOCAL: { STATE: 'state' },
       assertTrustedAppRendererEvent,
       readDeviceLinkSettings: () => ({ remoteDesktopEnabled: enabled }),
+      getActiveRemoteDaemonBridge: () => null,
       remoteDesktop: { state: null },
       liveSession: null,
       controlledOverlay: { visible: false },

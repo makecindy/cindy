@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import composer from '../companion-composer/ui-page.mjs';
 
-// #10114: real Chromium layout, not a CSS/dir attribute assertion. Existing
-// jsdom/Markdown tests cannot observe bidi line alignment. This UI integration
-// regression fails on a single Persian-first line in the old production UI.
 async function aligned(locator, text, side) {
   const measured = await locator.evaluate((element, { text, side }) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -17,7 +14,6 @@ async function aligned(locator, text, side) {
       if (start >= offset && start < end) range.setStart(node, start - offset);
       if (start + text.length > offset && start + text.length <= end) {
         range.setEnd(node, start + text.length - offset);
-        // Link previews include zero-size anchors; they are not text glyphs.
         const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
         const bounds = element.getBoundingClientRect();
         const style = getComputedStyle(element);
@@ -45,49 +41,127 @@ export default {
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ user: { id: "bidi-fixture" } }); export const useOptionalDataOwnerGeneration = () => 0;' },
   },
   cases: {
+    'numbered-paste': {
+      about: '#17090: keep sibling markers aligned when pasting a sent message into a task composer',
+      data: { source: '1、交付清单 2026/12/11\n  （1）第一项 2026/12/11\n  （2)第二项 2026/12/11\n\n2、验收 2026/12/11' },
+    },
     default: { about: '#10114: independent RTL/LTR paragraphs, code, stream and editable text' },
     sources: { about: '#10188: expanded teammate letters and long IM message bodies retain paragraph direction and selection' },
     lists: { about: '#10188: typed/restored composer lists keep each marker beside its mixed-direction item' },
     orca: { about: '#10188: expanded Lead/Worker messages retain per-paragraph direction and original text' },
     context: { about: '#10188: attached IM replies, thread messages and group background retain paragraph direction' },
-    'long-inline-code': { about: '#11312: unbroken inline-code tokens wrap inside the bubble instead of overflowing it' },
+    'long-inline-code': {
+      about: '#11312/#11631: unbroken inline-code tokens wrap inside the assistant bubble instead of overflowing it',
+      viewport: { width: 420, height: 900 },
+    },
   },
   async check(page, ui) {
+    if (ui.case === 'numbered-paste') {
+      const source = ui.data.source;
+      const body = page.locator('[data-selection-quote-body]');
+      const editor = page.locator('.ProseMirror');
+      await editor.evaluate(node => node.addEventListener('paste', event => {
+        node.dataset.pastedPlain = event.clipboardData.getData('text/plain');
+      }, { once: true, capture: true }));
+      const selected = await body.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return selection.toString();
+      });
+      assert.equal(selected, source);
+      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+      await page.keyboard.press(modifier + '+c');
+      await editor.focus();
+      await page.keyboard.press(modifier + '+v');
+      assert.equal(await editor.getAttribute('data-pasted-plain'), source);
+      await page.waitForFunction(expected => document.querySelector('[data-testid="draft"]').textContent === expected, source);
+      const columns = await editor.evaluate(node => {
+        const markers = [...node.textContent.matchAll(/[12]、|（[12][）)]/g)];
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        const positions = [];
+        let start = 0;
+        while (walker.nextNode()) {
+          const leaf = walker.currentNode;
+          for (const marker of markers) {
+            const offset = marker.index - start;
+            if (offset < 0 || offset >= leaf.length) continue;
+            const range = document.createRange();
+            range.setStart(leaf, offset);
+            range.setEnd(leaf, offset + 1);
+            positions.push(range.getBoundingClientRect().left);
+          }
+          start += leaf.length;
+        }
+        return positions;
+      });
+      await ui.capture('paste');
+      await editor.press('Enter');
+      await page.waitForFunction(expected => document.querySelector('[data-testid="sent"]').textContent === expected, source);
+      assert.equal(columns.length, 4);
+      assert.equal(columns[0], columns[3], 'Top-level items should start in the same column');
+      assert.equal(columns[1], columns[2], 'Nested items should start in the same column');
+      assert.ok(columns[1] > columns[0], 'Nested items should retain their leading spaces');
+      return;
+    }
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';
     const english = 'English paragraph: API 123 and https://example.com/docs.';
     if (ui.case === 'long-inline-code') {
-      // #11312: real Chromium layout. jsdom and class-name assertions cannot see
-      // that an unbreakable inline-code token widens the bubble and paints past
-      // its right edge; this check fails on the pre-fix component for both a
-      // long path inline among prose and a single enormous standalone token.
       const section = page.getByTestId('long-inline');
       const codes = section.locator('code');
       const count = await codes.count();
       assert.ok(count >= 3, `expected inline code elements, got ${count}`);
-      for (let i = 0; i < count; i += 1) {
-        const overflows = await codes.nth(i).evaluate((element) => {
-          const bubble = element.closest('[data-ui-page-subject]') ?? document.body;
-          const limit = bubble.getBoundingClientRect();
-          const rects = Array.from(element.getClientRects()).filter(r => r.width > 0);
-          if (rects.length === 0) return null;
-          // Any painted fragment sticking out past the bubble's content edge
-          // means the token did not wrap inside the available width.
-          return Math.max(...rects.map(r => r.right)) - limit.right;
-        });
-        if (overflows === null) continue;
-        assert.ok(overflows <= 1, `inline code #${i} paints ${overflows.toFixed(1)}px past the container edge`);
+      const paragraphs = section.locator('p');
+      const paragraphCount = await paragraphs.count();
+      let worst = 0;
+      let worstBody = '';
+      for (let p = 0; p < paragraphCount; p += 1) {
+        const paragraph = paragraphs.nth(p);
+        const fragments = paragraph.locator('code');
+        const fragmentCount = await fragments.count();
+        for (let i = 0; i < fragmentCount; i += 1) {
+          const overflows = await fragments.nth(i).evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+            if (rects.length === 0) return null;
+            const bubble = element.closest('[data-plugin-appearance-speaker="assistant"]');
+            if (!bubble) throw Error('assistant bubble not found');
+            const bubbleStyle = getComputedStyle(bubble);
+            const limit = bubble.getBoundingClientRect().right
+              - parseFloat(bubbleStyle.paddingRight) - parseFloat(bubbleStyle.borderRightWidth);
+            return Math.max(...rects.map(r => r.right)) - limit;
+          });
+          if (overflows === null || overflows <= worst) continue;
+          worst = overflows;
+          worstBody = (await paragraph.textContent())?.slice(0, 24) ?? '';
+        }
       }
-      // The wrapping must not swallow content: every token still present in full.
+      assert.ok(worst <= 1, `inline code in 「${worstBody}」 paints ${worst.toFixed(1)}px past the container edge`);
       const text = await section.textContent();
       assert.ok(text?.includes('JudgeAttributeFieldWithVeryLongName.tsx'), 'long path token must stay readable in full');
       assert.ok(text?.includes(`${'a'.repeat(220)}.tsx`), 'standalone long token must stay readable in full');
+      assert.ok(text?.includes('customer-profile'), 'last service name must stay readable in full');
+      assert.ok(text?.includes('ShippingOrchestrationDispatchRegistryClientFacade'), 'long service name must stay readable in full');
+      const lines = await section.evaluate((element) => {
+        const paragraphs = Array.from(element.querySelectorAll('p'));
+        const count = (marker) => {
+          const paragraph = paragraphs.find((item) => item.textContent?.includes(marker));
+          if (!paragraph) return null;
+          const style = getComputedStyle(paragraph);
+          const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+          return paragraph.getBoundingClientRect().height / lineHeight;
+        };
+        return { run: count('customer-profile'), long: count('ShippingOrchestrationDispatchRegistryClientFacade') };
+      });
+      assert.ok(lines.run !== null && lines.run >= 2, `service-name run must wrap into several lines, got ${lines.run}`);
+      assert.ok(lines.long !== null && lines.long >= 2, `long-name run must wrap into several lines, got ${lines.long}`);
       await ui.capture('long-inline-code');
       return;
     }
     if (ui.case === 'context') {
-      // The real UserMessage -> HookTaskCard disclosure renders three distinct
-      // context leaves. jsdom covers their text/counts, but cannot detect this
-      // layout regression: a Persian-first context line remains left-aligned.
       const toggle = page.getByRole('button', { name: await ui.t('chat.threadContext.attachedContextCount', { count: 3 }), exact: true });
       await toggle.click();
       const replies = page.getByRole('region', { name: await ui.t('chat.threadContext.referencedMessages', { count: 2 }), exact: true });
@@ -115,16 +189,11 @@ export default {
       return;
     }
     if (ui.case === 'orca') {
-      // Orca bodies render through the chat Markdown renderer, so mixed-direction
-      // paragraphs keep their own alignment and Markdown structure is not shown raw.
-      // Existing messageLinkActions tests cover content, not browser geometry.
       assert.ok(['before', 'after'].includes(ui.role), 'ui.role missing from the check context');
       for (const role of ['Lead', 'Worker']) {
         const toggle = page.getByRole('button', { name: await ui.t(`chat.userMessage.orcaFrom${role}`), exact: true });
         await toggle.click();
         const body = toggle.locator('..').locator('[data-selection-quote-body]');
-        // Markdown structure, not raw markers: heading, bold list item, fenced code.
-        // Skipped on the compare side, which replays the old plain-text body.
         if (ui.role === 'after') {
           await body.locator('h3').first().waitFor();
           await body.locator('li strong').first().waitFor();
@@ -151,8 +220,6 @@ export default {
       return;
     }
     if (ui.case === 'lists') {
-      // Type through ChatInput's real input/key rules, then round-trip its own
-      // clipboard serializer. jsdom cannot observe marker direction or clipping.
       const editor = page.locator('.ProseMirror');
       const texts = [rtl, english, 'مرحبا، الإصدار API 123 جاهز.', 'שלום, הקובץ index.html מוכן.'];
       const decimalSpaces = [];
@@ -186,10 +253,6 @@ export default {
             `marker must have room on its item's starting side: ${JSON.stringify(layout)}`);
           if (marker === '. ' && start === 2) decimalSpaces[index] = space;
           if (marker === '、') {
-            // #10188 CI regression: the old jsdom test inspected which CSS rule
-            // contained a formula. Observe actual ChatInput geometry instead.
-            // Minimal CJK input "2、" must fit its full-width glyph and ordinal;
-            // deleting that extra space must fail even when selectors move.
             assert.ok(space >= layout.markerWidth, `CJK marker must fit: ${JSON.stringify(layout)}`);
             assert.ok(space - decimalSpaces[index] >= layout.markerWidth - layout.decimalWidth,
               `CJK marker needs additional room beyond the same ordinal: ${JSON.stringify(layout)}`);
@@ -216,7 +279,6 @@ export default {
           const range = document.createRange(), selection = window.getSelection();
           range.setStart(e.firstChild, 0); range.collapse(true);
           selection.removeAllRanges(); selection.addRange(range);
-          // Let the editor observe the browser selection before native typing.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         });
         await page.keyboard.insertText('English ');
@@ -227,9 +289,6 @@ export default {
       return;
     }
     if (ui.case === 'sources') {
-      // These real UserMessage branches bypass the ordinary bubble. One mixed
-      // paragraph pair reproduces the missing direction; long IM text also
-      // exercises the collapse measurement mirror and selection after expansion.
       const letter = page.getByTestId('letter');
       const letterToggle = letter.getByRole('button', { expanded: false });
       await letterToggle.click();
@@ -273,12 +332,9 @@ export default {
     const rich = page.locator('[data-testid="rich"] .rich-answer-text').filter({ hasText: rtl });
     await aligned(rich, rtl, 'right');
     await aligned(rich, english, 'left');
-    // PR #10188: caption leaves were omitted from paragraph-direction handling.
-    // A Persian caption must align right without overriding explicit alignment.
     await aligned(page.locator('[data-rich-node="captioned-markdown"] .rich-answer-caption'), 'سلام، توضیح API 123.', 'right');
     await aligned(page.locator('[data-rich-node="centered-markdown"] .rich-answer-caption'), 'مرحبا، وصف API 123.', 'center');
     await aligned(page.locator('[data-rich-node="inherited-markdown"] .rich-answer-caption'), 'Container-aligned caption.', 'right');
-    // Defaults must not override explicit Markdown or inherited container alignment.
     await aligned(page.locator('[data-rich-node="centered-markdown"] h1'), 'Centered', 'center');
     await aligned(page.locator('[data-rich-node="centered-markdown"] p'), 'English paragraph', 'center');
     await aligned(page.locator('[data-rich-node="aligned-group"] .rich-answer-heading'), 'Container-aligned heading', 'right');
@@ -297,8 +353,6 @@ export default {
     await page.getByTestId('stream-next').click();
     const streamed = page.locator('[data-testid="stream"] p').filter({ hasText: '... سلام API 123.' });
     await streamed.waitFor();
-    // Streaming spans split text nodes, so measure the rendered paragraph's
-    // complete range rather than matching one word/span from the animation.
     assert.ok(await streamed.evaluate(element => {
       const range = document.createRange(); range.selectNodeContents(element);
       return Math.abs(range.getBoundingClientRect().right - element.getBoundingClientRect().right) < 2;

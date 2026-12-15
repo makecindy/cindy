@@ -1199,6 +1199,9 @@ describe('maker status IPC handlers', () => {
       authReady: false,
     });
     expect(getAgentStatus).toHaveBeenCalledWith('codex');
+
+    await harness.invoke(MAKER_INVOKE.AGENT_STATUS, 'claude-code', { binaryOnly: true });
+    expect(getAgentStatus).toHaveBeenLastCalledWith('claude-code', { binaryOnly: true });
   });
 });
 

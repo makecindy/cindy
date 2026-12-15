@@ -8,9 +8,6 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: mocks.warn }) }
 
 import { codexPackagePathPrepends, ensureCodexCliLauncher } from '../codex-cli-launcher.js';
 
-// 测试价值：ensureCodexCliLauncher 的文件结果与 Windows PATH 选择；防止 shell
-// 误用旧 Codex。现有下载测试不覆盖新增入口。最小输入：包已有 bin/codex、无入口。
-// tier: unit；唯一临时目录和文件 I/O，不启动真实 CLI/Electron，不访问用户数据。
 const roots: string[] = [];
 afterEach(() => {
   vi.restoreAllMocks();

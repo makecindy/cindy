@@ -1,0 +1,1 @@
+Document the `model-prices` plugin host channel: call shape, approval rules, 64-name batch cap, single-segment provider prefix stripping, per-engine `agents` quotes and their fallback, explicit `null` for unpriced fields, and the two `source` values.

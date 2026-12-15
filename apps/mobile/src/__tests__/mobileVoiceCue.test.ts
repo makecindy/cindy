@@ -39,11 +39,14 @@ import {
   playMobileVoiceInputEndCue,
 } from '@/session/mobileVoiceCue';
 
-/** RMS of the played WAV in consecutive 10 ms windows. */
-function playedEndCueLevels(): number[] {
+function playedEndCueSamples(): Int16Array {
   playMobileVoiceInputEndCue();
   const bytes = Buffer.from(players.at(-1)!.uri.split(',')[1], 'base64');
-  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2);
+  return new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2);
+}
+
+function playedEndCueLevels(): number[] {
+  const pcm = playedEndCueSamples();
   const window = 441;
   const levels: number[] = [];
   for (let start = 0; start + window <= pcm.length; start += window) {
@@ -87,6 +90,15 @@ describe('mobile voice cue', () => {
     expect(Math.max(...levels.slice(8, 14))).toBeLessThan(100);
   });
 
+  it('softens the first millisecond and lowers the peak of both end notes', () => {
+    const pcm = playedEndCueSamples();
+    for (const start of [0, 6174]) {
+      expect(pcm.slice(start, start + 45).every((sample) => sample === 0)).toBe(true);
+      const peak = Math.max(...pcm.slice(start, start + 4851).map(Math.abs)) / 32767;
+      expect(peak).toBeCloseTo(0.09, 3);
+    }
+  });
+
   it('keeps the player alive until playback finishes, then releases it once', () => {
     vi.useFakeTimers();
     try {
@@ -101,7 +113,6 @@ describe('mobile voice cue', () => {
       vi.advanceTimersByTime(5_000);
       expect(player.released).toBe(1);
 
-      // A player that never reports completion is still released eventually.
       playMobileVoiceInputEndCue();
       const stuck = players.at(-1)!;
       vi.advanceTimersByTime(5_000);

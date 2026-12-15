@@ -88,7 +88,13 @@ export function MobileModelPickerList(p: MobileModelPickerListProps) {
                   effort
                     ? effortLabelFor(row.model, effort, p.capabilities ?? null)
                     : null,
-                  fast ? t("models.options.fastMode") : null,
+                  fast
+                    ? t(
+                        fast === "ultrafast"
+                          ? "models.options.speed.ultrafast"
+                          : "models.options.fastMode",
+                      )
+                    : null,
                   blocked ? budgetDisabledHint() : null,
                 ]
                   .filter(Boolean)
@@ -154,7 +160,11 @@ export function MobileModelPickerList(p: MobileModelPickerListProps) {
                   ? effortLabelFor(model, effort, p.capabilities ?? null)
                   : null,
                 fastEditable && selected && p.selectedFastMode
-                  ? t("models.options.fastMode")
+                  ? t(
+                      p.selectedFastMode === "ultrafast"
+                        ? "models.options.speed.ultrafast"
+                        : "models.options.fastMode",
+                    )
                   : null,
               ]
                 .filter(Boolean)

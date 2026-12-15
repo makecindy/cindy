@@ -37,19 +37,16 @@ describe('WorkLouderCodexKeyboardLayout', () => {
     );
 
     expect(screen.getByTestId('worklouder-codex-keyboard-layout')).toBeTruthy();
-    // Six agent keys, addressed by slot id since nothing is printed on them.
     for (let index = 0; index < 6; index += 1) {
       const slot = `AG0${index}`;
       expect(screen.getByRole('button', { name: new RegExp(`^${slot}`) })).toBeTruthy();
     }
-    // The four command keys plus the merged microphone key and Codex.
     expect(screen.getByRole('button', { name: /^FAST/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^APPR/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^REJ/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^SPLIT/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^MIC/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^CODEX/ })).toBeTruthy();
-    // The stick and the encoder are parts of the board, not decoration.
     expect(screen.getByRole('button', { name: /摇杆/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /旋钮/ })).toBeTruthy();
   });
@@ -140,7 +137,6 @@ describe('WorkLouderCodexKeyboardLayout', () => {
       />,
     );
 
-    // Legends and titles belong in the hover tooltip, never on the board.
     expect(container.textContent).toBe('');
   });
 
@@ -215,18 +211,14 @@ describe('WorkLouderCodexKeyboardLayout — Creator Micro 2', () => {
       />,
     );
 
-    // Thirteen blank keys: six agent keys plus seven command keys, all drawn
-    // as single-width caps. Creator ships no 2U MIC cap and no CODEX cap.
     expect(screen.getAllByRole('button', { name: /^AG0/ })).toHaveLength(6);
     expect(screen.queryByRole('button', { name: /^MIC/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /^CODEX/ })).toBeNull();
 
-    // The bottom-left cluster is the same three status lights as Codex;
-    // the three bottom keys are separate 1U keys.
     expect(screen.queryByTestId('worklouder-creator-touch-cluster')).toBeNull();
     expect(screen.getByRole('img', { name: '状态指示灯' })).toBeTruthy();
     const empt1 = screen.getAllByRole('button', { name: /^EMPT1/ });
-    expect(empt1).toHaveLength(2); // ACT06 and ACT10 share the blank cap style.
+    expect(empt1).toHaveLength(2);
   });
 
   it('draws a promoted Codex command key as a task slot', () => {
@@ -402,7 +394,6 @@ describe('WorkLouderCodexKeycapPicker', () => {
       />,
     );
 
-    // Creator ships blank caps only — no microphone artwork in any width.
     expect(screen.queryByRole('button', { name: 'MIC' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'MIC1' })).toBeNull();
     expect(screen.getByRole('button', { name: '空白' })).toBeTruthy();
@@ -436,9 +427,6 @@ describe('WorkLouderCodexKeycapPicker', () => {
 
 describe('default stick and encoder bindings', () => {
   it('maps the stick to the two axes of the screen and the encoder to the task list', () => {
-    // These defaults were wrong once (plan mode, history back/forward), which
-    // no test caught. Pin them: the stick scrolls the conversation up/down and
-    // opens the panel on whichever side it is pushed toward.
     const { layout } = createWorkLouderCodexDefaultSettings();
 
     expect(layout.analogStick.up).toEqual({
@@ -462,8 +450,6 @@ describe('WorkLouderCodexKeycapGlyph', () => {
   it('draws Codex artwork for every keycap the hardware can wear', () => {
     for (const keycapId of WORKLOUDER_CODEX_KEYCAP_IDS) {
       const { container, unmount } = render(<WorkLouderCodexKeycapGlyph keycapId={keycapId} />);
-      // Blank keycaps are a bordered square and the two joke keys are silk-screened
-      // text; everything else must resolve to real Codex vector artwork.
       const blank = keycapId.startsWith('EMPT');
       const legend = keycapId === 'YOLO' || keycapId === 'YEET';
       if (blank) {

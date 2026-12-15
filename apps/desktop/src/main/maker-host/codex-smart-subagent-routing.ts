@@ -124,14 +124,9 @@ function reasoningLevels(model: CatalogModel): unknown {
 }
 
 const STORED_PARENT_EFFORTS = new Set([
-  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent',
 ]);
 
-/**
- * Parent task effort stamped onto every smart-route candidate.
- * Undefined (never stored, or a fixed-effort model) leaves the field off so the
- * proxy keeps spawn_agent's own choice instead of inventing a higher level.
- */
 export function parentReasoningEffortForSmartRoute(
   effort: string | null | undefined,
 ): CodexSubagentRouteSnapshot['reasoningEffort'] {
@@ -166,8 +161,6 @@ export function buildCodexSmartModelCatalog(
   const nextModels = models.map((record) => {
     const candidate = candidateBySlug.get(record.slug);
     if (!candidate) return record;
-    // Native subscription models already carry their own multi-agent contract.
-    // In particular, max_context_window can exceed the default context_window.
     if (candidate.providerId === oauthProviderId && record.multi_agent_version === 'v2') return record;
     return {
       ...record,
@@ -220,13 +213,6 @@ export function buildCodexSmartModelCatalog(
   };
 }
 
-/**
- * Stamp the parent task's stored effort onto smart routes for this thread only.
- * The catalog itself stays shared across tasks; the level travels with the
- * thread registration so one parent's xhigh cannot leak into another task.
- * A missing level stays off the route, and the proxy then leaves the child
- * request's own effort (or its absence) alone instead of inventing a higher one.
- */
 export function withParentReasoningEffort(
   routes: readonly CodexSubagentRouteSnapshot[],
   effort: string | null | undefined,
@@ -240,6 +226,7 @@ export function withParentReasoningEffort(
 
 export function prepareCodexSmartSubagentConfig(args: {
   codexHome: string;
+  outputCodexHome?: string;
   providerViews: readonly ProviderView[];
   allowChatGptOAuth: boolean;
   oauthProviderId?: string;
@@ -250,12 +237,27 @@ export function prepareCodexSmartSubagentConfig(args: {
     oauthProviderId: args.oauthProviderId,
   });
   if (candidates.length === 0) return null;
-  const sourcePath = path.join(args.codexHome, 'models_cache.json');
-  const raw = JSON.parse(fs.readFileSync(sourcePath, 'utf8')) as unknown;
+  const targetCodexHome = args.outputCodexHome ?? args.codexHome;
+  let sourceRaw: string;
+  try {
+    sourceRaw = fs.readFileSync(path.join(args.codexHome, 'models_cache.json'), 'utf8');
+  } catch (error) {
+    if (targetCodexHome === args.codexHome) throw error;
+    sourceRaw = fs.readFileSync(path.join(targetCodexHome, 'models_cache.json'), 'utf8');
+  }
+  const raw = JSON.parse(sourceRaw) as unknown;
   const built = buildCodexSmartModelCatalog(raw, candidates, args.oauthProviderId);
   if (!built || built.routes.length === 0) return null;
-  const catalogPath = path.join(args.codexHome, SMART_CATALOG_FILE);
-  atomicWriteFileSync(catalogPath, `${JSON.stringify({ models: built.models }, null, 2)}\n`);
+  const catalogPath = path.join(targetCodexHome, SMART_CATALOG_FILE);
+  const nextContent = `${JSON.stringify({ models: built.models }, null, 2)}\n`;
+  let unchanged = false;
+  try {
+    unchanged = fs.readFileSync(catalogPath, 'utf8') === nextContent;
+  } catch {
+  }
+  if (!unchanged) {
+    atomicWriteFileSync(catalogPath, nextContent);
+  }
   return {
     catalogPath,
     modelCatalog: { models: built.models },

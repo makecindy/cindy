@@ -4,7 +4,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyOllamaPullError } from '../../../shared/localModelRuntime.js';
 
-import { fetchOllamaVersion, OllamaHttpError, streamOllamaPull } from '../ollamaClient.js';
+import { fetchOllamaShow, fetchOllamaVersion, OllamaHttpError, streamOllamaPull } from '../ollamaClient.js';
+
+it.each([
+  [{ values: ['low', 'high'], default: 'high' }, { kind: 'levels', efforts: ['low', 'high'], defaultEffort: 'high' }],
+  [{ values: [false, true] }, { kind: 'toggle' }],
+  [{ values: [false] }, { kind: 'unsupported' }],
+  [{ values: ['low', false] }, undefined],
+  [{ values: ['high', 'high'] }, undefined],
+  [undefined, undefined],
+] as const)('reads only explicitly supported thinking values from show: %j', async (thinking, expected) => {
+  const show = await fetchOllamaShow(async () => new Response(JSON.stringify({
+    thinking, capabilities: ['thinking'], details: { context_length: 4096 },
+  }), { headers: { 'content-type': 'application/json' } }), 'local');
+  expect(show.thinking).toEqual(expected);
+  expect(show.contextLength).toBe(4096);
+});
 
 describe('fetchOllamaVersion', () => {
   it('accepts a version JSON body', async () => {
@@ -26,9 +41,6 @@ describe('fetchOllamaVersion', () => {
   });
 });
 
-// #6311 / maintainer6230690779 explicitly requires real pull-entry regressions.
-// Existing version-only tests do not protect custom tags, NDJSON completion or cancellation.
-// These unit cases invoke streamOllamaPull with in-memory HTTP events, without sockets or sleeps.
 describe('streamOllamaPull regression contract', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -49,7 +61,6 @@ describe('streamOllamaPull regression contract', () => {
     });
     let callback: (response: http.IncomingMessage) => void;
     const requestSpy = vi.spyOn(http, 'request').mockImplementation((...args: unknown[]) => {
-      // Both Node request overloads accept the response callback as their last argument.
       callback = args[args.length - 1] as typeof callback;
       return request as unknown as http.ClientRequest;
     });

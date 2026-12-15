@@ -2,7 +2,6 @@ import type { ProviderView } from '@cindy/model-providers';
 import i18n from '../../../src/renderer/i18n';
 import { cindyAiAccountName, cindyAiAccountLogoKind } from '../../../src/shared/cindyAiPresentation';
 
-// Stubbed hooks are separate modules; share only this public fixture selector.
 const fixtureState = globalThis as typeof globalThis & { __cindyAiScenario?: string };
 export const setScenario = (value: string) => { fixtureState.__cindyAiScenario = value === 'default' ? 'personal' : value; };
 const user = () => fixtureState.__cindyAiScenario === 'personal'

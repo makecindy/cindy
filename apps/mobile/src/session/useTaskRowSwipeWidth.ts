@@ -1,11 +1,27 @@
 import { useCallback, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 
-// Keep the 148-point action panel open without arming the primary action.
-const MIN_FULL_SWIPE_DISTANCE = 160;
+export const MIN_FULL_SWIPE_DISTANCE = 160;
+export const MAX_FULL_SWIPE_DISTANCE = 248;
+export const FULL_SWIPE_DISARM_HYSTERESIS = 12;
+
+export function nextFullSwipeArmed(
+  wasArmed: boolean,
+  absOffset: number,
+  threshold: number,
+): boolean {
+  'worklet';
+  if (!Number.isFinite(threshold) || threshold <= 0) return false;
+  return wasArmed
+    ? absOffset >= Math.max(0, threshold - FULL_SWIPE_DISARM_HYSTERESIS)
+    : absOffset >= threshold;
+}
 
 export function fullSwipeDistance(rowWidth: number): number {
-  return Math.max(MIN_FULL_SWIPE_DISTANCE, rowWidth * 0.55);
+  return Math.min(
+    MAX_FULL_SWIPE_DISTANCE,
+    Math.max(MIN_FULL_SWIPE_DISTANCE, rowWidth * 0.55),
+  );
 }
 
 export function useTaskRowSwipeWidth() {
@@ -13,7 +29,6 @@ export function useTaskRowSwipeWidth() {
   const onRowLayout = useCallback((event: LayoutChangeEvent) => {
     setRowWidth(event.nativeEvent.layout.width);
   }, []);
-  // A row awaiting layout must never arm a full swipe at zero displacement.
   const fullSwipeThreshold = rowWidth > 0 ? fullSwipeDistance(rowWidth) : Infinity;
   return { rowWidth, fullSwipeThreshold, onRowLayout };
 }

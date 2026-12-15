@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SecondaryWindowAssignment } from '../../../../shared/secondaryWindow';
 
 const mocks = vi.hoisted(() => ({
   getBootDeviceId: vi.fn<() => string | null>(),
@@ -13,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   addSessionDetail: vi.fn(),
   resolveSessionRoute: vi.fn(),
+  syncActiveTurnsFromMain: vi.fn(),
+  waitingForAssignment: false,
+  hotAssignment: null as SecondaryWindowAssignment | null,
+  assignmentListeners: new Set<() => void>(),
 }));
 
 vi.mock('@/lib/sessionService', async (original) => ({
@@ -23,10 +28,32 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => mocks.navigate,
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    syncActiveTurnsFromMain: mocks.syncActiveTurnsFromMain,
+  },
+}));
+
 vi.mock('@/lib/secondaryWindow', () => ({
   getBootDeviceId: mocks.getBootDeviceId,
   getBootSessionId: mocks.getBootSessionId,
   getBootMessageClientId: mocks.getBootMessageClientId,
+  getSecondaryWindowAssignment: () => mocks.hotAssignment,
+  isSecondaryWindowWaitingForAssignment: () => mocks.waitingForAssignment,
+  subscribeSecondaryWindowAssignment: (listener: () => void) => {
+    mocks.assignmentListeners.add(listener);
+    return () => {
+      mocks.assignmentListeners.delete(listener);
+    };
+  },
+  applySecondaryWindowAssignment: (payload: SecondaryWindowAssignment) => {
+    mocks.hotAssignment = payload;
+    mocks.waitingForAssignment = false;
+    mocks.getBootSessionId.mockReturnValue(payload.sessionId);
+    mocks.getBootDeviceId.mockReturnValue(payload.deviceId ?? null);
+    mocks.getBootMessageClientId.mockReturnValue(payload.messageClientId ?? null);
+    for (const listener of mocks.assignmentListeners) listener();
+  },
 }));
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -68,6 +95,10 @@ describe('SecondaryWindowBootGate', () => {
     mocks.navigate.mockReset();
     mocks.addSessionDetail.mockReset();
     mocks.resolveSessionRoute.mockReset();
+    mocks.syncActiveTurnsFromMain.mockReset();
+    mocks.waitingForAssignment = false;
+    mocks.hotAssignment = null;
+    mocks.assignmentListeners.clear();
     mocks.getBootSessionId.mockReturnValue('worker-remote');
     mocks.getBootDeviceId.mockReturnValue('device-remote');
     mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
@@ -79,13 +110,6 @@ describe('SecondaryWindowBootGate', () => {
     setDataOwnerGeneration(null);
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: SecondaryWindowBootGate；验证 `?bootSession=/cc-agent/new` 的副窗直接落到
-  //   `/cc-agent/new` 并还原通用新建的路由状态（上次创建工作区、本机继承或远程设备继承），不触发会话解析。
-  // - Bug／规则依据: 左侧导航「新建」支持在新窗口打开，新建副窗需与同窗点击「新建」保持一致的默认工作区行为。
-  // - 现有覆盖缺口: 此前仅覆盖任务与 /bots/* 副窗，未覆盖 /cc-agent/new 启动目标与 bootDevice 透传。
-  // - 最小失败输入: bootSession='/cc-agent/new' 且 bootDevice 为 null / 'local' / 'device-remote'。
-  // - tier: unit（jsdom）。
   it('opens /cc-agent/new directly and preserves generic workspace and device inheritance state', async () => {
     mocks.getBootSessionId.mockReturnValue('/cc-agent/new');
     mocks.getBootDeviceId.mockReturnValue(null);
@@ -143,7 +167,6 @@ describe('SecondaryWindowBootGate', () => {
     );
     expect(mocks.getSessionFor).not.toHaveBeenCalled();
 
-    // Carried remote draft workspace hints reconstruct route state on clean `/cc-agent/new` and fall back to hint deviceName.
     cleanup();
     mocks.navigate.mockReset();
     mocks.getBootSessionId.mockReturnValue(
@@ -188,7 +211,6 @@ describe('SecondaryWindowBootGate', () => {
     expect(mocks.getSessionFor).not.toHaveBeenCalled();
   });
 
-  // Unit regression: these sidebar targets have no local task row at window boot.
   it.each([
     '/bots/mate',
     '/bots/groups/group-1',
@@ -254,5 +276,61 @@ describe('SecondaryWindowBootGate', () => {
         },
       ),
     );
+  });
+
+  it('waits in spare mode, subscribes before reporting renderer-ready, and emits presentation-ready even after unmount', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/hot-task-1');
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const onSecondaryWindowAssign = vi.fn((cb: (payload: SecondaryWindowAssignment) => void) => {
+      assignHandler = cb;
+      return () => {
+        assignHandler = null;
+      };
+    });
+    const notifySecondaryWindowRendererReady = vi.fn();
+    const notifySecondaryWindowPresentationReady = vi.fn();
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign,
+        notifySecondaryWindowRendererReady,
+        notifySecondaryWindowPresentationReady,
+      },
+    };
+
+    try {
+      const view = render(<SecondaryWindowBootGate />);
+      expect(onSecondaryWindowAssign).toHaveBeenCalledOnce();
+      expect(notifySecondaryWindowRendererReady).toHaveBeenCalledOnce();
+      expect(onSecondaryWindowAssign.mock.invocationCallOrder[0]).toBeLessThan(
+        notifySecondaryWindowRendererReady.mock.invocationCallOrder[0]!,
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      act(() => {
+        assignHandler?.({
+          assignmentId: 7,
+          sessionId: 'hot-task-1',
+          deviceId: null,
+          messageClientId: null,
+        });
+      });
+
+      expect(mocks.syncActiveTurnsFromMain).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/hot-task-1', { replace: true }),
+      );
+
+      view.unmount();
+      await waitFor(() =>
+        expect(notifySecondaryWindowPresentationReady).toHaveBeenCalledExactlyOnceWith(7),
+      );
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
   });
 });

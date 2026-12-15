@@ -103,8 +103,6 @@ it('a rollback drops the undone snapshots from the pending record as the source 
   recordPendingBuild(h.root, { commit: undone.commit, tree: undone.tree });
   await rollbackUnbuiltHistory(h.store, h.root, h.git, () => false, h.root);
   expect(h.head()).toEqual({ commit: saved.commit, tree: saved.tree });
-  // The undone snapshot left the source: its fact is gone with it; the restored
-  // one keeps its own (it is still not generated here).
   expect(readPendingBuilds(h.root)).toEqual([{ commit: saved.commit, tree: saved.tree }]);
 });
 

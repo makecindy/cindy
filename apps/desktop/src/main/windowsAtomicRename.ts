@@ -14,7 +14,6 @@ export interface WindowsAtomicRenamePaths {
   cacheDir: string;
 }
 let configuredPaths: WindowsAtomicRenamePaths | undefined;
-/** The launcher supplies paths before starting any file-writing services. */
 export function configureWindowsAtomicRename(paths: WindowsAtomicRenamePaths): void {
   configuredPaths = { ...paths };
   resolvingBinary = undefined;
@@ -47,7 +46,6 @@ async function resolveBinary(): Promise<string> {
     await fs.access(binary);
     return binary;
   } catch {
-    // Development only: compile this exact source version outside the checkout.
   }
 
   const buildDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-atomic-rename-build-'));

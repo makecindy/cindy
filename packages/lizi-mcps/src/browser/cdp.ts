@@ -1,13 +1,5 @@
 import type { BrowserControlRequest, BrowserControlRuntime } from '@cindy/browser-control-runtime';
 
-/**
- * Raw protocol methods the agent may send through `action: "cdp"`.
- *
- * A subset of the runtime's own adapter allowlist (`recipe-command.ts`), which stays the hard
- * boundary underneath. Left out on purpose: cookie reads (credentials stay out of the model) and
- * raw screenshots (binary; the `screenshot` action returns a bounded image). Navigation, tabs,
- * downloads and uploads keep their normal actions and policy checks.
- */
 const RAW_METHODS = new Set([
   'DOM.getDocument',
   'DOM.querySelector',
@@ -34,7 +26,6 @@ export interface CdpCommand {
   params?: Record<string, unknown>;
 }
 
-/** Message for the first command the agent may not send, checked before anything is dispatched. */
 export function cdpCommandIssue(commands: CdpCommand[]): string | undefined {
   const bad = commands.find((command) => !HELPERS.has(command.method) && !RAW_METHODS.has(command.method));
   if (!bad) return undefined;
@@ -56,11 +47,6 @@ interface AxNode {
 const AX_SKIPPED_ROLES = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'presentation']);
 const AX_STATES = ['disabled', 'checked', 'expanded', 'selected', 'focused', 'required', 'invalid'];
 
-/**
- * One `[id] role "name"` line per meaningful node; `id` is the backend DOM node id the helper
- * commands take. The accessibility tree includes closed shadow roots, which a page snapshot and
- * page script cannot reach. Pure, so its bounds are testable without a browser.
- */
 export function compactAxTree(
   nodes: unknown,
   options: { filter?: string; maxChars?: number } = {},
@@ -81,7 +67,6 @@ export function compactAxTree(
     const name = typeof node.name?.value === 'string' ? node.name.value.trim() : '';
     const value = node.value?.value;
     if (!name && (value === undefined || value === '')) continue;
-    // Text already carried by the parent's name (a button's label) adds nothing.
     if (role === 'StaticText' && node.parentId && (names.get(node.parentId) ?? '').includes(name)) continue;
     let line = `[${node.backendDOMNodeId}] ${role} ${JSON.stringify(name.slice(0, 160))}`;
     if (value !== undefined && value !== '') line += ` value=${JSON.stringify(String(value).slice(0, 80))}`;
@@ -118,7 +103,6 @@ function nodeId(params: Record<string, unknown> | undefined): number {
 }
 
 const READ_FIELD = 'function(){ return "value" in this ? this.value : this.textContent }';
-/** The prototype setter, so frameworks that wrap `value` on the element still see the change. */
 const SET_FIELD = `function(text){
   if ("value" in this) {
     const proto = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
@@ -142,11 +126,6 @@ export interface CdpStepResult {
   error?: string;
 }
 
-/**
- * Run the commands in one protocol session on one tab, in order, stopping at the first failure.
- * Node and object ids stay valid for the whole call; the session always ends with it, so nothing
- * stays attached between tool calls.
- */
 export async function runCdpCommands(
   runtime: BrowserControlRuntime,
   target: { profile?: string; targetId: string },
@@ -162,7 +141,6 @@ export async function runCdpCommands(
     return { ok: false, targetId: target.targetId, results: [], message: opened.message ?? '无法连接该标签页的调试协议' };
   }
   const sessionId = begun.sessionId;
-  // The runtime scopes the session to the resolved tab id, which may differ from a label or alias.
   const targetId = typeof begun.targetId === 'string' && begun.targetId ? begun.targetId : target.targetId;
   const send = async (method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const sent = await runtime.call({
@@ -170,9 +148,6 @@ export async function runCdpCommands(
     } as BrowserControlRequest);
     if (!sent.ok) throw new Error(sent.message ?? `${method} failed`);
     const data = (sent.data ?? {}) as Record<string, unknown>;
-    // A script that throws in the page still comes back as a successful protocol response, with the
-    // exception beside the result. Any command, helper or raw, counts as failed then, so the sequence
-    // (and a batch around it) stops instead of going on to e.g. a submit click on unchanged data.
     const failure = data.exceptionDetails as { exception?: { description?: unknown }; text?: unknown } | undefined;
     if (failure) throw new Error(String(failure.exception?.description ?? failure.text ?? '页面里的函数执行出错').slice(0, 500));
     return data;
@@ -219,11 +194,8 @@ export async function runCdpCommands(
           await send('DOM.focus', { backendNodeId }).catch((err) => {
             throw new Error(`该节点不能输入(${err instanceof Error ? err.message : String(err)});选 nodes 里角色是 textbox / searchbox / combobox 的那一行`);
           });
-          // Replace what the field holds, like the normal `type` action.
           await callOn(backendNodeId, 'function(){ if (typeof this.select === "function") this.select(); }');
           await send('Input.insertText', { text: params.text });
-          // A page without focus (the sidebar keeps its pages in the background) takes no inserted text
-          // and reports no error. Check what the field holds; set it directly when the text did not land.
           let via = 'insertText';
           if (await callOn(backendNodeId, READ_FIELD) !== params.text) {
             via = 'value';

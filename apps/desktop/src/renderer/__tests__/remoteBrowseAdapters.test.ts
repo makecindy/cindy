@@ -1,11 +1,3 @@
-/**
- * remoteBrowseAdapters.test.ts —— 「添加远程项目」两类来源的目录浏览适配器。
- *
- * 命门:两类来源的路径拼接差异必须封装在适配器里。
- *   - SSH adapter:childPath / parent 用 posixJoin / posixParent(SSH 永远 POSIX)。
- *   - device-link adapter:childPath / parent **直接用被控端 handler 回传的 native 路径**
- *     (被控端可能是 Windows,renderer 不拼接),且经隧道 deviceLink.invoke 调 fs:* channel。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import {
@@ -73,7 +65,6 @@ describe('sshBrowseAdapter', () => {
 
 describe('deviceLinkBrowseAdapter', () => {
   it('listDir:经隧道调 fs:list-dir,childPath / parent 直接用 handler 回传的 native 路径', async () => {
-    // 模拟 Windows 被控端:native 路径用反斜杠,renderer 不得自行拼接。
     invoke.mockResolvedValueOnce({
       resolvedPath: 'C:\\Users\\cindy',
       entries: [{ name: 'Code', kind: 'dir', path: 'C:\\Users\\cindy\\Code' }],

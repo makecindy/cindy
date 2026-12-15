@@ -1,4 +1,3 @@
-/** Nova passthrough billing is Base64URL JSON, independent of the response body. */
 export interface GatewayMediaBilling {
   cost: number;
   model?: string;

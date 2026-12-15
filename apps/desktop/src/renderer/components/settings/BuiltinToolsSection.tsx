@@ -1,25 +1,4 @@
 import { builtinToolsSettings } from './BuiltinToolsSection.settings-search';
-/**
- * BuiltinToolsSection — Settings → Connections 下的内置工具管理面板。
- * ---------------------------------------------------------------------------
- * 列出可选的 builtin 工具（非 essential），每个工具有 toggle 开关。
- * 支持用户默认与项目覆盖两个作用域。项目覆盖优先于用户默认，清除覆盖后
- * 自动回落到下一层来源。
- *
- * 作用域有两条来源:
- *   1. props.workingDir — 来自 lastWorkingDir store, 反映当前 active session
- *      的工作目录。打开 Settings 时默认 honor 这个 (用户的"我刚才在的项目")。
- *   2. 标题行右侧的 scope picker dropdown — 首项为新对话默认值，其后列出
- *      recentWorkdirs, 让用户
- *      手动切换到任意最近项目, 不必先返回 chat 切 session 再回 Settings。
- *      用户选择会 sticky 到本次 BuiltinToolsSection 实例生命周期。
- *
- * 数据流:
- *   - mount → window.electronAPI.maker.plugins.list(effectiveWorkingDir) 拉列表
- *   - effectiveWorkingDir 变化 → 自动 reload (project 切换 = 重读那个项目的
- *     .claude/settings.json)
- *   - 首次渲染空白，数据到后一次性渲染（无 loading 闪屏）
- */
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -56,13 +35,9 @@ interface PluginListItem extends BuiltinToolListItem {
 }
 
 interface BuiltinToolsSectionProps {
-  /** lastWorkingDir snapshot — used as the initial pick for the project dropdown. */
   workingDir?: string;
 }
 
-/** Resolve a plugin id to its localized display name + description, falling
- *  back to the english strings emitted by builtin-plugins.ts when the i18n
- *  bundle is missing the key (defensive — should not happen in production). */
 function useLocalizedPlugin(plugin: Pick<BuiltinToolListItem, 'id' | 'name' | 'description'>) {
   const { t } = useTranslation();
   return useMemo(
@@ -79,13 +54,9 @@ function useLocalizedPlugin(plugin: Pick<BuiltinToolListItem, 'id' | 'name' | 'd
 }
 
 function useRecentWorkdirs(): RecentWorkdirEntry[] {
-  // recentWorkdirsStore exposes a snapshot via .get(); .ensure() loads it on
-  // first read. useSyncExternalStore handles the re-render when the snapshot
-  // flips from null → array, and again whenever main pushes a new session.
   const snapshot = useSyncExternalStore(recentWorkdirsStore.subscribe, recentWorkdirsStore.get);
   useEffect(() => {
     void recentWorkdirsStore.ensure().catch(() => {
-      /* silent — empty dropdown is an acceptable fallback */
     });
   }, []);
   return snapshot ?? [];
@@ -95,8 +66,6 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
   const { t } = useTranslation();
   const [plugins, setPlugins] = useState<PluginListItem[] | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
-  // undefined means the user has not picked a scope yet, so follow workingDir
-  // as it loads or changes. null is an explicit user-default selection.
   const [selectedScope, setSelectedScope] = useState<string | null | undefined>();
 
   const recentWorkdirs = useRecentWorkdirs();
@@ -138,10 +107,6 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
         );
       } catch (err) {
         log.warn(`plugins.setEnabled(${id}) failed`, err);
-        // Decode the [CODE] prefix that throwIpcError encodes on main side. We
-        // only translate known business codes (PERMISSION_DENIED for essential
-        // plugins; INVALID_PARAMS would only fire on a renderer bug, no need
-        // to translate); everything else falls through to the generic toast.
         const ipcError = extractIpcError(err);
         const message =
           ipcError?.code === 'PERMISSION_DENIED'
@@ -190,7 +155,6 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
     [effectiveWorkingDir, reload, t],
   );
 
-  // First render: null → blank (no flash). After data arrives: render list.
   if (!plugins) return null;
 
   return (
@@ -227,7 +191,6 @@ export function BuiltinToolsSectionView({
   handleToggle: (id: string, next: boolean, label: string) => void;
   handleClearOverride: (id: string, label: string) => void;
   scopePicker?: React.ReactNode;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -245,7 +208,6 @@ export function BuiltinToolsSectionView({
           : `${toggleHint} ${t('settings.computerUse.browser.userDefaultToggleHint')}`
       }
     >
-      {/* 工具列表自带图标与来源标签，行样式保留 */}
       <SettingsCard className="flex flex-col">
         {plugins.map((plugin, index) => (
           <BuiltinToolRow
@@ -271,8 +233,6 @@ export function BuiltinToolsSectionView({
   );
 }
 
-/** Plugin 行 — 抽出来好让 useLocalizedPlugin hook 在子组件 scope 里调用,
- *  避免在父循环里直接调 hook (违反 rules of hooks)。 */
 export function BuiltinToolRow({
   plugin,
   divider,
@@ -371,7 +331,6 @@ const USER_DEFAULT_SCOPE = '__user-default';
 const SCOPE_ITEM_CLASS =
   'relative flex min-h-8 w-full cursor-pointer select-none items-center rounded-lg py-1.5 pl-2 pr-6 text-left outline-none';
 
-/** Scope picker — switches between user defaults and a project's overrides. */
 function ScopePicker({
   effectiveWorkingDir,
   activeSessionWorkingDir,
@@ -379,16 +338,12 @@ function ScopePicker({
   onPick,
 }: {
   effectiveWorkingDir: string | undefined;
-  /** lastWorkingDir from active session — gets a "current" badge in the list. */
   activeSessionWorkingDir: string | undefined;
   recentWorkdirs: RecentWorkdirEntry[];
   onPick: (dir: string | null) => void;
 }) {
   const { t } = useTranslation();
 
-  // Merge active session dir into the picker even if it predates the recent
-  // workdirs cache (rare race where lastWorkingDir is set but main hasn't
-  // pushed a sessions.created event yet). De-dupe by path.
   const candidates = useMemo<string[]>(() => {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -404,8 +359,6 @@ function ScopePicker({
     return out;
   }, [effectiveWorkingDir, activeSessionWorkingDir, recentWorkdirs]);
 
-  // A single-value field (DESIGN.md §4): shared Select trigger and equal-width panel.
-  // SelectParts keeps the two-line rows (name + description / full path).
   return (
     <SelectParts.Root
       value={effectiveWorkingDir ?? USER_DEFAULT_SCOPE}

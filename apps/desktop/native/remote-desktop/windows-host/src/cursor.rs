@@ -1,5 +1,3 @@
-//! Read the host cursor without hiding, moving, or changing the physical pointer.
-//! BGRA stays on the authenticated local pipe; Main encodes the existing PNG wire shape.
 use base64::Engine;
 use std::{mem, ptr};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
@@ -73,8 +71,6 @@ impl Surface {
         height: i32,
         background: u8,
     ) -> Option<Vec<u8>> {
-        // Own the pixel buffer in Rust. CreateDIBSection's out-pointer starts
-        // null; CodeQL cannot prove the FFI write, so do not dereference it.
         let mut info: BITMAPINFO = mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -126,16 +122,12 @@ impl Surface {
     }
 }
 
-// Rendering against both backgrounds handles legacy AND/XOR masks as well as
-// alpha cursors. Output is premultiplied BGRA, as Electron's bitmap API expects.
 fn composite(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
     let mut result = black.to_vec();
     let mut inverted = Vec::new();
     for (i, (b, w)) in black.chunks_exact(4).zip(white.chunks_exact(4)).enumerate() {
         let out = &mut result[i * 4..i * 4 + 4];
         if (0..3).any(|c| w[c] < b[c]) {
-            // A PNG cannot XOR arbitrary remote content. Use an outlined solid
-            // silhouette for these pixels so legacy I-beams stay visible on both backgrounds.
             out.copy_from_slice(&[0, 0, 0, 255]);
             inverted.push(i);
         } else {
@@ -226,30 +218,109 @@ fn standard_shape(handle: HCURSOR) -> &'static str {
     "default"
 }
 
-pub fn read(rect: [i32; 4]) -> Option<serde_json::Value> {
-    unsafe {
-        let mut cursor: CURSORINFO = mem::zeroed();
-        cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
-        if GetCursorInfo(&mut cursor) == 0 || cursor.hCursor.is_null() {
-            return None;
+#[derive(Default)]
+pub struct CursorCache {
+    key: Option<(HCURSOR, i32, i32, u32, u32)>,
+    pixels: Vec<u8>,
+    frame: serde_json::Value,
+}
+
+impl CursorCache {
+    pub fn read(&mut self, rect: [i32; 4], png: bool) -> Option<&serde_json::Value> {
+        unsafe {
+            let mut cursor: CURSORINFO = mem::zeroed();
+            cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
+            if GetCursorInfo(&mut cursor) == 0 || cursor.hCursor.is_null() {
+                self.key = None;
+                return None;
+            }
+            let Some((width, height, hot_x, hot_y, pixels)) = raster(cursor.hCursor) else {
+                self.key = None;
+                return None;
+            };
+            let key = (cursor.hCursor, width, height, hot_x, hot_y);
+            if self.key != Some(key) || self.pixels != pixels {
+                self.key = None;
+                let mut metadata = serde_json::json!({
+                    "width": width, "height": height, "hotX": hot_x, "hotY": hot_y,
+                    "shape": standard_shape(cursor.hCursor)
+                });
+                if png {
+                    if let Some(encoded) = encode_png(&pixels, width, height) {
+                        metadata["png"] = encoded.into();
+                    } else {
+                        metadata = serde_json::Value::Null;
+                    }
+                } else {
+                    metadata["bgra"] = base64::engine::general_purpose::STANDARD
+                        .encode(&pixels)
+                        .into();
+                }
+                self.frame = metadata;
+                self.pixels = pixels;
+                self.key = Some(key);
+            }
+            if self.frame.is_null() {
+                return None;
+            }
+            let [x, y, w, h] = rect;
+            let cx = (cursor.ptScreenPos.x as f64 - x as f64) / w as f64;
+            let cy = (cursor.ptScreenPos.y as f64 - y as f64) / h as f64;
+            self.frame["visible"] = (cursor.flags == CURSOR_SHOWING
+                && (0.0..1.0).contains(&cx)
+                && (0.0..1.0).contains(&cy))
+            .into();
+            self.frame["x"] = cx.clamp(0.0, 1.0).into();
+            self.frame["y"] = cy.clamp(0.0, 1.0).into();
+            Some(&self.frame)
         }
-        let (width, height, hot_x, hot_y, pixels) = raster(cursor.hCursor)?;
-        let [x, y, w, h] = rect;
-        let cx = (cursor.ptScreenPos.x as f64 - x as f64) / w as f64;
-        let cy = (cursor.ptScreenPos.y as f64 - y as f64) / h as f64;
-        Some(serde_json::json!({
-            "visible": cursor.flags == CURSOR_SHOWING && (0.0..1.0).contains(&cx) && (0.0..1.0).contains(&cy),
-            "x": cx.clamp(0.0, 1.0), "y": cy.clamp(0.0, 1.0),
-            "width": width, "height": height, "hotX": hot_x, "hotY": hot_y,
-            "bgra": base64::engine::general_purpose::STANDARD.encode(pixels),
-            "shape": standard_shape(cursor.hCursor)
-        }))
     }
+}
+
+fn encode_png(pixels: &[u8], width: i32, height: i32) -> Option<String> {
+    let mut rgba = Vec::with_capacity(pixels.len());
+    for pixel in pixels.chunks_exact(4) {
+        let alpha = pixel[3] as u32;
+        for channel in [pixel[2], pixel[1], pixel[0]] {
+            rgba.push(if alpha == 0 {
+                0
+            } else {
+                ((channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8
+            });
+        }
+        rgba.push(pixel[3]);
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&rgba).ok()?;
+        writer.finish().ok()?;
+    }
+    (bytes.len() <= 49152).then(|| base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_cursor_decodes_to_straight_rgba() {
+        let encoded = encode_png(&[10, 20, 30, 128, 0, 0, 0, 0], 2, 1).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut rgba).unwrap();
+        assert_eq!(
+            (frame.width, frame.height, frame.color_type),
+            (2, 1, png::ColorType::Rgba)
+        );
+        assert_eq!(rgba, [60, 40, 20, 128, 0, 0, 0, 0]);
+    }
 
     #[test]
     fn identifies_standard_native_shapes() {

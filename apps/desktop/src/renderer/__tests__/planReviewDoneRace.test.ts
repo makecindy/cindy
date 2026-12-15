@@ -1,14 +1,3 @@
-/**
- * planReviewDoneRace.test.ts
- * ---------------------------------------------------------------------------
- * issue #475 计划模式 bug 回归:Codex 的 plan_review 是 turn 间交互,经 resolver
- * 直通通道先于队列里的 done 事件到达 renderer —— done 清扫曾把刚弹出的计划卡片
- * 瞬间标 expired(用户"画面一闪变过期")。断言:
- *   - codex 会话:interaction_request(plan_review) → done,卡片与气泡存活
- *   - claude 会话:同序列维持既有语义(turn 结束 pending 即过期)
- *   - codex 会话:main 的 dismissal(permission_dismissed)仍能正确标 expired
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/messageService', () => ({
@@ -285,7 +274,6 @@ describe('plan_review 与 done 的时序', () => {
     now.mockReturnValue(completedAtMs);
     emitDone('codex', undefined, 'turn-1', 'completed');
 
-    // 收口 = 终态章(生命周期),步骤保持 agent 实际报告的状态。
     expect(latestPlanStatuses()).toEqual(['in_progress', 'pending']);
     const sealedPlan = makerChatStore
       .getSnapshot(SESSION_ID)
@@ -450,7 +438,6 @@ describe('setPlanMode 乐观时序(勾选后立即发送不丢武装态)', () =>
     };
     w.window.electronAPI.maker.setPlanMode = vi.fn(async () => {});
     const pending = makerChatStore.setPlanMode(SESSION_ID, true);
-    // 未 await: 乐观值与 runtime IPC 均已可见(后续 send IPC 必然排在其后)。
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
     expect(w.window.electronAPI.maker.setPlanMode).toHaveBeenCalledWith(SESSION_ID, true);
     await pending;
@@ -500,7 +487,6 @@ describe('sendMessage 点击即消耗一次性勾选', () => {
     makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
 
     makerChatStore.sendMessage(SESSION_ID, '先规划这个', 'gpt-5.4', 'high', 'auto', '/repo');
-    // 点击瞬间: 行内快照 true, store 勾选已同步熄灭。
     const first = w.window.electronAPI.maker.input.enqueue.mock.calls[0][1];
     expect(first.createOpts.planMode).toBe(true);
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
@@ -534,11 +520,9 @@ describe('水合陈旧行不复燃已消耗的勾选', () => {
 
     makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex', planModeEnabled: true });
     makerChatStore.ensureInitialMessages(SESSION_ID);
-    // fetch 在飞期间, 首发消耗一次性勾选(本地写入 → rev 前进)。
     await makerChatStore.setPlanMode(SESSION_ID, false);
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
 
-    // 陈旧行(建会话时的 true)此刻才回来 → 必须被 rev 守卫丢弃, 勾选不复燃。
     resolveGet({
       agentKind: 'codex',
       remoteHostId: null,

@@ -1,6 +1,6 @@
 /**
  * 本机起一个自建中转（`packages/device-link-relay` 的内核），走正式的加入流程登记设备，只给验证脚本用。
- * 第一个设备是主人，其余的用加入码申请、主人签发证书同意、取回凭证，和 Desktop / Mobile 加入时一样。
+ * 第一个设备是中转拥有者，其余的用加入码申请、由拥有者签发证书同意、取回凭证，和 Desktop / Mobile 加入时一样。
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';

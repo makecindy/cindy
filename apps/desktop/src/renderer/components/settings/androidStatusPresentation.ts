@@ -1,10 +1,3 @@
-/**
- * Presentation helpers for the Android automation Settings card.
- *
- * Kept pure so edge-case status wording can be tested without rendering the
- * full settings section.
- */
-
 import type { TFunction } from 'i18next';
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -89,14 +82,6 @@ export function describeAndroidStatus(status: AndroidStatusSummary, t: TFunction
   });
 }
 
-/**
- * Return the actionable connection guide for a device state.
- *
- * When a configured default is present, its concrete unauthorized/offline
- * state takes priority even if another device is ready. A stale configured
- * default can also force the aggregate issue to NO_DEVICE, so when no device is
- * ready we inspect the listed device states before falling back to that issue.
- */
 export function getAndroidConnectionGuideKind(
   status: AndroidStatusSummary | null,
 ): AndroidConnectionGuideKind | null {

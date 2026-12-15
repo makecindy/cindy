@@ -1,7 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Keep Expo's app-group/launch contract; format policy lives in one Swift unit.
 function patchIncomingShareFormats(source) {
   const replace = (from, to) => {
     if (source.split(from).length !== 2) throw new Error('expo-sharing input contract changed');
@@ -27,20 +26,18 @@ function patchIncomingShareFormats(source) {
 
     return results`);
   source = replace('          results.append(payload)\n        }', `          results.append(payload)
+        } else if self.isAuxiliaryUnsupportedProvider(provider) {
+          continue
         } else {
           // Do not silently deliver a subset. The source app still owns the inputs.
-          for payload in results where payload.type != .text && payload.type != .url && payload.value.hasPrefix("file://") {
-            if let url = URL(string: payload.value), url.deletingLastPathComponent().lastPathComponent.hasPrefix("cindy-share-") {
-              try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-            }
-          }
+          self.cleanupSharedPayloads(results)
           return []
         }`);
-  source = replace('    let fileName = url.lastPathComponent.isEmpty', `    guard url.isFileURL else { return nil }
+  source = replace('    let fileName = url.lastPathComponent.isEmpty ? UUID().uuidString : url.lastPathComponent', `    guard url.isFileURL else { return nil }
     let access = url.startAccessingSecurityScopedResource()
     defer { if access { url.stopAccessingSecurityScopedResource() } }
-    let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
-    if values?.isDirectory == true {
+    let initialValues = try? url.resourceValues(forKeys: [.isDirectoryKey])
+    if initialValues?.isDirectory == true {
       var result: SharePayload?
       var error: NSError?
       NSFileCoordinator().coordinate(readingItemAt: url, options: .forUploading, error: &error) { archive in
@@ -48,8 +45,35 @@ function patchIncomingShareFormats(source) {
       }
       return error == nil ? result : nil
     }
-    guard values?.isRegularFile == true else { return nil }
-    let fileName = url.lastPathComponent.isEmpty`);
+    let rawName = url.lastPathComponent
+    let fileName = rawName.isEmpty || rawName == "." || rawName == ".." ? UUID().uuidString : rawName`);
+  source = replace(`      try FileManager.default.copyItem(at: url, to: destinationURL)
+    } catch {
+      print("Error copying file: \\(error)")
+      return nil
+    }`, `      var coordError: NSError?
+      var copyError: Error?
+      var copied = false
+      // Coordinate reads so iCloud Drive / FileProvider items materialize before copying.
+      NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinatedURL in
+        do {
+          copied = try Self.copyRegularFile(from: coordinatedURL, to: destinationURL)
+        } catch {
+          copyError = error
+        }
+      }
+      if !copied && (coordError != nil || copyError != nil) {
+        copied = try Self.copyRegularFile(from: url, to: destinationURL)
+      }
+      guard copied else {
+        try? FileManager.default.removeItem(at: directory)
+        return nil
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      NSLog("[CindyShare] copy failed (%ld)", (error as NSError).code)
+      return nil
+    }`);
   return source;
 }
 module.exports = { patchIncomingShareFormats };

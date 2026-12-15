@@ -10,7 +10,7 @@ import {
   RNHostView,
   VStack,
 } from "@expo/ui/swift-ui";
-import { Folder, Monitor, Pin, Smartphone, type LucideIcon } from "lucide-react-native";
+import { Folder, Monitor, Smartphone, Timer, type LucideIcon } from "lucide-react-native";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Text } from "@/components/AppText";
 import { QuietSyncIndicator } from "@/components/QuietSyncIndicator";
@@ -47,12 +47,6 @@ import type {
   SessionHeaderNativeTitleProps,
 } from "./SessionHeaderNativeControls";
 
-/**
- * A stationary, feathered backdrop: scrolling content passes beneath it.
- * `height` is the chrome area; the blur is solid over most of it and eases out
- * across its content-side edge. Headers use the progressive layers of
- * headerBlurLayers; the composer keeps one layer (see edgeBlurMask).
- */
 export function SessionHeaderNativeBlur({ height: chromeHeight, edge = 'top', inset = 0, fadeInside, horizontalOutsets }: SessionHeaderNativeBlurProps) {
   const { colors } = useTheme();
   const layers = edge === 'top'
@@ -76,7 +70,6 @@ export function SessionHeaderNativeBlur({ height: chromeHeight, edge = 'top', in
   );
 }
 
-/** `shade` sits on the blur under the same mask, see edgeBlurShade. */
 function MaskedBlur({ mask, intensity, shade }: { mask: EdgeBlurMask; intensity: number; shade: string }) {
   const { mode } = useTheme();
   return (
@@ -105,10 +98,11 @@ function MaskedBlur({ mask, intensity, shade }: { mask: EdgeBlurMask; intensity:
 }
 
 export function SessionHeaderNativeTitle({ title, projectIcon,
+  automation,
   tags,
   onTagsPress,
   onTitleDoubleTap,
-  pinned, syncing, syncingImmediately, notice }: SessionHeaderNativeTitleProps) {
+  syncing, syncingImmediately, notice }: SessionHeaderNativeTitleProps) {
   const { colors } = useTheme();
   const handleTitlePress = useDoubleTap(onTitleDoubleTap);
   const style = {
@@ -138,12 +132,21 @@ export function SessionHeaderNativeTitle({ title, projectIcon,
   );
   return (
     <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
-      {/* 双击标题改名;不参与读屏焦点,读屏用户从「任务详情」进入重命名。 */}
       <View style={style}>
-        {/* The title sits directly on the bar: no capsule material behind it. */}
         <View style={{ flexDirection: "row", minWidth: 0, alignItems: "center", justifyContent: "center", gap: spacing.xs }}>
-          {pinned ? <Pin color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} /> : null}
           {projectIcon}
+          {automation ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={automation.label}
+              onPress={automation.onPress}
+              hitSlop={12}
+              style={{ flexShrink: 0, minHeight: 28, justifyContent: 'center' }}
+              testID="session.headerAutomation"
+            >
+              <Timer color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+            </Pressable>
+          ) : null}
           <Pressable accessible={false} disabled={!onTitleDoubleTap} onPress={handleTitlePress}
             hitSlop={{ top: 8, bottom: 8 }}
             style={{ flexShrink: 1, minWidth: 0, minHeight: 28, justifyContent: 'center' }} testID="session.titleArea">
@@ -175,7 +178,6 @@ export function SessionHeaderNativeBack({
   return <NativeChromeBackButton label={label} onPress={onPress} testID="session.backButton" />;
 }
 
-/** Native SwiftUI buttons share one system capsule. */
 export function SessionHeaderNativeActions({
   available,
   desktopLabel,
@@ -260,7 +262,6 @@ export function SessionHeaderNativeActions({
   );
 }
 
-/** Keep the existing Lucide artwork inside the native button's 44pt hit area. */
 function SessionHeaderIcon({
   icon: Icon,
   color,

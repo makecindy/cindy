@@ -1,24 +1,33 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：filterSidebarTasks、sidebarContentFilterCount 与 loadHideTaskCreated /
- *   persistHideTaskCreated，断言侧栏筛选隐藏哪些任务及生效维度计数。
- * - Bug／规则依据：修复「隐藏自动化任务」此前只判断 source === 'scheduler' 导致漏掉历史 `[Schedule] `
- *   前缀任务与伙伴例行任务（companion.role === 'routine'）的缺陷，并验证新增「隐藏由其他任务创建的任务」筛选。
- * - 现有覆盖缺口：sidebarTaskFilters.ts 此前无独立单测覆盖 legacy [Schedule] 与伙伴例行任务。
- * - 最小失败输入：包含普通任务、scheduler、legacy `[Schedule] `、伙伴例行（带/不带 routineId）、
- *   伙伴普通对话、createdBySession 任务和 orcaRemoteLead 任务的最小列表。
- * - tier：unit（纯内存，无 React/DOM）。
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
+  DIALOGUE_FILTER_KEY,
+  getSidebarFilterChangeSnapshot,
+  loadGroupIm,
+  loadHideIm,
   loadHideTaskCreated,
+  persistCreators,
+  persistGroupIm,
+  persistHideAutomations,
+  persistHideIm,
   persistHideTaskCreated,
+  persistLastActivity,
+  persistProjects,
+  persistVendor,
   sidebarContentFilterCount,
+  sidebarHideCount,
+  sidebarNarrowFilterCount,
+  subscribeSidebarFilterChanges,
 } from '../../hooks/helpers/sidebarFilterCore';
-import { filterSidebarTasks } from '../sidebarTaskFilters';
+import {
+  collectSidebarHiddenSessionIds,
+  filterSidebarTasks,
+  isSessionHiddenBySidebarRules,
+  type SidebarTaskAttentionSignals,
+  type SidebarVisibilityContext,
+} from '../sidebarTaskFilters';
+import { sessionRowKey } from '../../sidebar/sessionRowKey';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   return {
@@ -150,13 +159,431 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
-    expect(sidebarContentFilterCount({
+    const defaultVisible = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'all' as const,
+      hideAutomations: false,
+      hideTaskCreated: false,
+    };
+    expect(sidebarNarrowFilterCount(defaultVisible)).toBe(0);
+    expect(sidebarHideCount(defaultVisible)).toBe(0);
+    expect(sidebarContentFilterCount(defaultVisible)).toBe(0);
+
+    const hideOnly = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'none' as const,
+      hideAutomations: true,
+      hideTaskCreated: true,
+    };
+    expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
+
+    const combined = {
+      ...hideOnly,
+      projects: ['local:/repo'],
+      creators: ['cindy'],
+    };
+    expect(sidebarNarrowFilterCount(combined)).toBe(2);
+    expect(sidebarHideCount(combined)).toBe(2);
+    expect(sidebarContentFilterCount(combined)).toBe(4);
+  });
+
+  it('notifies subscribers whenever content filter preferences are persisted', () => {
+    const backing = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => { backing.set(k, v); },
+        removeItem: (k: string) => { backing.delete(k); },
+      },
+    });
+    const before = getSidebarFilterChangeSnapshot();
+    let calls = 0;
+    const unsubscribe = subscribeSidebarFilterChanges(() => { calls += 1; });
+    persistHideAutomations(true, 'tasks');
+    persistHideTaskCreated(true, 'tasks');
+    persistCreators('none', 'owner-1', 'tasks');
+    persistProjects(['local:/repo'], 'owner-1', 'tasks');
+    persistVendor(['codex'], 'tasks');
+    persistLastActivity('7d', 'tasks');
+    expect(calls).toBe(6);
+    expect(getSidebarFilterChangeSnapshot()).toBe(before + 6);
+    unsubscribe();
+    persistHideAutomations(false, 'tasks');
+    expect(calls).toBe(6);
+  });
+});
+
+describe('isSessionHiddenBySidebarRules', () => {
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  const baseContext = (overrides: Partial<SidebarVisibilityContext> = {}): SidebarVisibilityContext => ({
+    rules: {
+      mode: 'tasks',
+      hideAutomations: false,
+      hideTaskCreated: false,
+      creators: 'all',
       projects: 'all',
       vendor: 'all',
       lastActivity: 'all',
-      creators: 'all',
-      hideAutomations: false,
-      hideTaskCreated: true,
-    })).toBe(1);
+    },
+    hiddenProjectKeys: new Set(),
+    pinnedProjectKeys: new Set(),
+    taskCreatorIndex: emptyCreators,
+    localPlatform: 'darwin',
+    now,
+    ...overrides,
   });
+
+  it('hides automations, task-created, and teammate tasks while exempting pinned tasks and pinned projects', () => {
+    const sessions: Session[] = [
+      makeSession({ id: 'normal', title: 'Normal' }),
+      makeSession({ id: 'auto', title: 'Daily', source: 'scheduler' }),
+      makeSession({ id: 'auto-pinned', title: 'Pinned Daily', source: 'scheduler', pinnedAt: '2026-11-29T00:00:00.000Z' }),
+      makeSession({
+        id: 'child',
+        title: 'AI child',
+        createdBySession: { kind: 'session', sessionId: 'normal', title: 'Normal' },
+      }),
+      makeSession({
+        id: 'child-in-pinned-proj',
+        title: 'Child in pinned repo',
+        workingDir: '/pinned-repo',
+        projectDir: '/pinned-repo',
+        createdBySession: { kind: 'session', sessionId: 'normal', title: 'Normal' },
+      }),
+      makeSession({
+        id: 'teammate-routine',
+        title: 'Bot routine',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'routine' },
+      }),
+    ];
+
+    const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
+      rules: {
+        mode: 'tasks',
+        hideAutomations: true,
+        hideTaskCreated: true,
+        creators: 'none',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      pinnedProjectKeys: new Set(['local:/pinned-repo']),
+    }));
+
+    expect([...hidden].sort()).toEqual(['auto', 'child', 'teammate-routine']);
+  });
+
+  it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {
+    const sessions: Session[] = [
+      makeSession({ id: 'repo-a-cc', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'repo-b-cc', workingDir: '/repo-b', projectDir: '/repo-b', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'repo-a-codex', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'codex', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'hidden-proj-task', workingDir: '/removed-repo', projectDir: '/removed-repo', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'old-task', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-20T11:00:00.000Z', userSendAt: '2026-11-20T11:00:00.000Z' }),
+    ];
+
+    const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
+      rules: {
+        mode: 'tasks',
+        hideAutomations: false,
+        hideTaskCreated: false,
+        creators: 'all',
+        projects: ['local:/repo-a', DIALOGUE_FILTER_KEY],
+        vendor: ['cc'],
+        lastActivity: '1d',
+      },
+      hiddenProjectKeys: new Set(['local:/removed-repo']),
+    }));
+    expect([...hidden].sort()).toEqual(['old-task', 'repo-a-codex', 'repo-b-cc']);
+
+    const snoozed = makeSession({
+      id: 'snoozed-task',
+      snoozedUntil: '2026-11-30T18:00:00.000Z',
+    });
+    expect(isSessionHiddenBySidebarRules(snoozed, baseContext())).toBe(false);
+    expect(isSessionHiddenBySidebarRules(snoozed, baseContext({
+      rules: { ...baseContext().rules, mode: 'inbox' },
+    }))).toBe(true);
+    expect(isSessionHiddenBySidebarRules(
+      { ...snoozed, pinnedAt: '2026-11-29T00:00:00.000Z' },
+      baseContext({ rules: { ...baseContext().rules, mode: 'inbox' } }),
+    )).toBe(false);
+  });
+
+  it('filters IM tasks across all origins with hideIm and persists hideIm per mode', () => {
+    const tasks: Session[] = [
+      makeSession({ id: 'desktop', source: 'desktop' }),
+      makeSession({ id: 'personal-feishu', source: 'feishu' }),
+      makeSession({ id: 'official-x', source: 'x' }),
+      makeSession({ id: 'official-slack', source: 'desktop', imChannel: 'slack' }),
+      makeSession({ id: 'plugin-wechat', source: 'plugin', imChannel: 'wechat' }),
+      makeSession({ id: 'plugin-plain', source: 'plugin' }),
+      makeSession({ id: 'bot-im', source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' } }),
+      makeSession({ id: 'bot-group', source: 'bot', companion: { id: 'b1', role: 'group' } }),
+    ];
+
+    const kept = filterSidebarTasks(
+      tasks,
+      { hideAutomations: false, hideIm: true, hideTaskCreated: false, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['desktop', 'plugin-plain', 'bot-group']);
+
+    const pinnedIm = makeSession({ id: 'pinned-wechat', source: 'plugin', imChannel: 'wechat', pinnedAt: '2026-11-29T00:00:00.000Z' });
+    const ctx = {
+      rules: {
+        mode: 'tasks' as const,
+        hideAutomations: false,
+        hideIm: true,
+        hideTaskCreated: false,
+        creators: 'all' as const,
+        projects: 'all' as const,
+        vendor: 'all' as const,
+        lastActivity: 'all' as const,
+      },
+      hiddenProjectKeys: new Set<string>(),
+      pinnedProjectKeys: new Set<string>(),
+      taskCreatorIndex: emptyCreators,
+      localPlatform: 'darwin',
+    };
+    expect(isSessionHiddenBySidebarRules(tasks[4], ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(pinnedIm, ctx)).toBe(false);
+    expect(sidebarHideCount({ creators: 'all', hideAutomations: false, hideIm: true, hideTaskCreated: false })).toBe(1);
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    expect(loadGroupIm()).toBe(true);
+    persistGroupIm(false);
+    expect(loadGroupIm()).toBe(false);
+
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'tasks');
+    expect(loadHideIm('tasks')).toBe(true);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'inbox');
+    persistHideIm(false, 'tasks');
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(true);
+  });
+
+  it('keeps manual follow-up desktop tasks visible when hideAutomations is enabled while hiding scheduler tasks', () => {
+    const prFollowUp = makeSession({
+      id: 'pr-15717',
+      title: '#15717 PR follow-up',
+      source: 'desktop',
+    });
+    const remoteFollowUp = makeSession({
+      id: 'pr-1961',
+      title: '#1961 Remote PR follow-up',
+      source: 'desktop',
+      deviceLinkDeviceId: 'remote-mac',
+    });
+    const scheduled = makeSession({
+      id: 'sched-daily',
+      title: 'Daily digest',
+      source: 'scheduler',
+    });
+
+    const kept = filterSidebarTasks(
+      [prFollowUp, remoteFollowUp, scheduled],
+      { hideAutomations: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['pr-15717', 'pr-1961']);
+
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const ctx = baseContext({
+        rules: { ...baseContext().rules, mode, hideAutomations: true },
+      });
+      expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(remoteFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(scheduled, ctx)).toBe(true);
+    }
+  });
+
+  it('keeps task-created sessions visible when awaiting user action or errored under hideTaskCreated in tasks and inbox modes', () => {
+    const childOrigin = { kind: 'session' as const, sessionId: 'parent', title: 'Parent' };
+    const localPermission = makeSession({ id: 'child-perm', createdBySession: childOrigin });
+    const localQuestion = makeSession({ id: 'child-question', createdBySession: childOrigin });
+    const localError = makeSession({ id: 'child-error', createdBySession: childOrigin });
+    const localUrgent = makeSession({ id: 'child-urgent', createdBySession: childOrigin });
+    const localInterrupted = makeSession({
+      id: 'child-interrupted',
+      createdBySession: childOrigin,
+      activeTurnStartedAt: 5_000,
+      interruptedTurnStartedAt: 5_000,
+      lastTurnEndedAt: 4_000,
+    });
+    const localFailedWorktree = makeSession({ id: 'child-failed-worktree', createdBySession: childOrigin });
+    const localIssueConfirm = makeSession({ id: 'child-issue-confirm', createdBySession: childOrigin });
+    const localRunning = makeSession({ id: 'child-running', createdBySession: childOrigin });
+    const localDone = makeSession({ id: 'child-done', createdBySession: childOrigin });
+    const localStaleError = makeSession({ id: 'child-stale-error', createdBySession: childOrigin });
+    const localIdle = makeSession({ id: 'child-idle', createdBySession: childOrigin });
+    const remoteAwaiting = makeSession({
+      id: 'remote-child-awaiting',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteWaitingRow = makeSession({
+      id: 'remote-child-waiting-row',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteFailedSchedule = makeSession({
+      id: 'remote-child-failed-schedule',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteError = makeSession({
+      id: 'remote-child-error',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteDone = makeSession({
+      id: 'remote-child-done',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteCollidingLocalUrgent = makeSession({
+      id: 'child-urgent',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const autoAwaiting = makeSession({ id: 'auto-awaiting', source: 'scheduler' });
+    const imError = makeSession({ id: 'im-error', source: 'feishu' });
+
+    const remoteActivityMap = new Map([
+      ['remote-child-awaiting', { phase: 'needs-interaction' as const, interactionKind: 'permission', attention: true }],
+      ['remote-child-error', { phase: 'error' as const, attention: true }],
+      ['remote-child-done', { phase: 'completed' as const, attention: true }],
+    ]);
+    const attention: SidebarTaskAttentionSignals = {
+      attentionKinds: new Map([
+        ['child-question', 'awaiting'],
+        ['child-done', 'done'],
+        ['auto-awaiting', 'awaiting'],
+        ['im-error', 'error'],
+      ]),
+      urgentSessionIds: new Set(['child-urgent']),
+      localActivities: new Map([
+        ['child-perm', { phase: 'needs-interaction', interactionKind: 'permission', attention: true }],
+        ['child-error', { phase: 'error', attention: true }],
+        ['child-running', { phase: 'running', attention: false }],
+        ['child-done', { phase: 'completed', attention: true }],
+        ['child-stale-error', { phase: 'error', attention: false }],
+      ]),
+      remoteActivities: (sessionId) => remoteActivityMap.get(sessionId),
+      remoteWaitingRows: new Set([sessionRowKey(remoteWaitingRow)]),
+      remoteFailedScheduleRows: new Set([sessionRowKey(remoteFailedSchedule)]),
+      failedWorktreeSessionIds: new Set(['child-failed-worktree']),
+      pendingIssueConfirmSessionIds: new Set(['child-issue-confirm']),
+    };
+
+    const allSessions = [
+      localPermission,
+      localQuestion,
+      localError,
+      localUrgent,
+      localInterrupted,
+      localFailedWorktree,
+      localIssueConfirm,
+      localRunning,
+      localDone,
+      localStaleError,
+      localIdle,
+      remoteAwaiting,
+      remoteWaitingRow,
+      remoteFailedSchedule,
+      remoteError,
+      remoteDone,
+      remoteCollidingLocalUrgent,
+      autoAwaiting,
+      imError,
+    ];
+
+    const kept = filterSidebarTasks(
+      allSessions,
+      { hideAutomations: true, hideIm: true, hideTaskCreated: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+      now,
+      attention,
+    );
+    expect(kept.map((s) => `${s.deviceLinkDeviceId ?? 'local'}:${s.id}`)).toEqual([
+      'local:child-perm',
+      'local:child-question',
+      'local:child-error',
+      'local:child-urgent',
+      'local:child-interrupted',
+      'local:child-failed-worktree',
+      'local:child-issue-confirm',
+      'dev-1:remote-child-awaiting',
+      'dev-1:remote-child-waiting-row',
+      'dev-1:remote-child-failed-schedule',
+      'dev-1:remote-child-error',
+    ]);
+
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const hidden = collectSidebarHiddenSessionIds(
+        allSessions.filter((s) => s !== remoteCollidingLocalUrgent),
+        baseContext({
+          rules: {
+            ...baseContext().rules,
+            mode,
+            hideAutomations: true,
+            hideIm: true,
+            hideTaskCreated: true,
+          },
+          attention,
+        }),
+      );
+      expect([...hidden].sort()).toEqual([
+        'auto-awaiting',
+        'child-done',
+        'child-idle',
+        'child-running',
+        'child-stale-error',
+        'im-error',
+        'remote-child-done',
+      ]);
+    }
+  });
+
+  it('keeps a case-variant Windows UNC task visible under the selected project filter with peer platform known', () => {
+    const session = makeSession({
+      id: 'unc-task',
+      deviceLinkDeviceId: 'windows',
+      workingDir: '//SERVER/Share/Repo',
+      projectDir: '//SERVER/Share/Repo',
+    });
+    const scope = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([['windows', { platform: 'win32' }]]),
+    };
+    const ctx = baseContext({
+      localPlatform: scope,
+      rules: {
+        ...baseContext().rules,
+        projects: ['device:windows://server/share/repo'],
+      },
+    });
+    expect(isSessionHiddenBySidebarRules(session, ctx)).toBe(false);
+  });
+
 });

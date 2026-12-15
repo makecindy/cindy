@@ -1,0 +1,1 @@
+插件控制点手册补充 `did-tool-result` 的大载荷契约：原文由宿主收存（Pi 写 agent home、Claude 写系统临时目录），插件只收到预览与句柄，用 `host.call('lifecycle', { action: 'original' })` 按页读回；结果正文已被替换为预览后，插件不得再部分改写。同一节补充 `onFailure: 'skip-optimization'`：纯优化钩子失败时原结果照常交给模型。

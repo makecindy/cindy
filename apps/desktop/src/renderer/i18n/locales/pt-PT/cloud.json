@@ -90,12 +90,6 @@
     "authTrial": "Apenas uma demonstração interativa. Não é aberto nenhum site de terceiros nem é ligada nenhuma conta real.",
     "authConnected": "Ligado",
     "authDisconnected": "Sem ligação",
-    "cliDetect": {
-      "groupLabel": "CLIs na Cloud Cindy",
-      "action": "Utilizar essa conta",
-      "hintLoggedIn": "{{cli}} tem sessão iniciada na Cloud Cindy. Pode ligar-se com essa conta",
-      "hintInstalled": "{{cli}} está instalado na Cloud Cindy"
-    },
     "mcpCredentials": "Autenticação",
     "mcpCredentialsAfterSave": "Após guardar, adicione as credenciais em Autenticação.",
     "mcpClearCredentialsBeforeUrl": "Remova o token e os cabeçalhos guardados antes de alterar o URL.",
@@ -222,7 +216,8 @@
       "offeredScheduledOnly": "Atual: {{version}}. A atualização será feita automaticamente durante o horário de atualização.",
       "badgeScheduled": "Agendada",
       "sleepAfterUpdate": "Pode ser suspensa após a atualização",
-      "wakeAfterUpdate": "Pode ser despertada após a atualização"
+      "wakeAfterUpdate": "Pode ser despertada após a atualização",
+      "retiredBadge": "Deixou de ser atribuído"
     },
     "onboarding": {
       "subtitle": "Obtenha e faça a gestão da sua Cloud Cindy",
@@ -271,6 +266,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "Atingiu o seu limite de Cloud Cindy. Peça a um administrador para o aumentar.",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "Esta Cloud Cindy foi transferida para outra pessoa e já não pode ser despertada. Contacte um administrador se ainda precisar dela.",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "Os ficheiros transferidos estão a ser copiados. A Cloud Cindy volta a estar disponível dentro de alguns minutos."
+    },
+    "piKernel": {
+      "title": "Gestão de versões do Pi",
+      "selectionInvalid": "A versão selecionada não está disponível. Instale uma versão para recuperar.",
+      "current": "Versão atual: {{version}}",
+      "notInstalled": "Não está instalada nenhuma versão do Pi",
+      "restartRequired": "Reinicia o serviço em segundo plano da Cindy após a instalação.",
+      "refresh": "Atualizar",
+      "source": "Origem",
+      "official": "Oficial",
+      "upstream": "Upstream",
+      "version": "Versão",
+      "versionPlaceholder": "ex.: 0.1.2",
+      "install": "Instalar",
+      "error": "Não foi possível ler a gestão de versões do Pi.",
+      "installFailed": "A instalação falhou."
     }
   }
 }

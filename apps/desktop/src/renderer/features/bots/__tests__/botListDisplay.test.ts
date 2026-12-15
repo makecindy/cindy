@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   botListSubtitle,
+  botListSubtitleText,
   botListTimestampAt,
   formatBotListTimestamp,
   formatBotUnreadBadge,
@@ -60,13 +61,34 @@ describe('Bots list subtitle fallback chain', () => {
   });
 });
 
-/**
- * 行时间要包含「正在干活」这件事。
- *
- * 委派与定时任务跑起来不产生消息,只看 lastMessageAt 的话,一个接了 20 分钟活的
- * 伙伴在列表里显示成「20 分钟前」——看着像闲着,而第二行同时写着「正在输入…」,
- * 两者自相矛盾。判据同 Hermes 名单行的 rowAgeTs(#90268)。
- */
+describe('Bots list subtitle sources across computers', () => {
+  it('reads the remote roster preview and collapses it to one line', () => {
+    expect(
+      botListSubtitle({ preview: '  Remote\n reply  ', description: 'Remote steward' }),
+    ).toEqual({ kind: 'message', text: 'Remote reply' });
+  });
+
+  it.each([
+    ['blank preview', { preview: '   ', description: '' }],
+    ['blank description', { preview: '', description: ' \n\t ' }],
+    ['zero-width preview', { preview: '\u200B\u200B', description: 'PR steward' }],
+    ['zero-width description', { preview: '', description: '\uFEFF' }],
+    ['missing preview field', { description: '' }],
+    ['nothing at all', {}],
+  ])('never resolves a %s to a blank line', (_label, source) => {
+    const text = botListSubtitleText(source as Parameters<typeof botListSubtitleText>[0], 'Start chat');
+    expect(text).not.toMatch(/^[\s\u200B-\u200D\u2060\uFEFF]*$/);
+  });
+
+  it('descends the same chain: message, description, start-chat prompt', () => {
+    expect(botListSubtitleText({ preview: ' Remote reply ' }, 'Start chat')).toBe('Remote reply');
+    expect(botListSubtitleText({ description: 'Delivery steward' }, 'Start chat')).toBe('Delivery steward');
+    expect(botListSubtitleText({ preview: '   ', description: '   ' }, 'Start chat')).toBe('Start chat');
+    expect(botListSubtitleText({ lastMessagePreview: '\u200B', description: 'Delivery steward' }, 'Start chat'))
+      .toBe('Delivery steward');
+  });
+});
+
 describe('botListTimestampAt', () => {
   const NOW = new Date('2026-08-24T14:30:00').getTime();
   const TWENTY_MIN_AGO = NOW - 20 * 60 * 1000;

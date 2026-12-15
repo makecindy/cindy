@@ -1,4 +1,3 @@
-/** An IPC lifecycle failure does not establish whether the OS opened the path. */
 export interface OpenPathResult {
   success: boolean;
   error?: string;

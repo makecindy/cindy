@@ -1,15 +1,3 @@
-/**
- * ResourceUsageWindowLayout —— 资源用量独立子窗口的根组件
- * (路由 `/resource-usage-window`)。
- *
- * 窗口由 main/resource-usage-window/window.ts 打开
- * (`?resourceUsageWindow=1`),本组件:
- * - 画 46px 自绘 chrome:整条 drag region;mac 左端红绿灯让位、
- *   win 右端 WindowControls(close 按 sender 解析 = 只关本窗)
- * - 内容区直接用 ResourceUsageBody(永远以本机身份渲染)
- * - ⌘W / Ctrl+W:关本窗
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity } from 'lucide-react';
@@ -52,13 +40,9 @@ export function ResourceUsageWindowLayout() {
   const presentationReadyAttemptRef = useRef(0);
   const presentationReadyRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const presentationReadyDisposedRef = useRef(false);
-  // Windows 隐藏预热只挂载 renderer，不触发 OS 进程扫描；用户显式打开后由 Main
-  // 发送 true。其他平台保留现有首份快照预热行为。
   const [samplingActive, setSamplingActive] = useState(
     window.electronAPI.platform !== 'win32',
   );
-  // BrowserWindow hide 后 Chromium 不会继续更新鼠标命中，复用窗口时自绘按钮可能保留
-  // 上一次点击留下的 focus / :hover。隐藏时重建一次 chrome，确保下次 show 从干净状态开始。
   const [windowChromeRevision, setWindowChromeRevision] = useState(0);
 
   useEffect(() => {
@@ -122,10 +106,6 @@ export function ResourceUsageWindowLayout() {
   }, []);
 
   const closeWindow = useCallback(() => {
-    // 走资源窗口专用关闭通道(controller.close → hideWindow + 焦点回归主窗口),
-    // 与快捷键一致;不用通用 windowClose() —— 后者在某些子窗口状态下可能落入主窗口
-    // 关闭流程。#3183:之前鼠标点标题栏 X 与快捷键走两条路径,关闭后焦点回不到主窗口,
-    // 用户感知为"打开用量后无法回去"。
     void window.electronAPI.resourceUsageWindow.close().catch((err) => {
       log.warn('close window failed', err);
     });
@@ -138,7 +118,6 @@ export function ResourceUsageWindowLayout() {
 
   return (
     <div className="flex h-screen flex-col bg-content-area text-foreground">
-      {/* 46px 自绘 chrome */}
       <div
         className="relative flex h-[46px] shrink-0 items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)]"
         style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
@@ -163,7 +142,6 @@ export function ResourceUsageWindowLayout() {
         )}
       </div>
 
-      {/* 内容区:ResourceUsageBody(始终本机,不依赖 session) */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
         <ResourceUsageBody
           state={EMPTY_STATE}
@@ -182,7 +160,6 @@ export function ResourceUsageWindowRoot() {
     <ThemeProvider>
       <FontSettingsProvider>
         <LocaleProvider>
-          {/* No native backdrop bridge in this window: keep its opaque themed canvas. */}
           <WallpaperSettingsProvider desktopBackground={false}>
             <ConfirmDialogProvider>
               <ResourceUsageWindowLayout />

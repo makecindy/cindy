@@ -5,12 +5,6 @@ import {
   type InputHandoffValues,
 } from '@cindy/device-link';
 
-/**
- * 代输入 card model. The snapshot carries step structure only; values the
- * owner types live in the card's local state and leave only through
- * makerTransport.submitInputHandoff.
- */
-
 const PHASES = new Set([
   'reading',
   'ready',
@@ -22,7 +16,6 @@ const PHASES = new Set([
   'expired',
 ]);
 
-/** Light shape check for pushes; the Host is the authority for every field. */
 export function parsePendingInputHandoff(raw: unknown): InputHandoffSnapshot | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
@@ -48,12 +41,10 @@ export function isInputHandoffAwaitingOwner(snapshot: InputHandoffSnapshot | nul
 
 export type InputHandoffTextControl = Extract<InputHandoffControl, { kind: 'text' }>;
 
-/** The fields the owner types into, in screen order. */
 export function textFields(snapshot: InputHandoffSnapshot): InputHandoffTextControl[] {
   return snapshot.controls.filter((control): control is InputHandoffTextControl => control.kind === 'text');
 }
 
-/** Only fields the owner typed into are applied; text already on the screen stays. */
 export function changedValues(
   snapshot: InputHandoffSnapshot,
   draft: InputHandoffValues,
@@ -66,7 +57,6 @@ export function changedValues(
   return out;
 }
 
-/** Standard platform autofill hints so password managers recognize the field. */
 export function autoCompleteFor(control: InputHandoffTextControl): string {
   switch (control.contentType) {
     case 'password':
@@ -120,7 +110,6 @@ export function inputModeFor(
   }
 }
 
-/** Where the value goes, as the owner checks it: a secure site's host (with a lock), otherwise the origin or app. */
 export function inputHandoffPlace(source: InputHandoffSnapshot['source']): { label: string; secure: boolean } {
   const origin = source.origin;
   if (!origin) return { label: source.app, secure: false };
@@ -133,13 +122,11 @@ export type InputHandoffPlaceKind = 'web' | 'terminal' | 'app';
 export const inputHandoffPlaceKind = (snapshot: InputHandoffSnapshot): InputHandoffPlaceKind =>
   snapshot.command ? 'terminal' : snapshot.source.origin ? 'web' : 'app';
 
-/** The dialog opens only on a screen with something for the owner: fields, a picture, a QR code or a sign-in code. */
 export function inputHandoffDialogHasContent(snapshot: InputHandoffSnapshot, heldElsewhere: boolean): boolean {
   if (snapshot.terminal || snapshot.phase !== 'ready' || heldElsewhere) return false;
   return Boolean(snapshot.picture) || isInputHandoffDeviceCode(snapshot.deviceCode) || textFields(snapshot).length > 0;
 }
 
-/** What the dialog asks for: typing, a QR code to scan, a sign-in code to use elsewhere, or a picture of the screen. */
 export function inputHandoffDialogMode(snapshot: InputHandoffSnapshot): 'qr' | 'picture' | 'code' | 'fields' {
   if (snapshot.picture && snapshot.qr === 'scan') return 'qr';
   if (snapshot.picture) return 'picture';

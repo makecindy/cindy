@@ -28,7 +28,6 @@ it('lets Omarchy own menu visibility so the second press closes it', async () =>
   expect(visible).toBe(true);
   await windows.request('omarchyMenu', undefined, 'hyprland:eDP-2', () => true);
   expect(visible).toBe(false);
-  // The same command also works when the menu was opened locally.
   visible = true;
   await windows.request('omarchyMenu', undefined, 'hyprland:eDP-2', () => true);
   expect(visible).toBe(false);

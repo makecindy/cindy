@@ -1,13 +1,14 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
+import { DEFAULT_MEMORY_CONFIG, MemoryError, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
+import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc/botLinkedProjectStoreCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
-import { materializeCompanion } from '../materialize.js';
+import { CompanionRestoreBlockedError, materializeCompanion } from '../materialize.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
-import { createCompanionUploader, valueHash } from '../uploader.js';
+import { COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -28,9 +29,6 @@ function cloud(prefs: Array<{ key: string; value: unknown }>, room: unknown[] = 
 const profilePref = { key: 'companion.profile.v1', value: { name: 'Mia', description: 'helper', soul: 'I am Mia', systemPrompt: 'custom', user: 'Owner likes tea' } };
 
 describe('materializeCompanion', () => {
-  // #12112: fakeLocal.saveSkill accepts bodies the real writer rejected. Unit tier:
-  // restore a 71,560-byte imported skill from the store into a persisted failed takeover,
-  // with both layouts and an existing identical copy (which must still apply enabled).
   it.each([false, true])('recovers a failed takeover with an imported oversized skill (project=%s)', async project => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-takeover-'));
     const sourceDir = path.join(dir, 'source');
@@ -56,7 +54,6 @@ describe('materializeCompanion', () => {
         readSkill: (id, slug) => readBotSkillSource(targetDir, id, slug),
         saveSkill: (id, slug, content, enabled) => saveBotSkillSource(targetDir, id, slug, content, { enabled }),
       });
-      // A previous attempt created the profile but never finished restoring content.
       local.setProfile({ status: 'active', displayName: 'Mia', description: 'helper' });
       const saved = memoryState();
       saved.state.update(actor.externalId, actor.id, entry => { entry.demoted = true; entry.backedUp = true; });
@@ -78,8 +75,6 @@ describe('materializeCompanion', () => {
     }
   });
 
-  // The new local identity lookup is asynchronous: losing the account while it reads must
-  // stop before a backup, profile write or history import (cloud-companions.md §6, unit tier).
   it('fences a local identity check that finishes after the account changed', async () => {
     let current = true;
     const { api } = cloud([{ ...profilePref, value: { ...profilePref.value, templateId: 'cindy' } }]);
@@ -118,9 +113,6 @@ describe('materializeCompanion', () => {
     expect(local.host.rebuildContext).not.toHaveBeenCalled();
   });
 
-  // #9339: existing fakeLocal.restoreMemory accepts every filename, hiding the
-  // digest rejection. Unit tier: real materialize -> service -> isolated storage;
-  // one storage-generated digest plus a curated control must clear demotion.
   it('completes takeover with a storage-generated digest and a curated memory', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-digest-takeover-'));
     try {
@@ -189,8 +181,6 @@ describe('materializeCompanion', () => {
     const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(local.host.createProfile).not.toHaveBeenCalled();
     expect(local.host.updateProfile).toHaveBeenCalledWith({ id: 'bot_mia', name: 'Mia', description: 'helper', identitySource: 'I am Mia', userContextSource: 'Owner likes tea', avatar: '🦊' }, expect.anything());
-    // Deleted in the cloud means deleted here too, so the uploader cannot bring it back;
-    // the copy was backed up first.
     expect(vi.mocked(local.host.removeMemory).mock.calls.map(call => call[1]).sort()).toEqual(['user_edited.md', 'user_never.md', 'user_old.md']);
     expect([...local.memories.keys()].sort()).toEqual(['user_same.md']);
     expect(local.host.restoreMemory).not.toHaveBeenCalled();
@@ -204,7 +194,6 @@ describe('materializeCompanion', () => {
 
   it('forgets what this computer last uploaded to the preferences when the value now comes from the store', async () => {
     const big = { slug: 'brew', content: 'x'.repeat(70_000) };
-    // The preference row still holds another computer's small version; the store has the current one.
     const { api } = fakeApi((route, method) => {
       if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }, { key: 'companion.skill.v1:brew', value: { slug: 'brew', content: 's2' }, revision: 3 }];
       if (route.startsWith('/companion-store/changes')) return { entries: [{ key: 'companion.skill.v1:brew', revision: 2, cursor: '2', hash: valueHash(big), size: 70_000, deleted: false, value: big }], cursor: '2', hasMore: false };
@@ -212,11 +201,9 @@ describe('materializeCompanion', () => {
       throw new Error(`unexpected ${method} ${route}`);
     });
     const { state } = memoryState();
-    // This computer had uploaded the small first version before handing the companion away.
     state.update('bot_mia', 'actor-1', entry => { entry.prefs['companion.skill.v1:brew'] = { hash: valueHash({ slug: 'brew', content: 's1' }), revision: 1, local: true }; });
     const store = createCompanionStore(api, { enabled: () => true });
     await materializeCompanion({ api, store, state, host: fakeLocal().host, actor, roomId: async () => ROOM });
-    // Otherwise editing the skill back to s1 would look already uploaded, and the cloud would keep s2.
     expect(state.bot('bot_mia')?.prefs['companion.skill.v1:brew']).toBeUndefined();
     expect(state.bot('bot_mia')?.stored?.['companion.skill.v1:brew']).toEqual({ hash: storedValueHash(big, 0), revision: 2, local: true });
   });
@@ -270,7 +257,6 @@ describe('materializeCompanion', () => {
 
   it('retries history by room message id, so parts sharing a timestamp are not skipped', async () => {
     const at = 1_700_000_000_000;
-    // Two parts of one split reply share role and time; the first was inserted before a failure.
     const { api } = cloud([profilePref], [roomMessage('m2', 2, 'actor-1', 'part two', at), roomMessage('m1', 1, 'actor-1', 'part one', at)]);
     const local = fakeLocal();
     local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
@@ -308,10 +294,8 @@ describe('materializeCompanion', () => {
     ]);
     expect(result).toMatchObject({ inserted: 2, rebuild: 'rebuilt' });
     expect(local.host.rebuildContext).toHaveBeenCalledOnce();
-    // Imported history never moves the mirror cursor: it stays on the newest row written here.
     expect(state.bot('bot_mia')).toMatchObject({ mirror: { sessionId: 'session-1', createdAt: mirroredAt, id: 'own' } });
     expect(state.bot('bot_mia')?.pendingRebuild).toBeUndefined();
-    // A second run finds everything local and does not rebuild again.
     const again = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(again).toMatchObject({ inserted: 0, rebuild: 'skipped' });
     expect(local.host.rebuildContext).toHaveBeenCalledOnce();
@@ -322,7 +306,6 @@ describe('materializeCompanion', () => {
     const { api } = cloud([profilePref], room);
     const local = fakeLocal();
     local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
-    // Delivered later than the room message was written, under its own client id.
     local.rows.push({ id: 'd', clientId: 'chat-direct:exec-1:m9', role: 'user', content: 'from the phone', agentMeta: null, createdAt: 1_700_000_005_000 });
     const result = await materializeCompanion({ api, state: memoryState().state, host: local.host, actor, roomId: async () => ROOM });
     expect(result.inserted).toBe(0);
@@ -358,7 +341,6 @@ describe('materializeCompanion', () => {
     const { state } = memoryState();
     await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log })).rejects.toThrow('RESTORE_INCOMPLETE');
     expect(log.warn).toHaveBeenCalledWith('Companion content could not be restored', { actorId: 'actor-1', kind: 'memory', code: 'EBUSY' });
-    // Not runnable, so the stale file is never uploaded over the cloud value.
     expect(state.bot('bot_mia')?.demoted).toBe(true);
     expect(state.bot('bot_mia')?.prefs['companion.memory.v1:user_ok.md']?.local).toBe(true);
     expect(state.bot('bot_mia')?.prefs['companion.memory.v1:user_bad.md']).toBeUndefined();
@@ -368,8 +350,52 @@ describe('materializeCompanion', () => {
     await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
     expect(local.memories.get('user_bad.md')).toBe('x');
     expect(state.bot('bot_mia')?.demoted).toBeUndefined();
-    // The never-synced copy was backed up once, not again on the retry.
     expect(backupHome).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['memory error', new MemoryError('shard-too-large', 'body exceeds the limit')],
+    ['plain memory tag', new Error('memory:shard-too-large body exceeds the limit')],
+    ['serialized IPC wrapper', new Error('[INVALID_PARAMS] memory:shard-too-large body exceeds the limit')],
+  ] as const)('blocks strict restore and protects upload keys for a genuine oversized memory (%s)', async (_shape, oversize) => {
+    const oversizedKey = 'companion.memory.v1:project_big.md';
+    const { api } = cloud([profilePref,
+      { key: 'companion.memory.v1:user_ok.md', value: { filename: 'user_ok.md', content: 'ok' } },
+      { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } }]);
+    const local = fakeLocal();
+    vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
+      if (filename === 'project_big.md') throw oversize;
+      local.memories.set(filename, raw);
+    });
+    const { state } = memoryState();
+    let caught: unknown;
+    try {
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CompanionRestoreBlockedError);
+    expect((caught as CompanionRestoreBlockedError).versions.get(oversizedKey)).toEqual({ prefRevision: 3, storeRevision: 0 });
+    expect(state.bot('bot_mia')?.demoted).toBe(true);
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(oversizedKey);
+    expect(state.bot('bot_mia')?.prefs['companion.memory.v1:user_ok.md']?.local).toBe(true);
+  });
+
+  it('still throws RESTORE_INCOMPLETE when oversized memory fails alongside a transient failure', async () => {
+    const oversizedKey = 'companion.memory.v1:project_big.md';
+    const { api } = cloud([profilePref,
+      { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } },
+      { key: 'companion.memory.v1:user_busy.md', value: { filename: 'user_busy.md', content: 'busy' } }]);
+    const local = fakeLocal();
+    vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
+      if (filename === 'project_big.md') throw new Error('[INVALID_PARAMS] memory:shard-too-large body 9032 bytes > 硬上限 8192');
+      if (filename === 'user_busy.md') throw new Error('EBUSY');
+      local.memories.set(filename, raw);
+    });
+    const { state } = memoryState();
+    await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM })).rejects.toThrow('RESTORE_INCOMPLETE');
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(oversizedKey);
+    expect(state.bot('bot_mia')?.demoted).toBe(true);
   });
 
   it('stays demoted when the cloud avatar cannot be restored, and backs the copy up only once', async () => {
@@ -396,9 +422,6 @@ describe('materializeCompanion', () => {
     expect(local.host.createProfile).not.toHaveBeenCalled();
   });
 
-  // 2026-11-25 resilient explicit take-over: when allowed without a cloud profile snapshot,
-  // rebuild from default/local profile data, keep synced memories & history, skip failing secondary
-  // items without marking them local (so cloud originals are never tombstoned), and record notices.
   it('completes resilient take-over without a cloud profile snapshot, tolerating partial content failures and missing models', async () => {
     const { api } = cloud([
       { key: 'companion.memory.v1:user_ok.md', value: { filename: 'user_ok.md', content: 'ok' } },
@@ -431,9 +454,118 @@ describe('materializeCompanion', () => {
     }), expect.anything());
   });
 
-  // #12777: exercise the real restore -> persisted state -> uploader path (unit tier).
-  // A failed local write can leave a previously synced file missing, or leave stale data
-  // behind after a cloud deletion. Neither can become a cloud edit on upload.
+  it.each(['transient', 'oversized'] as const)('persists partial restore and upload protection before a resilient session failure (%s memory)', async failure => {
+    const okKey = 'companion.memory.v1:user_ok.md';
+    const badKey = 'companion.memory.v1:user_bad.md';
+    const content = failure === 'oversized' ? 'x'.repeat(9032) : 'bad';
+    const restoreError = failure === 'oversized'
+      ? new MemoryError('shard-too-large', 'body 9032 bytes exceeds 8192') : new Error('EBUSY');
+    const { api } = cloud([
+      profilePref,
+      { key: okKey, value: { filename: 'user_ok.md', content: 'ok' } },
+      { key: badKey, value: { filename: 'user_bad.md', content } },
+    ]);
+    let sessionBroken = true;
+    const local = fakeLocal({
+      restoreMemory: vi.fn(async (_bot: string, filename: string, raw: string) => {
+        if (filename === 'user_bad.md') throw restoreError;
+        local.memories.set(filename, raw);
+      }),
+      ensureCanonicalSession: vi.fn(async () => {
+        if (sessionBroken) throw new Error('SESSION_MODEL_UNAVAILABLE');
+        return 'session-1';
+      }),
+    });
+    const saved = memoryState();
+    await expect(materializeCompanion({
+      api, state: saved.state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+    })).rejects.toThrow('SESSION_MODEL_UNAVAILABLE');
+
+    const raw = saved.files.get('state.json');
+    expect(raw).toBeDefined();
+    const { state } = memoryState(raw);
+    const persisted = state.bot('bot_mia');
+    expect(persisted?.demoted).toBe(true);
+    expect(persisted?.prefs[okKey]?.local).toBe(true);
+    expect(persisted?.prefs[badKey]).toBeUndefined();
+    expect(persisted?.restoreBlockedKeys).toContain(badKey);
+    expect(persisted?.arrivalNotices).toEqual(expect.arrayContaining(['permissions', 'partial_content']));
+
+    sessionBroken = false;
+    await materializeCompanion({
+      api, state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+    });
+    expect(state.bot('bot_mia')?.demoted).toBeUndefined();
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(badKey);
+    expect(state.bot('bot_mia')?.prefs[okKey]?.local).toBe(true);
+  });
+
+  it.each([
+    { stage: 'session', fromStore: false },
+    { stage: 'history', fromStore: true },
+  ])('preserves an unsynced local workbench after a restart and $stage retry', async ({ stage, fromStore }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-workbench-retry-'));
+    const { externalId: botId } = actor;
+    const self = 'desk';
+    const localPath = path.join(dir, 'local-project');
+    const remotePath = '/cloud-project';
+    const remote = { directories: [{ path: remotePath, deviceId: 'laptop' }], tasks: { 'pr:remote': { title: 'Cloud task' } } };
+    let failing = true;
+    const { api } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') {
+        return [{ ...profilePref, revision: 1 }, ...(!fromStore ? [{ key: COMPANION_WORKBENCH_KEY, value: remote, revision: 2 }] : [])];
+      }
+      if (route.startsWith('/companion-store/changes') && fromStore) return {
+        entries: [{ key: COMPANION_WORKBENCH_KEY, revision: 2, cursor: '1', hash: valueHash(remote), size: 100, deleted: false, value: remote }],
+        cursor: '1', hasMore: false,
+      };
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        if (failing && stage === 'history') throw new Error('HISTORY_OFFLINE');
+        return [];
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal({
+      ensureCanonicalSession: async () => {
+        if (failing && stage === 'session') throw new Error('SESSION_MODEL_UNAVAILABLE');
+        return 'session-1';
+      },
+      applyWorkbench: (id, value, fence, options) =>
+        mergeCompanionWorkbench(dir, id, self, value, { ...options, assertCurrent: () => fence.assertCurrent() }),
+    });
+    local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    const saved = memoryState();
+    const restore = (state: typeof saved.state) => materializeCompanion({
+      api, state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+      ...(fromStore ? { store: createCompanionStore(api, { enabled: () => true }) } : {}),
+    });
+    const expectBothWorkbenches = async () => {
+      const current = await readCompanionWorkbench(dir, botId, self);
+      expect(current.directories.map(row => row.path)).toEqual([localPath, remotePath]);
+      expect(Object.keys(current.tasks)).toEqual(['pr:local', 'pr:remote']);
+    };
+    try {
+      await mergeCompanionWorkbench(dir, botId, self, {
+        directories: [{ path: localPath, deviceId: self }], tasks: { 'pr:local': { title: 'Local task' } },
+      });
+      await expect(restore(saved.state)).rejects.toThrow(stage === 'session' ? 'SESSION_MODEL_UNAVAILABLE' : 'HISTORY_OFFLINE');
+      await expectBothWorkbenches();
+
+      const raw = saved.files.get('state.json');
+      expect(raw).toBeDefined();
+      const { state } = memoryState(raw);
+      expect(state.isDemoted(botId)).toBe(true);
+      failing = false;
+      await restore(state);
+      await expectBothWorkbenches();
+      expect(state.isDemoted(botId)).toBe(false);
+      const completed = state.bot(botId);
+      expect((fromStore ? completed?.stored : completed?.prefs)?.[COMPANION_WORKBENCH_KEY]).toMatchObject({ revision: 2, local: true });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('keeps failed restore keys off the wire after restart (cloud deleted: %s)', async deleted => {
     const filename = 'user_failed.md';
     const key = `companion.memory.v1:${filename}`;
@@ -490,7 +622,6 @@ describe('materializeCompanion', () => {
     const { state } = memoryState();
     const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(result.inserted).toBe(60);
-    // The copy's own older conversation is behind the cursor: it never goes up to the room.
     expect(state.bot('bot_mia')?.mirror).toMatchObject({ id: 'own-last', createdAt: 1_600_000_000_000 });
   });
 
@@ -552,7 +683,6 @@ describe('materializeCompanion', () => {
   });
 
   it('imports the whole room, in message-time order', async () => {
-    // The second page holds older history that arrived later (seq after the first page).
     const page1 = Array.from({ length: 100 }, (_, i) => roomMessage(`n${i}`, 300 - i, 'human', `new ${i}`, 50_000 - i));
     const page2 = [roomMessage('old', 100, 'human', 'oldest', 1_000)];
     const { api } = fakeApi((route, method) => {
@@ -581,7 +711,6 @@ describe('materializeCompanion', () => {
     await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(applyRoutines).toHaveBeenCalledWith('bot_mia', [routine], ['routine-gone'], expect.anything());
     expect(applyWorkbench).toHaveBeenCalledWith('bot_mia', workbench, expect.anything(), { replace: false });
-    // Teammates keep no todos: an older computer's rows are left alone.
     expect(state.bot('bot_mia')?.prefs['companion.todo.v1:todo:1']).toBeUndefined();
   });
 
@@ -598,9 +727,6 @@ describe('materializeCompanion', () => {
     expect(applyWorkbench).not.toHaveBeenCalled();
   });
 
-  // Teammate V2 (cloud-companions.md §2.1): the project's rules and automations arrive from the new
-  // keys and become values this computer holds (so its later deletions upload as tombstones); a
-  // failure keeps the copy demoted for a retry, like the other parts.
   it('hands a V2 teammate\'s rules and automations to the project, and stays demoted when they fail', async () => {
     const automation = { config: { id: 'daily', name: 'Daily', prompt: 'p', cronExpr: '0 9 * * *' }, paused: true, originDeviceId: 'laptop' };
     const prefs = [profilePref, { key: 'companion.project-rules.v1', value: { content: '# rules' } },
@@ -628,6 +754,27 @@ describe('materializeCompanion', () => {
     expect(state.bot('bot_mia')?.demoted).toBe(true);
   });
 
+  it('keeps an unsupported automation in the cloud when its sibling is installed', async () => {
+    const readyKey = 'companion.automation.v1:daily';
+    const unsupportedKey = 'companion.automation.v1:other-device';
+    const value = (id: string) => ({ config: { id, name: id, prompt: 'p', cronExpr: '0 9 * * *' }, paused: false });
+    const { api } = cloud([profilePref, { key: readyKey, value: value('daily') },
+      { key: unsupportedKey, value: value('other-device') }]);
+    const { state } = memoryState();
+    const { host } = fakeLocal({ applyAutomations: vi.fn(async () => new Map([['other-device', 'agent-location' as const]])) });
+    await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM });
+    const entry = state.bot('bot_mia');
+    expect(entry?.demoted).toBeUndefined();
+    expect(entry?.prefs[readyKey]).toMatchObject({ local: true });
+    expect(entry?.prefs[unsupportedKey]?.local).not.toBe(true);
+    expect(entry?.restoreBlockedKeys).toEqual([unsupportedKey]);
+    expect(entry?.automationRestoreIssues).toEqual({ [unsupportedKey]: 'agent-location' });
+    const updated = fakeLocal({ applyAutomations: vi.fn(async () => new Map()) });
+    await materializeCompanion({ api, state, host: updated.host, actor, roomId: async () => ROOM });
+    expect(state.bot('bot_mia')?.automationRestoreIssues).toBeUndefined();
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toBeUndefined();
+  });
+
   describe('capability setup', () => {
     const capabilitiesPref = (value: unknown) => ({ key: 'companion.capabilities.v1', value });
     const setup = (overrides: Parameters<typeof fakeLocal>[0] = {}) => {
@@ -641,7 +788,6 @@ describe('materializeCompanion', () => {
       const { local, state } = setup();
       const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
       expect(local.host.createProfile).toHaveBeenCalledWith(expect.objectContaining({ templateId: 'cindy' }), expect.anything());
-      // Whatever the cloud holds is handed over as read; the permission level is not part of it.
       expect(local.host.applyCapabilities).toHaveBeenCalledWith('bot_mia',
         { skills: ['a'], skillMode: 'allowlist', mcpServers: ['gone-here'], mcpMode: 'allowlist', memory: false }, expect.anything());
       expect(result.notices).toEqual(['permissions']);
@@ -676,7 +822,6 @@ describe('materializeCompanion', () => {
       const { local, state } = setup({ applyCapabilities: vi.fn(async () => { if (fail) throw new Error('DB_BUSY'); return []; }) });
       await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM })).rejects.toThrow('RESTORE_INCOMPLETE');
       expect(state.bot('bot_mia')?.demoted).toBe(true);
-      // The copy exists now, so the retry no longer sees it as new.
       fail = false;
       const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
       expect(result.notices).toEqual(['permissions']);
@@ -755,7 +900,6 @@ describe('skill files on take-over', () => {
     await gone.run;
     expect(gone.fetched).toEqual([null]);
     expect(gone.state.bot('bot_mia')?.demoted).toBeUndefined();
-    // Not having it here is no deletion: the next upload still says it exists, so the home keeps its copy.
     expect(gone.state.bot('bot_mia')?.skillFileGaps).toEqual({ brew: { omitted: ['run.sh'] } });
     const older = await take([skill, list], vi.fn(async () => { throw Object.assign(new Error('MEDIA_NOT_FOUND'), { status: 404 }); }), [{ path: 'run.sh', sha256: 'old' }]);
     await older.run;

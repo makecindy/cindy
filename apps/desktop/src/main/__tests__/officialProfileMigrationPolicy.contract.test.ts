@@ -1,6 +1,3 @@
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. No new input or assertion is introduced here.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';

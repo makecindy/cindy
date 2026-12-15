@@ -78,6 +78,14 @@ it.each(['host', 'server'])('requires a compatible native %s before writing priv
   expect(state.start).not.toHaveBeenCalled();
   expect(state.stop).not.toHaveBeenCalled();
 });
+it.each([true, false])('serves a load publisher according to the bound Session mode (%s)', async hasDocumentMode => {
+  const readyWhen = hasDocumentMode ? 'document-load' : undefined;
+  const view = await prepareMcpAppNativeDocument({ ...document, readyWhen }, 'view-key', true);
+  try {
+    const html = state.files.get("file:///cache/mcp-apps/" + "01".repeat(24) + "/0");
+    expect(html?.includes('data-cindy-resource-presented')).toBe(hasDocumentMode);
+  } finally { await view.close(); }
+});
 it("serves complete App HTML and its exact CSP on a different origin from the trusted proxy", async () => {
   const view = await prepareMcpAppNativeDocument(document, "native-key");
   expect(new URL(view.source.uri).origin).not.toBe(
@@ -149,6 +157,29 @@ it.each(['onerror', 'onblocked'])('does not load an App when storage deletion si
   await result;
   expect(replace).not.toHaveBeenCalled();
 });
+it('reports an outdated Android WebView without opening the page when IndexedDB cannot list databases', async () => {
+  const view = await prepareMcpAppNativeDocument(document, 'native-key');
+  try {
+    const root = 'file:///cache/mcp-apps/' + '01'.repeat(24);
+    const probe = state.files.get(root + '/1')!.split('<script>')[1].split('</script>')[0];
+    const postMessage = vi.fn();
+    const indexedDB = { deleteDatabase: vi.fn() };
+    const replace = vi.fn();
+    new Script(probe).runInNewContext({ indexedDB, window: { ReactNativeWebView: { postMessage } } });
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+      key: 'native-key',
+      message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-webview-update-required' },
+    }));
+
+    const bootstrap = state.files.get(root + '/2')!.split('<script>')[1].split('</script>')[0];
+    await new Script(bootstrap).runInNewContext({
+      indexedDB, localStorage: { clear() {} }, sessionStorage: { clear() {} }, location: { replace },
+    });
+    expect(replace).not.toHaveBeenCalled();
+  } finally {
+    await view.close();
+  }
+});
 it.each([1, 2])(
   "reclaims every attempted server and the private cache when start %s fails",
   async (failed) => {
@@ -192,7 +223,6 @@ it("waits for every server to stop before removing its files, even when one stop
   expect(state.removed).toHaveLength(1);
 });
 
-// Unit: real JS manifest/cache path; old-host cases do not cover SDK routing or cleanup.
 it('routes the executor SDK in the App origin and cleans it up with the View', async () => {
   const sdk = { source: 'export class App {}' };
   const view = await prepareMcpAppNativeDocument({ ...document, html: '<script type="module">import "@modelcontextprotocol/ext-apps";window.app=true</script>', sdk }, 'native-key');
@@ -210,7 +240,6 @@ it('routes both optional Cindy state modules through the existing native asset l
   const sdk = { source: 'export class App {}', addons: { 'cindy/view-state': { source: 'export function createViewState(){}', reactSource: 'export function createViewStateHooks(){}' } } };
   let manifest: string[][] = [];
   state.start.mockImplementationOnce(async (_root, _entry, token, _csp, entries: string[][]) => {
-    // Capture at the native call, not the mutable array retained by the mock.
     manifest = entries.map(row => [...row]);
     const root = 'file:///cache/mcp-apps/' + '01'.repeat(24);
     expect(state.files.get(root + '/4')).toBe(sdk.addons['cindy/view-state'].source);
@@ -227,7 +256,6 @@ it('routes both optional Cindy state modules through the existing native asset l
   await view.close();
 });
 
-// Lead R6 cross-end compatibility: invalid optional SDK bytes must not add a broken route.
 it('ignores malformed optional SDK metadata on the phone', async () => {
   const view = await prepareMcpAppNativeDocument({ ...document, sdk: { source: 7 } } as never, 'native-key');
   expect(state.start.mock.calls[0][4]).toEqual([['initialize.html', '2', 'text/html'], ['resource.html', '0', 'text/html']]);
@@ -245,8 +273,6 @@ it('ignores malformed addons while keeping the official SDK on an older payload'
   await view.close();
 });
 
-// #10431 unit: execute the mobile resource's real focus listener. Existing server
-// manifest tests cannot prove that geometry (and no input value) reaches reveal.
 it('reports editable focus geometry and blur through the existing resource bridge', () => {
   const listeners = new Map<string, () => void>();
   const postMessage = vi.fn();
@@ -263,8 +289,6 @@ it('reports editable focus geometry and blur through the existing resource bridg
   expect(postMessage.mock.calls[1][0].params).toBeNull();
 });
 
-// #10856 review, unit: a 500px textarea cannot fit above a 300px keyboard viewport.
-// The existing whole-field test misses caret movement without input and internal scrolling.
 it('reports the textarea caret line after selection and scroll changes without exposing text', () => {
   const frame = globalThis.document.createElement('iframe');
   globalThis.document.body.appendChild(frame);
@@ -293,7 +317,6 @@ it('reports the textarea caret line after selection and scroll changes without e
     flush();
     expect(postMessage.mock.lastCall![0]).toEqual({ jsonrpc: '2.0', method: 'ui/notifications/cindy-mobile-focus', params: { top: 552, bottom: 576 } });
     expect(prefixes.at(-1)).toBe('private draft');
-    // A backward selection reveals its moving start, not the fixed end.
     field.setSelectionRange(2, 10, 'backward');
     lineTop = 210;
     window.document.dispatchEvent(new window.Event('selectionchange'));
@@ -308,9 +331,6 @@ it('reports the textarea caret line after selection and scroll changes without e
   } finally { rangeSpy.mockRestore(); frame.remove(); }
 });
 
-// Unit: rich editable content uses the moving selection endpoint, even for a
-// backward selection. Enter's empty BR line and a completely empty editor must
-// also reveal one line, rather than the entire oversized field.
 it('reveals the contenteditable caret, a new empty line and an empty editor', () => {
   const frame = globalThis.document.createElement('iframe');
   globalThis.document.body.appendChild(frame);
@@ -365,9 +385,6 @@ it('reveals the contenteditable caret, a new empty line and an empty editor', ()
   } finally { rangeSpy.mockRestore(); frame.remove(); }
 });
 
-// iOS WKWebView can consume a drag for a 2px rounding difference. The native
-// prop tests do not exercise the served App's CSS, or growth past the 5000px slot.
-// Unit: run the prepared resource in a DOM and supply the viewport/layout metrics.
 it('hands a fitting iOS document to the conversation and restores scrolling when it outgrows the viewport', async () => {
   state.os = 'ios';
   await prepareMcpAppNativeDocument(document, 'native-key');
@@ -386,8 +403,6 @@ it('hands a fitting iOS document to the conversation and restores scrolling when
       scrollHeight: { get: () => height },
       scrollWidth: { get: () => width },
     });
-    // jsdom has no layout or cascade-layer support. Exercise the actual
-    // stylesheet's media switch here; WKWebView verifies pan ownership.
     if (script) new Script(script.textContent!).runInNewContext({
       window: win, document: doc, innerHeight: 2198, innerWidth: 360,
       getComputedStyle: win.getComputedStyle.bind(win),
@@ -418,9 +433,6 @@ it('hands a fitting iOS document to the conversation and restores scrolling when
   }
 });
 
-// iOS confirm card, unit: the focus-geometry tests do not cover WebKit's focus
-// zoom threshold. Exercise the prepared 13px single-line field and its next
-// focus target. The WKWebView touch fixture verifies the actual pinch range.
 it('uses a readable editing size only for the focused small text input on iOS', async () => {
   state.os = 'ios';
   await prepareMcpAppNativeDocument(document, 'native-key');
@@ -457,4 +469,38 @@ it('uses a readable editing size only for the focused small text input on iOS', 
   } finally {
     iframe.remove();
   }
+});
+
+it('mounts a code package at its original hierarchy with a private list for each View', async () => {
+  const wasm = new Uint8Array([0, 97, 115, 109]);
+  const files = new Map([
+    ['data/测试.json', new Uint8Array([123, 125])],
+    ['code/entry.mjs', new Uint8Array([59])],
+    ['font/regular.woff2', new Uint8Array([1])],
+    ['code/core.wasm', wasm],
+  ]);
+  const viewPackage = { html: '<div id="bundled"></div>', entry: 'pages/文档.html', files, size: 75 };
+  const first = await prepareMcpAppNativeDocument(document, 'key-a', false, viewPackage);
+  const second = await prepareMcpAppNativeDocument(document, 'key-b', false, viewPackage);
+  const [firstSource, firstProxy, secondSource] = state.start.mock.calls;
+  expect(firstSource[0]).not.toBe(secondSource[0]);
+  expect(firstSource[4]).toEqual([
+    ['initialize.html', '2', 'text/html'],
+    ['__cindy/assets/pages/文档.html', '0', 'text/html'],
+    ['__cindy/assets/data/测试.json', '6', 'application/json'],
+    ['__cindy/assets/code/entry.mjs', '7', 'text/javascript'],
+    ['__cindy/assets/font/regular.woff2', '8', 'font/woff2'],
+    ['__cindy/assets/code/core.wasm', '9', 'application/wasm'],
+  ]);
+  expect(firstSource[3]).toBe(document.csp);
+  expect(firstProxy[4]).toEqual([['proxy.html', '1', 'text/html']]);
+  expect(state.files.get('file://' + firstSource[0] + '/9')).toEqual(wasm);
+  const entryPath = '/__cindy/assets/pages/' + encodeURIComponent('文档.html');
+  expect(state.files.get('file://' + firstSource[0] + '/2')).toContain(entryPath);
+  expect(first.documentUrls).toContain(new URL(entryPath, first.resourceUrl).href);
+  await first.close();
+  expect(state.stop).toHaveBeenCalledTimes(2);
+  expect(state.removed).toEqual(['file://' + firstSource[0]]);
+  await second.close();
+  expect(state.stop).toHaveBeenCalledTimes(4);
 });

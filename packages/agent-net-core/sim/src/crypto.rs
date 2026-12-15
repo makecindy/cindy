@@ -1,11 +1,3 @@
-//! 测试用的加密实现：X25519 用 x25519-dalek，认证加密、SHA-256 和 HMAC 用 ring。
-//!
-//! 只在模拟器和测试工具里用。产品里由各平台传入系统自带的实现，核心本身不依赖任何库。
-//! 一次性密钥由确定性的伪随机数生成，模拟才能按种子重放，**不能**用在真实通信里。
-//!
-//! 另外带两项检查，给测试看守核心的行为：同一个密钥下 nonce 必须严格递增（重复就 panic），
-//! 一次性私钥的存活个数（握手完成后必须是 0）。
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
@@ -18,7 +10,6 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::{Peer, Rng};
 
-/// 认证加密算法。
 pub trait Suite {
     const NAME: &'static str;
     fn algorithm() -> &'static aead::Algorithm;
@@ -53,13 +44,11 @@ impl Suite for ChaChaPoly {
     }
 }
 
-/// 给测试看的计数，多个实现可以共用一个。
 #[derive(Default)]
 pub struct Probe {
     pub live_ephemerals: Cell<i64>,
     pub ephemerals_created: Cell<u64>,
     pub packets_sealed: Cell<u64>,
-    /// 做过的 X25519 次数，长期私钥和一次性私钥的都算。握手里最贵的就是它。
     pub dh_operations: Cell<u64>,
 }
 
@@ -106,7 +95,6 @@ impl<S: Suite> TestCrypto<S> {
         }
     }
 
-    /// 长期密钥和一次性密钥都由种子决定。
     pub fn from_seed(seed: u64) -> Self {
         Self::from_secret(random_bytes(&mut Rng::new(seed ^ 0x5717_1C00)), seed)
     }
@@ -116,12 +104,10 @@ impl<S: Suite> TestCrypto<S> {
         self
     }
 
-    /// 接下来的一次性密钥按给定的私钥依次生成，用于对照官方测试向量。
     pub fn script_ephemerals(&self, secrets: &[[u8; 32]]) {
         self.scripted.borrow_mut().extend(secrets.iter().copied());
     }
 
-    /// 测 CPU 时关掉 nonce 检查，否则测到的是检查本身。
     pub fn unchecked(mut self) -> Self {
         self.check_nonces = false;
         self
@@ -131,7 +117,6 @@ impl<S: Suite> TestCrypto<S> {
         self.public
     }
 
-    /// 长期私钥。只给测试模拟“私钥日后泄露”。
     pub fn secret_bytes(&self) -> [u8; 32] {
         self.secret.to_bytes()
     }
@@ -199,7 +184,6 @@ impl<S: Suite> Crypto for TestCrypto<S> {
     }
 
     fn seal(&self, key: &Key, nonce: u64, ad: &[u8], buffer: &mut [u8]) -> [u8; TAG_LEN] {
-        // `u64::MAX` 是 Noise `Rekey` 专用的 nonce，包号到不了，不参与递增检查。
         if self.check_nonces && nonce != u64::MAX {
             let mut last = self.last_nonce.borrow_mut();
             if let Some(&previous) = last.get(&key.bytes) {
@@ -217,16 +201,13 @@ impl<S: Suite> Crypto for TestCrypto<S> {
     }
 }
 
-/// 模拟器里两端都用的握手前言。
 pub const PROLOGUE: &[u8] = b"agent-net-sim/1";
 
 enum SecureState<S: Suite> {
-    /// 响应方等第一个握手请求。
     Listening(Option<TestCrypto<S>>),
     Open(Box<SecureConnection<TestCrypto<S>>>),
 }
 
-/// 让模拟器驱动加密连接。发起方创建时就开始握手，响应方收到请求后接受。
 pub struct SecurePeer<S: Suite = AesGcm> {
     state: SecureState<S>,
     config: Config,
@@ -236,22 +217,18 @@ pub struct SecurePeer<S: Suite = AesGcm> {
 }
 
 impl<S: Suite> SecurePeer<S> {
-    /// 一对端点，密钥由种子决定。第一个是发起方。
     pub fn pair(config: Config, seed: u64) -> (Self, Self) {
         Self::pair_with(config, seed, true)
     }
 
-    /// `checked` 为 `false` 时关掉 nonce 检查和内部账目检查，测 CPU 用。
     pub fn pair_with(config: Config, seed: u64, checked: bool) -> (Self, Self) {
         Self::pair_at(config, seed, checked, 0)
     }
 
-    /// 发起方在 `created_us` 时刻发起，配合 `Shifted` 模拟时钟不从 0 开始的真实设备。
     pub fn pair_at(config: Config, seed: u64, checked: bool, created_us: u64) -> (Self, Self) {
         Self::pair_configs(config.clone(), config, seed, checked, created_us)
     }
 
-    /// 两端各用自己的配置（比如发包上限不同的新旧版本）。
     pub fn pair_configs(initiator_config: Config, responder_config: Config, seed: u64, checked: bool, created_us: u64) -> (Self, Self) {
         let build = |seed: u64| {
             let crypto = TestCrypto::<S>::from_seed(seed);
@@ -260,7 +237,6 @@ impl<S: Suite> SecurePeer<S> {
         let initiator = build(seed.wrapping_mul(2).wrapping_add(1));
         let responder = build(seed.wrapping_mul(2).wrapping_add(2));
         let remote = responder.public();
-        // 两端的连接号不同：写错成自己的号会被对端拒收。
         let (initiator_config, responder_config) =
             (Config { connection_id: seed as u32 ^ 0x5EED_0001, ..initiator_config }, Config { connection_id: seed as u32 ^ 0x5EED_0002, ..responder_config });
         let connection = SecureConnection::connect(initiator, initiator_config.clone(), PROLOGUE, &remote, &[], created_us).expect("connect");
@@ -301,7 +277,6 @@ impl<S: Suite> Peer for SecurePeer<S> {
                 self.state = SecureState::Open(Box::new(connection));
             }
             SecureState::Open(connection) => match connection.on_packet(now_us, packet) {
-                // 网络复制的包、重发的握手消息。
                 Ok(()) | Err(PacketError::Replayed) => {}
                 Err(error) => {
                     let head = &packet[..packet.len().min(48)];

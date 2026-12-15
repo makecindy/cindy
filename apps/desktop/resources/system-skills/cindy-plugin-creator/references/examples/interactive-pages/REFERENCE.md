@@ -1,9 +1,9 @@
-# 交互页面按需参考
+# 插件交互视图按需参考
 
 从[§4.23 指南](../../plugin-interactive-pages.md)进入；完整代码以本目录示例为准。
 这里列作者需要查询的参数、能力和失败处理，不要求在每个页面都实现。
 交给生成页面的 LLM（后端里的模型或 Cindy 对话中的 AI）的规则只写在
-《Cindy MCP Apps 页面生成手册》（[PAGE-GENERATION.md](PAGE-GENERATION.md)）；宿主用 `ghost_forge_guide({section:"pages"})`
+《Cindy 交互视图生成手册》（[PAGE-GENERATION.md](PAGE-GENERATION.md)）；宿主用 `ghost_forge_guide({section:"pages"})`
 提供同一份，show_page 说明让 AI 写页面前先读。要兼容旧版 Cindy，可在插件里自带一份作退路。
 
 ## 清单
@@ -20,7 +20,8 @@
 | tools[工具名].resourceUri | 引用已声明资源；工具也必须在 tools[] 中 |
 | tools[工具名].visibility | model、app 或两者；有 UI 声明时省略代表两者 |
 
-CSP 各 origin 必须符合 network.hosts。只经工具调用后端时，connectDomains 和
+CSP 各 origin 必须符合 network.hosts。普通域名及 `*.domain` 沿用主机名匹配；精确 HTTP(S)/WS(S) origin 按协议、主机和端口匹配（默认端口等价，不能使用通配主机或端口）。
+只经工具调用后端时，connectDomains 和
 resourceDomains 都可为空。标准 SDK 由宿主提供，不必给 CDN 增加白名单。
 mcpApps 是 Cindy 的清单写法；标准页面使用 App SDK，不使用 window.openai。
 

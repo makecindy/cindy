@@ -80,12 +80,7 @@ beforeEach(() => {
 });
 afterEach(async () => { androidInstaller.close(); await settle(); vi.useRealTimers(); });
 
-// Unit regression: the public installer previously deleted partial APKs on failure.
-// Seed on-disk bytes (including a previous process's file) and observe the resume
-// offset and installation through start/retry, not just storage helper calls.
 describe('Android installer IO', () => {
-  // PR #6977: startActivity resolves before Android opens its URI. A new target
-  // must reclaim the old download cache while preserving that installer's bytes.
   it('keeps a recent installer handoff readable while reclaiming an obsolete ready package', async () => {
     androidInstaller.start(target); await settle();
     const handedOff = mocks.native.install.mock.calls[0][0];
@@ -97,8 +92,6 @@ describe('Android installer IO', () => {
     androidInstaller.start({ ...target, version: '3.0.2' }, { automatic: true }); await settle();
     expect(mocks.files.has(handedOff)).toBe(false);
   });
-  // Unit: automatic start previously prompted before download and retained obsolete
-  // APKs for 24h. Seed a fresh old package on cellular and drive real network events.
   it('cleans obsolete packages immediately on cellular, downloads on Wi-Fi, and only then offers installation', async () => {
     const old = `file:///cache/cindy-updates/update-ready-${'a'.repeat(64)}.apk`;
     const unrelated = 'file:///cache/cindy-updates/user.apk';
@@ -264,8 +257,8 @@ describe('Android installer IO', () => {
 
   it('waits for rejected APK deletion before a reopened update can reuse the cache', async () => {
     let finishRemoval!: () => void;
-    mocks.remove.mockImplementationOnce(async (file) => { mocks.files.delete(file); }); // Rejected handoff.
-    mocks.remove.mockImplementationOnce(async (file) => { // Invalid reusable cache.
+    mocks.remove.mockImplementationOnce(async (file) => { mocks.files.delete(file); });
+    mocks.remove.mockImplementationOnce(async (file) => {
       await new Promise<void>((resolve) => { finishRemoval = resolve; });
       mocks.files.delete(file);
     });

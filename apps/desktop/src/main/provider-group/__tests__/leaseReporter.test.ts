@@ -1,7 +1,3 @@
-/**
- * 向组所在电脑报告经它的组正在运行的任务(provider-groups.md §5)：变化时防抖报告、运行期间心跳、
- * 结束后补报一次空，序号只增。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupBinding } from '../bindings.desktop';
@@ -65,7 +61,6 @@ describe('provider group lease reporter', () => {
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
     expect(send).toHaveBeenCalledTimes(3);
     expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), []);
-    // 都停了：不再心跳，也不重复报空。
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_HEARTBEAT_MS * 3);
     reporter.notify('s2');
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
@@ -107,7 +102,6 @@ describe('provider group lease reporter', () => {
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS);
     expect(send).toHaveBeenCalledTimes(3);
     expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), []);
-    // 补报成功后不再重复。
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_HEARTBEAT_MS * 2);
     expect(send).toHaveBeenCalledTimes(3);
     reporter.dispose();

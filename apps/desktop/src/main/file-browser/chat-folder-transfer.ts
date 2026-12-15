@@ -4,6 +4,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { packDirectory, extractDirectoryArchive } from './dir-archive';
 import { buildSystemPathBlocklist, isPathAllowedAgainst } from '../filePathPolicy';
+import type { StagedAttachmentWriter } from '../cindy-media/stagedAttachmentCore.js';
 
 export interface ChatFolderUploadArgs {
   deviceId: string;
@@ -18,15 +19,11 @@ export interface FolderUploadDeps {
   stage(params: {
     suggestedName: string;
     expectedSize: bigint;
-    copyTo(targetPath: string): Promise<void>;
+    copyTo: StagedAttachmentWriter;
   }): Promise<string>;
   discard(filePath: string): Promise<void>;
 }
 
-/**
- * Prepare an ordinary draft attachment. Upload happens through the existing
- * message attachment pipeline, once the destination task is known.
- */
 export async function uploadChatFolder(
   args: ChatFolderUploadArgs,
   deps: FolderUploadDeps,
@@ -83,7 +80,7 @@ export async function uploadChatFolder(
     staged = await deps.stage({
       suggestedName: path.basename(source),
       expectedSize: BigInt(size),
-      copyTo: (dest) => fs.copyFile(archive, dest),
+      copyTo: (dest) => dest.writeFile(createReadStream(archive)),
     });
     check();
     return { path: staged, size };
@@ -95,7 +92,6 @@ export async function uploadChatFolder(
   }
 }
 
-/** The extracted tree belongs to the same task attachment as its archive. */
 export async function extractChatFolder(archive: string): Promise<string> {
   const destination = `${archive}.contents`;
   await fs.mkdir(destination);

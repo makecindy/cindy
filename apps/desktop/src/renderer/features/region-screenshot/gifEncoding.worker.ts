@@ -3,8 +3,6 @@ import { GifEncoding, type GifRequest, type GifResponse } from './gifEncoding';
 let encoder: GifEncoding | null = null;
 const send = (response: GifResponse, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(response, transfer);
 
-// A worker processes these messages in order. Pause cannot overtake an accepted
-// frame, and finish cannot overtake pause, even while encoding blocks this thread.
 self.onmessage = ({ data }: MessageEvent<GifRequest>) => {
   try {
     if (data.kind === 'init') encoder = new GifEncoding(data.width, data.height);

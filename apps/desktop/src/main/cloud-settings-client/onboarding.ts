@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { cloudInstanceAccessSchema } from '../../shared/cloudSettingsClient';
-import { isCloudRefusal } from '../../shared/cloudSettingsErrors';
 import type { CloudClientCaller } from './service';
 import {
   CloudClientError,
@@ -12,7 +11,6 @@ import {
   parseCapacity,
   parseCloud,
   parseOwnedInstances,
-  projectCloudInstance,
   projectOwnedInstances,
 } from './ownedInstances';
 
@@ -48,9 +46,6 @@ export function continuation(baseUrl: string, result: unknown) {
   return { url: url.href, id: id!, secret };
 }
 
-/** The existing CIS login page owns SSO and any additional verification. Its
- * short-lived capability goes from Main to the pinned CIS browser page only,
- * never to Renderer, logs or storage. Instance credentials stay on CIS/runtime. */
 export function createCloudInstanceOnboarding(deps: {
   identity(): CloudClientIdentity | null;
   http: CloudClientHttp;
@@ -69,7 +64,6 @@ export function createCloudInstanceOnboarding(deps: {
       const value = continuation(baseUrl, result);
       void deps.http.cancelLogin?.(baseUrl, value.id, value.secret).catch(() => undefined);
     } catch {
-      /* Invalid/unconfirmed capabilities are never forwarded. */
     }
   }
   async function perform<T>(
@@ -121,33 +115,6 @@ export function createCloudInstanceOnboarding(deps: {
       if (mutation) mutations.delete(identity.key);
     }
   }
-  /** One more instance, only while CIS reports the owner below their limit. CIS checks the limit
-   * again when it creates the instance. Like the first claim, a lost response or LOGIN_REQUIRED is
-   * read back from the list instead of resubmitted. */
-  async function claimAnother(
-    call: (path: string, method?: 'GET' | 'POST', body?: unknown) => Promise<unknown>,
-    check: () => void,
-    before: ReturnType<typeof parseOwnedInstances>,
-    capacity: ReturnType<typeof parseCapacity>,
-  ) {
-    if (!capacity) throw new CloudClientError('CLOUD_SETTINGS_UNSUPPORTED');
-    if (capacity.used >= capacity.limit) throw new CloudClientError('CLOUD_SETTINGS_QUOTA_EXCEEDED');
-    try {
-      await call(instancesPath, 'POST', {});
-    } catch (error) {
-      check();
-      if (error instanceof CloudClientError && isCloudRefusal(error.code)) throw error;
-    }
-    try {
-      const after = parseOwnedInstances(await call(instancesPath));
-      const known = new Set(before.map((v) => v.deviceId));
-      if (after.some((v) => !known.has(v.deviceId)))
-        return after.map((v) => projectCloudInstance(v, after));
-    } catch {
-      check();
-    }
-    throw new CloudClientError('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
-  }
   return {
     access(caller: CloudClientCaller) {
       return perform(caller, false, async (call) =>
@@ -162,31 +129,8 @@ export function createCloudInstanceOnboarding(deps: {
     capacity(caller: CloudClientCaller) {
       return perform(caller, false, async (call) => parseCapacity(await call(instancesPath)));
     },
-    claim(caller: CloudClientCaller, another = false) {
-      return perform(caller, true, async (call, _identity, check) => {
-        const raw = await call(instancesPath);
-        const before = parseOwnedInstances(raw);
-        if (another) return claimAnother(call, check, before, parseCapacity(raw));
-        // Do not wake or allocate on entry, errors, or an existing membership.
-        if (before.length) return before.map((v) => projectCloudInstance(v, before));
-        try {
-          // CIS atomically ensures one default instance and chooses image/quota/defaults.
-          await call(`${instancesPath}/wake`, 'POST', {});
-        } catch (error) {
-          check();
-          // A refusal creates nothing: say why. LOGIN_REQUIRED persists a record before
-          // returning an error, and a lost response can do the same: read back instead of
-          // retrying the POST.
-          if (error instanceof CloudClientError && isCloudRefusal(error.code)) throw error;
-        }
-        try {
-          const after = parseOwnedInstances(await call(instancesPath));
-          if (after.length) return after.map((v) => projectCloudInstance(v, after));
-        } catch {
-          check();
-        }
-        throw new CloudClientError('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
-      });
+    claim(_caller: CloudClientCaller, _another = false): Promise<never> {
+      return Promise.reject(new CloudClientError('CLOUD_SETTINGS_ADMISSION_CLOSED'));
     },
     initialize(caller: CloudClientCaller, deviceId: string) {
       return perform(caller, true, async (call, identity, check) => {
@@ -222,8 +166,6 @@ export function createCloudInstanceOnboarding(deps: {
             }
           } catch (error) {
             check();
-            // The browser may have cancelled/expired the old capability. Only
-            // a definite missing attempt permits creating another one.
             if (error instanceof CloudClientError && error.code === 'CLOUD_SETTINGS_NOT_READY') {
               attempts.delete(key);
               cached = undefined;

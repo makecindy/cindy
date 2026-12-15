@@ -11,7 +11,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: ({ bot }: any) => <span data-avatar={bot.name} /> }));
 vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: mocks.ensure }));
-// The delegation projection of the same follow scopes the sidebar mark reads; the chip adds no second ownership rule.
 vi.mock('../botFollowScopes', () => ({
   useSessionDelegatingBot: (session: { id: string }) => mocks.delegators.get(session.id) ?? null,
 }));
@@ -36,4 +35,24 @@ it("names a Bot's background task in its ordinary header and leads back to that 
 it('stays out of the way for a task no Bot is responsible for', () => {
   const { container } = render(<BotTaskOwnerChip session={session('plain')} />);
   expect(container.firstChild).toBeNull();
+});
+
+it('forwards createdBySession.messageClientId as searchJump state when jumping back to the Bot', () => {
+  const anchored = {
+    ...session('task'),
+    createdBySession: { kind: 'session', sessionId: 'bot-chat-1', messageClientId: 'u-42' },
+  } as any;
+  render(<BotTaskOwnerChip session={anchored} />);
+  fireEvent.click(screen.getByRole('button', { name: 'bots.session.backToBot:{"name":"LiZi"}' }));
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot%2Fa', {
+    state: {
+      searchJump: {
+        kind: 'conversation-search',
+        sessionId: 'bot-chat-1',
+        messageId: 'u-42',
+        messageIdKind: 'clientId',
+        messageClientId: 'u-42',
+      },
+    },
+  });
 });

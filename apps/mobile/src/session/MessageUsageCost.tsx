@@ -12,7 +12,7 @@ import {
   normalizeUsageCostRows,
   type UsageCostRow,
 } from "@cindy/maker-shared/usage-cost-details";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { Text } from "@/components/AppText";
 import { useThemedStyles, type ThemeColors } from "@/theme";
 import { spacing, radius } from "@/theme/tokens";
@@ -34,7 +34,7 @@ export function MessageUsageCost({
   clientId: string;
   style: StyleProp<TextStyle>;
 }) {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<UsageCostRow[] | null | undefined>(
     undefined,

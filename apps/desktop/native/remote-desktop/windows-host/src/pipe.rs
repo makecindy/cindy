@@ -1,5 +1,3 @@
-//! Local-only, overlapped, bounded byte streams. Cancellation is completed before
-//! dropping OVERLAPPED or its buffer. No raw input/pixels are written to logs.
 use crate::win::*;
 use std::{
     io, mem, ptr,
@@ -31,9 +29,6 @@ impl Pipe {
                 .is_some_and(|stop| stop.load(Ordering::SeqCst))
     }
     pub fn server(name: &str, system_only: bool) -> Result<Self> {
-        // GR/GW would include FILE_CREATE_PIPE_INSTANCE. Grant only data,
-        // synchronization and read-attributes access: CreateFileW also checks
-        // FILE_READ_ATTRIBUTES when opening the client end of a named pipe.
         let sddl = wide(if system_only {
             "D:P(A;;GA;;;SY)"
         } else {
@@ -84,14 +79,6 @@ impl Pipe {
             shutdown: None,
         })
     }
-    /// Connects within the documented three-second open budget.
-    ///
-    /// The service drops and recreates its listening instance after every
-    /// accept timeout, and reports RUNNING just before the first instance
-    /// exists. `WaitNamedPipeW` returns immediately when no instance exists at
-    /// all, so a single attempt can fail with `ERROR_FILE_NOT_FOUND` purely for
-    /// landing in one of those gaps. Retry until the deadline, and keep waiting
-    /// out `ERROR_PIPE_BUSY` the ordinary way.
     pub fn client(name: &str) -> Result<Self> {
         let name = wide(name);
         let deadline = Instant::now() + Duration::from_millis(3000);
@@ -196,8 +183,6 @@ impl Pipe {
     pub fn write(&self, data: &[u8]) -> Result<()> {
         self.write_bounded(data, 240001)
     }
-    /// Both capture-worker and broker responses use the negotiated budget.
-    /// Ordinary requests and unnegotiated responses retain the original limit.
     pub fn write_response(&self, data: &[u8], init: &serde_json::Value) -> Result<()> {
         self.write_bounded(data, crate::capture_protocol::response_limit(init))
     }
@@ -286,9 +271,6 @@ mod tests {
             r"\\.\pipe\cindy-service-acl-test-{}-{nonce}",
             std::process::id()
         );
-        // Exercise the real service ACL from an interactive, non-SYSTEM account.
-        // The framing test below uses a caller-owned default ACL and cannot catch
-        // missing rights in the SYSTEM service's interactive-client grant.
         let mut server = Pipe::server(&name, false).unwrap();
         let mut client = Pipe::client(&name).unwrap();
         server.accept(1000).unwrap();
@@ -298,8 +280,6 @@ mod tests {
         assert_eq!(server.line(1024).unwrap(), b"{\"mode\":\"probe\"}\n");
         server.write(b"ready\n").unwrap();
         assert_eq!(client.line(1024).unwrap(), b"ready\n");
-        // Data access must not let interactive clients impersonate the service
-        // by creating another server instance at its existing pipe name.
         assert_eq!(
             Pipe::server(&name, false)
                 .err()
@@ -316,8 +296,6 @@ mod tests {
             .unwrap()
             .as_nanos();
         let name = format!(r"\\.\pipe\cindy-cursor-test-{}-{nonce}", std::process::id());
-        // A caller-owned test pipe needs no SYSTEM/interactive service token.
-        // Keep the production service ACL unchanged; only exercise framing here.
         let handle = Handle::new(unsafe {
             CreateNamedPipeW(
                 wide(&name).as_ptr(),

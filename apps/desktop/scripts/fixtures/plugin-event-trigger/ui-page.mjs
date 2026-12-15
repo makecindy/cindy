@@ -3,7 +3,9 @@ export default {
   real: 'ScheduleFormDialog, WebhookSourceFields, PluginEventSourceFields, translations and theme',
   notCovered: 'Fixture plugin catalog, listening status. No real plugin, event delivery, model execution or writes.',
   stubs: {
-    'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalDataOwnerGeneration = () => 0; export const useOptionalAuthUser = () => null;' },
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth = () => ({ mode: "local", user: null, deviceId: null, dataOwnerId: null, dataOwnerGeneration: 0 });',
+    },
     'src/renderer/hooks/useAgentCapabilities': {
       partial: `export { getCachedCapabilities, evictDeviceCapabilities, prefetchDeviceCapabilities,
         refreshLocalCapabilities, useAgentCapabilities } from './scripts/fixtures/scheduler-trigger/catalog-hooks';`,
@@ -40,14 +42,11 @@ export default {
     }
     await page.getByText(legend, { exact: true }).scrollIntoViewIfNeeded();
     await ui.capture('plugin-sources');
-    // The saved Agent condition (飞书: fromSelf ≠ true) is editable as an "only" row.
     await page.getByRole('textbox', { name: await ui.t('scheduler.editor.webhook.plugin.filterValue') }).first().scrollIntoViewIfNeeded();
     await ui.capture('plugin-filters');
-    // A saved plugin that is no longer installed stays visible and removable.
     await page.getByText(await ui.t('scheduler.editor.webhook.plugin.hint'), { exact: true }).scrollIntoViewIfNeeded();
     await page.getByText(await ui.t('scheduler.editor.webhook.plugin.unavailable'), { exact: true }).waitFor();
     await ui.capture('plugin-hint');
-    // 2026-11-24: every event source may add a timed check.
     await page.getByRole('checkbox', { name: await ui.t('scheduler.prTrigger.timed'), exact: true }).check();
     await ui.capture('timed-check');
   },

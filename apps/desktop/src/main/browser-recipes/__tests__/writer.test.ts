@@ -4,8 +4,6 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// writer.ts imports `shell` from electron (for openUserRecipesDir) and the
-// loader (which imports `app`); stub both so the module is importable in node.
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/xdt-test-userdata' },
   shell: { openPath: async () => '' },
@@ -23,14 +21,11 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-/** Read a site's L2 files back the way the loader would. */
 async function readBack(_site: string) {
   return loadUserBrowserRecipes(dir);
 }
 
 describe('writeUserRecipe / resetSiteRecipe', () => {
-  // New local experience persistence, unit: a fresh host sees repetition without
-  // storing script/input values, and the existing site reset removes it too.
   it('persists bounded structural observations across host instances and resets with the site', async () => {
     const first = browserExperienceStore(dir);
     const input = { site: 'experience.test', actions: ['navigate', 'extract'] as ['navigate', 'extract'] };
@@ -94,8 +89,6 @@ describe('writeUserRecipe / resetSiteRecipe', () => {
   });
 
   it('rejects dots-only segments that pass the char allowlist (.,..,...)', async () => {
-    // `.` / `..` / `...` all match `^[a-zA-Z0-9.-]+$` but `path.join` would use
-    // them to escape the recipes dir — they must be rejected explicitly.
     for (const site of ['.', '..', '...']) {
       const res = await writeUserRecipe(
         { site, recipe: { id: 'r', steps: [{ action: 'navigate', url: 'https://x/' }] } },
@@ -121,6 +114,6 @@ describe('writeUserRecipe / resetSiteRecipe', () => {
     await writeUserRecipe({ site: 'x.com', recipe: { id: 'r', steps: [{ action: 'navigate', url: 'https://x/' }] } }, dir);
     const reset = await resetSiteRecipe('x.com', dir);
     expect(reset.ok).toBe(true);
-    await expect(fs.readdir(path.join(dir, 'x.com'))).rejects.toBeTruthy(); // gone
+    await expect(fs.readdir(path.join(dir, 'x.com'))).rejects.toBeTruthy();
   });
 });

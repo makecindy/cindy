@@ -1,15 +1,3 @@
-/**
- * Frontmatter schema validation for in-app .md editing.
- *
- * Lives in main so the renderer doesn't have to bundle gray-matter (which
- * trips Rollup's eval warning and previously caused browser/Node behavior
- * divergence — see SkillhubDetailView 注释).
- *
- * Each rule set validates known fields for a given .md kind. Unknown fields
- * pass through silently — the editor stays permissive (the user can add
- * any YAML key), we only flag malformed values for fields we know about.
- */
-
 import matter from 'gray-matter';
 
 export type MdKind = 'skill' | 'command' | 'agent' | 'sibling';
@@ -21,7 +9,6 @@ export interface FrontmatterIssue {
 
 interface FieldRule {
   required?: boolean;
-  /** Validate the parsed value. Return error message or null. */
   validate?: (value: unknown) => string | null;
 }
 
@@ -29,9 +16,6 @@ const isNonEmptyString = (v: unknown): v is string =>
   typeof v === 'string' && v.trim().length > 0;
 
 const SKILL_RULES: Record<string, FieldRule> = {
-  // SKILL.md per Claude Code spec — name + description are the only required
-  // fields; the rest are descriptive metadata that the loader tolerates
-  // missing.
   name: {
     required: true,
     validate: (v) =>
@@ -51,8 +35,6 @@ const SKILL_RULES: Record<string, FieldRule> = {
 };
 
 const COMMAND_RULES: Record<string, FieldRule> = {
-  // Commands are simpler — description is conventional but not strictly
-  // required by Claude Code (the body itself is the prompt).
   description: {
     validate: (v) =>
       v == null || isNonEmptyString(v)
@@ -64,8 +46,6 @@ const COMMAND_RULES: Record<string, FieldRule> = {
 function rulesFor(kind: MdKind): Record<string, FieldRule> | null {
   if (kind === 'skill') return SKILL_RULES;
   if (kind === 'command') return COMMAND_RULES;
-  // agent / sibling — no enforced schema. v0.2.2 doesn't ship agent edit;
-  // sibling .md files inside a skill don't have a known schema.
   return null;
 }
 
@@ -91,11 +71,6 @@ function validateParsed(
   return issues;
 }
 
-/**
- * Parse YAML frontmatter from raw .md content and validate it against the
- * rules for the given kind. Parser failures collapse to "no issues" — the
- * editor's purpose is to let the user fix things, not block saves.
- */
 export function parseAndValidateFrontmatter(
   content: string,
   kind: MdKind,

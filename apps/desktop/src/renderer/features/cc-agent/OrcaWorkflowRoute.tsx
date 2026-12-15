@@ -1,11 +1,3 @@
-/**
- * OrcaWorkflowRoute — legacy /cc-agent/orca/:sessionId compatibility route.
- *
- * Worker 面板已迁移到右侧栏「协同」tab。历史 deep link / 通知 / 子窗口仍可能
- * 打到 /orca,这里只负责把它们转到普通 Lead 路由,并把 query 中的 worker hint
- * 翻译成协同 tab state,避免主路由长期带着旧 query。
- */
-
 import { useEffect, useMemo } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 

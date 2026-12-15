@@ -1,9 +1,3 @@
-/**
- * `maker:list-agent-commands` crosses two trusted Main-owned entry paths:
- * a registered Cindy app Renderer, or an authenticated device-link invoke context.
- * Renderer payload fields never participate in that decision.
- */
-
 export const AGENT_COMMAND_LIST_FAILURE_MESSAGE = 'Unable to load agent commands';
 
 export interface AgentCommandListFailure {
@@ -25,8 +19,6 @@ export function assertAgentCommandListIpcCaller(
   event: unknown,
   deps: AgentCommandListCallerBoundaryDeps,
 ): void {
-  // A synthetic device-link event has no Electron sender. Its authority comes
-  // only from dispatch.ts' authenticated Main-owned async context.
   if (!deps.isDeviceLinkInvoke()) {
     deps.assertTrustedSender(event);
   }

@@ -79,7 +79,6 @@ describe('Input', () => {
     const el = screen.getByRole('textbox') as HTMLInputElement;
     expect(el.style.textAlign).toBe('center');
     expect(el.style.width).toBe('120px');
-    // 组件内置的文本选择样式仍在，未被调用方清空。
     expect(el.style.userSelect).toBe('text');
   });
 
@@ -129,23 +128,11 @@ describe('Input 合同自证伪', () => {
   it('自证伪：断言机制能抓到 token 漂移', () => {
     render(<Input value="" onChange={() => {}} />);
     const cls = inputClass();
-    // 装作有人把 border 改回域 alias：下面这条必须为假。
     expect(cls.includes('border-[var(--settings-input-border)]')).toBe(false);
-    // 而现行绑定必须为真，证明检查不是恒假。
     expect(cls.includes('border-[var(--border-default)]')).toBe(true);
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：SearchInput 组件；读屏看到的角色 / 名称 / 组合框关系，调用方的
- *   键盘处理收到的按键（含输入法组字中的回车）和默认行为是否被组件吞掉。
- * - 规则依据：主人裁决 #1 / #2（2026-11-23），盘点 PR-4 要求迁移时组合框 ARIA、输入法组字、
- *   Esc 行为原样保留（DESIGN.md §4 Inputs & Forms · Search fields）。
- * - 现有覆盖缺口：各调用点的测试只按占位符或名称取输入框，不覆盖组件对 ARIA 和按键的透传。
- * - 最小失败输入：role="combobox" + aria-activedescendant，按 Escape 后 defaultPrevented 应为假。
- * - tier：unit（jsdom 渲染真实组件）。
- */
 describe('SearchInput', () => {
   afterEach(cleanup);
 
@@ -202,17 +189,6 @@ describe('SearchInput', () => {
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：SearchInput 组件内置的清空按钮；读屏能否找到「commonUi.clearSearch」
- *   按钮、点击后调用方收到的 onChange('') / onClear、焦点落点，以及按下与点击对外层的影响。
- * - 规则依据：主人裁决 2026-11-27「清空 X 要有，所有搜索框都要有」；DESIGN.md §4 Search fields
- *   （有内容时右侧清空是标配，disabled / readOnly 不显示，不改 Esc，不关所在浮层）。
- * - 现有覆盖缺口：之前只有设置搜索和文件筛选各自手写清空按钮，组件层没有这项行为。
- * - 最小失败输入：value="ab" 时找不到清空按钮；点击后焦点不回输入框；按下没有 preventDefault
- *   （输入框失焦，靠失焦收起的面板会被关掉）；点击冒泡到外层 onClick；Popover 被点关。
- * - tier：unit（jsdom 渲染真实组件与真实 Radix Popover）。
- */
 describe('SearchInput clear button', () => {
   afterEach(cleanup);
 
@@ -242,7 +218,6 @@ describe('SearchInput clear button', () => {
     expect(button).not.toBeNull();
     expect(button.getAttribute('type')).toBe('button');
 
-    // 按下时阻止默认行为：输入框不失焦。
     expect(fireEvent.mouseDown(button)).toBe(false);
     fireEvent.click(button);
     expect(box.value).toBe('');

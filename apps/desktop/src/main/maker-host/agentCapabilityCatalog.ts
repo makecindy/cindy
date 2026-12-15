@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import { getHarnessMcpCatalog } from './harnessMcpCatalog.js';
 import type {
   AgentMcpServerToolsReport,
@@ -13,7 +14,6 @@ export const RUNTIME_MCP_NAMES_KEY = 'cindyRuntimeMcpServerNames';
 
 export interface AgentCapabilityQuery { server?: string; category?: string; toolQuery?: string; offset?: number; toolName?: string; }
 
-/** The caller session's engine view of one MCP server; null = engine has no such entry. */
 export type HarnessMcpToolsReader = (server: string) => Promise<AgentMcpServerToolsReport | null>;
 
 const HARNESS_READ_TIMEOUT_MS = 8_000;
@@ -28,7 +28,6 @@ const HARNESS_STATE_MESSAGES: Record<Exclude<AgentMcpServerToolsState, 'connecte
   disabled: '此服务在当前任务的引擎中已被停用。',
 };
 
-/** Read the actual provider registrations. This catalog never grants permissions or starts tools. */
 export async function readAgentCapabilityCatalog(
   providers: readonly McpProvider[],
   context: McpProviderContext & { remoteHostId?: string | null },
@@ -40,8 +39,6 @@ export async function readAgentCapabilityCatalog(
   const declarations = [...await Promise.all(providers.filter((provider) => !harness.some((entry) => entry.name === provider.name)).map(async (provider) => {
     let reason: string | null = null;
     try {
-      // Only the index needs every status. Direct queries must not wait for
-      // unrelated environment reads; unknown queries still return all names.
       if (!query.server || query.server === provider.name) {
         const mounted = context.vendorOptions?.[RUNTIME_MCP_NAMES_KEY];
         reason = Array.isArray(mounted) && !mounted.includes(provider.name)
@@ -71,8 +68,6 @@ export async function readAgentCapabilityCatalog(
   const declaration = declarations.find((item) => item.server === query.server);
   if (!declaration) return { ok: false, errorCode: 'UNKNOWN_CAPABILITY', available: declarations.map((item) => item.server) };
   if (declaration.status === 'unavailable') return { ok: false, capability: declaration };
-  // External connections are owned by the harness; never start another process,
-  // inspect its credentials or execute a custom server's business operations.
   if (declaration.source !== 'builtin') return readHarnessCapability(declaration, readHarnessTools, query);
   const provider = providers.find((item) => item.name === query.server)!;
   let instance: McpServer | undefined;
@@ -82,7 +77,10 @@ export async function readAgentCapabilityCatalog(
     const candidate = config && typeof config === 'object' && 'instance' in config ? config.instance : undefined;
     if (!(candidate instanceof McpServer)) return await readHarnessCapability(declaration, readHarnessTools, query);
     instance = candidate;
-    client = new Client({ name: 'cindy-capability-catalog', version: '1.0.0' });
+    client = new Client(
+      { name: 'cindy-capability-catalog', version: '1.0.0' },
+      { jsonSchemaValidator: getSharedMcpJsonSchemaValidator() },
+    );
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await instance.connect(serverTransport);
     await client.connect(clientTransport);
@@ -96,8 +94,6 @@ export async function readAgentCapabilityCatalog(
       if (cursor && cursors.has(cursor)) throw new Error('Repeated tools cursor');
       if (cursor) cursors.add(cursor);
     } while (cursor);
-    // Only first-party progressive metadata is expanded here. Custom servers
-    // may name arbitrary business operations list_tools; never execute those.
     const entry = tools.find((tool) => tool.name === 'list_tools');
     if (query.toolName && !entry?.inputSchema.properties?.name) return {
       ok: false, capability: declaration, errorCode: 'TOOL_SCHEMA_DISCOVERY_UNAVAILABLE',
@@ -114,11 +110,6 @@ export async function readAgentCapabilityCatalog(
   }
 }
 
-/**
- * Ask the caller session's engine which tools it actually holds for a server it
- * connects itself. Registration alone is never reported as discovery success,
- * and engine failure text is not forwarded because it may carry endpoints.
- */
 async function readHarnessCapability<T extends { server: string }>(
   declaration: T,
   readHarnessTools: HarnessMcpToolsReader | undefined,

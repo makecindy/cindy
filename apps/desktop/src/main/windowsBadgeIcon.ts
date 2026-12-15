@@ -1,48 +1,183 @@
-import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 import { nativeImage, type NativeImage } from 'electron';
 
-const requireFromMain = createRequire(__filename);
+import {
+  isWindowsBadgeScaleFactor,
+  parseWindowsBadgeRenderResponse,
+  windowsBadgeLabel,
+  WINDOWS_BADGE_MAX_SCALES_PER_REQUEST,
+  type WindowsBadgeRenderRequest,
+} from './windowsBadgeRenderProtocol';
 
-// Windows 系统图标专属语义色对；Light/Dark 相同，不属于应用内 error 状态。
-// 视觉合同见 DESIGN.md §2 的 Windows taskbar attention badge。
-const BADGE_COLORS = { background: '#D91F37', foreground: '#FFFFFF' } as const;
-const SCALE_FACTORS = [1, 1.25, 1.5, 2, 3] as const;
-const BADGE_CONTENT_SCALE = 0.8;
+export const WINDOWS_BADGE_SCALE_FACTORS = [1, 1.25, 1.5, 2, 3] as const;
+export const WINDOWS_BADGE_RENDER_TIMEOUT_MS = 10_000;
+export const WINDOWS_BADGE_CACHE_ENTRIES = 48;
 
-export function renderWindowsBadgePng(count: number, scaleFactor: number): Buffer {
-  // 已随正式包附带的 N-API canvas；只在绘制时加载，macOS 启动不加载原生绘图库。
-  const { createCanvas } = requireFromMain('@napi-rs/canvas') as typeof import('@napi-rs/canvas');
-  const size = Math.round(16 * scaleFactor);
-  const canvas = createCanvas(size, size);
-  const ctx = canvas.getContext('2d');
-  ctx.scale(size / 16, size / 16);
-  // Keep the OS's 16-DIP canvas and shrink the artwork inside it. Shrinking the
-  // PNG itself would make the Shell scale it back up, losing both size and clarity.
-  ctx.translate(8, 8);
-  ctx.scale(BADGE_CONTENT_SCALE, BADGE_CONTENT_SCALE);
-  ctx.translate(-8, -8);
-  const label = count > 99 ? '99+' : String(count);
-  ctx.fillStyle = BADGE_COLORS.background;
-  ctx.beginPath();
-  ctx.roundRect(0.5, 0.5, 15, 15, label.length === 1 ? 7.5 : 5);
-  ctx.fill();
-  const fontSize = label.length === 1 ? 12 : label.length === 2 ? 10 : 8;
-  ctx.font = `bold ${fontSize}px "Segoe UI", sans-serif`;
-  ctx.fillStyle = BADGE_COLORS.foreground;
-  ctx.textAlign = 'center';
-  const metrics = ctx.measureText(label);
-  const baseline = 8 + (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
-  ctx.fillText(label, 8, baseline, 13);
-  return canvas.toBuffer('image/png');
+export type WindowsBadgeImages = ReadonlyMap<number, Buffer>;
+
+export interface WindowsBadgeRenderChildLike {
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (message: unknown) => void): void;
+  on(event: 'exit', listener: (code: number) => void): void;
+  on(event: 'error', listener: (type: string, location: string, report: string) => void): void;
+  kill(): boolean;
 }
 
-export function createWindowsBadgeIcon(count: number): NativeImage | null {
-  if (count <= 0) return null;
+export interface WindowsBadgeRenderer {
+  cached(count: number, scaleFactors: readonly number[]): WindowsBadgeImages | null;
+  render(count: number, scaleFactors: readonly number[]): Promise<WindowsBadgeImages>;
+}
+
+interface WindowsBadgeRendererOptions {
+  fork: () => WindowsBadgeRenderChildLike;
+  timeoutMs?: number;
+  cacheEntries?: number;
+}
+
+export function createWindowsBadgeRenderer(
+  options: WindowsBadgeRendererOptions,
+): WindowsBadgeRenderer {
+  const timeoutMs = options.timeoutMs ?? WINDOWS_BADGE_RENDER_TIMEOUT_MS;
+  const cacheEntries = Math.max(
+    WINDOWS_BADGE_MAX_SCALES_PER_REQUEST,
+    options.cacheEntries ?? WINDOWS_BADGE_CACHE_ENTRIES,
+  );
+  const cache = new Map<string, Buffer>();
+  const cacheKey = (label: string, scaleFactor: number): string => `${label}@${scaleFactor}`;
+
+  const remember = (label: string, images: ReadonlyMap<number, Buffer>): void => {
+    for (const [scaleFactor, png] of images) {
+      const key = cacheKey(label, scaleFactor);
+      cache.delete(key);
+      cache.set(key, png);
+    }
+    while (cache.size > cacheEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
+
+  const collect = (label: string, scaleFactors: readonly number[]) => {
+    const images = new Map<number, Buffer>();
+    const missing: number[] = [];
+    for (const scaleFactor of scaleFactors) {
+      const png = cache.get(cacheKey(label, scaleFactor));
+      if (png) images.set(scaleFactor, png);
+      else missing.push(scaleFactor);
+    }
+    return { images, missing };
+  };
+
+  return {
+    cached(count, scaleFactors) {
+      const label = windowsBadgeLabel(count);
+      const { images, missing } = collect(label, normalizeScaleFactors(scaleFactors));
+      if (missing.length > 0) return null;
+      remember(label, images);
+      return images;
+    },
+    async render(count, scaleFactors) {
+      if (!Number.isSafeInteger(count) || count <= 0) {
+        throw new Error('Windows badge count must be a positive integer');
+      }
+      const label = windowsBadgeLabel(count);
+      const { images, missing } = collect(label, normalizeScaleFactors(scaleFactors));
+      if (missing.length > 0) {
+        const pngs = await runRenderJob(options.fork, label, missing, timeoutMs);
+        missing.forEach((scaleFactor, index) => images.set(scaleFactor, pngs[index]));
+      }
+      remember(label, images);
+      return images;
+    },
+  };
+}
+
+function normalizeScaleFactors(scaleFactors: readonly number[]): number[] {
+  const unique = [...new Set(scaleFactors)];
+  if (
+    unique.length === 0 ||
+    unique.length > WINDOWS_BADGE_MAX_SCALES_PER_REQUEST ||
+    !unique.every(isWindowsBadgeScaleFactor)
+  ) {
+    throw new Error('Windows badge scale factors are out of range');
+  }
+  return unique;
+}
+
+function runRenderJob(
+  fork: () => WindowsBadgeRenderChildLike,
+  label: string,
+  scaleFactors: number[],
+  timeoutMs: number,
+): Promise<Buffer[]> {
+  const id = randomUUID();
+  return new Promise<Buffer[]>((resolve, reject) => {
+    let child: WindowsBadgeRenderChildLike;
+    try {
+      child = fork();
+    } catch (error) {
+      reject(new Error('Windows badge renderer failed to start', { cause: error }));
+      return;
+    }
+    let settled = false;
+    const finish = (complete: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      killChild(child);
+      complete();
+    };
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('Windows badge renderer timed out')));
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.on('message', (message) => {
+      const response = parseWindowsBadgeRenderResponse(message, id, scaleFactors.length);
+      if (!response) return;
+      if (!response.ok) {
+        finish(() => reject(new Error(`Windows badge renderer failed: ${response.error}`)));
+        return;
+      }
+      finish(() => resolve(response.pngs.map((png) => Buffer.from(png))));
+    });
+    child.on('error', (type, location) => {
+      finish(() =>
+        reject(
+          new Error(`Windows badge renderer crashed: ${type}${location ? ` (${location})` : ''}`),
+        ),
+      );
+    });
+    child.on('exit', (code) => {
+      finish(() => reject(new Error(`Windows badge renderer exited with code ${String(code)}`)));
+    });
+
+    const request: WindowsBadgeRenderRequest = { kind: 'render', id, label, scaleFactors };
+    try {
+      child.postMessage(request);
+    } catch (error) {
+      finish(() => reject(error));
+    }
+  });
+}
+
+function killChild(child: WindowsBadgeRenderChildLike): boolean {
+  try {
+    return child.kill();
+  } catch {
+    return false;
+  }
+}
+
+export function createWindowsBadgeIcon(images: WindowsBadgeImages): NativeImage {
   const icon = nativeImage.createEmpty();
-  for (const scaleFactor of SCALE_FACTORS) {
+  for (const scaleFactor of WINDOWS_BADGE_SCALE_FACTORS) {
+    const png = images.get(scaleFactor);
+    if (!png) continue;
     icon.addRepresentation({
       scaleFactor,
-      dataURL: `data:image/png;base64,${renderWindowsBadgePng(count, scaleFactor).toString('base64')}`,
+      dataURL: `data:image/png;base64,${png.toString('base64')}`,
     });
   }
   return icon;

@@ -64,8 +64,6 @@ test("probe requires fresh, matching, complete readiness", () => {
   }
 });
 
-// A live runtime waiting for owner login passes startup while readiness stays
-// false. Synthetic status and a private local socket; no credentials.
 test("startup accepts a live login receiver without making the instance ready", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-health-startup-"));
   fs.chmodSync(root, 0o700);

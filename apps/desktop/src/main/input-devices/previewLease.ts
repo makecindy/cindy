@@ -35,8 +35,6 @@ export function createLayoutPreviewLease(
         const release = (): void => releaseIfOwner(owner.id);
         owner.once('destroyed', release);
         owner.once('render-process-gone', release);
-        // The lease can end without destroying WebContents (close, transfer or
-        // renderer restart). Remove both callbacks, including the unfired one.
         detachOwner = () => {
           owner.removeListener('destroyed', release);
           owner.removeListener('render-process-gone', release);

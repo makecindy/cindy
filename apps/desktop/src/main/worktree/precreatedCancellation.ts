@@ -1,17 +1,19 @@
-// The cancellation store itself lives in precreatedCancellationCore.ts (shared with the Node
-// Host). This module builds the single Desktop instance; its port resolves Electron when
-// called, never when this module loads.
 import { createPrecreatedCancellation } from './precreatedCancellationCore.js';
 import { app } from 'electron';
+import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 
 const desktopCancellation = createPrecreatedCancellation({
   app: { getPath: (name) => app.getPath(name) },
+  readOwnerId: () => getActiveDataOwnerPushStamp().dataOwnerId,
 });
 type Instance = typeof desktopCancellation;
 
-/** Serialize creation/registration and cancellation across processes sharing a profile. */
-export function withPrecreatedSessionOperationLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
-  return desktopCancellation.withPrecreatedSessionOperationLock(sessionId, task);
+export function withPrecreatedSessionOperationLock<T>(
+  sessionId: string,
+  task: () => Promise<T>,
+  assertWriteAllowed?: () => void,
+): Promise<T> {
+  return desktopCancellation.withPrecreatedSessionOperationLock(sessionId, task, assertWriteAllowed);
 }
 
 export function assertPrecreatedSessionNotCancelled(...args: Parameters<Instance['assertPrecreatedSessionNotCancelled']>): ReturnType<Instance['assertPrecreatedSessionNotCancelled']> {

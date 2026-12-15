@@ -27,7 +27,6 @@ class CindyWindowLayoutModule : Module() {
   }
 }
 
-/** One transparent probe per React window, matching the iOS geometry contract. */
 class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onGeometryChange by EventDispatcher()
   private var scope: CoroutineScope? = null
@@ -39,9 +38,6 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     isClickable = false
     isFocusable = false
-    // React's hit test ignores the JS pointerEvents prop on ExpoView, so this
-    // full-window probe would capture every touch. It treats a disabled view
-    // as box-none, and the probe has no children to receive touches.
     isEnabled = false
   }
 
@@ -59,9 +55,7 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
             publishGeometry()
           }
           .collect { info ->
-            // Separating folds/hinges become divisions. A flexible display opened
-            // flat reports a non-separating crease: JS places panes on it only.
-            folds = info.displayFeatures.filterIsInstance<FoldingFeature>()
+            folds = info.displayFeatures.filterIsInstance<FoldingFeature>().filter { it.isSeparating }
             publishGeometry()
           }
       }
@@ -84,11 +78,8 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     getLocationInWindow(origin)
     val regions = folds.map { fold ->
       val bounds = fold.bounds
-      // WindowManager uses window-relative physical pixels; RN uses local dp.
-      // Do not Rect.intersect/isEmpty: zero-thickness folds are valid separators.
       mapOf(
-        // Physical hinges stay separating even when opened flat.
-        "kind" to if (fold.isSeparating) "division" else "crease",
+        "kind" to "division",
         "x" to (bounds.left - origin[0]) / density,
         "y" to (bounds.top - origin[1]) / density,
         "width" to bounds.width() / density,

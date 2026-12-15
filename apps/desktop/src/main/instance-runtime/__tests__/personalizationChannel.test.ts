@@ -1,5 +1,3 @@
-// Unit: the cloud prompt channel. Owner-gated; saves and resets are revision-checked against
-// the Host store and keep the owner generation; failures never echo the stored text.
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connectTestMaintenanceGate, disconnectTestMaintenanceGate } from './maintenanceGateFixture';
 import {
@@ -74,8 +72,6 @@ describe('cloud personalization channel', () => {
     expect(commit.mock.calls[0][0]).toEqual({ clear: ['userPrompt'] });
   });
 
-  // Unit: over DeviceLink and the web alike, a save counts as maintenance work until it is
-  // persisted, and once maintenance has begun a new one is refused with a retryable code.
   it('keeps a started save in flight and refuses new saves once maintenance has begun', async () => {
     const gate = connectTestMaintenanceGate();
     onTestFinished(disconnectTestMaintenanceGate);

@@ -1,9 +1,3 @@
-/**
- * 「消息平台」页的隐藏任务小节(botImLaneRuntime):
- *   - 列表只含这条连接的落点(伙伴主任务 + 本连接 route key 前缀下的专线), 同一伙伴的
- *     其它连接、同渠道另一个机器人的专线都不混进来;
- *   - 「重新开始」只接受这条连接自己的任务, 渲染端传来的其它任务 id 不会被重启。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -65,7 +59,6 @@ const LINKS: BotImLaneLink[] = [
   { sessionId: 's-group', role: 'channel', routeKey: 'im:telegram:777:g:-1001' },
   { sessionId: 's-topic', role: 'channel', routeKey: 'im:telegram:777:g:-1001:t:42' },
   { sessionId: 's-guest', role: 'channel', routeKey: 'im:telegram:777:dm:555' },
-  // 同一伙伴的飞书连接 / 同渠道另一个机器人: 不属于这条连接。
   { sessionId: 's-feishu', role: 'channel', routeKey: 'im:feishu:cli_x:g:oc_1' },
   { sessionId: 's-other-bot', role: 'channel', routeKey: 'im:telegram:7770:g:-1001' },
 ];
@@ -133,8 +126,6 @@ async function withActivityDatabase(run: (db: Database.Database) => Promise<void
 }
 
 describe('botImLaneRuntime', () => {
-  // Timestamps cannot distinguish writes in the same millisecond or after a
-  // clock adjustment. Exercise the real SQL and both display/reclamation paths.
   it.each([
     ['user', 500], ['assistant', 500], ['error', 500],
     ['user', 100], ['assistant', 100], ['error', 100],
@@ -204,8 +195,6 @@ describe('botImLaneRuntime', () => {
     });
   });
 
-  // Only route/activity evidence may release archive capacity; dormant records
-  // must stay hidden and a later concurrent archive is checked by the store.
   it('identifies only unlinked or superseded cutoffs for reclamation', async () => {
     h.records.set(TELEGRAM.id, { ...TELEGRAM, archivedTaskRows: { 's-main': 200, 's-topic': 1, removed: 1 } });
     await archiveBotImConnectionLane(TELEGRAM.id, 's-group');
@@ -244,8 +233,6 @@ describe('botImLaneRuntime', () => {
     expect(readActivity).not.toHaveBeenCalled();
   });
 
-  // The real archive entry must not read list details for every old cutoff.
-  // In-memory SQLite keeps the query budget and visibility boundary observable.
   it.each(['legacy', 'anchored'] as const)('reclaims 512 %s linked markers with one activity query each and preserves cutoff visibility', async (format) => {
     const sqlite = new Database(':memory:', { verbose: (statement) => h.sql.push(String(statement)) });
     try {
@@ -259,7 +246,6 @@ describe('botImLaneRuntime', () => {
       const addMessage = sqlite.prepare('INSERT INTO messages VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, NULL)');
       addSession.run('s-group');
       addLink.run('s-group', TELEGRAM.botId, 'im:telegram:777:g:-1001');
-      // Same-millisecond ordering must still determine the refreshed list state.
       addMessage.run('s-group', 'assistant', 5, null);
       addMessage.run('s-group', 'error', 5, null);
       const cutoffs: Record<string, number> = {};
@@ -282,7 +268,6 @@ describe('botImLaneRuntime', () => {
         } else if (kind === 3 && format === 'legacy') {
           addMessage.run(sessionId, 'user', 10, null);
         }
-        // None of these newer rows is visible activity that may release capacity.
         addMessage.run(sessionId, 'assistant', 30, 30);
         addMessage.run(sessionId, 'tool', 40, null);
         addMessage.run(sessionId, 'context_rebuild', 50, 50);
@@ -298,7 +283,6 @@ describe('botImLaneRuntime', () => {
       await archiveBotImConnectionLane(TELEGRAM.id, 's-group');
       expect(h.reclaimable).toEqual([[{ connection: legacy, cutoffs: expected }]]);
       const queries = h.sqlAtArchive.filter((statement) => /^select\b/i.test(statement));
-      // Two scoped-link lookups, one target snapshot and one SELECT per old marker.
       expect(queries.length).toBeLessThanOrEqual(515);
       expect(queries.some((statement) => /count\(|agent_meta|cleared_at|context_rebuild/i.test(statement))).toBe(false);
       h.records.set(TELEGRAM.id, TELEGRAM);
@@ -310,7 +294,6 @@ describe('botImLaneRuntime', () => {
     }
   });
 
-  // 用户确认的专线归档：既有覆盖只有重启；unit 注入存储验证列表移除与越权拒绝。
   it('archives only the selected connection row and preserves all session links', async () => {
     const payload = await archiveBotImConnectionLane(TELEGRAM.id, 's-topic');
     expect(payload.lanes.map((lane) => lane.sessionId)).toEqual(['s-main', 's-group', 's-guest']);
@@ -324,7 +307,6 @@ describe('botImLaneRuntime', () => {
     expect(restartSession).not.toHaveBeenCalled();
   });
 
-  // 列表归档不改变 session：后续消息仍在原任务上，既有用例不覆盖归档后的活动。
   it('shows the same session again after new activity without creating or restarting it', async () => {
     await archiveBotImConnectionLane(TELEGRAM.id, 's-topic');
     readArchiveActivity.mockResolvedValueOnce({ messageId: 'new-message', hasNewActivity: true });

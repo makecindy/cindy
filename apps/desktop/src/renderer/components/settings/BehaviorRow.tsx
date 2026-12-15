@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import { Switch } from '@/components/ui/switch';
 import { SettingsRow } from '@/components/ui/settings-rows';
 
-/** 一行开关:左侧标签 + 说明(+ 可选补充说明行),右侧开关。 */
 export function BehaviorRow({
   id,
   'data-setting-id': settingId,

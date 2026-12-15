@@ -1,23 +1,3 @@
-/**
- * anthropic-compat-proxy CLI entry point.
- *
- * Usage:
- *   anthropic-compat-proxy --upstream <url> [--host 127.0.0.1]
- *
- * Behavior:
- *   - Starts a loopback HTTP proxy
- *   - Writes one JSON line to stdout once listening:
- *       {"url":"http://127.0.0.1:54321","upstream":"https://..."}
- *   - Stays alive until SIGINT/SIGTERM, then gracefully closes
- *
- * Used by cc-manager (remote) to spawn the proxy when host pref
- * compatProxyMode='on'. Manager parses the JSON line for the URL and injects
- * it as ANTHROPIC_BASE_URL into the cc subprocess env.
- *
- * Bundled via `pnpm --filter @cindy/anthropic-compat-proxy bundle` →
- * dist/proxy.mjs (esbuild --bundle, no runtime deps, ~20-50KB).
- */
-
 import { createAnthropicCompatProxy } from '../server.js';
 import { createEnvOutboundProxyResolver } from '../outbound-proxy.js';
 import { ALLOW_NON_LOOPBACK_ENV, resolveListenHost } from '../host-guard.js';
@@ -87,8 +67,6 @@ function printVersion(): void {
 }
 
 async function runServe(upstream: string, host?: string): Promise<void> {
-  // 安全 gate:该代理逐字转发 authorization / x-api-key 到上游,只应绑本机回环。
-  // 非 loopback host 一律 fail-closed 拒绝启动,除非显式开启逃生阀(见 host-guard.ts)。
   const requestedHost = host ?? '127.0.0.1';
   const guard = resolveListenHost(requestedHost, process.env[ALLOW_NON_LOOPBACK_ENV] === '1');
   if (!guard.ok) {
@@ -102,17 +80,13 @@ async function runServe(upstream: string, host?: string): Promise<void> {
   const handle = await createAnthropicCompatProxy({
     upstream,
     host: guard.host,
-    // CLI 场景(远端 cc-manager 等)按惯例吃代理环境变量:HTTPS_PROXY / HTTP_PROXY /
-    // ALL_PROXY / NO_PROXY。未设置 = 直连,行为与之前一致。
     resolveOutboundProxy: createEnvOutboundProxyResolver(),
     logger: {
-      // Send all logs to stderr; stdout reserved for the JSON listen line.
       info: (msg, ctx) => process.stderr.write(`[proxy][info] ${msg} ${JSON.stringify(ctx ?? {})}\n`),
       warn: (msg, ctx) => process.stderr.write(`[proxy][warn] ${msg} ${JSON.stringify(ctx ?? {})}\n`),
       error: (msg, ctx) => process.stderr.write(`[proxy][error] ${msg} ${JSON.stringify(ctx ?? {})}\n`),
     },
   });
-  // Single JSON line to stdout — parseable by parent process.
   process.stdout.write(
     JSON.stringify({ url: handle.url, upstream }) + '\n',
   );

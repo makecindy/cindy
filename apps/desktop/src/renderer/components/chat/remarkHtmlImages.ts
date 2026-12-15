@@ -1,14 +1,3 @@
-/**
- * Convert safe raw HTML <img> tags (and image-only <p><img .../></p> blocks)
- * into mdast image nodes.
- *
- * react-markdown intentionally runs with skipHtml, but model replies and
- * READMEs often use `<img src="..." width="150">` or `<p align="center"><img .../></p>`.
- * Transforming only single img tags and image-only paragraphs keeps arbitrary
- * HTML disabled while letting those images flow through the existing Markdown
- * image renderer.
- */
-
 import type { Plugin } from 'unified';
 import type { Root, Html, Paragraph } from 'mdast';
 import { visit, SKIP } from 'unist-util-visit';

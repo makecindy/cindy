@@ -1,0 +1,31 @@
+---
+// /docs/ has no content of its own: send visitors to their language.
+import { resolveMarket } from '../lib/market.mjs';
+
+const market = resolveMarket(process.env.CINDY_DOCS_MARKET);
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const fallback = `${base}${market.defaultLocale}/`;
+const locales = JSON.stringify(market.locales);
+---
+
+<!doctype html>
+<html lang={market.defaultLocale === 'en' ? 'en' : 'zh-CN'}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex" />
+    <meta http-equiv="refresh" content={`0; url=${fallback}`} />
+    <link rel="canonical" href={new URL(fallback, market.site).href} />
+    <title>Cindy Docs</title>
+    <script is:inline define:vars={{ base, fallback, locales }}>
+      const available = JSON.parse(locales);
+      const preferred = (navigator.languages || [navigator.language || ''])
+        .map((tag) => String(tag).toLowerCase())
+        .map((tag) => (tag.startsWith('zh') ? 'zh-cn' : tag.split('-')[0]))
+        .find((code) => available.includes(code));
+      location.replace(preferred ? `${base}${preferred}/` : fallback);
+    </script>
+  </head>
+  <body>
+    <a href={fallback}>Cindy Docs</a>
+  </body>
+</html>

@@ -1,0 +1,323 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  installPlatformService,
+  uninstallPlatformService,
+} from '../service/serviceManager.js';
+import { NativeInputBridge } from '../platform/nativeInputBridge.js';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
+
+describe('OS service manager & NativeInputBridge', () => {
+  let tmpRoot = '';
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-svc-input-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('installs initial versioned release and registers macOS LaunchAgent (signed bundle), Linux systemd, and Windows Scheduled Task without overwriting active versions', async () => {
+    const releaseDir = path.join(tmpRoot, 'rel-0.1.0');
+    await fs.mkdir(releaseDir, { recursive: true });
+    await fs.writeFile(path.join(releaseDir, 'daemon.mjs'), '// v0.1.0\n', 'utf8');
+
+    const homeDir = path.join(tmpRoot, 'home');
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const runner = async (file: string, args: string[]) => {
+      calls.push({ file, args });
+      return { stdout: '', stderr: '' };
+    };
+
+    const macBundleExec = path.posix.join(
+      daemonRoot,
+      'current',
+      'CindyRemoteDaemon.app',
+      'Contents',
+      'MacOS',
+      'CindyRemoteDaemon',
+    );
+    const macInstall = await installPlatformService({
+      daemonRoot,
+      platform: 'darwin',
+      homeDir,
+      nodeExecutable: '/usr/local/bin/node',
+      appBundleExecutable: macBundleExec,
+      release: { version: '0.1.0', sourceDir: releaseDir },
+      runCommand: runner,
+      getUid: () => 501,
+    });
+    expect(macInstall.installedVersion).toBe('0.1.0');
+    expect(macInstall.registered).toBe(true);
+    expect(macInstall.spec.content).toContain(macBundleExec);
+    const writtenPlist = await fs.readFile(macInstall.spec.unitPath, 'utf8');
+    expect(writtenPlist).toContain('app.cindy.remote-daemon');
+    expect(calls.some((c) => c.file === 'launchctl' && c.args[0] === 'bootstrap')).toBe(true);
+
+    const release2Dir = path.join(tmpRoot, 'rel-0.2.0');
+    await fs.mkdir(release2Dir, { recursive: true });
+    await fs.writeFile(path.join(release2Dir, 'daemon.mjs'), '// v0.2.0\n', 'utf8');
+    const macSecond = await installPlatformService({
+      daemonRoot,
+      platform: 'darwin',
+      homeDir,
+      nodeExecutable: '/usr/local/bin/node',
+      release: { version: '0.2.0', sourceDir: release2Dir },
+      registerWithOs: false,
+    });
+    expect(macSecond.installedVersion).toBe('0.1.0');
+
+    await uninstallPlatformService({
+      daemonRoot,
+      platform: 'darwin',
+      homeDir,
+      runCommand: runner,
+      getUid: () => 501,
+    });
+    await expect(fs.access(macInstall.spec.unitPath)).rejects.toThrow();
+
+    calls.length = 0;
+    const linuxInstall = await installPlatformService({
+      daemonRoot,
+      platform: 'linux',
+      homeDir,
+      nodeExecutable: '/usr/bin/node',
+      runCommand: runner,
+    });
+    expect(linuxInstall.registered).toBe(true);
+    expect(calls).toEqual([
+      { file: 'systemctl', args: ['--user', 'daemon-reload'] },
+      { file: 'systemctl', args: ['--user', 'enable', '--now', 'cindy-remote-daemon.service'] },
+    ]);
+
+    calls.length = 0;
+    const winInstall = await installPlatformService({
+      daemonRoot,
+      platform: 'win32',
+      homeDir,
+      nodeExecutable: 'C:\\Program Files\\nodejs\\node.exe',
+      runCommand: runner,
+    });
+    expect(winInstall.registered).toBe(true);
+    expect(calls[0]?.file).toBe('powershell.exe');
+    expect(calls[0]?.args).toContain('-File');
+  });
+
+  it('maps input on a negative-origin display, releases before EOF, and rejects unknown bounds (#15119)', async () => {
+    if (process.platform === 'win32') return;
+    const logFile = path.join(tmpRoot, 'received-input.jsonl');
+    const helperBin = path.join(tmpRoot, 'mock-native-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--check') { process.stdout.write('ready\\n'); process.exit(0); }
+if (args[0] === '--lock-state') { process.stdout.write('unlocked\\n'); process.exit(0); }
+if (args[0] === '--lock-screen') { process.stdout.write('locked\\n'); process.exit(0); }
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(logFile)}, line + '\\n');
+  process.stdout.write('ok\\n');
+});
+rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      resolveDisplay: async (id) => {
+        if (id === '1') return { id, name: 'Studio', x: -2001, y: 50, width: 2001, height: 1001 };
+        if (id === 'invalid') return { id, name: 'Unreported origin', x: NaN, y: 0, width: 2001, height: 1001 };
+        return null;
+      },
+    });
+
+    expect(await bridge.canControl()).toBe(true);
+    expect(await bridge.readLockState()).toBe('unlocked');
+    const ac = new AbortController();
+    await expect(bridge.lockScreen(() => true, ac.signal)).resolves.toBeUndefined();
+
+    await bridge.start('1');
+    const ok = await bridge.inject([
+      { kind: 'move', x: 0.5, y: 0.25 },
+      { kind: 'key', code: 'KeyA', down: true },
+    ]);
+    expect(ok).toBe(true);
+    await bridge.release();
+
+    const [inputLine, releaseLine, finalLine] = (await fs.readFile(logFile, 'utf8')).trim().split('\n');
+    const recorded = JSON.parse(inputLine) as Array<
+      Record<string, unknown>
+    >;
+    expect(recorded).toEqual([
+      { kind: 'move', x: -1001, y: 300 },
+      { kind: 'key', code: 'KeyA', down: true },
+    ]);
+    expect(releaseLine).toBe('[{"kind":"release"}]');
+    expect(finalLine).toBe('eof');
+    await expect(bridge.start('removed')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    try {
+      await expect(bridge.start('invalid')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      await expect(bridge.inject([{ kind: 'move', x: 0.5, y: 0.5 }])).resolves.toBe(false);
+    } finally {
+      await bridge.release();
+    }
+  });
+
+  it('checks darwin post-events permission, awaits ready handshake, and reports inject errors and timeouts', async () => {
+    if (process.platform === 'win32') return;
+    const argsLog = path.join(tmpRoot, 'check-args.jsonl');
+    const modeFile = path.join(tmpRoot, 'helper-mode.txt');
+    const helperBin = path.join(tmpRoot, 'mock-handshake-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--check') {
+  fs.appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n');
+  process.stdout.write(args.includes('--post-events') ? 'ready\\n' : 'permission\\n');
+  process.exit(0);
+}
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+if (mode === 'permission') {
+  process.stdout.write('permission\\n');
+  process.exit(0);
+}
+if (mode === 'early-exit') {
+  process.exit(1);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  if (mode === 'ack-error') process.stdout.write('error\\n');
+  else if (mode === 'ack-hang') return;
+  else process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const resolveDisplay = async (id: string) => ({
+      id,
+      name: 'Main',
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1080,
+    });
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      startTimeoutMs: 500,
+      ackTimeoutMs: 120,
+      resolveDisplay,
+    });
+
+    expect(await bridge.canControl()).toBe(true);
+    const recordedCheckArgs = JSON.parse((await fs.readFile(argsLog, 'utf8')).trim()) as string[];
+    expect(recordedCheckArgs).toEqual(['--check', '--post-events']);
+
+    const onPermissionFailure = vi.fn();
+    await fs.writeFile(modeFile, 'permission', 'utf8');
+    await expect(bridge.start('1', onPermissionFailure)).rejects.toThrow(
+      'DESKTOP_ACCESSIBILITY_REQUIRED',
+    );
+    expect(onPermissionFailure).not.toHaveBeenCalled();
+
+    const onExitFailure = vi.fn();
+    await fs.writeFile(modeFile, 'early-exit', 'utf8');
+    await expect(bridge.start('1', onExitFailure)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(onExitFailure).not.toHaveBeenCalled();
+
+    const onAckError = vi.fn();
+    await fs.writeFile(modeFile, 'ack-error', 'utf8');
+    await bridge.start('1', onAckError);
+    await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }])).resolves.toBe(false);
+    expect(onAckError).toHaveBeenCalledOnce();
+    await bridge.release();
+
+    const onAckTimeout = vi.fn();
+    await fs.writeFile(modeFile, 'ack-hang', 'utf8');
+    await bridge.start('1', onAckTimeout);
+    await expect(bridge.inject([{ kind: 'key', code: 'KeyB', down: true }])).resolves.toBe(false);
+    expect(onAckTimeout).toHaveBeenCalledOnce();
+    await bridge.release();
+  });
+
+  it('releases remote-daemon control on inject ack error so the viewer can cleanly reacquire', async () => {
+    if (process.platform === 'win32') return;
+    const modeFile = path.join(tmpRoot, 'service-helper-mode.txt');
+    const helperBin = path.join(tmpRoot, 'mock-service-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+  process.stdout.write(mode === 'fail' ? 'error\\n' : 'ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    await fs.writeFile(modeFile, 'fail', 'utf8');
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+        canControl: () => bridge.canControl(),
+        startInput: (displayId, onFailure) => bridge.start(displayId, onFailure),
+        stopInput: () => bridge.stop(),
+        releaseInput: () => bridge.release(),
+        injectInput: (events) => bridge.inject(events),
+      },
+      getSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+    });
+    try {
+      const started = (await service.handleRequest('viewer', {
+        op: 'start',
+        displayId: '1',
+        control: true,
+      })) as { lease: string; controlling: boolean };
+      expect(started.controlling).toBe(true);
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }])).resolves.toBe(false);
+      await expect(
+        service.handleRequest('viewer', { op: 'heartbeat', lease: started.lease }),
+      ).resolves.toEqual({ controlling: false });
+      await fs.writeFile(modeFile, 'ok', 'utf8');
+      await expect(
+        service.handleRequest('viewer', { op: 'control', lease: started.lease, enabled: true }),
+      ).resolves.toEqual({ controlling: true });
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: false }])).resolves.toBe(true);
+    } finally {
+      service.dispose();
+      await bridge.release();
+    }
+  });
+});

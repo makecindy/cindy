@@ -6,8 +6,6 @@ import {
   type TaskArchiveSettings,
 } from '../../../shared/taskManagement.js';
 
-// #10310, unit: ordinary archive tests do not exercise an idle scan or its races.
-// Minimal input: one old active task; mutations below must preserve newer work.
 function fixture() {
   let now = 40 * DAY;
   let scope = 'owner-a:1';
@@ -64,9 +62,9 @@ function fixture() {
     ),
     read: vi.fn(async (id: string) => rows.get(id)),
     protection: () => protection,
-    busy: vi.fn((_id: string) => false),
-    waiting: vi.fn((_id: string) => false),
-    pending: vi.fn(async (_id: string) => false),
+    busy: vi.fn<(id: string) => boolean>(() => false),
+    waiting: vi.fn<(id: string) => boolean>(() => false),
+    pending: vi.fn<(id: string) => Promise<boolean>>(async () => false),
     withLock: async <T>(_id: string, run: () => Promise<T>) => run(),
     archive: vi.fn(async (id: string, _cutoff: number, beforeWrite: () => void) => {
       beforeWrite();
@@ -177,6 +175,95 @@ describe('idle archive lifecycle', () => {
     expect(f.rows.get('old')?.status).toBe('archived');
   });
 
+  it('skips the scan while remote drafts are unknown without consuming the daily check', async () => {
+    const f = fixture();
+    f.add('old');
+    f.protection.remoteUnknown = true;
+
+    await f.engine.check(true);
+    expect.soft(f.ports.list).not.toHaveBeenCalled();
+    expect(f.ports.archive).not.toHaveBeenCalled();
+    expect.soft((await f.engine.preview()).lastCheckAt).toBeNull();
+
+    f.protection.remoteUnknown = false;
+    await f.engine.check();
+    expect(f.rows.get('old')!.status).toBe('archived');
+    f.add('later');
+    await f.engine.check();
+    expect(f.rows.get('later')!.status).toBe('active');
+  });
+
+  it('keeps the completed batch undoable and resumes a partial scan on the next normal check', async () => {
+    const f = fixture();
+    f.add('a');
+    f.add('b');
+    f.add('c');
+    f.ports.yieldToUser.mockImplementationOnce(async () => {
+      f.protection.remoteUnknown = true;
+    });
+
+    await f.engine.check();
+    expect(f.ports.list).toHaveBeenCalledOnce();
+    expect(f.ports.notice).toHaveBeenCalledWith(expect.objectContaining({ count: 2 }));
+    expect(f.rows.get('c')!.status).toBe('active');
+    const batch = f.ports.notice.mock.calls[0][0].batchId;
+
+    f.protection.remoteUnknown = false;
+    await f.engine.check();
+    expect(f.rows.get('c')!.status).toBe('archived');
+    expect(await f.engine.undo(batch)).toEqual({ restored: 2 });
+  });
+
+  it('stops when protection is lost during the final page read instead of recording success', async () => {
+    const f = fixture();
+    f.ports.list.mockImplementationOnce(async () => {
+      f.protection.ready = false;
+      return [];
+    });
+
+    await f.engine.check();
+    expect((await f.engine.preview()).lastCheckAt).toBeNull();
+    f.protection.ready = true;
+    f.add('old');
+    await f.engine.check();
+    expect(f.rows.get('old')!.status).toBe('archived');
+  });
+
+  it('discards partial preview counts if a controller connects between pages', async () => {
+    const f = fixture();
+    f.add('a');
+    f.add('b');
+    f.add('c');
+    f.ports.yieldToUser.mockImplementationOnce(async () => {
+      f.protection.remoteUnknown = true;
+    });
+
+    expect(await f.engine.preview()).toEqual({ candidateCount: 0, keptCount: 3, lastCheckAt: null });
+    expect(f.ports.countActive).toHaveBeenCalledOnce();
+    f.protection.remoteUnknown = false;
+    expect((await f.engine.preview()).candidateCount).toBe(3);
+  });
+
+  it('shares protection across synchronous skips but rechecks after a pending-input read', async () => {
+    const f = fixture();
+    for (let i = 0; i < 126; i++) f.add(String(i), { pinnedAt: DAY });
+    f.add('pending');
+    f.add('draft');
+    f.ports.list.mockImplementation(async (after) => (after ? [] : [...f.rows.values()]));
+    const snapshots = vi
+      .spyOn(f.ports, 'protection')
+      .mockImplementation(() => ({ ...f.protection }));
+    f.ports.pending.mockImplementationOnce(async () => {
+      f.protection.drafts = new Set(['draft']);
+      return true;
+    });
+
+    await f.engine.check();
+    expect(f.ports.pending).toHaveBeenCalledExactlyOnceWith('pending');
+    expect(f.ports.archive).not.toHaveBeenCalled();
+    expect(snapshots.mock.calls.length).toBeLessThan(10);
+  });
+
   it('previews the selected rule in a passive host without allowing background writes', async () => {
     const f = fixture();
     f.add('old');
@@ -268,8 +355,6 @@ describe('idle archive lifecycle', () => {
     expect(f.rows.get('b')!.status).toBe('archived');
   });
 
-  // Startup/performance follow-up to #10310: the old loop never yielded between
-  // archive writes. Unit input: nine old tasks, with new work arriving at a pause.
   it('lets ordinary work run between archive chunks without holding a task lock', async () => {
     const f = fixture();
     for (let i = 0; i < 9; i++) f.add(String(i));
@@ -308,9 +393,6 @@ describe('idle archive lifecycle', () => {
     expect(f.ports.archive).not.toHaveBeenCalled();
   });
 
-  // Count-only preview follow-up, unit: concurrent windows used to perform
-  // duplicate scans. Three rows force multiple pages; the result must contain
-  // only totals, and a later request must observe changed draft protection.
   it('shares an in-flight count without retaining task lists or stale completed results', async () => {
     const f = fixture();
     f.add('a');

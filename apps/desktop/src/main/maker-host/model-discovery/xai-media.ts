@@ -1,11 +1,3 @@
-/**
- * xAI 图片／视频模型发现。
- *
- * xAI 为两类媒体分别提供类型化模型端点；这里只依据 modalities 接纳当前通用
- * 执行通道能完整兑现的型号，不依据型号名字做正则白名单。成功快照决定账号态存在性，
- * 失败保留同账号上次成功结果；登出／换号则先清快照并让旧请求失效。
- */
-
 import type { Provider } from '@cindy/model-providers';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
@@ -67,10 +59,6 @@ function displayName(id: string): string {
     .join(' ');
 }
 
-/**
- * 官方 models[] 条目 → Cindy 媒体目录条目。requiredInputs 是当前执行适配器承诺
- * 的完整调用面；缺一项就保守隐藏，避免“能选但下单必失败”。
- */
 export function mapXaiMediaModels(
   raw: unknown,
   outputModality: 'image' | 'video',
@@ -282,9 +270,6 @@ export function createXaiMediaDiscovery(deps: XaiMediaDiscoveryDeps): {
           fetchList('/video-generation-models', '视频', token, signal, assertStillCurrent),
         ]);
         assertStillCurrent();
-        // 当前 xAI 图片通道同时承担生成与编辑，视频通道同时承担文生与单图生；
-        // 所以动态条目必须覆盖各自完整输入面。以后若目录支持 per-model 能力，
-        // 可在这里放宽为按条目声明，而不是靠名称猜测。
         const snapshot: XaiMediaDiscoverySnapshot = {};
         const failures: string[] = [];
         if (imageResult.status === 'fulfilled') {

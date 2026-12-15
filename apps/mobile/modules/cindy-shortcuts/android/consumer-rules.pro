@@ -1,0 +1,6 @@
+-keep class app.cindy.shortcuts.CindyShortcutsModule { *; }
+-keep class app.cindy.shortcuts.ShortcutLaunchActivity { *; }
+-keep class app.cindy.shortcuts.ShortcutConfigureActivity { *; }
+-keep class app.cindy.shortcuts.CindyVoiceNewTaskTileService { *; }
+-keep class app.cindy.shortcuts.CindyVoiceCallTileService { *; }
+-keep class app.cindy.shortcuts.CindyPendingTasksTileService { *; }

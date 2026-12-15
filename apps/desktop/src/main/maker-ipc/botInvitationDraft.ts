@@ -4,7 +4,6 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 export const botInvitationDraftSchema = z.object({
   background: text(4000),
   conversationStyle: text(1000),
-  // Accepted only for pending invitations from older builds; never authored or displayed.
   greeting: text(1000).optional(),
   avatarPrompt: text(1000),
   skills: z
@@ -28,7 +27,6 @@ export function parseBotInvitationDraft(raw: string): BotInvitationDraft {
   );
 }
 
-/** A bounded authoring request, not an Agent loop or a change to global system rules. */
 export function botInvitationPrompt(name: string, introduction: string, locale: string): string {
   return `Create a thoughtful AI companion from the user's character sketch below. Write in ${locale}.
 Preserve the person's interests and individuality. Do not reduce the character to a job description.

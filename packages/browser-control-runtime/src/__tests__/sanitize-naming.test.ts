@@ -2,11 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { sanitizeNaming, sanitizeNamingString } from '../shim/sanitize-naming.js';
 
-// Build the brand tokens from escapes / concatenation so the literal strings do
-// not appear verbatim in this repo's source (the sanitizer's whole purpose is to
-// keep them out of user-visible output).
-const EMOJI = String.fromCodePoint(0x1f99e); // crustacean prefix emoji
-const NAME = 'open' + 'claw'; // third-party product name
+const EMOJI = String.fromCodePoint(0x1f99e);
+const NAME = 'open' + 'claw';
 const NAME_UPPER = NAME.toUpperCase();
 
 describe('sanitizeNamingString', () => {

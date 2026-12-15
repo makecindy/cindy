@@ -7,7 +7,6 @@ interface GoogleError {
   details?: unknown;
 }
 
-/** Pi can wrap the entire Google error as a JSON string inside error.message. */
 export function parseGeminiInputRateLimit(raw?: string): { retryDelayMs: number | null } | null {
   if (!raw || !raw.includes(INPUT_METRIC) || raw.length > 128_000) return null;
   let text = raw;
@@ -39,7 +38,6 @@ export function parseGeminiInputRateLimit(raw?: string): { retryDelayMs: number 
         if (duration) delays.push(Number(duration));
       }
     }
-    // RetryInfo sometimes rounds down to whole seconds. Respect the longer hint.
     if (!minuteLimit) return null;
     const ms = Math.ceil(Math.max(...delays) * 1000);
     return { retryDelayMs: ms > 0 && ms <= 2_147_483_647 ? ms : null };

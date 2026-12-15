@@ -5,7 +5,12 @@ import {
   digestStringAsync,
   randomUUID,
 } from "expo-crypto";
-import { FILE_INLINE_MAX_BYTES, validFileVersion, type DeviceFileResult } from "@cindy/device-link";
+import {
+  FILE_INLINE_MAX_BYTES,
+  validFileVersion,
+  type DeviceFileResult,
+  type NormalizedFilePeerPreview,
+} from "@cindy/device-link";
 import { createRemoteMediaDiskCache } from "@/session/remoteMediaDiskCache";
 import { createExpoRemoteMediaDiskCacheIO, downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from "@/session/remoteMediaDiskCacheExpo";
 import {
@@ -17,8 +22,13 @@ import {
 } from "./peerFileRegistry";
 
 type Metadata = Pick<DeviceFileResult, "size" | "mimeType" | "version">;
-/** Reuses the existing disk cache. Stable realm/account identity survives restarts;
- * auth generations belong to the caller's cancellation guard, never the disk key. */
+function imagePreviewCacheKey(
+  device: string,
+  url: string,
+  preview: NormalizedFilePeerPreview,
+): string {
+  return `file-preview:${JSON.stringify([device, url, preview.format, preview.maxWidth])}`;
+}
 const caches = new Map<string, ReturnType<typeof openPeerFileCache>>();
 export function createPeerFileCache(owner: string) {
   let cache = caches.get(owner);
@@ -42,12 +52,8 @@ async function openPeerFileCache(owner: string) {
     },
   );
   const api = {
-    // Blob and public companion avatar URLs change with the image content. Reuse
-    // the account/realm's existing disk cache, independent of device presence.
     lookupAvatar: (identity: string) => cache.lookup(`companion-avatar:${identity}`),
     storeAvatar: async (identity: string, uri: string, mime: string, active: () => boolean) => {
-      // A peer file is still owned by its visible consumer. Do not release that
-      // source if persistence fails; the regular staging lifetime remains intact.
       if (uri.startsWith('file://')) {
         const file = new File(uri);
         return active() && file.exists && file.size > 0 && file.size <= 5 * 1024 * 1024
@@ -69,7 +75,6 @@ async function openPeerFileCache(owner: string) {
         ? api.readInline(device, url, metadata, active)
         : api.read(device, url, metadata, active);
     },
-    /** A completed OSS fallback joins the same version cache as direct downloads. */
     async download(device: string, url: string, metadata: Metadata, downloadUrl: string,
       active: () => boolean, signal?: AbortSignal): Promise<LocalPeerMedia | null> {
       if (!active() || !validFileVersion(metadata.version) || !(await api.prune(device, url, metadata.size))) return null;
@@ -99,8 +104,6 @@ async function openPeerFileCache(owner: string) {
         `data:${result.mimeType};base64,${result.inlineBase64}`, result.mimeType, result.size, result.version);
     },
     prune: (device: string, url: string, size: number) => cache.prune(2 * size, JSON.stringify([device, url])),
-    // HTML previews deliberately allow a last-known copy before remote stat.
-    // Keep these keys separate from the strictly versioned transfer cache.
     lookupPreview: async (identity: string, previousTransfer?: { device: string; url: string }) =>
       await cache.lookup(`html-preview:${identity}`) ?? (previousTransfer
         ? cache.lookup(JSON.stringify([previousTransfer.device, previousTransfer.url])) : null),
@@ -108,6 +111,75 @@ async function openPeerFileCache(owner: string) {
       cache.store(`html-preview:${identity}`, uri, mime, size),
     invalidate: (device: string, url: string) =>
       cache.remove(JSON.stringify([device, url])),
+    invalidateImagePreview: (
+      device: string,
+      url: string,
+      preview: NormalizedFilePeerPreview,
+    ) => cache.remove(imagePreviewCacheKey(device, url, preview)),
+    async readImagePreview(
+      device: string,
+      url: string,
+      preview: NormalizedFilePeerPreview,
+      metadata: Metadata | undefined,
+      active: () => boolean,
+    ) {
+      if (!metadata || !validFileVersion(metadata.version)) return null;
+      const source = imagePreviewCacheKey(device, url, preview);
+      const hit = await cache.lookup(source, metadata.version);
+      if (!active() || !hit) return null;
+      if (!(await cache.prune(hit.size, source)) || !active()) return null;
+      const directory = new Directory(
+        Paths.cache,
+        "remote-media-share",
+        "file-peer",
+      );
+      directory.create({ intermediates: true, idempotent: true });
+      const copy = new File(directory, randomUUID());
+      const dispose = () => {
+        if (copy.exists) copy.delete();
+      };
+      try {
+        await new File(hit.uri).copy(copy);
+        if (!active() || copy.size !== hit.size) {
+          dispose();
+          return null;
+        }
+        const result: LocalPeerMedia = {
+          ossKey: "",
+          size: hit.size,
+          mimeType: hit.mimeType,
+          preview: true,
+        };
+        if (recordPeerMedia(result, copy.uri, dispose)) return result;
+      } catch {
+      }
+      dispose();
+      return null;
+    },
+    async storeImagePreview(
+      device: string,
+      url: string,
+      preview: NormalizedFilePeerPreview,
+      metadata: Metadata | undefined,
+      result: LocalPeerMedia,
+    ) {
+      if (
+        !metadata ||
+        !validFileVersion(metadata.version) ||
+        result.preview !== true
+      )
+        return;
+      const uri = peerMediaUri(result);
+      const source = imagePreviewCacheKey(device, url, preview);
+      if (!uri || !(await cache.prune(2 * result.size, source))) return;
+      await cache.store(
+        source,
+        uri,
+        result.mimeType,
+        result.size,
+        metadata.version,
+      );
+    },
     async read(
       device: string,
       url: string,
@@ -118,9 +190,7 @@ async function openPeerFileCache(owner: string) {
       const source = JSON.stringify([device, url]);
       const hit = await cache.lookup(source, metadata.version);
       if (!active() || !hit || hit.size !== metadata.size) return null;
-      // Only the consumer copy needs new space; keep its source during eviction.
       if (!(await cache.prune(metadata.size, source)) || !active()) return null;
-      // The consumer owns a separate staging file; cache eviction never removes it.
       const directory = new Directory(
         Paths.cache,
         "remote-media-share",
@@ -140,7 +210,6 @@ async function openPeerFileCache(owner: string) {
         const result = { ossKey: "", ...metadata };
         if (recordPeerMedia(result, copy.uri, dispose)) return result;
       } catch {
-        /* A missing or evicted cache file is a miss. */
       }
       dispose();
       return null;
@@ -153,13 +222,13 @@ async function openPeerFileCache(owner: string) {
     ) {
       if (
         !metadata ||
+        result.preview === true ||
         !validFileVersion(metadata.version) ||
         result.version !== metadata.version ||
         result.size !== metadata.size
       )
         return;
       const uri = peerMediaUri(result);
-      // Account for both the durable copy and the consumer's upcoming copy.
       if (!uri || !(await api.prune(device, url, result.size))) return;
       await cache.store(
         JSON.stringify([device, url]),

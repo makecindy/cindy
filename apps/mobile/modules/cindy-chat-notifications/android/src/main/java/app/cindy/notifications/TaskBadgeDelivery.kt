@@ -4,7 +4,6 @@ import android.content.Context
 import me.leolin.shortcutbadger.ShortcutBadger
 import org.json.JSONObject
 
-/** IDs, version and count only; no credentials or task content are persisted. */
 object TaskBadgeDelivery {
   private const val STORE = "cindy-task-badge"
 
@@ -32,13 +31,11 @@ object TaskBadgeDelivery {
       if (!prefs.getBoolean("complete", false)) return false
       return ShortcutBadger.applyCount(context, prefs.getInt("count", 0))
     }
-    // An incomplete newer snapshot advances the watermark but never rewrites the icon.
     if (!data.optBoolean("complete", false)) {
       prefs.edit().putString("version", version).putBoolean("complete", false).apply()
       return false
     }
     prefs.edit().putString("version", version).putBoolean("complete", true).putInt("count", count.toInt()).apply()
-    // Expo's zero path cancels every notification, including unrelated chat messages.
     return ShortcutBadger.applyCount(context, count.toInt())
   }
 

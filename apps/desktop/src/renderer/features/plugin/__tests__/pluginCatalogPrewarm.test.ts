@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, readPluginRecommendations, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
-import { forgetFailedMarketIcon, mergePluginItems, readReusedMarketIcon } from '../lib/pluginBrowserCache';
+import { forgetFailedMarketIcon, mergePluginItems, readReusedMarketIcon, samePluginValue } from '../lib/pluginBrowserCache';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import { schedulePluginCatalogPrewarm } from '../lib/prewarmPluginCatalog';
 
@@ -23,16 +23,18 @@ afterEach(() => {
   resetPluginCatalogMemoryForTest();
 });
 
-it('reuses signed icons across recommendations and search results in the same catalog partition', async () => {
+it('reuses signed icons without replacing recommendation metadata', async () => {
   const memory = pluginCatalogMemory('first-owner', 'local');
   const item = {
     pluginId: 'plugin', ghostId: 'plugin-ghost', scope: 'public', publisherKind: 'official',
-    releaseId: 'release-1', sourceType: 'server',
+    releaseId: 'release-1', version: '1.0.0', sourceType: 'server',
+    name: 'Recommended calendar', description: 'Plan your week',
     icon: { mimeType: 'image/png', sizeBytes: 1024, sha256: 'a'.repeat(64),
       url: 'https://icons.invalid/recommended', thumbnailUrl: 'https://icons.invalid/thumb-a',
       expiresAt: '2099-01-01T00:00:00Z' },
   } as PluginMarketItem;
-  const searchItem = { ...item, icon: { ...item.icon!, url: 'https://icons.invalid/search' } };
+  const searchItem = { ...item, name: 'Calendar', description: 'Original catalog description',
+    icon: { ...item.icon!, url: 'https://icons.invalid/search' } };
   const other = { ...item, pluginId: 'other-plugin', ghostId: 'other-ghost' };
   const withoutIcon = { ...item, pluginId: 'no-icon', icon: null };
   const recommendations = vi.fn()
@@ -50,7 +52,7 @@ it('reuses signed icons across recommendations and search results in the same ca
   await expect(readPluginRecommendations(memory, memory.todayPool)).rejects.toThrow('temporary outage');
   expect(memory.todayPool[0]?.icon).toBe(item.icon);
   const renewed = await readPluginRecommendations(memory, memory.todayPool);
-  expect(renewed).toEqual([searchItem, { ...other, icon: null }, withoutIcon]);
+  expect(renewed).toEqual([{ ...item, icon: searchItem.icon }, { ...other, icon: null }, withoutIcon]);
   expect(readReusedMarketIcon(memory.marketIcons, cachedPage[0]!).icon).toBe(searchItem.icon);
   expect(recommendations).toHaveBeenCalledTimes(3);
   expect(recommendations).toHaveBeenNthCalledWith(1);
@@ -62,14 +64,15 @@ it('reuses signed icons across recommendations and search results in the same ca
     icon: { ...searchItem.icon!, sha256: 'b'.repeat(64), thumbnailUrl: undefined } };
   recommendations.mockResolvedValueOnce([newRelease]);
   const updated = await readPluginRecommendations(memory, memory.todayPool);
-  expect(updated).toEqual([newRelease, ...renewed.slice(1)]);
+  expect(updated).toEqual([{ ...item, icon: null }, ...renewed.slice(1)]);
   expect(readReusedMarketIcon(memory.marketIcons, cachedPage[0]!).icon).toBe(searchItem.icon);
   expect(recommendations).toHaveBeenLastCalledWith(['plugin']);
+  const newRecommendation = { ...newRelease, description: 'Plan your week' };
+  recommendations.mockResolvedValueOnce([newRecommendation]);
+  await expect(readPluginRecommendations(memory)).resolves.toEqual([newRecommendation]);
   expect(lookup).not.toHaveBeenCalled();
 });
 
-// Unit / 工程约定 §7: run the startup entry with a current owner and an idle
-// slot. A navigation test cannot detect work that starts without any navigation.
 it('keeps the existing catalog prewarm without loading the plugin page or reading recent usage', async () => {
   setDataOwnerGeneration('warm-owner', 31);
   const requestIdle = vi.fn((_run: IdleRequestCallback, _options?: IdleRequestOptions) => 1);
@@ -126,9 +129,6 @@ it('does not fetch or publish data after the owner changes before idle execution
   expect(snapshot).not.toHaveBeenCalled();
 });
 
-// Unit / Codex C1: Main reports source failures alongside successful custom
-// results. Prewarm-only empty snapshots missed the warm-cache rejection and
-// loss of partial data. The read entry must retain only failed source items.
 it('accepts successful custom sources while retaining unavailable source projections', async () => {
   const memory = pluginCatalogMemory('partial-sources', 'local');
   type Item = NonNullable<typeof memory.snapshot>['items'][number];
@@ -159,9 +159,6 @@ it('accepts successful custom sources while retaining unavailable source project
   expect(recovered.items[0].version).toBe('3.0.0');
 });
 
-// Unit / C1 convergence: locale sync can read immediately after a forced
-// request settles but before the page publishes it. A fresh timestamp must
-// never make that second reader receive the previous snapshot.
 it('publishes a completed snapshot with its freshness before a warm reader can reuse it', async () => {
   const memory = pluginCatalogMemory('atomic-snapshot', 'local');
   memory.snapshot = { items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] };
@@ -171,4 +168,37 @@ it('publishes a completed snapshot with its freshness before a warm reader can r
   const updated = await readLocalPluginSnapshot(memory, true);
   expect(await readLocalPluginSnapshot(memory)).toBe(updated);
   expect(snapshot).toHaveBeenCalledOnce();
+});
+
+it('compares plugin values structurally while ignoring volatile icon signatures and usage timestamps', () => {
+  const base = {
+    pluginId: 'alpha',
+    icon: {
+      sha256: 'a'.repeat(64),
+      mimeType: 'image/png',
+      sizeBytes: 100,
+      url: 'https://icons.invalid/a?sig=1',
+      thumbnailUrl: 'https://icons.invalid/thumb-a?sig=1',
+      expiresAt: '2026-12-10T00:00:00Z',
+    },
+    usageStatistics: { activeUsers: 10, asOf: '2026-12-10T00:00:00Z' },
+  };
+  expect(samePluginValue(base, {
+    ...base,
+    icon: {
+      ...base.icon,
+      url: 'https://icons.invalid/a?sig=2',
+      thumbnailUrl: 'https://icons.invalid/thumb-a?sig=2',
+      expiresAt: '2026-12-11T00:00:00Z',
+    },
+    usageStatistics: { activeUsers: 10, asOf: '2026-12-10T01:00:00Z' },
+  })).toBe(true);
+  expect(samePluginValue(base, {
+    ...base,
+    icon: { ...base.icon, thumbnailUrl: undefined },
+  })).toBe(false);
+  expect(samePluginValue(base, {
+    ...base,
+    usageStatistics: { activeUsers: 11, asOf: '2026-12-10T00:00:00Z' },
+  })).toBe(false);
 });

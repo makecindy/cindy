@@ -23,6 +23,8 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { wasFileChangedInLastTurn } from '../../../lib/lastTurnChangedFiles';
 import {
   absoluteToRepoRelative,
   collectLastTurnPaths,
@@ -101,6 +103,23 @@ describe('useLastTurnFilter path collection', () => {
     );
 
     expect([...paths].sort()).toEqual(['docs/new.md', 'docs/old.md', 'src/new.ts', 'src/old.ts']);
+  });
+
+  it('keeps ACP writes and edits in review and HTML reload after compaction', () => {
+    const input = { file_path: '/repo/stale.html', content: 'x'.repeat(8192) };
+    const acp = { kind: 'edit', path: '/repo/index.html' };
+    for (const args of [input, compactAcpToolInput('Write', input, acp)]) {
+      const write = msg({ role: 'tool_use', toolName: 'Write', toolInput: args, acp });
+      const messages = [
+        write, { ...write, toolName: 'Edit' },
+        { ...write, toolName: 'Change file', acp: { kind: 'edit', path: 'src/relative.ts' } },
+        { ...write, acp: { kind: 'read', path: 'read.html' } },
+        { ...write, mcpToolName: 'mcp:server:lookup' },
+      ];
+      expect([...collectLastTurnPaths(messages, '/repo')]).toEqual(['index.html', 'src/relative.ts']);
+      expect(wasFileChangedInLastTurn(messages, '/repo', '/repo/index.html')).toBe(true);
+      expect(wasFileChangedInLastTurn(messages, '/repo', '/repo/stale.html')).toBe(false);
+    }
   });
 
   it('only scans messages after the latest user turn', () => {

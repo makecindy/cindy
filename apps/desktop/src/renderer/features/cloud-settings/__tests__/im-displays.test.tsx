@@ -27,7 +27,6 @@ it('reads each channel once per visit and again only when its own revision chang
     { initialProps: { enabled: true, value: loaded } },
   );
   expect(calls).toHaveLength(6);
-  // A reload or a save elsewhere hands over a new snapshot with the same IM revisions.
   view.rerender({ enabled: true, value: { ...loaded, memory: { revision: 'r9' } as never } });
   expect(calls).toHaveLength(6);
   view.rerender({ enabled: true, value: { ...loaded, imFeishu: { revision: 'r2' } as never } });

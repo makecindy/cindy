@@ -2521,6 +2521,30 @@
           }
         }
       },
+      "quota-bar-spare": {
+        "light": {
+          "$type": "color",
+          "$value": "{semantic.defaults.usage-model-1.light}",
+          "$extensions": {
+            "com.cindy.desktop": {
+              "cssAlias": "usage-model-1",
+              "wrapper": "var",
+              "mode": "light"
+            }
+          }
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{semantic.defaults.usage-model-1.dark}",
+          "$extensions": {
+            "com.cindy.desktop": {
+              "cssAlias": "usage-model-1",
+              "wrapper": "var",
+              "mode": "dark"
+            }
+          }
+        }
+      },
       "quota-bar-track": {
         "light": {
           "$type": "color",

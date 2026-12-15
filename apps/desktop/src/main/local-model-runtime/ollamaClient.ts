@@ -14,7 +14,29 @@ export interface OllamaTag {
   digest?: string;
 }
 
+type OllamaEffort = 'low' | 'medium' | 'high';
+
+export type OllamaThinking =
+  | { kind: 'levels'; efforts: OllamaEffort[]; defaultEffort?: OllamaEffort }
+  | { kind: 'toggle' | 'unsupported' };
+
+function parseThinking(raw: unknown): OllamaThinking | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const { values, default: preferred } = raw as { values?: unknown; default?: unknown };
+  if (!Array.isArray(values) || !values.length || new Set(values).size !== values.length) return;
+  if (values.length === 1 && values[0] === false) return { kind: 'unsupported' };
+  if (values.length === 2 && values.includes(true) && values.includes(false)) return { kind: 'toggle' };
+  const isEffort = (value: unknown): value is OllamaEffort =>
+    value === 'low' || value === 'medium' || value === 'high';
+  if (!values.every(isEffort)) return;
+  return {
+    kind: 'levels', efforts: values,
+    ...(isEffort(preferred) && values.includes(preferred) ? { defaultEffort: preferred } : {}),
+  };
+}
+
 export interface OllamaShowInfo {
+  thinking?: OllamaThinking;
   contextLength?: number;
   capabilities?: string[];
   requires?: string;
@@ -177,9 +199,11 @@ export async function fetchOllamaShow(
   const body = (await response.json()) as {
     model_info?: Record<string, unknown>;
     details?: { context_length?: number };
+    thinking?: unknown;
     capabilities?: unknown;
     requires?: unknown;
   };
+  const thinking = parseThinking(body.thinking);
   const capabilities = Array.isArray(body.capabilities)
     ? body.capabilities.filter((value): value is string => typeof value === 'string')
     : undefined;
@@ -198,6 +222,7 @@ export async function fetchOllamaShow(
   }
   return {
     ...(contextLength ? { contextLength } : {}),
+    ...(thinking ? { thinking } : {}),
     ...(capabilities ? { capabilities } : {}),
     ...(requires ? { requires } : {}),
   };
@@ -213,7 +238,6 @@ export function parseOllamaPullLine(line: string): OllamaPullEvent | null {
   }
 }
 
-/** 走 Node http，避免 Electron fetch 把 18GB 流缓冲完才回调。 */
 export function streamOllamaPull(
   name: string,
   onEvent: (event: OllamaPullEvent) => void,

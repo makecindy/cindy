@@ -22,6 +22,7 @@ describe('mobile Markdown/render metrics', () => {
     expect(getMobileMarkdownRenderMetrics()).toEqual({
       fullParseCount: 1,
       incrementalParseCount: 1,
+      cacheHitCount: 0,
       reusedBlockCount: 1,
       parsedSourceUtf16Length: 7,
       parseDurationMsTotal: 3.75,

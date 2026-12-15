@@ -1,20 +1,7 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：projectSubscriptionPoolCatalog 返回的目录里 `openai` 的模型表。桌面的
- *   getDesktopSelectableCatalog 与 Node Host 的 model-context 都经它投影订阅账号池。
- * - 规则依据：只把「属于 OpenAI 账号池、未暂停、已登录」的导入 Codex 账号的模型并进 `openai`，
- *   不覆盖 `openai` 已有的同名模型；池断开或没有别名时保留相同目录内容。
- * - 最小失败输入：并入了暂停或未登录账号的模型；覆盖了 `openai` 自己的同名模型；池断开仍投影。
- * - 暂停账号后的续聊（subscription-account-pools.md「禁用账号后的续聊」，2026-11-24 事故）：旧连接
- *   自己的登录被暂停、同一供应商里另一个导入账号还能接任务时，供应商列表要保留它自己配置的模型，
- *   已有任务才不会被判成来源断开而禁止发送。相邻用例只覆盖并进 `openai` 的方向，没有覆盖旧连接
- *   作为目标且原登录暂停的分支；最小失败输入是「原登录暂停 + 另一个导入账号未暂停已登录」。
- * - tier：unit（纯函数，端口全部是假实现）。
- */
 import { describe, expect, it } from 'vitest';
-import type { Catalog } from '@cindy/model-providers';
+import type { Catalog, CatalogModel } from '@cindy/model-providers';
 
-import { projectSubscriptionPoolCatalog, type SubscriptionPoolCatalogPorts } from '../subscriptionPoolCatalog.js';
+import { projectSubscriptionPoolCatalog, publishSubscriptionPoolProviders, type SubscriptionPoolCatalogPorts } from '../subscriptionPoolCatalog.js';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels } from '../active-catalog.js';
 import { createProviderService } from '../provider-service.js';
@@ -51,8 +38,60 @@ const pool = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('projectSubscriptionPoolCatalog', () => {
-  // Unit: local send, remote guest recovery and scheduling all consume provider views.
-  // Discovery must retain the native metadata those existing tasks used before the upgrade.
+  it.each(['lender', 'legacy'] as const)('keeps combined Pi membership evidence unknown at the %s merge boundary', (boundary) => {
+    const targetModels: CatalogModel[] = [
+      { ...model('shared', 1), membershipSource: 'public-catalog' },
+      { ...model('own-explicit', 2), membershipSource: 'user-configured' },
+      { ...model('only-target', 3), membershipSource: 'account-catalog' },
+    ];
+    const sourceModels: CatalogModel[] = [
+      { ...model('shared', 10), membershipSource: 'account-catalog' },
+      { ...model('own-explicit', 20), membershipSource: 'account-catalog' },
+      { ...model('borrowed', 30), membershipSource: 'account-catalog' },
+      { ...model('borrowed-explicit', 40), membershipSource: 'user-configured' },
+    ];
+    const targetId = boundary === 'lender' ? 'openai' : 'acct-a';
+    const target = { ...catalog().providers[0]!, id: targetId, agents: ['pi' as const], models: { pi: targetModels } };
+    const source = { ...catalog().providers[1]!, agents: ['pi' as const], models: { pi: sourceModels } };
+    const input: Catalog = { ...catalog(), providers: boundary === 'lender' ? [target, source] : [target] };
+    const projected = projectSubscriptionPoolCatalog(input, {
+      ...basePorts,
+      readPool: () => pool() as never,
+      codexAccountState: () => ({ authenticated: true }),
+      accountProviderId: () => targetId,
+      readSubscriptionPoolCodexModels: () => boundary === 'legacy' ? [model('pooled')] : null,
+      getActiveCatalogWithCodexModels: () => ({ ...catalog(), providers: [{ ...source, id: 'openai' }] }),
+    });
+    const models = projected.providers.find(provider => provider.id === targetId)!.models.pi!;
+    expect(models.map(entry => entry.id)).toEqual(['shared', 'own-explicit', 'only-target', 'borrowed', 'borrowed-explicit']);
+    expect(models.find(entry => entry.id === 'shared')).toMatchObject({ contextWindow: 1 });
+    expect(models.find(entry => entry.id === 'shared')!.membershipSource).toBeUndefined();
+    expect(models.find(entry => entry.id === 'borrowed')!.membershipSource).toBeUndefined();
+    expect(models.find(entry => entry.id === 'borrowed-explicit')!.membershipSource).toBeUndefined();
+    expect(models.find(entry => entry.id === 'own-explicit'))
+      .toMatchObject({ contextWindow: 2, membershipSource: 'user-configured' });
+    expect(models.find(entry => entry.id === 'only-target')!.membershipSource).toBeUndefined();
+    expect(targetModels[0]!.membershipSource).toBe('public-catalog');
+    expect(sourceModels[0]!.membershipSource).toBe('account-catalog');
+  });
+
+  it.each([false, true])('preserves targeted account evidence without borrowing builtin additions on a legacy route (original available: %s)', (keepOriginal) => {
+    const target = { ...catalog().providers[1]!, agents: ['pi' as const], models: { pi: keepOriginal ? [] : [model('old')] } };
+    const discovered: CatalogModel = { ...model('pooled'), membershipSource: 'account-catalog' };
+    const builtinExplicit: CatalogModel = { ...model('builtin-explicit'), membershipSource: 'user-configured' };
+    const projected = projectSubscriptionPoolCatalog({ ...catalog(), providers: [target] }, {
+      ...basePorts,
+      readPool: () => pool() as never,
+      codexAccountState: () => ({ authenticated: keepOriginal }),
+      accountProviderId: () => 'acct-a',
+      readSubscriptionPoolCodexModels: () => [model('pooled')],
+      getActiveCatalogWithCodexModels: () => ({ ...catalog(), providers: [
+        { ...catalog().providers[0]!, agents: ['pi'], models: { pi: [discovered, builtinExplicit] } },
+      ] }),
+    });
+    expect(projected.providers[0]!.models.pi).toEqual([discovered, model(builtinExplicit.id)]);
+  });
+
   it.each([{ discovered: null }, { discovered: [] }, { discovered: [model('claude-current')] }])('retains historical Claude routing metadata with discovery $discovered', async ({ discovered }) => {
     const base = BUNDLED_CATALOG.providers.find(provider => provider.id === 'anthropic')!;
     const historical = model('claude-historical', 123_456);
@@ -89,8 +128,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(isSelectedSourceDisconnected({ providers: await service.listProviders({ snapshotOnly: true }), agent: 'claude-code',
       modelId: historical.id, selectedProviderId: 'anthropic', providersLoading: false })).toBe(true);
   });
-  // Unit: real catalog metadata and shared projection, with renamed/same-name sources.
-  // New account discoveries stay with their provider; existing native metadata stays available.
   it.each(['anthropic', 'openai'] as const)('isolates %s membership by id even when display names are swapped', (kind) => {
     const base = BUNDLED_CATALOG.providers.find(provider => provider.id === kind)!;
     const agent = kind === 'anthropic' ? 'claude-code' : 'codex';
@@ -101,16 +138,39 @@ describe('projectSubscriptionPoolCatalog', () => {
     ] };
     const discoveredId = kind === 'anthropic' ? 'claude-opus-99-9' : 'gpt-6';
     const read = (id: string = kind) => id === independent ? [model(discoveredId)] : [];
+    const builtinExplicit: CatalogModel = { ...model('chatgpt/builtin-explicit'), membershipSource: 'user-configured' };
     const output = projectSubscriptionPoolCatalog(input, { ...basePorts,
       readPool: () => null, codexAccountState: () => ({ authenticated: true }),
       readSubscriptionPoolCodexModels: kind === 'openai' ? read : () => null,
       readSubscriptionPoolClaudeModels: kind === 'anthropic' ? read : () => null,
-      getActiveCatalogWithCodexModels, getActiveCatalogWithClaudeModels,
+      getActiveCatalogWithCodexModels: (models) => {
+        const projected = getActiveCatalogWithCodexModels(models);
+        return { ...projected, providers: projected.providers.map(provider => provider.id === 'openai'
+          ? { ...provider, models: { ...provider.models, pi: [...provider.models.pi ?? [], builtinExplicit] } }
+          : provider) };
+      },
+      getActiveCatalogWithClaudeModels,
     });
     expect(output.providers[0]!.models[agent]).toEqual(kind === 'anthropic' ? input.providers[0]!.models[agent] : []);
     expect(output.providers[0]!.models[agent]?.some(entry => entry.id === discoveredId)).toBe(false);
     expect(output.providers[1]!.models[agent]?.map(entry => entry.id)).toContain(discoveredId);
     expect(output.providers[1]!.name).toBe(input.providers[1]!.name);
+    if (kind === 'openai') {
+      const inheritedPi: CatalogModel[] = [builtinExplicit,
+        { ...model('chatgpt/builtin-account'), membershipSource: 'account-catalog' },
+        { ...model('chatgpt/builtin-public'), membershipSource: 'public-catalog' }];
+      const pending = projectSubscriptionPoolCatalog({ ...input, providers: [
+        { ...input.providers[1]!, models: { pi: inheritedPi } },
+      ] }, { ...basePorts, readPool: () => null, codexAccountState: () => ({ authenticated: true }) });
+      expect(pending.providers[0]!.models.pi).toEqual([
+        model(builtinExplicit.id), model('chatgpt/builtin-account'), model('chatgpt/builtin-public'),
+      ]);
+      expect(output.providers[0]!.models.pi?.find(entry => entry.id === builtinExplicit.id)).toEqual(builtinExplicit);
+      expect(output.providers[1]!.models.pi?.find(entry => entry.id === builtinExplicit.id))
+        .toMatchObject({ id: builtinExplicit.id, contextWindow: builtinExplicit.contextWindow });
+      expect(output.providers[1]!.models.pi?.find(entry => entry.id === builtinExplicit.id)?.membershipSource).toBeUndefined();
+      expect(output.providers[1]!.models.pi?.find(entry => entry.id === `chatgpt/${discoveredId}`)?.membershipSource).toBe('account-catalog');
+    }
   });
 
   it('adds models of active, signed-in pool accounts to openai without replacing its own', () => {
@@ -133,8 +193,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(projected.providers.find((provider) => provider.id === 'openai')!.models.codex!.map((entry) => entry.id)).toEqual(['shared']);
   });
 
-  // The remaining imported login keeps its merge-time list, so only this connection's own list
-  // names the model a running task uses. Without another login to take over, nothing is listed.
   it.each([
     { other: 'serving', listed: ['newer', 'shared'], blocked: false },
     { other: 'paused', listed: [], blocked: true },
@@ -149,7 +207,6 @@ describe('projectSubscriptionPoolCatalog', () => {
       readPool: () => ({ legacyCodexAccounts: { 'own-connection': 'own', 'merged-connection': 'merged' },
         accounts: [{ id: 'own', paused: true }, { id: 'merged', paused: other === 'paused' }] }) as never,
       codexAccountState: id => ({ authenticated: id !== 'merged-connection' || other !== 'signed-out' }),
-      // Imported logins are not part of live pool discovery: an authoritative empty list.
       readSubscriptionPoolCodexModels: () => [],
       getActiveCatalogWithCodexModels: () => ({ ...input, providers: [input.providers[0]!] }),
       accountProviderId: () => 'own-connection',
@@ -173,5 +230,47 @@ describe('projectSubscriptionPoolCatalog', () => {
     const signedIn = { ...basePorts, codexAccountState: () => ({ authenticated: true }) };
     expect(projectSubscriptionPoolCatalog(input, { ...signedIn, readPool: () => pool({ disconnected: true }) as never })).toEqual(input);
     expect(projectSubscriptionPoolCatalog(input, { ...signedIn, readPool: () => null })).toEqual(input);
+  });
+
+  it('publishes multi-account created providers with clean brand names while keeping single-account and custom names', async () => {
+    let published: readonly { id: string; kind: string; name: string }[] = [];
+    publishSubscriptionPoolProviders({
+      readCreatedSubscriptionProvidersIfReadable: () => ({
+        'openai-sub-multi001': { kind: 'openai', name: 'OpenAI · sub1@huang.co', account: 'a1' },
+        'anthropic-sub-multi2': { kind: 'anthropic', name: 'Claude · alice-workspace', account: 'a4' },
+        'openai-sub-single01': { kind: 'openai', name: 'OpenAI · only@huang.co', account: 'a2' },
+        'openai-sub-custom01': { kind: 'openai', name: '工作池', account: 'a3' },
+      }),
+      setSubscriptionPoolProviders: (entries) => { published = entries; },
+      poolMembership: (_kind, id) => (
+        id === 'openai-sub-single01'
+          ? { count: 1, identities: ['only@huang.co'] }
+          : id === 'anthropic-sub-multi2'
+            ? { count: 2, identities: ['alice-workspace', 'bob@example.com'] }
+            : { count: 2, identities: ['sub1@huang.co', 'dashhuang@gmail.com'] }
+      ),
+      log: { warn: () => undefined },
+    });
+    expect(published).toEqual([
+      { id: 'openai-sub-multi001', kind: 'openai', name: 'OpenAI' },
+      { id: 'anthropic-sub-multi2', kind: 'anthropic', name: 'Claude' },
+      { id: 'openai-sub-single01', kind: 'openai', name: 'OpenAI · only@huang.co' },
+      { id: 'openai-sub-custom01', kind: 'openai', name: '工作池' },
+    ]);
+
+    const baseOpenAi = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
+    const legacyMulti = { ...baseOpenAi, id: 'openai-legacy-1', name: 'OpenAI · sub1@huang.co', source: 'user' as const };
+    const service = createProviderService({
+      getCatalog: () => ({ ...BUNDLED_CATALOG, providers: [legacyMulti] }),
+      connection: { xd: () => false, anthropic: () => false, openai: () => false, xai: () => false },
+      codexAccountConnected: () => true,
+      projectProvider: (provider) => ({
+        ...provider,
+        subscriptionAccountPool: 'openai',
+        subscriptionAccountKeys: ['k1', 'k2'],
+      }),
+    });
+    const projected = await service.listProviders({ snapshotOnly: true });
+    expect(projected.find((p) => p.id === 'openai-legacy-1')?.name).toBe('OpenAI');
   });
 });

@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
   HOME_DEVICE_SYNC_CONCURRENCY,
+  HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS,
   HomeDeviceSyncLimiter,
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
@@ -96,9 +98,6 @@ describe('home device sync scope', () => {
   });
 });
 
-// PR #10685, unit: production list-read composition must keep old active tasks
-// when 200 newer archived tasks fill the all-status ceiling. Existing scope/limiter
-// tests never exercised result membership. No network, store or timers are used.
 describe('home session list allowance', () => {
   const old = { id: 'old-active', updatedAt: '2026-01-01T00:00:00Z' };
   const history = Array.from({ length: 200 }, (_, i) => ({ id: `archive-${i}`, updatedAt: '2026-11-18T00:00:00Z' }));
@@ -127,5 +126,53 @@ describe('home session list allowance', () => {
       if (status === 'archived') throw new Error('offline');
       return [old];
     })).rejects.toThrow('offline');
+  });
+});
+
+describe('home hydrate mutation rerun tracker', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('backs off across configured delays and caps consecutive mutation reruns', () => {
+    vi.useFakeTimers();
+    const tracker = createHomeHydrateRerunTracker();
+    const run = vi.fn();
+
+    for (let i = 0; i < HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length; i += 1) {
+      expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+      const delay = HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS[i];
+      vi.advanceTimersByTime(delay - 1);
+      expect(run).toHaveBeenCalledTimes(i);
+      vi.advanceTimersByTime(1);
+      expect(run).toHaveBeenCalledTimes(i + 1);
+    }
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(false);
+    vi.runAllTimers();
+    expect(run).toHaveBeenCalledTimes(HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length);
+  });
+
+  it('resets the cap after settle or external start and cancels pending timers cleanly', () => {
+    vi.useFakeTimers();
+    const tracker = createHomeHydrateRerunTracker([100, 200]);
+    const run = vi.fn();
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    tracker.onExternalStart('mac');
+    vi.advanceTimersByTime(500);
+    expect(run).not.toHaveBeenCalled();
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(run).toHaveBeenCalledTimes(1);
+    tracker.onSettled('mac');
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    tracker.cancel('mac');
+    vi.advanceTimersByTime(500);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

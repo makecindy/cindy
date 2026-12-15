@@ -1,6 +1,3 @@
-// 测试价值：unit；生产入口 compressImageBuffer。依据 PR 2 压缩合同及 Lead 缩图回归审查。
-// 原覆盖仅断言缓存权限；最小失败输入为 1600×2 PNG、单/多帧图片、EXIF 6 JPEG。
-// 验证真实输出格式、像素、尺寸和预算失败；本机定向文件执行 3.148s（含编码）。
 import { existsSync } from 'node:fs';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
@@ -21,8 +18,6 @@ async function pngBuffer(opts: { width?: number; height?: number; alpha?: boolea
 }
 
 describe('compressImageBuffer', () => {
-  // Format fallback is not a byte-saving optimization: a rejected WebP may
-  // grow when encoded as PNG. Unknown routes alone must not change user WebP.
   it.each([true, false])('handles explicit WebP rejection=%s without a byte budget', async rejectsWebp => {
     const bytes = await sharp({ create: { width: 64, height: 48, channels: 4, background: { r: 40, g: 80, b: 120, alpha: 0.5 } } })
       .webp({ lossless: true }).toBuffer();
@@ -33,9 +28,9 @@ describe('compressImageBuffer', () => {
     if (rejectsWebp) {
       expect(result.bytes.length).toBeGreaterThan(bytes.length);
       expect((await sharp(result.bytes).metadata()).hasAlpha).toBe(true);
-      expect(await sharp(result.bytes).raw().toBuffer()).toEqual(await sharp(bytes).raw().toBuffer());
+      expect((await sharp(result.bytes).raw().toBuffer()).equals(await sharp(bytes).raw().toBuffer())).toBe(true);
       expect(result.cacheKey).not.toBe(imageCompressionCacheKey(bytes, { mimeType: 'image/webp', route: { acceptsWebp: false } }));
-    } else expect(result.bytes).toEqual(bytes);
+    } else expect(result.bytes.equals(bytes)).toBe(true);
   });
 
   it.each([true, false])('keeps the no-WebP byte-budget format policy for alpha=%s', async alpha => {
@@ -55,7 +50,7 @@ describe('compressImageBuffer', () => {
     const route = { acceptsWebp: false, rejectsWebp: true };
     const result = await compressImageBuffer({ bytes, mimeType: 'image/webp', route });
     expect(result.changed).toBe(false);
-    expect(result.bytes).toEqual(bytes);
+    expect(result.bytes.equals(bytes)).toBe(true);
   });
 
   it('encodes PNG as lossless WebP only for a route that accepts it, preserving pixels', async () => {
@@ -66,7 +61,7 @@ describe('compressImageBuffer', () => {
     expect(result.height).toBe(384);
     const before = await sharp(input).raw().toBuffer({ resolveWithObject: true });
     const after = await sharp(result.bytes).raw().toBuffer({ resolveWithObject: true });
-    expect(after.data).toEqual(before.data);
+    expect(after.data.equals(before.data)).toBe(true);
   });
 
   it('keeps PNG when WebP is not accepted and never converts transparent images to JPEG', async () => {
@@ -88,14 +83,12 @@ describe('compressImageBuffer', () => {
     expect(result.changed).toBe(true);
   });
 
-  // Unit: normal proxy compression must preserve JPEG, even if a smaller
-  // q90 encoding exists; attachment maxEdgePx and byte budgets remain separate.
   it('keeps a JPEG byte-for-byte without an attachment or oversized budget', async () => {
     const input = await sharp({ create: { width: 120, height: 80, channels: 3, background: 'white' } })
       .withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer();
     const result = await compressImageBuffer({ bytes: input, mimeType: 'image/jpeg' });
     expect(result.changed).toBe(false);
-    expect(result.bytes).toEqual(input);
+    expect(result.bytes.equals(input)).toBe(true);
     expect([result.width, result.height]).toEqual([80, 120]);
   });
 
@@ -112,9 +105,7 @@ describe('compressImageBuffer', () => {
     const result = await compressImageBuffer({ bytes: input, mimeType: 'image/png', route: { providerId: 'openai', acceptsWebp: true } });
     const before = await sharp(input).toColourspace('srgb').raw().toBuffer();
     const after = await sharp(result.bytes).toColourspace('srgb').raw().toBuffer();
-    expect(after).toEqual(before);
-    // A Display-P3 source is converted into the sRGB pixel space before encode;
-    // equality here means equality after our own sRGB decode, not P3 code values.
+    expect(after.equals(before)).toBe(true);
   });
 
   it('converts a macOS Display P3 source to the same sRGB pixels before lossless encoding', async () => {
@@ -127,12 +118,10 @@ describe('compressImageBuffer', () => {
     expect(result.changed).toBe(true);
     const before = await sharp(source).toColourspace('srgb').raw().toBuffer();
     const after = await sharp(result.bytes).toColourspace('srgb').raw().toBuffer();
-    expect(after).toEqual(before);
+    expect(after.equals(before)).toBe(true);
   });
 });
 
-// Regression: PR 2 review. Real encoder previously reverted required resizing
-// via the byte-saving gate, or flattened animations. Unit; synthetic tiny inputs.
 describe('required resizing and byte budgets', () => {
   it.each(['png', 'webp', 'gif'] as const)('resizes single-frame %s even without 15 percent savings', async format => {
     const bytes = await sharp({ create: { width: 1600, height: 2, channels: 3, background: 'white' } })[format]().toBuffer();
@@ -145,17 +134,16 @@ describe('required resizing and byte budgets', () => {
     const bytes = await sharp(Buffer.concat([Buffer.alloc(20 * 10 * 3, 200), Buffer.alloc(20 * 10 * 3, 40)]), { raw: { width: 20, height: 20, channels: 3, pageHeight: 10 } }).gif().toBuffer();
     expect((await sharp(bytes).metadata()).pages).toBe(2);
     const result = await compressImageBuffer({ bytes, mimeType: 'image/gif', budget: { maxEdgePx: 5 } });
-    expect(result.bytes).toEqual(bytes);
+    expect(result.bytes.equals(bytes)).toBe(true);
     expect(result.changed).toBe(false);
   });
   it('accepts JPEG byte-budget output even when savings are below 15 percent', async () => {
     const encoded = await sharp({ create: { width: 200, height: 100, channels: 3, background: 'white' } })
       .jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: '4:4:4' }).toBuffer();
-    // Valid JPEG with a tiny trailing pad: re-encoding saves less than 15%.
     const bytes = Buffer.concat([encoded, Buffer.alloc(10)]);
     const normal = await compressImageBuffer({ bytes, mimeType: 'image/jpeg' });
     expect(normal.changed).toBe(false);
-    expect(normal.bytes).toEqual(bytes);
+    expect(normal.bytes.equals(bytes)).toBe(true);
     const tight = await compressImageBuffer({ bytes, mimeType: 'image/jpeg', budget: { maxBytes: encoded.length + 1 } });
     expect(tight.changed).toBe(true);
     expect(tight.bytes.length).toBeLessThanOrEqual(encoded.length + 1);
@@ -165,7 +153,7 @@ describe('required resizing and byte budgets', () => {
     const bytes = await pngBuffer();
     const result = await compressImageBuffer({ bytes, mimeType: 'image/png', budget: { maxBytes: 1 } });
     expect(result.changed).toBe(false);
-    expect(result.bytes).toEqual(bytes);
+    expect(result.bytes.equals(bytes)).toBe(true);
   });
   it('bakes orientation and removes metadata on attachment output', async () => {
     const bytes = await sharp({ create: { width: 400, height: 300, channels: 3, background: 'white' } }).withMetadata({ orientation: 6 }).jpeg({ quality: 100 }).toBuffer();

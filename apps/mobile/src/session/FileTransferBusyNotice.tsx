@@ -1,9 +1,3 @@
-/**
- * FileTransferBusyNotice —— 文件浏览页 / 预览页底部「正在从电脑导出…」的进行中提示。
- *
- * 导出期间一直显示(不自动消失),带「取消」:与桌面下载提示条的取消按钮同一语义,
- * 点了就停止导出,不再弹分享单,也不提示失败。
- */
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 

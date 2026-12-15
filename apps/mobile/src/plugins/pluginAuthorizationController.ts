@@ -28,17 +28,14 @@ const object = (v: unknown): Record<string, unknown> => {
     throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
   return v as Record<string, unknown>;
 };
-/** Presentation/inputs remain in a dedicated native form. The execution Host owns exchange, vault save and result. */
 export async function runMobilePluginAuthorization(deps: {
   crypto: PluginOauthCrypto;
   invoke(request: PluginOauthRequest): Promise<unknown>;
   action: PluginOauthAction;
   kind: "oauth" | "secret" | "connection" | "input";
   secretPresentation?: PluginSecretPresentation;
-  /** 代输入: the exact step the owner answered, and the answer. */
   inputPresentation?: InputHandoffPresentation;
   inputSubmission?: InputHandoffSubmission;
-  /** 代输入 screenshot step: show the sealed picture, then return the owner's tap or typing. */
   inputPicture?(picture: InputHandoffPicture): Promise<InputHandoffSubmission>;
   connectionPresentation?: PluginConnectionPresentation;
   inputSecret?: string;
@@ -165,14 +162,12 @@ export async function runMobilePluginAuthorization(deps: {
         )
           throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
         const offer = parseInputHandoffOffer(raw);
-        // The owner answered exactly this step; anything else is a newer screen.
         if (
           JSON.stringify(offer.presentation) !==
           JSON.stringify(parseInputHandoffPresentation(deps.inputPresentation))
         )
           throw new Error("INPUT_HANDOFF_STALE");
         if (offer.picture) {
-          // Only a caller that asked for this step's picture receives it; a prepared form answer never does.
           if (!deps.inputPicture || deps.inputSubmission)
             throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
           deps.inputSubmission = await deps.inputPicture(offer.picture);

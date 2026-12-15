@@ -205,9 +205,104 @@ describe('mobile voice diagnostics', () => {
       expect(everything).not.toContain(fragment);
   });
 
+  it('records first iOS capture sound once when it arrives in the stop drain', async () => {
+    vi.stubEnv('EXPO_OS', 'ios');
+    try {
+      vi.mocked(console.info).mockImplementation((_prefix, name) => {
+        if (name === 'capture first sound' || name === 'capture leading digital silence') throw new Error('log unavailable');
+      });
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr: new SpeakingAsr(),
+        refiner: null,
+        startAudio: async ({ onChunk }) => {
+          const send = (chunkIndex: number, sample: number, drained = false) => {
+            const capturedAt = 100 + chunkIndex * 10;
+            onChunk({
+              pcm16: new Int16Array(160).fill(sample).buffer,
+              trace: { capturedAt, convertedAt: capturedAt + 5, chunkIndex, sampleRate: 16000, durationMs: 10 },
+              timestampSource: 'hardware',
+              drained,
+            });
+          };
+          send(0, 0);
+          return async () => {
+            send(1, 1000, true);
+            send(2, 1000, true);
+          };
+        },
+        onDraftChanged: () => {},
+      });
+      await session.start();
+      await expect(session.stop()).resolves.toBe(SPOKEN);
+      const logged = messages();
+      const names = logged.map(record => record.args[0]);
+      expect(names.indexOf('capture live')).toBeLessThan(names.indexOf('capture first sound'));
+      expect(logged.filter(record => record.args[0] === 'capture first sound')).toMatchObject([
+        { scope: 'voice', args: ['capture first sound', expect.objectContaining({
+          soundAfterCaptureLiveMs: 10,
+          timestampSource: 'hardware',
+        })] },
+      ]);
+      expect(logged.filter(record => record.args[0] === 'capture leading digital silence')).toMatchObject([
+        { scope: 'voice', args: ['capture leading digital silence', expect.objectContaining({
+          leadingZeroPcmMs: 10,
+          scanCapped: false,
+        })] },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reports the cue at the first frame and caps the zero-sample scan at two seconds', async () => {
+    vi.stubEnv('EXPO_OS', 'ios');
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    vi.mocked(console.info).mockImplementation((_prefix, name) => {
+      if (name === 'capture start cue ready') throw new Error('log unavailable');
+    });
+    try {
+      type VoiceOptions = Parameters<typeof createMobileVoiceControllerSession>[0];
+      let receiveChunk!: Parameters<NonNullable<VoiceOptions['startAudio']>>[0]['onChunk'];
+      const onReadyForStartCue = vi.fn();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr: new SpeakingAsr(), refiner: null,
+        requestedAt: 950, onReadyForStartCue,
+        startAudio: async ({ onChunk }) => {
+          receiveChunk = onChunk;
+          return async () => undefined;
+        },
+        onDraftChanged: () => undefined,
+      });
+      await session.start();
+      expect(onReadyForStartCue).not.toHaveBeenCalled();
+      for (const [chunkIndex, sample] of [0, 1000].entries()) {
+        const capturedAt = 1_010 + chunkIndex * 2_001;
+        receiveChunk({
+          pcm16: new Int16Array(chunkIndex === 0 ? 32_016 : 160).fill(sample).buffer,
+          trace: { capturedAt, convertedAt: capturedAt, chunkIndex, sampleRate: 16_000, durationMs: chunkIndex === 0 ? 2_001 : 10 },
+          timestampSource: 'hardware',
+        });
+      }
+      expect(onReadyForStartCue).toHaveBeenCalledOnce();
+      await expect(session.stop()).resolves.toBe(SPOKEN);
+      const logged = messages();
+      expect(logged.find(record => record.args[0] === 'capture start cue ready')?.args[1])
+        .toMatchObject({ elapsedMs: 50, captureLive: true });
+      expect(logged.filter(record => record.args[0] === 'capture leading digital silence')).toMatchObject([
+        { scope: 'voice', args: ['capture leading digital silence', expect.objectContaining({
+          leadingZeroPcmMs: 2_000,
+          scanCapped: true,
+        })] },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('tells runs apart, logs ASR readiness, and treats no_change as a normal outcome', async () => {
     const originalCrypto = globalThis.crypto;
-    // React Native has no crypto.randomUUID; ids then share a fixed prefix.
     Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
     try {
       const runIds: unknown[] = [];
@@ -257,7 +352,6 @@ describe('mobile voice diagnostics', () => {
       asr: new SpeakingAsr(),
       refiner: {
         async refine(): Promise<RefinementResult> {
-          // A malformed model response surfaces as an error quoting its output.
           throw new Error(`Refiner returned invalid JSON: ${REFINED}`);
         },
       },
@@ -287,6 +381,9 @@ describe('mobile voice diagnostics', () => {
         new Error('Volcengine SAUC ASR connection timed out after 5000ms'),
       ),
     ).toBe('timeout');
+    expect(classifyMobileVoiceFailure('Realtime audio route configuration changed.')).toBe('engine_configuration_changed');
+    expect(classifyMobileVoiceFailure('Realtime microphone delivery fell behind.')).toBe('capture_overflow');
+    expect(classifyMobileVoiceFailure('Realtime voice input was interrupted by the system.')).toBe('system_interruption');
     expect(classifyMobileVoiceFailure(new Error(SPOKEN))).toBe('other');
   });
 

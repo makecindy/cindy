@@ -1,23 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHostFrameDecoder, startHostEventStream, type HostConnectionState } from '../hostEventStream';
+import {
+  createHostFrameDecoder, startHostEventStream, type HostConnectionState, createHostWallpaperProgressFrame,
+  hostWallpaperProgressHeaders, parseHostWallpaperProgress, type HostWallpaperStream,
+} from '../hostEventStream';
 
-// Unit, production stream entry. Old adapters lost CRLF/chunked frames and
-// silently skipped events after a restart or replay-window loss. Fake clocks
-// cover reconnection without sockets, account data, sleeps or model calls.
-// Measured standalone: 10 cases, < 0.4 s total (under 25 ms test body).
 const encode = new TextEncoder();
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 let stop: (() => void) | undefined;
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => { stop?.(); await tick(); vi.useRealTimers(); });
-function harness(confirmations = false) {
+function harness(confirmations = false, onEvent?: () => void,
+  wallpaperProgress?: Parameters<typeof startHostEventStream>[0]['wallpaperProgress'], ack = true, versioned = true) {
   const states: HostConnectionState[] = [];
   const events: Record<string, unknown>[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const open = vi.fn(async (_query: string, _signal: AbortSignal) => new Response(new ReadableStream<Uint8Array>({
     start(controller) { streams.push(controller); },
-  }), { headers: { 'x-cindy-event-protocol': '2' } }));
-  const client = startHostEventStream({ confirmations, open, onEvent: e => events.push(e), onState: s => states.push(s) });
+  }), { headers: {
+    ...(versioned && { 'x-cindy-event-protocol': '2' }), ...(ack && { 'x-cindy-wallpaper-progress': '1' }),
+  } }));
+  const client = startHostEventStream({ confirmations, wallpaperProgress, open, onEvent: e => { events.push(e); onEvent?.(); }, onState: s => states.push(s) });
   stop = client.stop;
   const frame = (data: object) => streams.at(-1)!.enqueue(encode.encode(`data: ${JSON.stringify(data)}\n\n`));
   const control = (runtime: string, seq: number, reason: string | null, phase = 'start') =>
@@ -27,8 +29,6 @@ function harness(confirmations = false) {
 }
 
 describe('Host event transport', () => {
-  // Plugin approval must not be replayed or consume the durable task cursor.
-  // Existing event tests cover persisted task events, not transient owner UI.
   it('negotiates live confirmations without advancing or weakening the task cursor', async () => {
     const h = harness(true);
     h.control('run-a', 4, 'initial'); h.ready('run-a', 4, 'initial');
@@ -59,12 +59,21 @@ describe('Host event transport', () => {
     h.streams[0].close(); await tick();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.open.mock.calls[1][0]).toBe('?protocol=2&since=5&runtime=run-a');
-    h.control('run-a', 6, null);
+    h.control('run-a', 7, null);
     h.frame({ seq: 5, type: 'message', text: 'duplicate' });
-    h.frame({ seq: 6, type: 'done' }); h.ready('run-a', 6, null);
+    h.frame({ seq: 6, type: 'host_event_hidden' });
+    h.frame({ seq: 7, type: 'done' }); h.ready('run-a', 7, null);
     await tick();
-    expect(h.events.map(e => e.seq)).toEqual([5, 6]);
+    expect(h.events.map(e => e.seq)).toEqual([5, 7]);
     expect(h.states.at(-1)).toMatchObject({ status: 'connected', recovery: 1 });
+  });
+
+  it('does not commit frames buffered after a callback reconnects the stream', async () => {
+    const h = harness(false, () => h.client.reconnect());
+    h.control('run-a', 4, 'initial'); h.ready('run-a', 4, 'initial');
+    h.streams[0].enqueue(encode.encode('data: {"seq":5,"type":"auth_changed"}\n\ndata: {"seq":6,"type":"host_event_hidden"}\n\n'));
+    await tick(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.open.mock.calls[1][0]).toBe('?protocol=2&since=5&runtime=run-a');
   });
 
   it.each(['restarted', 'history-lost', 'invalid-cursor'])(
@@ -131,5 +140,97 @@ describe('Host event transport', () => {
     expect(h.states.at(-1)).toMatchObject({ status: 'connected', reason: 'legacy', recovery: 2 });
     h.client.stop(); await tick(); await vi.advanceTimersByTimeAsync(60_000);
     expect(h.open).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('directed wallpaper progress', () => {
+  const streamId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const documentId = '019c1234-5678-7abc-8def-000000000001';
+  const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 4 };
+  const download = { phase: 'downloading' as const, loaded: 20, total: 80, percent: 25, speedBps: 1.5, etaSeconds: 40 };
+  const progress = { wallpaperId: 'night-launch', kind: 'video' as const, loaded: 20, total: 80, download };
+  const frame = createHostWallpaperProgressFrame({ streamId, documentId, ownerStamp, downloadId: 'asset', progress });
+  function port() {
+    const connection = { id: streamId, owner: ownerStamp, signal: new AbortController().signal };
+    const receive = vi.fn();
+    const onReady = vi.fn((stream: HostWallpaperStream) => stream.subscribe(documentId, 'asset', connection.signal, receive));
+    return { connection: () => connection, owner: () => ownerStamp, onReady, receive };
+  }
+
+  it('requires authenticated v2 opt-in and exactly one supported version', () => {
+    const query = new URLSearchParams('protocol=2&wallpaperProgress=1');
+    expect(hostWallpaperProgressHeaders(query, true)).toEqual({ 'x-cindy-wallpaper-progress': '1' });
+    expect(hostWallpaperProgressHeaders(query, false)).toEqual({});
+    for (const params of ['protocol=2', 'wallpaperProgress=1', 'protocol=2&wallpaperProgress=2',
+      'protocol=2&wallpaperProgress=1&wallpaperProgress=1']) {
+      expect(hostWallpaperProgressHeaders(new URLSearchParams(params), true)).toEqual({});
+    }
+  });
+
+  it('rejects malformed identities, out-of-range progress and additional payload on both sides', () => {
+    expect(parseHostWallpaperProgress(JSON.parse(JSON.stringify(frame)))).toEqual(frame);
+    expect(parseHostWallpaperProgress({ ...frame, progress: { ...progress, kind: 'image', download: undefined } })).toBeTruthy();
+    for (const field of ['streamId', 'documentId', 'downloadId', 'ownerStamp', 'progress']) {
+      expect(parseHostWallpaperProgress({ ...frame, [field]: undefined })).toBeNull();
+    }
+    const invalid = [
+      { streamId: documentId }, { documentId: streamId }, { downloadId: ' ' }, { seq: 1 },
+      { ownerStamp: { ...ownerStamp, dataOwnerId: null } }, { ownerStamp: { ...ownerStamp, ownerGeneration: -1 } },
+      ...[{ kind: 'audio' }, { wallpaperId: '../path' }, { loaded: 81 }, { loaded: NaN }, { total: Infinity },
+        { loaded: 1.5 }, { total: 2 ** 53 }, { loaded: -1 }, { loaded: 0, total: 0 }]
+        .map(fields => ({ progress: { ...progress, ...fields } })),
+      ...[{ phase: 'other' }, { retryReason: 'other' }, { speedBps: Infinity }, { percent: 101 }, { percent: -1 },
+        { attempt: -1 }, { etaSeconds: NaN }, { loaded: 81 }, { total: -1 }, { url: 'private' }]
+        .map(fields => ({ progress: { ...progress, download: { ...download, ...fields } } })),
+    ];
+    for (const change of invalid) {
+      const bad = { ...frame, ...change };
+      expect(parseHostWallpaperProgress(bad)).toBeNull();
+      expect(() => createHostWallpaperProgressFrame(bad as typeof frame)).toThrow();
+    }
+  });
+
+  it('drops legacy, unrequested and unacknowledged frames without affecting ordinary events', async () => {
+    const receiver = port();
+    for (const [options, ack, versioned] of [[undefined, true, true], [receiver, false, true], [receiver, true, false]] as const) {
+      const h = harness(false, undefined, options, ack, versioned);
+      if (versioned) { h.control('host', 2, 'initial'); h.ready('host', 2, 'initial'); }
+      h.frame(frame);
+      h.frame({ type: 'done', seq: 3 }); await tick();
+      expect(h.events).toEqual([{ type: 'done', seq: 3 }]);
+      expect(h.open.mock.calls[0][0].includes('wallpaperProgress=1')).toBe(!!options);
+      h.client.stop(); await tick();
+    }
+    expect(receiver.onReady).not.toHaveBeenCalled();
+  });
+
+  it('isolates callback failures and never grants a wallpaper prompt channel', async () => {
+    const receiver = port();
+    receiver.receive.mockImplementation(() => { throw new Error('retired window'); });
+    const h = harness(true, undefined, receiver);
+    h.control('host', 2, 'initial'); h.ready('host', 2, 'initial');
+    h.frame(frame); h.frame({ type: 'done', seq: 3 }); await tick();
+    expect(receiver.receive).toHaveBeenCalledOnce();
+    expect(h.events).toEqual([{ type: 'done', seq: 3 }]);
+    h.frame({ type: 'host_prompt', channel: frame.type, payload: { requestId: 'asset' } });
+    await tick();
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+    expect(h.events).toHaveLength(1);
+  });
+
+  it('excludes replay and bad frames, preserves the cursor and retires the stream on EOF', async () => {
+    const receiver = port();
+    const h = harness(false, undefined, receiver);
+    h.frame(frame); h.control('host', 2, 'initial'); h.frame(frame); h.ready('host', 2, 'initial');
+    h.frame({ ...frame, seq: 90 }); h.frame(frame); h.frame({ type: 'done', seq: 3 });
+    await tick();
+    expect(receiver.receive.mock.calls).toEqual([[progress]]);
+    expect(h.events).toEqual([{ type: 'done', seq: 3 }]);
+    const stream = receiver.onReady.mock.calls[0][0];
+    h.streams[0].close(); await tick();
+    expect(stream.signal.aborted).toBe(true);
+    expect(() => stream.subscribe(documentId, 'asset', new AbortController().signal, vi.fn())).toThrow();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.open.mock.calls[1][0]).toContain('since=3');
   });
 });

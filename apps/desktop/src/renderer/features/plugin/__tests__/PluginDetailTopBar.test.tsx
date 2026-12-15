@@ -13,7 +13,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginDetailTopBar, usePluginDetailScrolled } from '../PluginDetailTopBar';
 
-/** jsdom 下 `-webkit-app-region` 只能从 React 写进 style 对象的驼峰键读回。 */
 function appRegionOf(element: HTMLElement): string {
   return (
     (element.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion ?? ''
@@ -33,7 +32,6 @@ function stubPlatform(platform: 'darwin' | 'win32' | 'linux') {
   });
 }
 
-/** 滚动容器 + 顶栏的最小宿主，复刻两个详情视图的接线方式。 */
 function Harness({ onBack = () => {} }: { onBack?: () => void }) {
   const { scrolled, onScroll } = usePluginDetailScrolled();
   return (
@@ -111,8 +109,6 @@ describe('PluginDetailTopBar', () => {
     const bar = screen.getByTestId('plugin-detail-top-bar');
     expect(appRegionOf(bar)).toBe('drag');
 
-    // Electron 的挖洞只在 drag 元素自身后代上生效(ContentHeader.tsx /
-    // FileTabsBar.tsx 都记过这条),所以返回按钮必须落在本行内部。
     const back = screen.getByRole('button', { name: 'Back' });
     expect(bar.contains(back)).toBe(true);
     expect(appRegionOf(back)).toBe('no-drag');
@@ -140,8 +136,6 @@ describe('PluginDetailTopBar', () => {
 
       render(<Harness />);
 
-      // 这两端 ContentHeader 常驻且自带 border-b(--titlebar-border 与
-      // --border-default 同值),本行只留实底,顶部分隔由那条下边框承担。
       const bar = screen.getByTestId('plugin-detail-top-bar');
       expect(bar.className).not.toContain('after:');
 
@@ -158,7 +152,6 @@ describe('PluginDetailTopBar', () => {
 
     render(<Harness />);
 
-    // 吸顶三端一致,返回入口常驻;平台分流只作用于 drag。
     const bar = screen.getByTestId('plugin-detail-top-bar');
     expect(bar.className).toContain('sticky');
 
@@ -173,7 +166,6 @@ describe('PluginDetailTopBar', () => {
 
     render(<Harness />);
 
-    // A 版详情与列表共用 68px 顶栏节奏。
     const frame = screen.getByTestId('plugin-detail-top-bar').firstElementChild;
     expect(frame?.className).toContain('h-[calc(var(--space-16)+var(--space-1))]');
     expect(frame?.className).toContain('items-center');
@@ -185,7 +177,6 @@ describe('PluginDetailTopBar', () => {
     render(<Harness />);
 
     const bar = screen.getByTestId('plugin-detail-top-bar');
-    // 顶部静止态:透明背景,hairline 隐藏。
     expect(bar.className).toContain('bg-transparent');
     expect(bar.className).toContain('after:opacity-0');
 
@@ -193,7 +184,6 @@ describe('PluginDetailTopBar', () => {
     Object.defineProperty(frame, 'scrollTop', { value: 24, configurable: true });
     fireEvent.scroll(frame);
 
-    // 滚动态为实底:落进 drag 矩形的正文元素同时被背景遮住,视觉与命中区一致。
     expect(bar.className).toContain('bg-[var(--surface)]');
     expect(bar.className).toContain('after:opacity-100');
 

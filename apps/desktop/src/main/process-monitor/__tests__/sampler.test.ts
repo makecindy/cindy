@@ -114,7 +114,6 @@ describe('createProcessMonitorSampler', () => {
         osRow({ pid: 501, ppid: SELF_PID, cmdLineLower: 'x claude-marker y', cpuPercent: 10, memoryKb: 100 }),
         osRow({ pid: 502, ppid: 501, cmdLineLower: 'bash worker', cpuPercent: 40, memoryKb: 200 }),
         osRow({ pid: 503, ppid: 502, cmdLineLower: 'node mcp', cpuPercent: 5, memoryKb: 300 }),
-        // ppid 不是本进程:哪怕命中 marker 也不算我们的(另一实例的 agent)。
         osRow({ pid: 601, ppid: 999, cmdLineLower: 'claude-marker other', cpuPercent: 99, memoryKb: 999 }),
       ]),
     });
@@ -221,7 +220,6 @@ describe('createProcessMonitorSampler', () => {
       snapshot: snapshotOf([
         osRow({ pid: 901, ppid: SELF_PID, cmdLineLower: 'pi-marker one' }),
         osRow({ pid: 902, ppid: SELF_PID, cmdLineLower: 'pi-marker two' }),
-        // 无归属(如 Codex 共享服务):不查询也不带标题。
         osRow({ pid: 903, ppid: SELF_PID, cmdLineLower: 'pi-marker three' }),
       ]),
       deps: {
@@ -239,10 +237,8 @@ describe('createProcessMonitorSampler', () => {
         },
       },
     });
-    // 首帧立即返回,不等标题查询(库慢不阻塞 CPU / 内存刷新)。
     expect(entryByPid(await sampler.sample(), 901)?.sessionLabel).toBeUndefined();
     expect(lookups).toEqual(['session-1', 'session-2']);
-    // 查询落定后,下一帧带上标题;失败/无归属的条目不带 sessionLabel 字段。
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -251,7 +247,6 @@ describe('createProcessMonitorSampler', () => {
     });
     expect(entryByPid(await sampler.sample(), 902)?.sessionLabel).toBeUndefined();
     expect(entryByPid(await sampler.sample(), 903)?.sessionLabel).toBeUndefined();
-    // 缓存未过期时不再重复查询。
     expect(lookups).toEqual(['session-1', 'session-2']);
   });
 
@@ -279,12 +274,10 @@ describe('createProcessMonitorSampler', () => {
     expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
       sessionLabel: '标题@10000',
     });
-    // TTL 未过期:沿用缓存,不重查。
     state.nowMs += 4_000;
     expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
       sessionLabel: '标题@10000',
     });
-    // 过期后仍先返回旧值,刷新在后台落定,下一帧生效。
     state.nowMs += 5_100;
     expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
       sessionLabel: '标题@10000',
@@ -323,8 +316,6 @@ describe('createProcessMonitorSampler', () => {
     expect(entryByPid(await sampler.sample(), 921)).toMatchObject({ sessionLabel: '任务七' });
     expect(lookups).toEqual(['session-7']);
 
-    // 进程退出后,缓存被剪枝;进程重新出现时重新后台解析。
-    // (快照按 5s 周期缓存,先推进时钟让换入的快照生效。)
     state.nowMs += 5_000;
     state.snapshot = snapshotOf([]);
     await sampler.sample();
@@ -344,10 +335,10 @@ describe('createProcessMonitorSampler', () => {
     const { state, sampler } = makeHarness();
     await sampler.sample();
     expect(state.scanCalls).toBe(1);
-    state.nowMs += 2_000; // 未过期
+    state.nowMs += 2_000;
     await sampler.sample();
     expect(state.scanCalls).toBe(1);
-    state.nowMs += 5_000; // 过期
+    state.nowMs += 5_000;
     await sampler.sample();
     expect(state.scanCalls).toBe(2);
   });
@@ -366,7 +357,6 @@ describe('createProcessMonitorSampler', () => {
       osRow({ pid: 700, ppid: SELF_PID, cmdLineLower: 'codex-marker', cpuPercent: null, cpuTimeMs: 2_500, memoryKb: 10 }),
     ]);
     const second = await sampler.sample();
-    // Δcpu 1500ms / Δwall 5000ms = 30%
     expect(entryByPid(second, 700)?.cpuPercent).toBe(30);
   });
 
@@ -440,5 +430,69 @@ describe('createProcessMonitorSampler', () => {
     await Promise.resolve();
 
     expect(entryByPid(await sampler.sample(), 501)?.kind).toBe('agent-claude');
+  });
+
+  it('aggregates registered ACP harness trees as agent-acp, deduplicates Chromium utility, and leaves shared plugin workers untouched', async () => {
+    const nodeServiceCmd =
+      '/applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice';
+    const { sampler } = makeHarness({
+      metrics: [
+        metric({ pid: 801, type: 'Utility', serviceName: 'cindy-ghost-node:_root__agy:child' }),
+        metric({ pid: 810, type: 'Utility', serviceName: 'cindy-ghost-node:_root__agy' }),
+      ],
+      snapshot: snapshotOf([
+        osRow({ pid: 801, ppid: SELF_PID, cmdLineLower: nodeServiceCmd, cpuPercent: 1, memoryKb: 50 }),
+        osRow({ pid: 802, ppid: 801, cmdLineLower: '/users/me/.local/bin/agy acp', cpuPercent: 5, memoryKb: 250 }),
+        osRow({ pid: 803, ppid: 802, cmdLineLower: 'node tsc --noemit', cpuPercent: 120, memoryKb: 900 }),
+        osRow({ pid: 810, ppid: SELF_PID, cmdLineLower: nodeServiceCmd, cpuPercent: 2, memoryKb: 80 }),
+        osRow({ pid: 820, ppid: SELF_PID, cmdLineLower: '/usr/bin/unrelated-helper', cpuPercent: 1, memoryKb: 10 }),
+      ]),
+      deps: {
+        resolveAgentProcessRegistration: (pid) => {
+          if (pid === 801) {
+            return {
+              kind: 'acp',
+              role: 'task-host',
+              sessionId: 'sess-acp-1',
+              label: 'Antigravity',
+              instanceId: 'acp-gen-1',
+            };
+          }
+          if (pid === 820) {
+            return {
+              kind: 'acp',
+              role: 'task-host',
+              sessionId: null,
+              label: 'Spoofed',
+              instanceId: 'acp-gen-2',
+            };
+          }
+          return null;
+        },
+        resolveSessionLabel: (sessionId) => (sessionId === 'sess-acp-1' ? '修构建卡顿' : null),
+      },
+    });
+
+    const first = await sampler.sample();
+    await Promise.resolve();
+    const second = await sampler.sample();
+
+    expect(first.entries.filter((e) => e.pid === 801)).toHaveLength(1);
+    expect(entryByPid(second, 801)).toMatchObject({
+      kind: 'agent-acp',
+      label: 'Antigravity',
+      sessionLabel: '修构建卡顿',
+      cpuPercent: 126,
+      memoryKb: 1200,
+      processCount: 3,
+      terminable: true,
+      processInstanceId: 'acp-gen-1',
+    });
+    expect(entryByPid(second, 810)).toMatchObject({
+      kind: 'utility',
+      label: 'cindy-ghost-node:_root__agy',
+      terminable: false,
+    });
+    expect(entryByPid(second, 820)).toBeUndefined();
   });
 });

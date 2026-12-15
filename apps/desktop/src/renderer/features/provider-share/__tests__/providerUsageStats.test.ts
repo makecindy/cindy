@@ -43,9 +43,6 @@ const history = (): ProviderUsageHistoryView => ({
   members: [{ shareId: 's', memberId: 'm1', lastUsedAt: 1, days: [day({ day: '2026-10-16', memberKey: 'share:kai-1:xd' })] }],
 });
 
-// 测试价值：生产入口 summarizeUsageRows / keysByTokens / usageRowsByDay 的展示总量（provider-groups.md §7）。
-// 原覆盖只加 input/output，cache-only 记录在总量、排名和热力图中消失；最小输入 cacheRead=200、其余三类为 0。
-// tier: unit；本文件单独运行实测 462ms。
 describe('provider usage rows', () => {
   it('flattens daily usage by party and merges accounts on one physical computer', () => {
     const rows = rowsFromHistory(history(), new Map([['share:kai-1:xd', 'share-host:kai-pc']]));
@@ -62,12 +59,10 @@ describe('provider usage rows', () => {
     const rows = rowsFromHistory(history());
     const filter = { range: '7d' as const, todayKey: '2026-10-17', party: 'self', computer: 'all' };
     expect(filterUsageRows(rows, filter).map((row) => row.day)).toEqual(['2026-10-17', '2026-10-12']);
-    // 按人表不按使用方筛：所有人都在。
     expect(filterUsageRows(rows, filter, { party: true }).map((row) => row.party)).toEqual(['self', 'self', 'member:m1', 'relay:mini']);
     expect(filterUsageRows(rows, { ...filter, range: 'today', party: 'all', computer: 'local' }).map((row) => row.party))
       .toEqual(['self', 'relay:mini']);
     expect(filterUsageRows(rows, { ...filter, range: 'day:2026-09-01' })).toHaveLength(1);
-    // 图表不按时间段筛。
     expect(filterUsageRows(rows, filter, { range: true })).toHaveLength(3);
   });
 
@@ -85,6 +80,21 @@ describe('provider usage rows', () => {
     expect(summarizeUsageRows([rows[0]!, { ...rows[1]!, amount: { amount: 7, currency: 'CNY' } }]).amount).toBeNull();
     expect(summarizeUsageRows([]).amount).toBeNull();
     expect(summarizeUsageRows([]).cacheHitRate).toBeNull();
+  });
+
+  it('prices only rows that have both tokens and an estimated amount', () => {
+    const rows = rowsFromHistory(history());
+    const priced = { ...rows[0]!, inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, amount: { amount: 3, currency: 'USD' as const } };
+    const unpriced = { ...priced, inputTokens: 9_000, amount: null };
+    const amountOnly = { ...priced, inputTokens: 0, amount: { amount: 5, currency: 'USD' as const } };
+    const totals = summarizeUsageRows([priced, unpriced, amountOnly]);
+    expect(totals).toMatchObject({ tokens: 10_000, amount: { amount: 8, currency: 'USD' } });
+    expect(totals).toMatchObject({ pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
+    expect(summarizeUsageRows([unpriced, amountOnly])).toMatchObject({ pricedTokens: 0, pricedAmount: null });
+    expect(summarizeUsageRows([priced, { ...priced, amount: { amount: 1, currency: 'CNY' } }]).pricedAmount).toBeNull();
+    const cnyAmountOnly = { ...amountOnly, amount: { amount: 5, currency: 'CNY' as const } };
+    expect(summarizeUsageRows([priced, cnyAmountOnly]))
+      .toMatchObject({ amount: null, pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
   });
 
   it('orders current computers as the group lists them and merges removed or unattributed history into one earlier bucket', () => {

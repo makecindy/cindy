@@ -14,7 +14,6 @@ beforeAll(() => {
       disconnect() {}
     },
   );
-  // jsdom 没有指针捕获，cancel 路径要用到。
   Element.prototype.setPointerCapture ??= () => {};
   Element.prototype.releasePointerCapture ??= () => {};
   Element.prototype.hasPointerCapture ??= () => false;
@@ -27,8 +26,6 @@ describe('Slider', () => {
     expect(screen.getByRole('slider', { name: 'UI font size' })).toBeTruthy();
   });
 
-  // A canceled gesture must be reported explicitly: consumers cannot tell a
-  // cancel replay from a normal move to the same value.
   it('reports a canceled gesture and replays the press-time value', () => {
     const onValueChange = vi.fn();
     const onValueCancel = vi.fn();

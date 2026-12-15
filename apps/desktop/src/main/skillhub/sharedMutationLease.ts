@@ -11,8 +11,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 const log = createLogger('skillhub:shared-mutation');
 export type SkillMutationRelease = (() => Promise<void>) & {
   run<T>(operation: () => Promise<T>): Promise<T>;
-  /** Keep conflicting writers out after releasing the process lease. */
-  retainUntilComplete(token: string): void;
+  retainUntilComplete(token: string, writeReceipt?: () => void): void;
   complete(token: string): void;
 };
 
@@ -33,11 +32,11 @@ interface MutationContext {
 const mutationContext = new AsyncLocalStorage<MutationContext[]>();
 
 export interface SkillMutationWaitOptions {
-  /** Total bounded wait shared across every requested Skill lock. */
   waitMs?: number;
+  beforeAttempt?: () => void;
+  beforeSettlement?: () => void;
 }
 
-/** Nested projections reuse only leases in their own async call chain. */
 export async function withSkillMutation<T>(
   names: readonly string[],
   operation: () => Promise<T>,
@@ -47,8 +46,6 @@ export async function withSkillMutation<T>(
   const held = (mutationContext.getStore() ?? []).filter((lease) => lease.active()
     && requested.some((name) => lease.names.includes(name)));
   const missing = requested.filter((name) => !held.some((lease) => lease.names.includes(name)));
-  // Borrowing pins the underlying lease until the child finishes, even if its
-  // caller starts releasing the lease without awaiting that child.
   const run = held.reduceRight<() => Promise<T>>((next, lease) => () => lease.run(next), operation);
   if (!missing.length) return run();
   const lease = await acquireSharedSkillMutationLease(missing, undefined, options);
@@ -57,8 +54,7 @@ export async function withSkillMutation<T>(
   finally { await lease(); }
 }
 
-function readPending(root: string, keys: string[]): PendingMutation[] {
-  // Read only the held resource names: a damaged receipt must not block unrelated Skills.
+function readPending(root: string, keys: string[], repair = true): PendingMutation[] {
   return keys.flatMap((key) => {
     const dir = path.join(root, 'pending', key);
     let files: string[];
@@ -69,7 +65,7 @@ function readPending(root: string, keys: string[]): PendingMutation[] {
     }
     return [...new Set(files.filter((file) => /\.json(?:\.bak)?$/.test(file))
       .map((file) => file.replace(/\.bak$/, '')))].flatMap((file) => {
-      const raw = readAtomicFileSync(path.join(dir, file));
+      const raw = readAtomicFileSync(path.join(dir, file), { repair });
       if (raw === null) return [];
       const value = JSON.parse(raw) as PendingMutation;
       if (!isSkillMutationToken(value.token) || file !== `${value.token}.json`
@@ -82,17 +78,12 @@ function readPending(root: string, keys: string[]): PendingMutation[] {
   });
 }
 
-/**
- * All Desktop profiles share native Skill directories. Keep the lease root
- * outside profile-specific userData. Names conservatively serialize the same
- * final basename across every install location, like the in-process lock.
- * Import aliases and rename operations acquire all affected names in order.
- */
 export async function acquireSharedSkillMutationLease(
   names: readonly string[],
   pendingToken?: string,
   options: SkillMutationWaitOptions = {},
 ): Promise<SkillMutationRelease | null> {
+  options.beforeAttempt?.();
   let root: string;
   try {
     root = path.join(getAppDataDir(), 'Cindy', 'shared-skill-mutation-locks');
@@ -110,10 +101,11 @@ export async function acquireSharedSkillMutationLease(
   let finished: Promise<void>;
   const waitDeadline = Date.now() + Math.max(0, options.waitMs ?? 0);
   const acquire = async (index: number): Promise<void> => {
+    options.beforeAttempt?.();
     if (index === keys.length) {
       const matchesKeys = (record: PendingMutation) =>
         record.keys.length === keys.length && record.keys.every((key) => keys.includes(key));
-      if (readPending(root, keys).some((record) => record.keys.some((key) => keys.includes(key))
+      if (readPending(root, keys, !options.beforeAttempt).some((record) => record.keys.some((key) => keys.includes(key))
         && !(record.token === pendingToken && matchesKeys(record)))) return;
       let active = true;
       let closing = false;
@@ -148,17 +140,20 @@ export async function acquireSharedSkillMutationLease(
         return releasePromise;
       }, {
         run: context.run,
-        retainUntilComplete(token: string) {
+        retainUntilComplete(token: string, writeReceipt?: () => void) {
+          options.beforeAttempt?.();
           assertActive(token);
-          const existing = readPending(root, keys).filter((record) => record.token === token);
+          const existing = readPending(root, keys, !options.beforeAttempt).filter((record) => record.token === token);
           if (existing.some((record) => !matchesKeys(record))) throw new Error('Skill mutation resources changed');
+          writeReceipt?.();
           for (const key of keys) {
             atomicWriteFileSync(path.join(root, 'pending', key, `${token}.json`), JSON.stringify({ token, keys }));
           }
         },
         complete(token: string) {
+          (options.beforeSettlement ?? options.beforeAttempt)?.();
           assertActive(token);
-          const existing = readPending(root, keys).find((record) => record.token === token);
+          const existing = readPending(root, keys, !options.beforeAttempt).find((record) => record.token === token);
           if (!existing) return;
           if (!matchesKeys(existing)) throw new Error('Skill mutation resources changed');
           for (const key of keys) {
@@ -177,6 +172,7 @@ export async function acquireSharedSkillMutationLease(
     await withCrossProcessLock(path.join(root, `${key}.lock`),
       {
         label: 'skill-mutation',
+        beforeAttempt: options.beforeAttempt,
         waitMs: Math.max(0, waitDeadline - Date.now()),
       }, async (status) => {
         if (status.held) await acquire(index + 1);

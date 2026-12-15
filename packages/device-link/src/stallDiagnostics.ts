@@ -1,26 +1,16 @@
 import { REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
 import type { InvokePayload } from './protocol.js';
-import type { RemoteActionInvokeRequest } from './remoteResources.js';
 import { parseSharedTaskPeer } from './sharedTaskPeer.js';
 import { parseProviderSharePeer } from './providerSharePeer.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 
-// Scoped sharing has a separate authorization list; this label is for logs only.
 export const PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL = 'provider-share:insights:v1';
 
-/** Fixed vocabulary only. Never retain request arguments, responses or error text. */
 export function diagnosticChannel(channel: string): string {
   return channel === PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL || REMOTE_INVOKE_ALLOWLIST.has(channel)
     ? channel : 'unknown';
 }
 
-/**
- * Log-only short form of a device identifier. It keeps the historical budget of eight
- * identifying characters, but skips a readable prefix such as `dev-dev-` or `cloud-device-`:
- * development and cloud ids share those prefixes, so the first eight characters alone made
- * different computers look identical in logs. Plain production ids are unchanged.
- * Never use the result as a key or as a name shown to people.
- */
 export function shortDeviceRef(id: string | null | undefined): string {
   if (!id) return 'unknown';
   const split = id.lastIndexOf('-');
@@ -36,13 +26,16 @@ export function diagnosticRef(id: string | undefined): string {
   return id && /^[a-z\d-]{8,128}$/i.test(id) ? shortDeviceRef(id) : 'unknown';
 }
 
+const RESOURCE_COLLECTIONS = new Set([
+  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'mail', 'cindy-make',
+  'companion-import', 'pi-kernel', 'maker-memory', 'skills',
+]);
+
 export function diagnosticOperation(payload: InvokePayload): string {
   if (payload.channel === REMOTE_AGENT_CHANNEL) {
     const input = payload.args?.[0];
     if (!input || typeof input !== 'object') return 'other-remote-agent';
     const { op, method } = input as { op?: unknown; method?: unknown };
-    // Diagnostic vocabulary only, never permission or retry classification.
-    // Do not decode compressed payloads or retain caller-defined names/content.
     switch (op) {
       case 'caps': case 'open': case 'poll': case 'upload': case 'reply': case 'push': case 'close':
       case 'allocate': case 'direct-locate': case 'direct-switch': case 'direct-release':
@@ -56,18 +49,19 @@ export function diagnosticOperation(payload: InvokePayload): string {
       default: return 'other-remote-agent';
     }
   }
-  if (payload.channel !== 'maker:remote-resources:invoke') return diagnosticChannel(payload.channel);
-  const input = payload.args?.[0];
-  if (!input || typeof input !== 'object') return 'unknown';
-  const action = (input as Partial<RemoteActionInvokeRequest>).actionId;
-  return action === 'management:snapshot' || action === 'management:ui-consent'
-    ? action : 'other-resource-action';
+  const { channel } = payload;
+  if (channel !== 'maker:remote-resources:list' && channel !== 'maker:remote-resources:get'
+    && channel !== 'maker:remote-resources:invoke') return diagnosticChannel(channel);
+  const request = payload.args?.[0] as { ref?: { collectionId?: unknown }; collectionId?: unknown; actionId?: unknown } | undefined;
+  const id = channel === 'maker:remote-resources:get' ? request?.ref?.collectionId : request?.collectionId;
+  const collection = typeof id === 'string' && RESOURCE_COLLECTIONS.has(id) ? id : 'other';
+  if (channel !== 'maker:remote-resources:invoke') return `${channel}:${collection}`;
+  const action = request?.actionId;
+  return `${channel}:${collection}:${action === 'management:snapshot' || action === 'management:ui-consent' ? action : 'other'}`;
 }
 
 type RelayTrafficCounts = { firstFrames: number; replayFrames: number; beforeWriteTimeouts: number };
 
-/** Bounded INFO evidence. First samples are immediate; omitted counts are flushed,
- * so a burst cannot silently look like one incident. No scheduling decisions here. */
 export class StallDiagnostics {
   private readonly samples = new Map<string, number>();
   private sequence = 0;
@@ -84,7 +78,6 @@ export class StallDiagnostics {
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }
 
-  /** Channel must be a fixed label from backlogLabel. Aggregate without per-frame logging. */
   countRelayTraffic(channel: string, event: keyof RelayTrafficCounts, count = 1): void {
     let counts = this.relayTraffic.get(channel);
     if (!counts) {
@@ -95,17 +88,14 @@ export class StallDiagnostics {
     this.armFlush();
   }
 
-  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode', fields: Record<string, unknown>): void {
+  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>): void {
     try {
       this.armFlush();
       const key = stage === 'admission' ? `${stage}:${fields.reason}`
-        : stage === 'request' ? `${stage}:${fields.outcome}`
-          : stage === 'execution' || stage === 'send' ? `${stage}:${fields.outcome}` : stage;
+        : ['request', 'execution', 'send', 'heartbeat'].includes(stage) ? `${stage}:${fields.outcome}` : stage;
       const count = this.samples.get(key) ?? 0;
       this.samples.set(key, count + 1);
       if (count >= 4) { this.omitted.set(key, (this.omitted.get(key) ?? 0) + 1); return; }
-      // Upload truncates each message at 2000 chars. Keep independently parseable
-      // pieces below that bound and correlate them, rather than losing the tail.
       const event = ++this.sequence;
       const entries = Object.entries(fields).flatMap(([key, value]) =>
         JSON.stringify(value ?? null).length > 1200 && value && typeof value === 'object' && !Array.isArray(value)
@@ -121,7 +111,7 @@ export class StallDiagnostics {
       pieces.forEach((piece, index) => this.emit(`device-link diagnostic ${JSON.stringify({
         stage, instance: this.instance, event, part: index + 1, parts: pieces.length, ...piece,
       })}`));
-    } catch { /* Logging must never affect delivery. */ }
+    } catch { }
   }
 
   flush(): void {
@@ -140,13 +130,99 @@ export class StallDiagnostics {
       try { this.emit(`device-link diagnostic ${JSON.stringify({
         stage: 'relay-traffic', instance: this.instance, channels: Object.fromEntries(traffic.slice(0, 10)), omitted,
       })}`); }
-      catch { /* Logging must never affect delivery. */ }
+      catch { }
     }
     if (this.omitted.size) {
       try { this.emit(`device-link diagnostic ${JSON.stringify({ stage: 'suppressed', instance: this.instance, counts: Object.fromEntries(this.omitted) })}`); }
-      catch { /* Logging must never affect delivery. */ }
+      catch { }
     }
     this.samples.clear();
     this.omitted.clear();
+  }
+}
+
+const MAX_PENDING_PING_TIMESTAMPS = 8;
+
+export class RelayHeartbeatMeasurements {
+  lastRelayRttMs: number | null = null;
+  private readonly sentAt: number[] = [];
+  private untrackedPongs = 0;
+  private latestEvictedPingAt = 0;
+  private readonly recentRttMs: number[] = [];
+  private readonly samples: number[] = [];
+  private overdue = 0;
+  private dropped = 0;
+  private readonly summaryTimer: ReturnType<typeof setInterval>;
+
+  constructor(private readonly diagnostics: StallDiagnostics) {
+    this.summaryTimer = setInterval(() => this.flushSummary(), 5 * 60_000);
+    (this.summaryTimer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  stop(): void {
+    this.flushSummary();
+    clearInterval(this.summaryTimer);
+  }
+
+  get oldestPendingPingAt(): number | undefined {
+    return this.untrackedPongs > 0 ? this.latestEvictedPingAt : this.sentAt[0];
+  }
+
+  get recentRelayRttMs(): readonly number[] {
+    return this.recentRttMs;
+  }
+
+  sentPing(now: number): void {
+    const oldest = this.sentAt[0];
+    if (oldest !== undefined) {
+      this.overdue++;
+      this.diagnostics.record('heartbeat', {
+        outcome: 'overdue', oldestTrackedAgeMs: Math.round(now - oldest),
+        pending: this.sentAt.length + this.untrackedPongs, untracked: this.untrackedPongs,
+      });
+    }
+    if (this.sentAt.length === MAX_PENDING_PING_TIMESTAMPS) {
+      this.latestEvictedPingAt = this.sentAt.shift()!;
+      this.untrackedPongs++;
+      this.dropped++;
+    }
+    this.sentAt.push(now);
+  }
+
+  cancelPing(sentAt: number): void {
+    if (this.sentAt[this.sentAt.length - 1] === sentAt) this.sentAt.pop();
+  }
+
+  receivedPong(now: number): void {
+    if (this.untrackedPongs > 0) {
+      this.untrackedPongs--;
+      return;
+    }
+    const oldest = this.sentAt.shift();
+    if (oldest === undefined) return;
+    const rttMs = Math.max(0, Math.round(now - oldest));
+    this.lastRelayRttMs = rttMs;
+    this.samples.push(rttMs);
+    this.recentRttMs.push(rttMs);
+    if (this.recentRttMs.length > 5) this.recentRttMs.shift();
+    if (rttMs >= 3_000) {
+      this.diagnostics.record('heartbeat', { outcome: 'slow', rttMs, pending: this.sentAt.length });
+    }
+  }
+
+  private flushSummary(): void {
+    const count = this.samples.length;
+    if (!count && !this.overdue && !this.dropped) return;
+    this.samples.sort((a, b) => a - b);
+    const medianMs = count
+      ? Math.round((this.samples[Math.floor((count - 1) / 2)] + this.samples[Math.floor(count / 2)]) / 2)
+      : null;
+    const summary = {
+      samples: count, medianMs, maxMs: this.samples[count - 1] ?? null, overdue: this.overdue, dropped: this.dropped,
+    };
+    this.samples.length = 0;
+    this.overdue = 0;
+    this.dropped = 0;
+    this.diagnostics.record('heartbeat-summary', summary);
   }
 }

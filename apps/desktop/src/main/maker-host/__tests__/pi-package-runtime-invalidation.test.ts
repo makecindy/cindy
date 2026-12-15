@@ -166,7 +166,7 @@ describe('Pi package runtime invalidation', () => {
     if (mode === 'timeout') vi.useFakeTimers();
     closing.resolve();
     await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
-    expect(caller.close).not.toHaveBeenCalled(); // Publishing alone is not delivery.
+    expect(caller.close).not.toHaveBeenCalled();
     if (mode === 'timeout') {
       try {
         const rejected = expect(settled).rejects.toThrow('receipt delivery timed out');
@@ -180,7 +180,7 @@ describe('Pi package runtime invalidation', () => {
       return;
     }
     if (mode === 'close') {
-      await caller.instance.close(); // Explicit user close wins over the delivery lease.
+      await caller.instance.close();
       await expect(settled).resolves.toMatchObject({ runtimeConvergence: 'partial' });
       expect(caller.handle.send).toHaveBeenCalledOnce();
       await idle.instance.close();

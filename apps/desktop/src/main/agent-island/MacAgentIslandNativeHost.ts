@@ -44,6 +44,7 @@ const HELPER_RESTART_MAX_ATTEMPTS = 3;
 const HELPER_RESTART_BASE_DELAY_MS = 1_000;
 const HELPER_RESTART_MAX_DELAY_MS = 5_000;
 const HELPER_RESTART_HEALTHY_RESET_MS = 30_000;
+const UPDATE_COALESCE_INTERVAL_MS = 60;
 
 type NativeProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -57,7 +58,6 @@ export interface AgentIslandNativeScreenMetrics {
   displayId: number;
   frame: Rectangle;
   hasNotch: boolean;
-  /** Older helpers omit it; parsed as false. */
   hasSystemIsland: boolean;
   notchWidth: number;
   topBarHeight: number;
@@ -151,17 +151,16 @@ type NativeUpdate = {
   statesByDisplayId?: Record<string, AgentIslandDisplayState>;
 };
 
-/**
- * Spawns the macOS Swift/AppKit island renderer and speaks a newline-delimited
- * JSON protocol over stdio. Product state stays in TypeScript; the helper owns
- * the NSPanel, SwiftUI path, shadow and native hover tracking.
- */
 export class MacAgentIslandNativeHost {
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
   private ready = false;
   private stdoutBuffer = '';
   private pendingUpdate: NativeUpdate | null = null;
+  private updateFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSentUpdateKey: string | null = null;
+  private lastSentUrgentSignature: string | null = null;
+  private lastSentUpdateAt = -Infinity;
   private pendingSounds: AgentIslandSoundChoice[] = [];
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -178,7 +177,6 @@ export class MacAgentIslandNativeHost {
     return this.permanentlyFailed;
   }
 
-  /** A buffered publish during startup is not delivery to a native window. */
   get available(): boolean {
     return this.ready && this.child !== null && !this.permanentlyFailed;
   }
@@ -198,7 +196,7 @@ export class MacAgentIslandNativeHost {
       statesByDisplayId,
     };
     if (this.ready && this.child) {
-      this.flushPendingUpdate();
+      this.scheduleUpdateFlush();
       return true;
     }
     if (this.restartTimer) return true;
@@ -232,14 +230,11 @@ export class MacAgentIslandNativeHost {
     this.suspend();
   }
 
-  /**
-   * Temporarily tears down the helper when Agent Island is disabled.
-   * Unlike stop(), this keeps the host reusable so a later publish can respawn.
-   */
   suspend(): void {
     this.lifecycleToken += 1;
     this.clearRestartTimer();
     this.clearRestartHealthyTimer();
+    this.resetUpdateDeliveryState();
     this.restartAttempts = 0;
     this.pendingUpdate = null;
     this.pendingSounds.splice(0, this.pendingSounds.length);
@@ -253,7 +248,6 @@ export class MacAgentIslandNativeHost {
     try {
       child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
     } catch {
-      // ignore, the process may already be gone
     }
     child.kill();
   }
@@ -300,6 +294,7 @@ export class MacAgentIslandNativeHost {
       this.child = child;
       this.ready = false;
       this.stdoutBuffer = '';
+      this.resetUpdateDeliveryState();
       this.clearPointerZones();
 
       let startTimer: ReturnType<typeof setTimeout> | null = null;
@@ -351,6 +346,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
           if (!child.killed) child.kill();
         }
@@ -369,6 +365,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
         }
         log.warn('native helper process error', { error: error.message });
@@ -386,6 +383,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
         }
         if (!settled) {
@@ -615,10 +613,48 @@ export class MacAgentIslandNativeHost {
     }
   }
 
+  private scheduleUpdateFlush(): void {
+    if (!this.ready || !this.child || !this.pendingUpdate) return;
+    const urgentSignature = buildUrgentTransitionSignature(this.pendingUpdate);
+    const isUrgentTransition = this.lastSentUrgentSignature !== null
+      && urgentSignature !== this.lastSentUrgentSignature;
+    const elapsedMs = Date.now() - this.lastSentUpdateAt;
+    if (isUrgentTransition || elapsedMs >= UPDATE_COALESCE_INTERVAL_MS) {
+      this.clearUpdateFlushTimer();
+      this.flushPendingUpdate();
+      return;
+    }
+    if (this.updateFlushTimer) return;
+    const delayMs = Math.max(0, UPDATE_COALESCE_INTERVAL_MS - elapsedMs);
+    this.updateFlushTimer = setTimeout(() => {
+      this.updateFlushTimer = null;
+      this.flushPendingUpdate();
+    }, delayMs);
+  }
+
+  private clearUpdateFlushTimer(): void {
+    if (!this.updateFlushTimer) return;
+    clearTimeout(this.updateFlushTimer);
+    this.updateFlushTimer = null;
+  }
+
+  private resetUpdateDeliveryState(): void {
+    this.clearUpdateFlushTimer();
+    this.lastSentUpdateKey = null;
+    this.lastSentUrgentSignature = null;
+    this.lastSentUpdateAt = -Infinity;
+  }
+
   private flushPendingUpdate(): void {
     if (!this.ready || !this.child || !this.pendingUpdate) return;
+    const update = this.pendingUpdate;
+    const dedupKey = buildNativeUpdateDedupKey(update);
+    if (dedupKey === this.lastSentUpdateKey) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(this.pendingUpdate)}\n`);
+      this.child.stdin.write(`${JSON.stringify(update)}\n`);
+      this.lastSentUpdateKey = dedupKey;
+      this.lastSentUrgentSignature = buildUrgentTransitionSignature(update);
+      this.lastSentUpdateAt = Date.now();
     } catch (error) {
       log.warn('failed to send native helper update', {
         error: error instanceof Error ? error.message : String(error),
@@ -723,6 +759,41 @@ export class MacAgentIslandNativeHost {
   }
 }
 
+function normalizeDisplayStateForDedup(state: AgentIslandDisplayState): AgentIslandDisplayState {
+  const normalizedUpdatedAt = state.mode === 'expanded'
+    ? Math.floor(state.updatedAt / 1_000)
+    : 0;
+  if (normalizedUpdatedAt === state.updatedAt) return state;
+  return { ...state, updatedAt: normalizedUpdatedAt };
+}
+
+function buildNativeUpdateDedupKey(update: NativeUpdate): string {
+  const normalizedStatesByDisplayId = update.statesByDisplayId
+    ? Object.fromEntries(
+        Object.entries(update.statesByDisplayId).map(([displayId, state]) => [
+          displayId,
+          normalizeDisplayStateForDedup(state),
+        ]),
+      )
+    : undefined;
+  return JSON.stringify({
+    type: update.type,
+    state: normalizeDisplayStateForDedup(update.state),
+    frame: update.frame,
+    frames: update.frames,
+    statesByDisplayId: normalizedStatesByDisplayId,
+  });
+}
+
+function buildUrgentTransitionSignature(update: NativeUpdate): string {
+  const perDisplay = update.statesByDisplayId
+    ? Object.entries(update.statesByDisplayId)
+        .map(([id, state]) => `${id}:${state.visible}:${state.mode}:${state.notchStatus}`)
+        .join(',')
+    : '';
+  return `${update.state.visible}:${update.state.mode}:${update.state.notchStatus}|${perDisplay}`;
+}
+
 function parseNativeScreenMetrics(input: unknown): AgentIslandNativeScreenMetrics[] {
   if (!Array.isArray(input)) return [];
   const metrics: AgentIslandNativeScreenMetrics[] = [];
@@ -816,8 +887,6 @@ async function buildDevMacAgentIslandHelper(): Promise<void> {
     return;
   }
   fs.mkdirSync(path.dirname(binary), { recursive: true });
-  // Cold -O compile of the single-file helper is ~20s+ on this machine;
-  // a 20s cap kills the first build and permanently hides the island.
   await execFilePromise('swiftc', [source, '-O', '-o', binary], 120_000);
   fs.chmodSync(binary, 0o755);
   fs.writeFileSync(hashFile, `${sourceHash}\n`, 'utf8');

@@ -31,8 +31,6 @@ async function update(options: Options, previous: Delegation, executors: NonNull
   const result = await api.request<{ delegation: Delegation }>('POST', '/grants', { delegation, previousSignature: previous.signature }); options.assertCurrent();
   if (result.delegation.signature !== delegation.signature) throw new Error('UNCONFIRMED_AGENT_NET_EXECUTOR_GRANT');
 }
-/** The resource owner signs exact executor keys; the relay cannot add another
- * computer, renew its generation or turn this visitor into a network member. */
 export function grantAgentNetSharingExecutor(options: Options, input: SharingExecutorInput): Promise<{ generation: string; expiresAt: number }> {
   return ordered(options, input, async () => {
     for (let attempt = 0; ; attempt++) {

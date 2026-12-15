@@ -9,16 +9,17 @@ export function DeviceCardHeading({
   subAccessory,
   platform,
   isMobile,
+  icon,
 }: {
   name: string;
   sub: string;
   subAccessory?: ReactNode;
   platform: string | null;
   isMobile: boolean;
+  icon?: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 items-start gap-2.5">
-      {/* 与拓扑同一套外形:电脑方块,手机带「灵动岛」的竖条 */}
       <span className="flex size-8 shrink-0 items-center justify-center" aria-hidden>
         <span
           className={cn(
@@ -28,7 +29,9 @@ export function DeviceCardHeading({
           data-form={isMobile ? 'phone' : undefined}
         >
           {isMobile ? <span className="rcv2-island" /> : null}
-          <PlatformGlyph platform={platform} isMobile={isMobile} size={isMobile ? 12 : 15} />
+          {icon ?? (
+            <PlatformGlyph platform={platform} isMobile={isMobile} size={isMobile ? 12 : 15} />
+          )}
         </span>
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">

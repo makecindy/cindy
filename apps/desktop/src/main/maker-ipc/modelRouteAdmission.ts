@@ -1,14 +1,5 @@
-/**
- * The admission check of a model route a task is changed to (register.ts assertModelRouteUsable):
- * an SSH Codex task checks the remote host's model list; any other task takes the route verdict
- * (disabled, retired or payment-required routes are refused; an exclusive provider is rerouted).
- * Moved verbatim out of register.ts so the Node Host runs the same check.
- *
- * Ports: the SSH provider list (maker-host/index.ts loads Electron) and the route verdict, which the
- * desktop binds to model-route-guard-live.ts and the Host to verdictForModelRouteWithProviders with
- * its own provider listing.
- */
 import type { AgentKind } from '@cindy/maker-core';
+import { findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { describeModelRouteRejection, type ModelRouteVerdict } from '../maker-host/model-route-guard.js';
 import { assertSshCodexModel, readSshCodexModelList } from '../remote-ssh/codex-model-list.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -18,7 +9,20 @@ export interface ModelRouteAdmissionPorts {
   verdictForModelRoute: (agent: AgentKind, model: string, providerId: string | null) => Promise<ModelRouteVerdict>;
 }
 
-/** register.ts assertModelRouteUsable, with its ports first. */
+export function assertStoredLocalModelAvailable(
+  providers: readonly ProviderView[],
+  agent: AgentKind,
+  model: string,
+  providerId: string | null | undefined,
+): void {
+  const provider = providers.find(candidate => candidate.id === providerId);
+  const copy = findCatalogModel(provider, model, agent, { exact: true });
+  if (!provider?.connected || provider.suspended || !copy || copy.disabled ||
+      !isModelSelectableForNewRoute(copy, { userProvider: provider.source === 'user' })) {
+    throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected model is unavailable; select a model again before sending');
+  }
+}
+
 export async function assertModelRouteUsableWith(
   ports: ModelRouteAdmissionPorts,
 
@@ -36,7 +40,9 @@ export async function assertModelRouteUsableWith(
   const verdict = await verdictForModelRoute(agent, model, providerId);
   if (verdict.kind === 'reject') {
     throwIpcError(
-      verdict.reason === 'payment-required' ? 'INVALID_PARAMS' : unavailableCode ?? 'INVALID_PARAMS',
+      verdict.reason === 'payment-required' || verdict.reason === 'upstream-application-required'
+        ? 'INVALID_PARAMS'
+        : unavailableCode ?? 'INVALID_PARAMS',
       describeModelRouteRejection(verdict.reason, model, providerId),
     );
   }

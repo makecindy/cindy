@@ -73,7 +73,7 @@ export function ProjectDirectoriesEditor({
                 style={[styles.change, { opacity: disabled ? 0.5 : 1 }]}
               >
                 <Text style={[styles.body, { color: colors.textPrimary }]}>
-                  {label("changeMainDirectory")}
+                  {label(automatic ? "chooseExistingFolder" : "changeMainDirectory")}
                 </Text>
               </Pressable>
             )}

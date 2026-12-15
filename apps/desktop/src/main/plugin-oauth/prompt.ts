@@ -1,6 +1,5 @@
 import { getInstanceConfig } from '../instance-runtime/config.js';
 
-/** Static per-runtime guidance: transaction state and authorization remain Host code decisions. */
 export const CLOUD_PLUGIN_OAUTH_PROMPT = `## Plugin accounts on this cloud instance
 
 This task runs on a cloud instance, separate from the user's computer or phone. A plugin account connected on another device is not automatically connected here.
@@ -17,7 +16,6 @@ export function appendCloudPluginOauthPrompt(existing: string, cloudInstance: bo
   return cloudInstance ? `${existing}\n\n${CLOUD_PLUGIN_OAUTH_PROMPT}` : existing;
 }
 
-/** Desktop engine configs: the cloud guidance is appended on a cloud instance, read on every access. */
 export function withCloudPluginOauthPrompt<T extends { systemPrompt?: string }>(config: T): T {
   const base = config.systemPrompt;
   if (base === undefined) return config;

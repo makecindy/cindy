@@ -1,16 +1,3 @@
-//! 真实 UDP 上换端口：加密连接传数据的途中，客户端换一个本地端口（经过 NAT 时外部端口也跟着换），
-//! 看连接断不断、多久恢复、换完以后多快。只用于测试，不进入产品；密钥由测试用的种子派生，不能用于真实通信。
-//!
-//! 服务器：`migrate server --bind 0.0.0.0:47812 --seconds 600`
-//! 客户端：`migrate client --server 服务器:47812 --direction down --bytes 60000000 --rebind-at 4,8 --notice no`
-//!
-//! 客户端在给定的秒数（从握手完成算起）换一个新端口。`--notice yes` 时告诉连接自己换了网络，知道自己换了网卡的设备是这样；
-//! `no` 时连接察觉不到，和 NAT 换端口一样，只能靠服务器验证新地址、自己安静时探测。
-//! 接收方每 100 毫秒记一格送达的字节，结束时打印送达中断最长的几段。
-//!
-//! 真机换网（拔网线切到手机热点）时：`--rate-mbit 10` 让客户端上传时按这个速度往连接里写，传得够久、又不太费蜂窝流量；
-//! 不传就是写满。
-
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +28,6 @@ fn pattern(index: u64) -> u8 {
     (index.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8
 }
 
-/// 接收方的记录：每 100 毫秒一格送达的字节数。
 struct Timeline {
     started: Instant,
     buckets: Vec<u64>,
@@ -62,7 +48,6 @@ impl Timeline {
         self.delivered += bytes as u64;
     }
 
-    /// 从第一格有数据到最后一格有数据之间，最长的几段空白：（开始的秒数，长度秒数）。
     fn gaps(&self) -> Vec<(f64, f64)> {
         let mut gaps = Vec::new();
         let mut start = None;
@@ -81,7 +66,6 @@ impl Timeline {
         gaps
     }
 
-    /// 每秒的速度，Mbit/s。
     fn rates(&self) -> Vec<f64> {
         self.buckets.chunks(10).map(|second| second.iter().sum::<u64>() as f64 * 8.0 / 1e6).collect()
     }
@@ -111,10 +95,8 @@ fn describe(connection: &SecureConnection<Crypto>) -> String {
     )
 }
 
-/// 一条连接要传的数据：这一端发多少、收多少。
 struct Transfer {
     to_send: u64,
-    /// 最多写到这么多字节，限速时随时间放开。
     allowed: u64,
     sent: u64,
     to_receive: u64,
@@ -204,7 +186,6 @@ fn serve(arguments: &[String]) {
                 println!("{id:08x} done: {} {} error={:?}", transfer.timeline.report(), describe(connection), transfer.error);
                 *finished = Some(Instant::now());
             }
-            // 传完以后再留一会，让最后的确认发出去。
             if finished.is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
                 endpoint.close(*id);
                 return false;
@@ -272,7 +253,6 @@ fn client(arguments: &[String]) {
             break;
         }
     }
-    // 留一会让最后的确认发出去。
     let linger = Instant::now();
     while linger.elapsed() < Duration::from_secs(1) {
         let _ = endpoint.poll(Duration::from_millis(5));

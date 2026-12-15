@@ -9,7 +9,6 @@ import type { FilterStatus } from '../hooks/useSidebarFilter';
 import { projectBulkArchiveActionForStatus } from '../lib/projectBulkArchiveAction';
 import { MENU_ITEM_CLASS } from './menuStyles';
 
-/** The dialogue category has group actions, but no project identity or shared directory. */
 export function DialogueGroupMenu({
   sessions,
   statusFilter,

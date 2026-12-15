@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../../shared/ghost.js';
 import { GhostRuntime, type SandboxHandle, type SandboxHostAdapter } from '../GhostRuntime.js';
 
-/** 假沙箱:load 立即成功;可手动触发 gone(模拟进程崩溃)。 */
 class FakeHandle implements SandboxHandle {
   destroyed = false;
   private goneCb: ((d: { reason: string }) => void) | null = null;
@@ -17,7 +16,6 @@ class FakeHandle implements SandboxHandle {
   onGone(cb: (d: { reason: string }) => void): void {
     this.goneCb = cb;
   }
-  /** 测试用:外部直接模拟进程死亡。 */
   simulateGone(): void {
     this.goneCb?.({ reason: 'oom' });
   }
@@ -79,6 +77,34 @@ describe('GhostRuntime · 状态机', () => {
     expect(handles[0].destroyed).toBe(true);
   });
 
+  it.each([true, false])('discards a replaced sandbox whether the load succeeds (%s) or fails', async loadSucceeds => {
+    const previous = chipGhost();
+    const replacement = { ...previous, dir: '/fake/replacement/demo' };
+    let current = previous;
+    const oldHandle = new FakeHandle();
+    const newHandle = new FakeHandle();
+    const finishLoad = Promise.withResolvers<void>();
+    oldHandle.load = () => finishLoad.promise;
+    const onStateChanged = vi.fn();
+    const runtime = new GhostRuntime({
+      adapter: { create: ghost => ghost === previous ? oldHandle : newHandle },
+      isInstallCurrent: ghost => ghost === current,
+      onStateChanged,
+    });
+    const stale = runtime.spawn(previous);
+    current = replacement;
+    if (loadSucceeds) finishLoad.resolve();
+    else finishLoad.reject(new Error('fixture load interrupted'));
+    await expect(stale).resolves.toMatchObject({ ok: false });
+    expect(oldHandle.destroyed).toBe(true);
+    expect(runtime.stateOf('demo')).toBe('off');
+    expect(onStateChanged).not.toHaveBeenCalledWith('demo', 'running');
+    await expect(runtime.spawn(replacement)).resolves.toMatchObject({ ok: true });
+    await expect(runtime.spawn(previous)).resolves.toMatchObject({ ok: false });
+    expect(newHandle.destroyed).toBe(false);
+    expect(runtime.stateOf('demo')).toBe('running');
+  });
+
   it('spawn 幂等:running 中再 spawn 不新建沙箱', async () => {
     const { runtime, handles } = setup();
     await runtime.spawn(chipGhost());
@@ -97,7 +123,6 @@ describe('GhostRuntime · 状态机', () => {
     expect(handles.length).toBe(2);
     expect(handles[0].destroyed).toBe(true);
     expect(handles[1].destroyed).toBe(false);
-    // 同一份新记录再 spawn 仍幂等。
     await runtime.spawn(updated);
     expect(handles.length).toBe(2);
   });
@@ -116,9 +141,7 @@ describe('GhostRuntime · 状态机', () => {
     const runtime = new GhostRuntime({ adapter, onFused: vi.fn() });
     const r = await runtime.spawn(chipGhost());
     expect(r.ok).toBe(false);
-    // 关键:不许卡死在 starting(那会让后续 spawn/stop/resetFuse 全部失效)。
     expect(runtime.stateOf('demo')).toBe('crashed');
-    // 环境恢复(app ready)后可直接复活。
     createFails = false;
     expect((await runtime.spawn(chipGhost())).ok).toBe(true);
     expect(runtime.stateOf('demo')).toBe('running');
@@ -158,7 +181,7 @@ describe('GhostRuntime · 状态机', () => {
     const { runtime, handles, onFused } = setup({ now: () => t });
     for (let i = 0; i < 3; i++) {
       await runtime.spawn(chipGhost());
-      t += 40_000; // 每次崩溃相隔 40s:窗口内永远只有 2 条记录
+      t += 40_000;
       handles[i].simulateGone();
     }
     expect(runtime.stateOf('demo')).toBe('crashed');
@@ -215,9 +238,6 @@ describe('GhostRuntime · 状态机', () => {
   });
 });
 
-// PR #6569: a resident plugin can still be loading when sync calls spawn again.
-// Existing tests used immediately-loaded sandboxes; these deferred loads exercise
-// the production readiness boundary and stale-handle rejection without real waits (unit).
 it.each(['ready', 'failed', 'replaced'] as const)('waits for the same sandbox load before delivery: %s', async (outcome) => {
   const loads: Array<{ resolve(): void; reject(error: Error): void }> = [];
   const runtime = new GhostRuntime({ adapter: { create: () => {

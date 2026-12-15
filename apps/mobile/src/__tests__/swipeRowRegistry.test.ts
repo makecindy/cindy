@@ -36,8 +36,9 @@ describe('buildSessionActionMenu', () => {
 });
 
 describe('sessionOptionsInboxMode', () => {
-  it('drops inbox actions only for the pinned section; shared and search rows keep the list mode', () => {
+  it('drops inbox actions for pinned and working sections while other rows keep the list mode', () => {
     expect(sessionOptionsInboxMode(true, { pinnedSection: true })).toBe(false);
+    expect(sessionOptionsInboxMode(true, { workingSection: true })).toBe(false);
     expect(sessionOptionsInboxMode(true)).toBe(true);
     expect(sessionOptionsInboxMode(false)).toBe(false);
   });

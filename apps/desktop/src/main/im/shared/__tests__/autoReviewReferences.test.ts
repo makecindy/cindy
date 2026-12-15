@@ -57,7 +57,6 @@ describe('hookReplyTarget', () => {
         ],
       }),
     ).toEqual({ author: 'bob', text: 'unrelated newer message' });
-    // Telegram: the server sends exactly the replied-to message, without ids.
     expect(hookReplyTarget({ threadContext: [{ author: '群友', text: '看这个新闻' }] })).toEqual({
       author: '群友',
       text: '看这个新闻',

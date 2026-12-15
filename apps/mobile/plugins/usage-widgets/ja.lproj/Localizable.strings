@@ -14,3 +14,30 @@
 "activity.inProgress" = "進行中";
 "activity.pendingCount %lld" = "対応待ち %lld";
 "activity.unreadCount %lld" = "未読の結果 %lld";
+
+// iOS 18+ Controls (Action Button, Control Center, Lock Screen)
+"Buddy" = "仲間";
+"Default Buddy" = "デフォルトの仲間";
+"Cindy or your preferred Buddy" = "Cindy または選択した仲間";
+"Destination" = "移動先";
+"Pending Tasks" = "未処理タスク";
+"New Task" = "新規タスク";
+"Remote Desktop" = "リモートデスクトップ";
+"Usage & Quota" = "使用量と残り";
+"Automations" = "自動化";
+"Home" = "ホーム";
+"Launch Cindy Control" = "Cindy コントロールを起動";
+"Action" = "アクション";
+"Computer ID" = "コンピュータ ID";
+"Buddy ID" = "仲間 ID";
+"Voice New Task" = "音声で新規タスク";
+"Choose which computer starts the voice task." = "音声タスクを開始するコンピュータを選択します。";
+"Open Cindy and start voice input immediately." = "Cindy を開いてすぐ音声入力を開始します。";
+"Voice Call" = "音声通話";
+"Choose which Buddy to call." = "通話する仲間を選択します。";
+"Start a real-time voice call with Cindy or a chosen Buddy." = "Cindy または選んだ仲間とリアルタイム音声通話を開始します。";
+"Choose which computer receives the new task." = "新規タスクを送るコンピュータを選択します。";
+"Jump straight to creating a new Cindy task." = "Cindy の新規タスク作成画面をすぐ開きます。";
+"Open Cindy" = "Cindy を開く";
+"Choose which Cindy screen to open." = "開く Cindy の画面を選択します。";
+"Jump to Pending Tasks, Remote Desktop, Usage, or Automations." = "未処理タスク、リモートデスクトップ、使用量、または自動化へすぐ移動します。";

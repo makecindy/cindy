@@ -2,8 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Run the actual Host source with a private Desktop dependency tree. Other
-// workspace packages stay at their usual versions; no installed files change.
 export function createSourceElectronTree(root) {
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));
   const host = path.join(root, 'apps', 'host');
@@ -11,12 +9,13 @@ export function createSourceElectronTree(root) {
   const electron = path.join(desktop, 'node_modules', 'electron');
   fs.mkdirSync(path.join(host, 'node_modules'), { recursive: true });
   fs.mkdirSync(electron, { recursive: true });
-  for (const file of ['package.json', 'apps/host/package.json', 'apps/host/tsconfig.json',
+  fs.mkdirSync(path.join(root, 'scripts', 'shared'), { recursive: true });
+  for (const file of ['package.json', 'scripts/shared/local-work-budget.mjs', 'apps/host/package.json', 'apps/host/tsconfig.json',
     'apps/desktop/package.json', 'apps/desktop/tsconfig.json']) {
     fs.copyFileSync(path.join(repo, file), path.join(root, file));
   }
   fs.cpSync(path.join(repo, 'apps/host/src'), path.join(host, 'src'), { recursive: true });
-  for (const dir of ['node_modules', 'packages', 'config', 'apps/desktop/src', 'apps/desktop/resources']) {
+  for (const dir of ['node_modules', 'packages', 'config', 'tools', 'apps/desktop/src', 'apps/desktop/resources', 'apps/remote-daemon']) {
     fs.symlinkSync(path.join(repo, dir), path.join(root, dir), 'junction');
   }
   fs.symlinkSync(electron, path.join(host, 'node_modules', 'electron'), 'junction');
@@ -30,8 +29,6 @@ export function createSourceElectronTree(root) {
     }
   }
   fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', main: 'index.cjs' }));
-  // Stand in for the npm entry's synchronous installer without using a network
-  // or installation program, even if a regression reaches it.
   fs.writeFileSync(path.join(electron, 'index.cjs'), `
     require('node:fs').writeFileSync(require('node:path').join(__dirname, 'entry-ran'), '');
     require('node:child_process').spawnSync(process.execPath, ['-e', '']);

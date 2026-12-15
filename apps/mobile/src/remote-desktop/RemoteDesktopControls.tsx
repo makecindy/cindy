@@ -16,6 +16,7 @@ import {
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type {
+  RemoteDesktopConnectionRoute,
   RemoteDesktopDisplay,
   RemoteDesktopVideoSettings,
   RemoteDesktopDisplayMode,
@@ -60,6 +61,7 @@ export function RemoteDesktopControls({
   showMouseButtons,
   onShowMouseButtons,
   onDisplay,
+  windowActions,
   presentation,
   video,
   security,
@@ -67,10 +69,6 @@ export function RemoteDesktopControls({
   onPage,
   device,
 }: {
-  /**
-   * A plugin live screen: fingers are always device touches, so there is no
-   * input mode; device buttons that do not fit the toolbar are listed here.
-   */
   device?: { buttons: RemoteDesktopDeviceButton[] };
   page: "controls" | "display" | "security";
   onPage(page: "controls" | "display" | "security"): void;
@@ -87,6 +85,11 @@ export function RemoteDesktopControls({
   showMouseButtons: boolean;
   onShowMouseButtons(value: boolean): void;
   onDisplay(id: string): void;
+  windowActions?: {
+    follow: boolean;
+    onFollow(value: boolean): void;
+    onMove(): void;
+  };
   presentation: {
     canPip: boolean;
     canAudio: boolean;
@@ -99,6 +102,9 @@ export function RemoteDesktopControls({
     busy: boolean;
     modesSupported: boolean;
     displayGeometry?: string;
+    connectionRoute?: RemoteDesktopConnectionRoute;
+    turnAvailable?: boolean | null;
+    onConnectionRoute?(route: RemoteDesktopConnectionRoute): void;
     viewerDisplaySupported?: boolean;
     autoFitEnabled?: boolean;
     onFitDisplay?(): void;
@@ -274,9 +280,6 @@ export function RemoteDesktopControls({
             testID="remoteDesktop.inputHintSlot"
             style={{ overflow: "hidden" }}
           >
-            {/* Each hidden variant measures at the full available width. A flex
-                row reserves their maximum height before the selected text paints,
-                including translations and Dynamic Type, without JS measurement. */}
             <View
               pointerEvents="none"
               accessibilityElementsHidden
@@ -506,6 +509,31 @@ export function RemoteDesktopControls({
                           )}
                         </Pressable>
                       ))}
+                  </>
+                )}
+                {canChooseDisplay && controlling && !viewOnly && windowActions && (
+                  <>
+                    <View style={styles.row}>
+                      <Text style={[styles.rowTitle, styles.expand]}>
+                        {t("remoteDesktop.followWindow")}
+                      </Text>
+                      <NativeSwitch
+                        seedColor={colors.inputCaret}
+                        accessibilityLabel={t("remoteDesktop.followWindow")}
+                        value={windowActions.follow}
+                        onValueChange={windowActions.onFollow}
+                      />
+                    </View>
+                    <Pressable
+                      style={styles.displayOption}
+                      disabled={video.busy || controlDisabled}
+                      accessibilityRole="button"
+                      onPress={windowActions.onMove}
+                    >
+                      <Text style={styles.rowTitle}>
+                        {t("remoteDesktop.moveWindowHere")}
+                      </Text>
+                    </Pressable>
                   </>
                 )}
               </View>

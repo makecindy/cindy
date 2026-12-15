@@ -13,7 +13,6 @@ export interface StartSkillLearningParams {
 }
 
 export interface AuthorizedSkillLearningContext {
-  /** Host-attested runtime identity; never sourced from model tool arguments. */
   sessionInstanceId: string;
 }
 

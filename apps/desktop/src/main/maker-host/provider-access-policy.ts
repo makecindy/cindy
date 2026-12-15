@@ -1,12 +1,3 @@
-/**
- * provider-access-policy — runtime gates for user-selectable model providers.
- *
- * Routing and product surfaces consume the same active catalog. Successful Gateway
- * catalogs and local provider discovery are never region-filtered here. The only
- * regional projection below applies to unverified compatibility fallbacks, which must
- * not claim that bundled XD media is currently routable by a regional endpoint.
- */
-
 import {
   classifyModel,
   type Catalog,
@@ -16,7 +7,6 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 
 export interface ProviderAccessContext {
-  /** False for account-free local sessions, in every build flavor. */
   canUseCindyGateway?: boolean;
 }
 
@@ -44,14 +34,6 @@ function projectFallbackVideoDefaults(
   };
 }
 
-/**
- * A bundled/LKG/legacy snapshot is useful for compatibility metadata, but it is not
- * evidence that the current regional Gateway can execute every XD media model baked
- * into that snapshot. Keep the historical CN-safe XD subset until the configured
- * current catalog source succeeds. Non-XD providers are intentionally untouched:
- * locally connected providers and their discovery results do not belong to Gateway
- * regional policy.
- */
 export function projectUnverifiedCatalogFallbackForBuildRegion(
   catalog: Catalog,
   region: CindyRegion,
@@ -108,12 +90,10 @@ export function projectUnverifiedCatalogFallbackForBuildRegion(
   return changed ? { ...catalog, providers } : catalog;
 }
 
-/** Cindy AI requires a Cindy account session; every membership kind may select it. */
 export function isProviderSelectable(providerId: string, context: ProviderAccessContext): boolean {
   return !(providerId === CINDY_AI_PROVIDER_ID && context.canUseCindyGateway === false);
 }
 
-/** Whether the projected account catalog can route a Cindy-managed embedding model. */
 export function isCindyEmbeddingModelAvailable(catalog: Catalog, modelId: string): boolean {
   return (
     catalog.providers
@@ -122,11 +102,6 @@ export function isCindyEmbeddingModelAvailable(catalog: Catalog, modelId: string
   );
 }
 
-/**
- * Return the catalog projection exposed to provider lists and availableModels.
- * Preserve the original object when no gate applies so gated sessions are the
- * only ones paying for a re-allocation.
- */
 export function filterProviderCatalogForAccount(
   catalog: Catalog,
   context: ProviderAccessContext,

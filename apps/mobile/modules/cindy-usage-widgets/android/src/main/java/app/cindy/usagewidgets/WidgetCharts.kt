@@ -6,12 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/**
- * How a day's value is split: by model when the computer sends a model series (busiest first, the
- * rest last), otherwise by harness like the Mac chart (Codex, Claude Code, Pi).
- */
 class UsageBreakdown(snapshot: WidgetSnapshot?, val money: Boolean) {
-  /** Series keys in stacking order, bottom to top. */
   val keys: List<Int>
   private val models: List<WidgetModel>?
 
@@ -49,9 +44,14 @@ class UsageBreakdown(snapshot: WidgetSnapshot?, val money: Boolean) {
     return if (key >= named.size) palette.otherModel else palette.model(key)
   }
 
-  /** Non-zero parts of `total(key)`, largest first; beyond `limit` the smallest merge into one "other" row (key -1). */
   fun ranked(limit: Int, total: (Int) -> Double): List<Pair<Int, Double>> {
-    val rows = keys.map { it to total(it) }.filter { it.second > 0 }.sortedByDescending { it.second }
+    val otherKey = models?.size
+    val rows = keys.filter { it != otherKey }.map { it to total(it) }
+      .filter { it.second > 0 }.sortedByDescending { it.second }.toMutableList()
+    if (otherKey != null) {
+      val other = total(otherKey)
+      if (other > 0) rows.add(otherKey to other)
+    }
     if (rows.size <= limit) return rows
     return rows.take(limit - 1) + (-1 to rows.drop(limit - 1).sumOf { it.second })
   }
@@ -61,7 +61,6 @@ class UsageBreakdown(snapshot: WidgetSnapshot?, val money: Boolean) {
   fun rowColor(key: Int, palette: WidgetPalette): Int = if (key < 0) palette.otherModel else color(key, palette)
 }
 
-/** Monotone cubic through the points (no overshoot), like Swift Charts' `.monotone`. */
 fun monotonePath(points: List<Pair<Float, Float>>, into: Path, move: Boolean) {
   val n = points.size
   if (n < 2) return
@@ -101,7 +100,6 @@ fun monotonePath(points: List<Pair<Float, Float>>, into: Path, move: Boolean) {
   }
 }
 
-/** The month card's stacked area with the total line. */
 fun WidgetPainter.stackedArea(daily: List<WidgetDay>, breakdown: UsageBreakdown, area: RectF) {
   val n = daily.size
   if (n < 2) return
@@ -129,7 +127,6 @@ fun WidgetPainter.stackedArea(daily: List<WidgetDay>, breakdown: UsageBreakdown,
   strokePath(line, 1f, withAlpha(palette.ink, 0.55f))
 }
 
-/** Daily stacked bars: today solid, earlier days at 60% (the usage-history emphasis rule). */
 fun WidgetPainter.dailyBars(daily: List<WidgetDay>, breakdown: UsageBreakdown, area: RectF, gap: Float, average: Double? = null) {
   val n = max(daily.size, 1)
   val barWidth = max(1f, (area.width() - gap * (n - 1)) / n)

@@ -12,7 +12,7 @@ describe('ModelPickerSheet window resize stability', () => {
       'utf8',
     );
     const resetEffect = source.match(
-      /\/\/ 每次重新打开重置[\s\S]*?useEffect\(\(\) => \{[\s\S]*?\}\s*,\s*\[([^\]]*)\]\);/,
+      /useEffect\(\(\) => \{\s*if \(!visible\) return;\s*setView\(\{ kind: 'models' \}\);[\s\S]*?\}\s*,\s*\[([^\]]*)\]\);/,
     );
 
     expect(resetEffect).not.toBeNull();

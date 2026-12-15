@@ -1,28 +1,5 @@
-/**
- * notificationService.test.ts
- * ---------------------------------------------------------------------------
- * 钉死 IPC `notification:show-session-event` 的 channels 分发契约:
- *   1. payload.channels 缺省 → 只走桌面 toast (防御未来新增 invoke 调用方
- *      误以为 channels 必填; 当前唯一 invoke 调用方 CCAgentSidebarUpper.tsx
- *      总是显式传 channels)
- *   2. { desktop:true, feishu:false } → 同上
- *   3. { desktop:false, feishu:true } → 不弹 toast,只发飞书
- *   4. { desktop:true, feishu:true } → 两条都走
- *   5. feishu:true 但 ownerOpenId === null → 不调 sendMarkdownText,只 warn
- *   6. sendMarkdownText 抛错 → handler 不冒泡 (resolve),不影响桌面分支
- *
- * 主要回归风险:
- *   - 改坏 channels 兼容性默认 → 后续任何不传 channels 的调用方会静默失效
- *   - 飞书分支抛错冒泡 → renderer invoke 会 reject,污染调用方
- *
- * Scheduler 不经过这个 IPC handler，而是直接调用导出的 main 进程入口；
- * 它的终态映射由 scheduler-host/__tests__/notifier.test.ts 单独覆盖。
- *
- * mock 策略参考 lifecycle.test.ts: vi.mock('electron') 喂最小桩;
- * Notification 的实例方法和 isSupported 必须支持(constructor 是顶层 IIFE 触发)。
- */
-
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import type { Session } from '@cindy/maker-core';
 import type { BrowserWindow } from 'electron';
 import Database from 'better-sqlite3';
@@ -44,43 +21,33 @@ vi.mock('../agent-island/companionIdentity', () => ({ companionAvatarThumbnail: 
 
 type IpcHandler = (event: unknown, payload: unknown) => Promise<void> | void;
 
-// 捕获被注册的 IPC handlers。每个用例 freshModule 后重置。
 const registeredHandlers = new Map<string, IpcHandler>();
 
-// Notification 构造调用计数(每条 toast 一次)。
 const notificationCtor = vi.fn();
-const notificationClicks: Array<() => void> = [];
-// Notification.isSupported() — 默认 true; 单独用例需改成 false 时,setMock 之前覆盖。
+const notificationInstances: FakeNotification[] = [];
+let keepNotificationsOpen = false;
 let notificationSupported = true;
 
-/**
- * Fake Notification 桩:
- *   - constructor 计数,验通道分发
- *   - on('close', cb) / on('click', cb) 缓存 cb,show() 时同步触发 close 让
- *     被测代码里的 `liveNotifications` Set 释放,避免后续如果加"同 module 多
- *     invoke"的用例时 Set 无限增长
- */
-class FakeNotification {
-  private closeCb?: () => void;
-  constructor(opts: unknown) {
-    notificationCtor(opts);
-  }
-  on(evt: string, cb: (...args: unknown[]) => void): this {
-    if (evt === 'close') this.closeCb = cb;
-    if (evt === 'click') notificationClicks.push(cb);
-    return this;
+class FakeNotification extends EventEmitter {
+  visible = false;
+  readonly close = vi.fn(() => { this.visible = false; });
+  constructor(readonly options: { body?: string }) {
+    super();
+    notificationInstances.push(this);
+    notificationCtor(options);
   }
   show(): void {
-    // 真实场景里 close 是 OS toast 消失后异步触发的,这里同步 fire 一下就够,
-    // 单纯让 main 代码里 liveNotifications.delete(notif) 跑到。
-    queueMicrotask(() => this.closeCb?.());
+    this.visible = true;
+    this.emit('show');
+    if (!keepNotificationsOpen) queueMicrotask(() => {
+      this.visible = false;
+      this.emit('close');
+    });
   }
 }
 
 vi.mock('electron', () => ({
   app: {
-    // 顶层 IIFE 里读 app.isPackaged 决定 devNotificationIcon;
-    // 选 true → 不走 nativeImage 那条路径,免去 fs 依赖。
     isPackaged: true,
   },
   ipcMain: {
@@ -91,13 +58,13 @@ vi.mock('electron', () => ({
   Notification: Object.assign(FakeNotification, {
     isSupported: () => notificationSupported,
   }),
+  dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })) },
   nativeImage: {
     createFromPath: () => ({ isEmpty: () => true }),
     createFromBuffer: (bytes: Buffer) => ({ bytes, isEmpty: () => false }),
   },
 }));
 
-// 安静化 logger,同时给某些用例验 warn 调用次数。
 const warn = vi.fn();
 vi.mock('../logger', () => ({
   createLogger: () => ({
@@ -112,32 +79,23 @@ vi.mock('../appBadgeService', () => ({
   markSessionNeedsAttention,
 }));
 
-// 高权限 IPC 的入站来源断言：真实实现要 BrowserWindow 与 app-content 登记表，
-// 这里只验它在该 handler 上被调到（且在任何副作用之前）。
 const assertTrustedAppRendererEvent = vi.fn((_event: unknown): void => {});
 vi.mock('../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: (event: unknown) => assertTrustedAppRendererEvent(event),
 }));
 
-// 「消息免打扰」判定：真实实现读账号库的同步索引，这里只验 handler 在哪个时刻用它。
 const isSessionNotificationsMutedSync = vi.fn((_sessionId: string): boolean => false);
 vi.mock('../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: (sessionId: string) => isSessionNotificationsMutedSync(sessionId),
 }));
 
-// mobile 通道:真实实现在 device-link host(依赖 electron/ws/authManager 全家桶),
-// 这里只验分发契约 —— channels.mobile === true 才调用。
 const sendMobileSessionNotify = vi.fn(() => true);
-// 链路代次:handler 在任何 await 之前捕获并随 payload 透传(真实的过期丢弃逻辑在
-// device-link 侧,这里只验「捕获时机 + 透传」契约)。
 const getMobileNotifyGeneration = vi.fn(() => 7);
 vi.mock('../device-link', () => ({
   sendMobileSessionNotify,
   getMobileNotifyGeneration,
 }));
 
-// mobile 正文素材:最近一条 assistant 内容(真实实现走 localDb)。默认空 = 无摘要,
-// 既有用例的调用断言不带 detail;内容用例单独 mockResolvedValueOnce。
 const latestMessageText = vi.fn<
   (sessionId: string, role: string) => Promise<string>
 >(async () => '');
@@ -171,9 +129,6 @@ vi.mock('../localDb/sessionActiveTurn', () => ({
   noteSilentContinuationSettled: (...args: Parameters<typeof noteSilentSettlement>) => noteSilentSettlement(...args),
 }));
 
-// L341 / unit with real SQLite and the real notification handler. A recovery
-// start must keep the pre-continuation mobile ID and include the same reply.
-// In the marked case a real late idle must still be filtered by the new row.
 it.each(['parent', 'two continuations'] as const)('keeps the original mobile preview for %s', async (scenario) => {
   const { initNotificationService } = await freshService();
   const { clearCurrentDbClient, setCurrentDbClient } = await import('../localDb/client/current');
@@ -226,8 +181,6 @@ it.each(['parent', 'two continuations'] as const)('keeps the original mobile pre
       expect(await preview.readSessionNotificationPreview(task)).toMatchObject({
         eventId: 'turn:1000:1100', reply: { clientId: 'visible' },
       });
-      // A different durable start must use its own unfinished pair even while
-      // the old product signal is still in memory.
       db.update(sessions).set({ activeTurnStartedAt: 1450 }).run();
       expect(await preview.readSessionNotificationPreview(task)).toEqual({ suppress: true });
       db.update(sessions).set({ activeTurnStartedAt: 1400 }).run();
@@ -236,7 +189,6 @@ it.each(['parent', 'two continuations'] as const)('keeps the original mobile pre
     time.mockReturnValue(1500);
     const final = Promise.withResolvers<void>();
     marker.markSessionTurnEndedAfterBarrier(task, final.promise, event(3));
-    // Production notification drains the existing history barrier before the marker.
     drainPersistQueue.mockReturnValueOnce(final.promise);
     await invokeHandler(completion, windowEvent(1));
     expect(notificationCtor).not.toHaveBeenCalled();
@@ -270,11 +222,6 @@ it.each(['parent', 'two continuations'] as const)('keeps the original mobile pre
   }
 });
 
-// L341 D3 / unit. The handler's own settle branches used to discard the
-// original product timestamps. Run the same history, budget, and provider
-// outcomes through the Desktop handler and the shared handler without the
-// recovery port. Compare what actual notification IPC and the detail query
-// projection return, including the original reply and the /clear lower bound.
 it.each(['skip', 'budget', 'second send failure'] as const)('matches the parent terminal presentation after %s', async (scenario) => {
   const { initNotificationService } = await freshService();
   const { clearCurrentDbClient, setCurrentDbClient } = await import('../localDb/client/current');
@@ -436,14 +383,11 @@ function makeFeishuIm(ownerOpenId: string | null): FakeFeishuIM {
   };
 }
 
-// notificationService 在顶层做 IIFE / module state, 既有用例仍各拿一份新的。
-// 「cross-window failure dedupe on one module」只在 beforeAll 调一次：账本 key 含
-// owner + session + channel，两条用例靠不同 session 和不同 alert id 隔离，不逐条重载。
 async function freshService() {
   vi.resetModules();
   registeredHandlers.clear();
   notificationCtor.mockClear();
-  notificationClicks.length = 0;
+  notificationInstances.length = 0;
   warn.mockClear();
   notificationSupported = true;
   ownerScopeCurrent = true;
@@ -464,7 +408,6 @@ async function freshService() {
   getSessionNotificationTurnSignal.mockReset().mockReturnValue(undefined);
   const service = await import('../notificationService');
   const { setMainLocale } = await import('../i18n.desktop');
-  // 既有分发断言以简中为基准；需要验证其它语言的用例会在调用前显式切换。
   setMainLocale('zh-CN');
   return service;
 }
@@ -480,27 +423,20 @@ async function invokeHandler(payload: unknown, event: unknown = {}): Promise<voi
   await flushAsync();
 }
 
-/** mobile 分支是 fire-and-forget 的独立 async 块;断言它之前先把微任务队列排空。 */
 const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-// 有的用例会切到假定时器，而且这个文件不止一个 describe。恢复必须盖住整个文件，
-// 否则前一个用例留下的假定时器会让后面用例里的 setTimeout(0) 永远不跑。
 afterEach(() => {
   vi.useRealTimers();
 });
 
 const baseDeps = (feishuIm: FakeFeishuIM) => ({
   getWindow: () => null,
-  // 实参在主进程是 FeishuIM, 测试里用结构兼容的 fake 就够 — 仅访问
-  // getOwnerOpenId / sendText / sendMarkdownText 三个方法。
   feishuIm: feishuIm as unknown as Parameters<
     Awaited<ReturnType<typeof freshService>>['initNotificationService']
   >[0]['feishuIm'],
 });
 
 describe('notificationService — channels 分发', () => {
-  // Unit regression: direct scheduler/autonomy toasts bypassed the renderer's island gate and
-  // played a second sound. Exercise actual OS options, including the exits that must stay audible.
   it('applies the sound policy only where a Cindy sound can replace the system one', async () => {
     const { initNotificationService, showDesktopSessionEvent, showDesktopChatMessage } = await freshService();
     let silent = true;
@@ -509,10 +445,8 @@ describe('notificationService — channels 分发', () => {
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({ silent: true }));
     showDesktopSessionEvent(() => null, { sessionId: 'sound-task', title: 'Task', kind: 'error' });
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({ silent: false }));
-    // A run that never created a session changes no island state, so nothing else will sound.
     showDesktopSessionEvent(() => null, { sessionId: '', title: 'Schedule', kind: 'done' });
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({ silent: false }));
-    // Group chat rows never get task sounds, so their fallback toast keeps the system sound.
     const chat = { groupId: 'sound-chat', groupName: 'Chat', messageId: 'reply', senderName: 'Cindy', avatar: '', preview: 'Done' };
     await showDesktopChatMessage(chat, () => true);
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.not.objectContaining({ silent: true }));
@@ -521,10 +455,6 @@ describe('notificationService — channels 分发', () => {
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({ silent: false }));
   });
 
-  // #13214 / unit: main's isTaskAlertShownElsewhere must both suppress local OS toasts
-  // while Agent Notch / Live Activity owns the alert and restore OS fallback when ownership
-  // is released (for example after disconnecting a selected external display), without
-  // overriding an explicit desktop=false preference.
   it('arbitrates desktop toast suppression and disconnected-display fallback via isTaskAlertShownElsewhere', async () => {
     const { initNotificationService } = await freshService();
     let ownedElsewhere = true;
@@ -569,8 +499,6 @@ describe('notificationService — channels 分发', () => {
     expect(notificationCtor).toHaveBeenCalledTimes(3);
   });
 
-  // Regression: OS click must keep host + original task + reply anchor through reload,
-  // and a notification from the previous account must not navigate the new account.
   it('routes desktop notification clicks with their original host and message, fenced by owner', async () => {
     const { showDesktopSessionEvent, initNotificationService } = await freshService();
     const { openMainWindowSession } = await import('../deepLink');
@@ -578,16 +506,16 @@ describe('notificationService — channels 分发', () => {
     showDesktopSessionEvent(() => null, {
       sessionId: 'remote-task', deviceId: 'studio', messageClientId: 'answer', title: 'Reply', kind: 'done',
     });
-    notificationClicks[0]!();
+    notificationInstances[0]!.emit('click');
     expect(openMainWindowSession).toHaveBeenLastCalledWith('remote-task', { deviceId: 'studio', messageClientId: 'answer' });
     ownerScopeCurrent = false;
-    notificationClicks[0]!();
+    notificationInstances[0]!.emit('click');
     expect(openMainWindowSession).toHaveBeenCalledTimes(1);
     ownerScopeCurrent = true;
     initNotificationService(baseDeps(makeFeishuIm(null)));
     readSessionNotificationPreview.mockResolvedValue({ reply: { clientId: 'reply-original', text: 'Answer' } });
     await invokeHandler({ sessionId: 'original', title: 'Reply', kind: 'done' });
-    notificationClicks.at(-1)!();
+    notificationInstances.at(-1)!.emit('click');
     expect(openMainWindowSession).toHaveBeenLastCalledWith('original', { messageClientId: 'reply-original' });
   });
 
@@ -599,8 +527,6 @@ describe('notificationService — channels 分发', () => {
     await showDesktopChatMessage({ ...payload, threadRootId: 'thread-2' }, () => true);
     expect(notificationCtor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'Group', body: 'Other: Reply' }));
   });
-  // #6754 review 4373832302 / unit: a finished handoff's delayed event keeps
-  // its host-recorded routing decision; current pending state can already differ.
   it('uses request ownership after a handoff ends and rejects unknown or cross-session request IDs', async () => {
     const { initNotificationService } = await freshService();
     const { notifyInputHandoffOnce, forgetInputHandoffNotice, clearInputHandoffChannelNotices } =
@@ -644,12 +570,10 @@ describe('notificationService — channels 分发', () => {
           ...(outcome === 'muted' ? { markAttention: false } : {}),
           channels: { desktop: true, feishu: true, mobile: false },
         });
-        // Allow Main's independent identity enrichment to finish; the handoff
-        // routing promise below stays unresolved throughout this desktop check.
         await flushAsync();
         expect(notificationCtor).toHaveBeenCalledOnce();
         expect(feishuIm.sendMarkdownText).not.toHaveBeenCalled();
-        forgetInputHandoffNotice('bot', 'request'); // completion cleanup while resolution is in flight
+        forgetInputHandoffNotice('bot', 'request');
         if (outcome === 'owner-changed') ownerScopeCurrent = false;
         if (outcome === 'focused') focused = true;
         if (outcome === 'muted') isSessionNotificationsMutedSync.mockReturnValue(true);
@@ -662,9 +586,6 @@ describe('notificationService — channels 分发', () => {
     },
   );
 
-  // #6754 / input-handoff §2.4 / unit: the real notification IPC must not
-  // duplicate Main's channel pointer on successive steps. Both bot tasks have
-  // the same source; only Main's decision for this request distinguishes them.
   it('deduplicates channel-owned handoff steps while preserving desktop bot fallback and other notices', async () => {
     const { initNotificationService } = await freshService();
     const { bindInputHandoffChannelNotice, sendInputHandoffChannelNotice, notifyInputHandoffOnce, clearInputHandoffChannelNotices } =
@@ -687,20 +608,20 @@ describe('notificationService — channels 分发', () => {
       async () => sendInputHandoffChannelNotice(sessionId, 'pointer', { warn }));
     try {
       await claim('im-bot', 'request-1');
-      await notify('im-bot', 'needs-reply', 'request-1'); // first actionable step
-      await notify('im-bot', 'needs-reply', 'request-1'); // next step of the same request
+      await notify('im-bot', 'needs-reply', 'request-1');
+      await notify('im-bot', 'needs-reply', 'request-1');
       expect(feishuIm.sendMarkdownText).not.toHaveBeenCalled();
       expect(notificationCtor).toHaveBeenCalledTimes(2);
       expect(markSessionNeedsAttention).toHaveBeenCalledWith('im-bot');
       expect(sendMobileSessionNotify).not.toHaveBeenCalled();
 
       await claim('desktop-bot', 'request-desktop');
-      await notify('desktop-bot', 'needs-reply', 'request-desktop'); // ordinary bot: no channel route
+      await notify('desktop-bot', 'needs-reply', 'request-desktop');
       expect(feishuIm.sendMarkdownText).toHaveBeenCalledOnce();
 
-      await notify('im-bot'); // channel route alone must not hide a question
+      await notify('im-bot');
       expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
-      await claim('im-bot', 'request-2'); // a new handoff request is also owned by Main
+      await claim('im-bot', 'request-2');
       await notify('im-bot', 'needs-reply', 'request-2');
       expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
       await notify('im-bot', 'error');
@@ -709,7 +630,7 @@ describe('notificationService — channels 分发', () => {
 
       statusListeners.forEach(listener => listener('closed'));
       await claim('im-bot', 'request-3');
-      await notify('im-bot', 'needs-reply', 'request-3'); // a removed route cannot suppress a new fallback
+      await notify('im-bot', 'needs-reply', 'request-3');
       expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(5);
     } finally {
       clearInputHandoffChannelNotices();
@@ -722,7 +643,6 @@ describe('notificationService — channels 分发', () => {
     initNotificationService(baseDeps(feishuIm));
     isSessionNotificationsMutedSync.mockReturnValue(true);
 
-    // done 与 needs-reply 分别走「预览后的异步分支」和「立即桌面分支」，两条都要断。
     await invokeHandler({ sessionId: 'muted', title: 'Muted', kind: 'done', channels: { desktop: true, feishu: true, mobile: true } });
     await invokeHandler({ sessionId: 'muted', title: 'Muted', kind: 'needs-reply', channels: { desktop: true, feishu: true, mobile: true } });
 
@@ -734,8 +654,6 @@ describe('notificationService — channels 分发', () => {
     expect(feishuIm.sendText).not.toHaveBeenCalled();
   });
 
-  // bot-autonomy / scheduler 这类 main 内直调方不经过 IPC handler，静音门必须在
-  // 公共出口（showDesktopSessionEvent）上，否则静音任务仍会弹出系统 toast。
   it('main 内直接调公共出口时同样受静音门禁，其它设备任务不受影响', async () => {
     const { initNotificationService, showDesktopSessionEvent } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('owner')));
@@ -744,7 +662,6 @@ describe('notificationService — channels 分发', () => {
     expect(showDesktopSessionEvent(() => null, { sessionId: 'muted', title: 'Muted', kind: 'needs-reply' })).toBe(false);
     expect(notificationCtor).not.toHaveBeenCalled();
 
-    // 其它设备的任务（markAttention: false）不查本机静音标记，照旧弹。
     expect(showDesktopSessionEvent(() => null, { sessionId: 'muted', title: 'Remote', kind: 'needs-reply', markAttention: false })).toBe(true);
     expect(notificationCtor).toHaveBeenCalledOnce();
   });
@@ -755,8 +672,6 @@ describe('notificationService — channels 分发', () => {
     initNotificationService(baseDeps(feishuIm));
     isSessionNotificationsMutedSync.mockReturnValue(true);
 
-    // 还原/复制过的库里可能留着同 id 的本地任务行，那是另一条任务：它的静音标记
-    // 不得把其它设备发来的事件压掉（renderer 对远端任务传 markAttention: false）。
     await invokeHandler({
       sessionId: 'collision',
       title: 'Remote',
@@ -786,7 +701,6 @@ describe('notificationService — channels 分发', () => {
   it('re-checks the mute after preview enrichment so muting during the wait still suppresses', async () => {
     const { initNotificationService } = await freshService();
     const feishuIm = makeFeishuIm('owner');
-    // 取正文是发出去之前的最后一个 await，就在那里把免打扰打开。
     const preview = vi.fn(async () => {
       isSessionNotificationsMutedSync.mockReturnValue(true);
       return { eventId: 'turn:1:2' };
@@ -808,13 +722,11 @@ describe('notificationService — channels 分发', () => {
     const handler = registeredHandlers.get('notification:set-desktop-enabled');
     expect(handler).toBeDefined();
 
-    // Background cover failures follow the same preference. Only a notification
-    // click opens the local privacy settings, never the automatic retry itself.
     const openSettings = vi.fn();
     showPrivacyScreenNotification('Privacy screen', 'Control permission required', openSettings);
     expect(notificationCtor).toHaveBeenCalledExactlyOnceWith({ title: 'Privacy screen', body: 'Control permission required' });
     expect(openSettings).not.toHaveBeenCalled();
-    notificationClicks[0]!();
+    notificationInstances[0]!.emit('click');
     expect(openSettings).toHaveBeenCalledOnce();
     await handler?.({}, false);
     showPrivacyScreenNotification('Privacy screen', 'Cover failed', openSettings);
@@ -860,10 +772,6 @@ describe('notificationService — channels 分发', () => {
     expect(markSessionNeedsAttention).not.toHaveBeenCalled();
   });
 
-  // #9575 review: an alert id longer than 256 used to fail the whole payload
-  // check (`invalid session event payload`), so a legitimate long request key
-  // never toasted. The id is only a dedup key: drop it and still deliver.
-  // A repeat of that same over-long id is not kept, so it toasts again.
   it('does not reject a needs-reply whose alert id is longer than 256', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -898,7 +806,6 @@ describe('notificationService — channels 分发', () => {
       }),
     ).resolves.toBeUndefined();
     expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
-    // 把 fire-and-forget 块跑完:消费掉 mockImplementationOnce 的抛错,不泄漏到后续用例。
     await flushAsync();
     expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
   });
@@ -961,8 +868,6 @@ describe('notificationService — channels 分发', () => {
   it('rejects a caller that is not the Cindy renderer before any channel or badge work', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
-    // 插件 webview 等其它 webContents 能调到同一个 channel:来源断言失败时
-    // 不得记角标，也不得把 title/kind 经飞书或手机送出去。
     assertTrustedAppRendererEvent.mockImplementationOnce(() => {
       throw new Error('PERMISSION_DENIED');
     });
@@ -1007,8 +912,6 @@ describe('notificationService — channels 分发', () => {
     getSessionNotificationTurnSignal.mockReturnValue({
       id: 'signal:ended', fallbackEventId: 'turn:100:200:signal-ended', ended: true,
     });
-    // The write chain drained, but its swallowed UPDATE failure left SQLite
-    // with startedAt > endedAt. No old final may be used as the preview.
     readSessionNotificationPreview.mockResolvedValue({ teammateName: 'Cindy', suppress: true });
     const payload = {
       sessionId: 'bot-main', title: 'Cindy', kind: 'done',
@@ -1058,7 +961,6 @@ describe('notificationService — channels 分发', () => {
 
     expect(notificationCtor).toHaveBeenCalledTimes(1);
     expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
-    // Mobile retains its own generation so a new link can accept the signal.
     expect(sendMobileSessionNotify).toHaveBeenCalledTimes(2);
     expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({ generation: 8 }));
   });
@@ -1090,7 +992,7 @@ describe('notificationService — channels 分发', () => {
       id: 'signal:2', fallbackEventId: 'turn:300:300:signal-2', ended: false,
     });
 
-    await invokeHandler(payload); // delayed turn A terminal while turn B runs
+    await invokeHandler(payload);
     expect(notificationCtor).not.toHaveBeenCalled();
     expect(sendMobileSessionNotify).not.toHaveBeenCalled();
     expect(feishuIm.sendMarkdownText).not.toHaveBeenCalled();
@@ -1098,8 +1000,8 @@ describe('notificationService — channels 分发', () => {
     getSessionNotificationTurnSignal.mockReturnValue({
       id: 'signal:2', fallbackEventId: 'turn:300:400:signal-2', ended: true,
     });
-    await invokeHandler(payload, windowEvent(1)); // turn B's own terminal
-    await invokeHandler(payload, windowEvent(2)); // duplicate from a second renderer, same product turn key
+    await invokeHandler(payload, windowEvent(1));
+    await invokeHandler(payload, windowEvent(2));
     expect(notificationCtor).toHaveBeenCalledTimes(1);
     expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
     expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
@@ -1159,7 +1061,6 @@ describe('notificationService — channels 分发', () => {
     });
     expect(notificationCtor).not.toHaveBeenCalled();
     expect(feishuIm.sendMarkdownText).not.toHaveBeenCalled();
-    // 桌面/飞书都关时 mobile 通道仍走,且角标照常标记
     expect(markSessionNeedsAttention).toHaveBeenCalledWith('s1');
   });
 
@@ -1187,7 +1088,6 @@ describe('notificationService — channels 分发', () => {
     });
     expect(latestMessageText).not.toHaveBeenCalled();
     expect(notificationCtor).toHaveBeenCalledWith(expect.objectContaining({ title: 'Cindy', icon: expect.objectContaining({ bytes: Buffer.from('a') }) }));
-    // A failed identity read keeps the ordinary push.
     sendMobileSessionNotify.mockClear();
     readSessionNotificationPreview.mockRejectedValueOnce(new Error('read unavailable'));
     await invokeHandler({ sessionId: 's2', title: 'Hello', kind, channels: { desktop: false, feishu: false, mobile: true } });
@@ -1204,7 +1104,6 @@ describe('notificationService — channels 分发', () => {
     await registeredHandlers.get('notification:show-session-event')!({}, {
       sessionId: 's1', title: 'Hello', kind: 'needs-reply', channels: { desktop: false, feishu: false, mobile: true },
     });
-    // A missing identity cannot indefinitely hide the action request.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
     expect(sendMobileSessionNotify).toHaveBeenCalledWith({
@@ -1231,7 +1130,6 @@ describe('notificationService — channels 分发', () => {
       generation: 7,
       detail: '修好了,共改了 3 个文件。',
       eventId: 'reply-id',
-      // 完成的任务可以在通知上直接回复(docs/product-rules/notification-actions.md)。
       reply: true,
     });
 
@@ -1253,8 +1151,6 @@ describe('notificationService — channels 分发', () => {
     });
   });
 
-  // 通知按钮(docs/product-rules/notification-actions.md):等批准的通知只描述并绑定本机此刻仍在等的那一条请求。
-  // 镜像的远程任务在本机可能有同 id 的无关任务,绝不能把本机的请求挂到它的通知上——那会让手机批准另一条操作。
   it('等批准或等回答:手机通知带本机那一条请求并按请求去重;远程镜像任务不带', async () => {
     const { initNotificationService } = await freshService();
     const permission = { requestId: 'req-1', body: 'Allow?\npnpm test' };
@@ -1270,8 +1166,6 @@ describe('notificationService — channels 分发', () => {
       kind: 'needs-reply', permission, eventId: 'permission:req-1',
     }));
 
-    // Execution and mirrored alerts must share the same identity, independently
-    // of action buttons. A request-specific fallback is only for legacy callers.
     await invokeHandler({ ...event, alertEventId: 'turn:1:permission:req-1' });
     await flushAsync();
     expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1284,7 +1178,6 @@ describe('notificationService — channels 分发', () => {
     expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({ eventId: 'turn:1:permission:req-1' }));
     expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.not.objectContaining({ permission: expect.anything() }));
 
-    // 等回答的是一道提问:同样绑定到那一条请求。
     pendingPermissionAlert.mockReturnValueOnce({ question });
     await invokeHandler({ ...event, alertEventId: 'turn:1:ask:q-1' });
     await flushAsync();
@@ -1307,7 +1200,6 @@ describe('notificationService — channels 分发', () => {
   it('链路代次在 await 之前捕获:等待队列期间换号,透传的仍是发起时的代次', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
-    // 发起时代次 1;drain 结束后(模拟登出/换号已发生)当前代次已是 7(默认实现)。
     getMobileNotifyGeneration.mockReturnValueOnce(1);
 
     await invokeHandler({
@@ -1378,7 +1270,6 @@ describe('notificationService — channels 分发', () => {
 
     expect(notificationCtor).not.toHaveBeenCalled();
     expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
-    // 文案断言 — 锁住对外可见的飞书消息格式,后续如要改文案需主动调整测试。
     expect(feishuIm.sendMarkdownText).toHaveBeenCalledWith(
       'ou_owner',
       'Cindy · 任务「Hello」需要你回复',
@@ -1531,7 +1422,6 @@ describe('notificationService — channels 分发', () => {
     );
 
     notificationCtor.mockClear();
-    notificationClicks.length = 0;
     showDesktopSessionEvent(() => null, { sessionId: '', title: '', kind: 'error' });
     expect(notificationCtor).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1566,7 +1456,6 @@ describe('notificationService — channels 分发', () => {
     );
     initNotificationService(baseDeps(feishuIm));
 
-    // 必须不 throw —— renderer 那侧 invoke 走 IPC, 抛错会变成 rejection 污染调用方。
     await expect(
       invokeHandler({
         sessionId: 's1',
@@ -1581,10 +1470,6 @@ describe('notificationService — channels 分发', () => {
     expect(warn.mock.calls[0]![0]).toContain('feishu send failed');
   });
 
-  // Bug: same needs-reply / error payload notified twice because the desktop
-  // ledger only recorded kind === 'done'. A repeated alert id is one toast; a
-  // different id is a new request and must still notify. Completions keep their
-  // own turn identity and are not part of this ledger key.
   it('shows one desktop toast for a repeated needs-reply or error, and another for a new id', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1601,10 +1486,6 @@ describe('notificationService — channels 分发', () => {
     expect(notificationCtor).toHaveBeenCalledTimes(3);
   });
 
-  // #9317 review / unit: an alert id longer than 256 used to fail the whole
-  // payload check, so the needs-reply or error never toasted. The id is only a
-  // dedup key: drop it and still deliver. A later short id of the same task is
-  // a different alert and must toast again.
   it('still delivers a needs-reply or error when its alert id is too long to keep', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1623,18 +1504,6 @@ describe('notificationService — channels 分发', () => {
     expect(notificationCtor).toHaveBeenCalledTimes(3);
   });
 
-  // #9575 review / unit: two alerts of one task both read the preview before either
-  // finishes. The ledger used to keep whichever id finished last, so an older
-  // alert completing after a newer one rewrote the newer id and the next delivery
-  // of that newer alert toasted again. Order is the turn clock inside the id,
-  // not whose preview read returns first. The repeated id below is the one that
-  // must stay swallowed after the out-of-order completion.
-  //
-  // The replay used to keep the held preview mock. invokeHandler only waits for
-  // the IPC return and one macrotask, so the duplicate toast was still pending
-  // when the count was asserted, and releasing that read afterwards could show
-  // a third toast without failing the test. Settle the chain first, then send
-  // the same id once more: a broken dedup key makes that third delivery toast.
   it.each([
     {
       name: 'newer preview finishes first',
@@ -1662,8 +1531,6 @@ describe('notificationService — channels 分发', () => {
     initNotificationService(baseDeps(makeFeishuIm(null)));
     const channels = { desktop: true, feishu: false, mobile: false };
     const pending: Array<() => void> = [];
-    // Each delivery reads the preview once before it can toast. Hold those reads so
-    // this test, not the 1s preview timeout, decides which one finishes first.
     readSessionNotificationPreview.mockImplementation(() => new Promise(resolve => {
       pending.push(() => resolve({}));
     }));
@@ -1679,8 +1546,6 @@ describe('notificationService — channels 分发', () => {
     release[1]();
     await Promise.all(started);
     await vi.waitFor(() => expect(notificationCtor).toHaveBeenCalledTimes(2));
-    // Drop the held preview before any replay. A still-pending read lets the
-    // duplicate decide after this assertion, so a missed dedup key still passes.
     readSessionNotificationPreview.mockImplementation(async () => ({}));
     for (const releaseLeft of pending.splice(0)) releaseLeft();
     await flushAsync();
@@ -1694,21 +1559,12 @@ describe('notificationService — channels 分发', () => {
       await deliver(alertEventId);
       expect(notificationCtor).toHaveBeenCalledTimes(2);
     }
-    // Third delivery of the same id. The count stays 2 only while that id is
-    // still in the ledger; dropping the key makes this toast and fails here.
     for (const alertEventId of again) {
       await deliver(alertEventId);
       expect(notificationCtor).toHaveBeenCalledTimes(2);
     }
   });
 
-  // Two BrowserWindows each sample Date.now() for one running frame, so the same
-  // error arrives as turn:1000:error and turn:1002:error. Exact-id dedupe toasts
-  // both. Collapse that pair only because the senders differ: same task, same
-  // content tail, arrivals inside 1s, one toast. The second preview is released
-  // last so a ledger that only keeps the latest id cannot hide the extra toast.
-  // A different request, a different error tail, another task, and the same tail
-  // a full second later each toast.
   it('toasts once when two renderer clocks 2ms apart report the same alert', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1781,8 +1637,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // Same window, two failures, 200ms apart. Stripping the turn clock leaves `error`
-  // for both. A time window alone would collapse them; the sender id must not.
   it('toasts twice when the same window reports two failures 200ms apart', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1803,8 +1657,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // Two windows, clocks 2ms apart, arrivals 200ms apart. Different sender ids are
-  // what makes this one event; the shared `error` tail is not enough on its own.
   it('toasts once when two windows 200ms apart report the same failure', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1825,9 +1677,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // The suppressed window's id has to stay in the ledger. Replaying that same
-  // payload 2s later misses both the exact id and the 1s content window if it
-  // was never recorded, and would toast again.
   it('does not toast again when a collapsed window replays its payload after 2s', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1852,11 +1701,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // Window 2's collapsed copy used to become a merge anchor: it keeps sender 2 and
-  // the shared `error` tail. Window 1's next failure, 200ms later, differs from
-  // window 1's first id but matches that alias, so both windows swallow the new
-  // failure. The third delivery must toast. Window 2's copy of that same id, a few
-  // ms later, is the duplicate and must not toast again.
   it('toasts a later failure after the other window only recorded an alias', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1887,12 +1731,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // Both windows are in the background. The first failure is one event seen twice,
-  // then the next failure lands inside 1s: 1000 (window 1) → 1002 (window 2) →
-  // 1200 (window 2) → 1200 (window 1). The anchor used to keep only window 1, so
-  // window 2's new failure still matched it (same `error` tail, other sender) and
-  // was recorded as an alias; window 1's copy was then swallowed by that exact id.
-  // The third delivery must toast. Counts are 1, 1, 2, 2.
   it('toasts the next failure on both windows after both joined the first event', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -1919,27 +1757,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // Both background windows sample one turn clock, so the first failure is the
-  // same id twice: 1000 (window 1) → 1000 (window 2) → 1200 (window 2) →
-  // 1200 (window 1), all inside 202ms. Exact-id dedupe used to return before
-  // recording window 2 on that anchor, so window 2's new failure still matched
-  // the first event and was stored as an alias; window 1's copy was then
-  // swallowed by that exact id. Counts are 1, 1, 2, 2.
-  //
-  // #9575 review / unit: dedupe used to wait until preview finished, so the ledger
-  // only knew deliveries whose reads had returned. Two background windows each
-  // report two failures. Arrival is 1000/w1, 1000/w2, 1200/w2, 1200/w1 at
-  // 0/2/200/202ms, but the reads finish 1200/w2, 1000/w1, 1000/w2, 1200/w1.
-  // The old 1000/w1 write then landed as an alias of the already-toasted 1200,
-  // and exact-id dedupe swallowed the rest: one real failure never toasted.
-  // Each turn keeps its own arrival, so Notification.show runs twice — once for
-  // turn 1000, once for turn 1200 — no matter which preview returns first.
-  // 生产入口：notification:show-session-event。可观察结果：两次桌面 toast。
-  // 缺口：此前的 [1,1,2,2] 按到达顺序读完，盖不住「后一轮先读完」。
-  // 最小失败输入：上面这四次到达与相反的 preview 完成序。tier：unit。
-  //
-  // 这两条共用 beforeAll 里加载的一份模块：账本 key 含 owner + session + channel，
-  // 用不同 session 和不同的 turn 时钟隔开，不在每条用例里 vi.resetModules()。
   describe('cross-window failure dedupe on one module', () => {
     let initNotificationService: Awaited<ReturnType<typeof freshService>>['initNotificationService'];
 
@@ -2005,7 +1822,6 @@ describe('notificationService — channels 分发', () => {
         now += 2;
         started.push(deliver('turn:1200:error', 1));
         await vi.waitFor(() => expect(pending).toHaveLength(4));
-        // Finish order: 1200/w2, 1000/w1, 1000/w2, 1200/w1.
         const finish = [pending[2]!, pending[0]!, pending[1]!, pending[3]!];
         finish[0]!();
         await vi.waitFor(() => expect(notificationCtor).toHaveBeenCalledTimes(1));
@@ -2015,12 +1831,7 @@ describe('notificationService — channels 分发', () => {
         finish[3]!();
         await Promise.all(started);
         await flushAsync();
-        // First finished read is turn 1200 window 2; second is turn 1000 window 1.
-        // Each is its own toast. The two later reads are the other window of that turn.
         expect(notificationCtor).toHaveBeenCalledTimes(2);
-        // Replaying either turn's id still does not toast. A ledger that aliased
-        // 1000 onto 1200 would already have failed the count above; this pins the
-        // exact ids so a later delivery of the swallowed turn cannot come back.
         readSessionNotificationPreview.mockImplementation(async () => ({}));
         for (const releaseLeft of pending.splice(0)) releaseLeft();
         await flushAsync();
@@ -2037,8 +1848,6 @@ describe('notificationService — channels 分发', () => {
     });
   });
 
-  // Same window, two needs-reply request keys. Different content must not merge
-  // even inside the 1s window.
   it('toasts twice when the same window reports two different requests', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -2059,9 +1868,6 @@ describe('notificationService — channels 分发', () => {
     }
   });
 
-  // #9317 / unit: a done with no turn id and a failed preview read records only a
-  // send time. An alert keeps its own ledger, so a later needs-reply or error of
-  // the same task — even one that also has no id — must still toast.
   it('still notifies an alert after a completion fell back to a send time', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm(null)));
@@ -2076,6 +1882,220 @@ describe('notificationService — channels 分发', () => {
   });
 });
 
+
+describe('macOS latest session reply notification', () => {
+  let service: typeof import('../notificationService');
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const bodies = () => notificationInstances.filter(n => n.visible).map(n => n.options.body);
+  const deliver = (body: string, extra: Partial<Parameters<typeof service.showDesktopSessionEvent>[1]> = {}) =>
+    service.showDesktopSessionEvent(() => null, {
+      sessionId: 'reply-session', title: 'Task', kind: 'done', body, ...extra,
+    });
+
+  beforeAll(async () => {
+    service = await import('../notificationService');
+  });
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
+    keepNotificationsOpen = true;
+    notificationInstances.length = 0;
+    notificationSupported = true;
+    ownerScopeKey = 'reply-account:1';
+    ownerScopeCurrent = true;
+    isSessionNotificationsMutedSync.mockReturnValue(false);
+    getSessionNotificationTurnSignal.mockReturnValue(undefined);
+    readSessionNotificationPreview.mockReset().mockResolvedValue({});
+    service.initNotificationService(baseDeps(makeFeishuIm(null)));
+  });
+
+  afterEach(() => {
+    for (const notification of notificationInstances) notification.emit('close');
+    keepNotificationsOpen = false;
+    Object.defineProperty(process, 'platform', platformDescriptor);
+  });
+
+  it('replaces the previous reply and ignores its delayed close and failed events', () => {
+    deliver('First reply');
+    const first = notificationInstances.at(-1)!;
+    deliver('Second reply');
+    const second = notificationInstances.at(-1)!;
+    expect(bodies()).toEqual(['Second reply']);
+
+    first.emit('close');
+    first.emit('failed', {}, 'late failure');
+    first.show();
+    expect(bodies()).toEqual(['Second reply']);
+    deliver('Third reply');
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual(['Third reply']);
+  });
+
+  it.each(['session', 'device', 'owner'] as const)('isolates replacement by %s', (scope) => {
+    deliver('Original reply');
+    if (scope === 'owner') ownerScopeKey = 'another-account:1';
+    const extra = scope === 'session' ? { sessionId: 'another-session' }
+      : scope === 'device' ? { deviceId: 'another-device', markAttention: false } : {};
+    deliver('Other reply', extra);
+    expect(bodies()).toEqual(['Original reply', 'Other reply']);
+
+    ownerScopeKey = 'reply-account:1';
+    deliver('Latest original reply');
+    expect(bodies()).toEqual(['Other reply', 'Latest original reply']);
+  });
+
+  it.each([
+    ['darwin', 'error', 'reply-session'],
+    ['darwin', 'needs-reply', 'reply-session'],
+    ['darwin', 'done', ''],
+    ['win32', 'done', 'reply-session'],
+    ['linux', 'done', 'reply-session'],
+  ] as const)('preserves existing behavior for %s / %s / session=%s', (platform, kind, sessionId) => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+    deliver('First notice', { kind, sessionId });
+    deliver('Second notice', { kind, sessionId });
+    expect(bodies()).toEqual(['First notice', 'Second notice']);
+  });
+
+  it('keeps the previous reply when the replacement is muted or unsupported', () => {
+    deliver('Previous reply');
+    isSessionNotificationsMutedSync.mockReturnValue(true);
+    expect(deliver('Muted reply')).toBe(false);
+    isSessionNotificationsMutedSync.mockReturnValue(false);
+    notificationSupported = false;
+    expect(deliver('Unsupported reply')).toBe(false);
+    expect(bodies()).toEqual(['Previous reply']);
+  });
+
+  it.each(['throw', 'failed'] as const)('keeps the previous reply when replacement delivery reports %s', (failure) => {
+    deliver('Previous reply');
+    const previous = notificationInstances.at(-1)!;
+    const show = vi.spyOn(FakeNotification.prototype, 'show').mockImplementationOnce(function (this: FakeNotification) {
+      if (failure === 'throw') throw new Error('native delivery failed');
+      this.emit('failed', {}, 'native delivery failed');
+    });
+    try {
+      if (failure === 'throw') expect(() => deliver('Failed reply')).toThrow('native delivery failed');
+      else deliver('Failed reply');
+    } finally {
+      show.mockRestore();
+    }
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(bodies()).toEqual(['Previous reply']);
+    deliver('Next successful reply');
+    expect(previous.close).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual(['Next successful reply']);
+  });
+
+  it('waits for native show confirmation before replacing a visible reply', () => {
+    deliver('Previous reply');
+    const previous = notificationInstances.at(-1)!;
+    const show = vi.spyOn(FakeNotification.prototype, 'show').mockImplementationOnce(() => {});
+    deliver('Pending reply');
+    const pending = notificationInstances.at(-1)!;
+    show.mockRestore();
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(bodies()).toEqual(['Previous reply']);
+    pending.show();
+    expect(previous.close).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual(['Pending reply']);
+  });
+
+  it('does not resurrect an older pending reply after a newer shown reply closes', () => {
+    deliver('Original reply');
+    const show = vi.spyOn(FakeNotification.prototype, 'show').mockImplementation(() => {});
+    deliver('Older pending reply');
+    const older = notificationInstances.at(-1)!;
+    deliver('Newer pending reply');
+    const newer = notificationInstances.at(-1)!;
+    show.mockRestore();
+    newer.show();
+    expect(bodies()).toEqual(['Newer pending reply']);
+    newer.visible = false;
+    newer.emit('close');
+    older.show();
+    expect(bodies()).toEqual([]);
+    deliver('Latest reply');
+    older.emit('close');
+    expect(bodies()).toEqual(['Latest reply']);
+  });
+
+  it('dismisses only the current task interaction notices and permits the next request', () => {
+    deliver('Reply');
+    deliver('Error', { kind: 'error' });
+    deliver('Question', { kind: 'needs-reply' });
+    const question = notificationInstances.at(-1)!;
+    deliver('Permission', { kind: 'needs-reply' });
+    deliver('Other task', { kind: 'needs-reply', sessionId: 'other-task' });
+    deliver('Other device', { kind: 'needs-reply', deviceId: 'other-device', markAttention: false });
+    ownerScopeKey = 'other-owner:1';
+    deliver('Other owner', { kind: 'needs-reply' });
+    ownerScopeKey = 'reply-account:1';
+
+    service.dismissSessionInteractionNotifications('reply-session');
+    expect(bodies()).toEqual(['Reply', 'Error', 'Other task', 'Other device', 'Other owner']);
+    question.show();
+    expect(question.visible).toBe(false);
+    service.dismissSessionInteractionNotifications('reply-session');
+    expect(notificationInstances[3]!.close).toHaveBeenCalledOnce();
+    deliver('Next question', { kind: 'needs-reply' });
+    expect(bodies()).toContain('Next question');
+  });
+
+  it('cancels an interaction notice handled while its preview is pending', async () => {
+    let finishPreview!: () => void;
+    readSessionNotificationPreview.mockImplementationOnce(() => new Promise(resolve => { finishPreview = () => resolve({}); }));
+    const payload = { sessionId: 'pending-question', title: 'Task', kind: 'needs-reply', channels: { desktop: true } };
+    await invokeHandler(payload);
+    service.dismissSessionInteractionNotifications('pending-question');
+    finishPreview();
+    await flushAsync();
+    expect(notificationInstances).toHaveLength(0);
+
+    await invokeHandler(payload);
+    expect(notificationInstances).toHaveLength(1);
+    expect(notificationInstances[0]!.visible).toBe(true);
+  });
+
+  it.each(['close', 'failed'])('does not close an interaction notification again after %s', (event) => {
+    deliver('Question', { kind: 'needs-reply' });
+    const question = notificationInstances.at(-1)!;
+    question.visible = false;
+    question.emit(event, {}, 'test failure');
+    service.dismissSessionInteractionNotifications('reply-session');
+    expect(question.close).not.toHaveBeenCalled();
+  });
+
+  it.each(['click', 'close', 'failed'])('releases a reply after %s without closing it again', (event) => {
+    deliver('Finished reply');
+    const previous = notificationInstances.at(-1)!;
+    previous.visible = false;
+    previous.emit(event, {}, 'test failure');
+    deliver('Next reply');
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(bodies()).toEqual(['Next reply']);
+  });
+
+  it('routes the latest IPC reply to its source device and does not replace another device', async () => {
+    const { openMainWindowSession } = await import('../deepLink');
+    const channels = { desktop: true, feishu: false, mobile: false };
+    const payload = { sessionId: 'remote-reply', title: 'Remote task', kind: 'done', markAttention: false, channels };
+    readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-a1', reply: { clientId: 'message-a1', text: 'A1' } });
+    await invokeHandler({ ...payload, remoteDeviceId: 'device-a' });
+    readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-b1', reply: { clientId: 'message-b1', text: 'B1' } });
+    await invokeHandler({ ...payload, remoteDeviceId: 'device-b' });
+    expect(notificationInstances[0]!.close).not.toHaveBeenCalled();
+
+    readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-a2', reply: { clientId: 'message-a2', text: 'A2' } });
+    await invokeHandler({ ...payload, remoteDeviceId: 'device-a' });
+    expect(notificationInstances[0]!.close).toHaveBeenCalledOnce();
+    expect(notificationInstances[1]!.close).not.toHaveBeenCalled();
+    notificationInstances[2]!.emit('click');
+    expect(openMainWindowSession).toHaveBeenLastCalledWith('remote-reply', {
+      deviceId: 'device-a', messageClientId: 'message-a2',
+    });
+  });
+});
 
 describe('teammate reply previews', () => {
   it('drops a completion whose preview wait spans a later completed turn', async () => {
@@ -2099,9 +2119,9 @@ describe('teammate reply previews', () => {
       ...(includeReply ? { reply: { clientId: 'final-B', text: 'Turn B answer' } } : {}),
     }));
 
-    await invokeHandler(payload); // A is waiting for persistence.
+    await invokeHandler(payload);
     currentSignal = turnB;
-    await invokeHandler(payload); // B completes and sends its own reply.
+    await invokeHandler(payload);
     releaseFirstDrain();
     await flushAsync();
 
@@ -2352,5 +2372,72 @@ describe('teammate reply previews', () => {
     initNotificationService(baseDeps(makeFeishuIm('owner')));
     await invokeHandler({ sessionId: 'bot-main', title: 'Mochi', kind: 'done' });
     expect(notificationCtor).toHaveBeenCalledWith(expect.objectContaining({ title: 'Cindy · Mochi', body: 'New reply' }));
+  });
+
+  it('suppresses local desktop banners and dismisses active ones while privacy screen is active without blocking mobile or Feishu', async () => {
+    keepNotificationsOpen = true;
+    const { initNotificationService, showDesktopChatMessage } = await freshService();
+    const { setLocalPrivacyScreenActive } = await import('../remote-desktop/privacyScreenPresence');
+    const { confirmSetupTransfer } = await import('../setup-migration/transferPrompt');
+    const feishuIm = makeFeishuIm('ou_owner');
+    initNotificationService(baseDeps(feishuIm));
+
+    await invokeHandler({
+      sessionId: 's-before',
+      title: 'Before Cover',
+      kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(1);
+    const activeBanner = notificationInstances[0]!;
+    const transfer = { requester: 'Other computer', code: '000000', secrets: [], ssh: null };
+    await confirmSetupTransfer(transfer, 1000, null);
+    expect(notificationCtor).toHaveBeenCalledTimes(2);
+    const transferBanner = notificationInstances[1]!;
+    expect(transferBanner.visible).toBe(true);
+
+    const owner = {};
+    setLocalPrivacyScreenActive(owner, true);
+    try {
+      expect(activeBanner.close).toHaveBeenCalledOnce();
+      expect(transferBanner.close).toHaveBeenCalledOnce();
+      expect(transferBanner.visible).toBe(false);
+
+      await invokeHandler({
+        sessionId: 's-during',
+        title: 'During Cover',
+        kind: 'done',
+        channels: { desktop: true, feishu: true, mobile: true },
+      });
+      expect(notificationCtor).toHaveBeenCalledTimes(2);
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      await showDesktopChatMessage(
+        {
+          conversationKind: 'direct',
+          groupId: 'g1',
+          groupName: 'Group',
+          messageId: 'm1',
+          senderName: 'Mochi',
+          preview: 'Secret message',
+          avatar: '',
+        },
+        () => true,
+      );
+      await confirmSetupTransfer(transfer, 1000, null);
+      expect(notificationCtor).toHaveBeenCalledTimes(2);
+    } finally {
+      setLocalPrivacyScreenActive(owner, false);
+      keepNotificationsOpen = false;
+    }
+
+    await invokeHandler({
+      sessionId: 's-after',
+      title: 'After Cover',
+      kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(3);
   });
 });

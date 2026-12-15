@@ -37,15 +37,14 @@ import {
   ImBotBlockCard,
   ImBotPersonalWay,
   ImBotSetupGuide,
-  ImBotSetupRow,
   ImBotStatusText,
   ImBotSubPage,
-  ImCompanionBotsSection,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
-import { ImChannelProjectRows } from './ImChannelProjectRows';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 
 const TELEGRAM_BOTFATHER_URL = 'https://t.me/BotFather';
@@ -59,14 +58,8 @@ const statusKey: Record<TelegramBotTransportStatus['kind'], string> = {
   error: 'settings.telegramBot.status.error',
 };
 
-/** 已有绑定的三档 —— 都带 appId(bot 数字 id), 卡片可直接展示。 */
 type TelegramBoundStatus = Extract<TelegramBotTransportStatus, { appId: string }>;
 
-/**
- * 有凭证的三档(已连接 / 被另一台占用 / 主动下线)都走已连接卡: 它们都不该
- * 显示 token 表单 —— 尤其 conflict, 落表单会让"被另一台设备占用"看起来像
- * "还没配置"。error(token 无效)与 connecting 仍走表单。
- */
 function hasBinding(s: TelegramBotTransportStatus): s is TelegramBoundStatus {
   return s.kind === 'connected' || s.kind === 'offline' || s.kind === 'conflict';
 }
@@ -78,7 +71,6 @@ function statusColor(s: TelegramBotTransportStatus): string {
     case 'connecting':
     case 'conflict':
       return 'var(--settings-badge-saved)';
-    // 主动下线是用户自己选的正常状态, 不是故障 —— 中性灰, 不用告警色。
     case 'offline':
       return 'var(--settings-badge-needs-config)';
     case 'connected':
@@ -92,7 +84,6 @@ function statusTextColor(s: TelegramBotTransportStatus): string {
   return s.kind === 'connected' ? 'var(--settings-badge-connected-text)' : statusColor(s);
 }
 
-/** 个人 Telegram bot 设置卡 — 结构对齐 DiscordBotSection(token 手填模式)。 */
 export function TelegramBotSection({
   expanded,
   onToggle,
@@ -211,9 +202,6 @@ export function TelegramBotSectionView({
     window.electronAPI.openExternal?.(TELEGRAM_BOTFATHER_URL);
   }, []);
 
-  // 非 idle = 主进程已有保存的凭证(连接中/冲突/失败也算),表单区给小垃圾桶解绑入口。
-  // 新绑定刚超时: 凭证已回滚, 表单里只是用户刚填的内容 —— 不显示解绑与「重新连接」,
-  // 重试就是用原输入再点一次「连接」。
   const hasSavedCreds = status.kind !== 'idle' && !saveTimedOut;
 
   return (
@@ -434,7 +422,6 @@ export function TelegramBotSectionView({
   );
 }
 
-/** 已绑定状态卡(已连接 / 已下线 / 被占用三档共用) —— 结构对齐 DiscordBotSection。 */
 function ConnectedCard(props: {
   canDisconnect: boolean;
   connectionDetails?: React.ReactNode;
@@ -446,7 +433,6 @@ function ConnectedCard(props: {
   canToggleOnline?: boolean;
   onDisconnect: () => void;
   onToggleOnline: () => void;
-  /** 「我的其他设备」区块;无其他设备时组件自身渲染 null。 */
   remoteDevices: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -512,11 +498,11 @@ function ConnectedCard(props: {
           </div>
         </div>
       )}
-      <div className="flex gap-2 pt-1">
-        {/* 下线/上线: 可逆且零数据损失, 不加二次确认(解绑才需要确认)。 */}
+      <div className="flex flex-wrap gap-2 pt-1">
         <Button data-setting-id={imBotSettings.telegram.id}
           variant="secondary"
           size="lg"
+          compact
           loading={props.isTogglingOnline}
           type="button"
           onClick={props.onToggleOnline}
@@ -543,6 +529,7 @@ function ConnectedCard(props: {
         <Button data-settings-search-action="Disconnect this bot account"
           variant="secondary"
           size="lg"
+          compact
           loading={props.isDisconnecting}
           type="button"
           onClick={props.onDisconnect}
@@ -563,22 +550,20 @@ const statusTone: Record<TelegramBotTransportStatus['kind'], ImBotStatusTone> = 
   connecting: 'progress',
   connected: 'connected',
   conflict: 'attention',
-  // 主动下线是用户自己选的正常状态, 不是故障 —— 中性灰。
   offline: 'off',
   error: 'error',
 };
 
-/** 主页列表那一行要的状态(与子页同一份 hook, 只读)。 */
-export function useTelegramListStatus(): { configured: boolean; tone: ImBotStatusTone; labelKey: string } {
-  const { status, saveTimedOut } = useTelegramBot();
+export function useTelegramListStatus(): { configured: boolean; tone: ImBotStatusTone; labelKey: string; name: string | null } {
+  const { status, saveTimedOut, botUsername } = useTelegramBot();
   return {
+    name: botUsername ? `@${botUsername}` : null,
     configured: status.kind !== 'idle' && !saveTimedOut,
     tone: statusTone[status.kind],
     labelKey: statusKey[status.kind],
   };
 }
 
-/** 设置 → IM 机器人 → Telegram 里「你自己的机器人」, 以及它的更深一层页面。 */
 export function TelegramBotSettings() {
   const bot = useTelegramBot();
   const { status, botUsername, ownerUserId, isDisconnecting, isTogglingOnline, disconnect, setOnline } = bot;
@@ -601,18 +586,11 @@ export function TelegramBotSettings() {
   }, [confirm, disconnect, t]);
 
   const bound = hasBinding(status);
-  // 在填写页连上之后回到 Telegram 子页, 看到刚连好的机器人。
   useEffect(() => {
-    if (bound && nav.page === 'setup') nav.back();
+    if (bound && nav.page === 'setup') nav.open('personal');
   }, [bound, nav]);
 
   switch (nav.page) {
-    case 'model':
-      return (
-        <ImBotSubPage title={t('settings.imBot.rows.model')} description={name}>
-          <ImBotBlockCard><ImDefaultSettingsSection channel="telegram" embedded /></ImBotBlockCard>
-        </ImBotSubPage>
-      );
     case 'persona':
       return (
         <ImBotSubPage title={t('settings.imBot.rows.persona')} description={name}>
@@ -631,54 +609,36 @@ export function TelegramBotSettings() {
           <ImBotBlockCard><TelegramGroupActivationSettings hideTitle /></ImBotBlockCard>
         </ImBotSubPage>
       );
-    case 'setup':
-      return (
-        <ImBotSubPage title={t('settings.imBot.ways.personalSetupTitle')} description={t('settings.telegramBot.description')}>
-          <ImBotBlockCard><TelegramSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
-        </ImBotSubPage>
-      );
   }
 
   if (!bound) {
     return (
-      <>
-        <ImBotPersonalWay id={imBotSettings.telegram.targetId} configured={false}>
-          {nav.multiWay ? (
-            <ImBotSetupRow settingId={imBotSettings.telegram.id} hint={t('settings.imBot.ways.personalSetupHint.telegram')}
-              status={status.kind === 'idle' ? undefined
-                : <ImBotStatusText tone={statusTone[status.kind]}>{t(statusKey[status.kind])}</ImBotStatusText>} />
-          ) : (
-            <ImBotBlockCard><TelegramSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
-          )}
-        </ImBotPersonalWay>
-        <ImCompanionBotsSection channel="telegram" />
-      </>
+      <ImBotPersonalWay id={imBotSettings.telegram.targetId}>
+        <ImBotBlockCard><TelegramSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
+      </ImBotPersonalWay>
     );
   }
 
   return (
-    <>
-      <ImBotPersonalWay id={imBotSettings.telegram.targetId}>
-        <SettingsCard>
-          <ImReplyTargetField target={replyTarget} setting="telegram" />
-          {toCompanion ? null : <ImChannelProjectRows channel="telegram" appName={t('settings.imBot.apps.telegram')} settingId={imBotSettings.telegram.id} />}
-        </SettingsCard>
-        <SettingsCard>
-          <SettingsRow
-            title={t('settings.imBot.rows.groupReply')}
-            hint={t('settings.imBot.rows.groupReplyHint')}
-            chevron
-            onClick={() => nav.open('groups')}
-          />
-        </SettingsCard>
-        {toCompanion ? null : <ImChatSettingsCard channel="telegram" />}
-        {/* 交给伙伴后身份与分寸来自伙伴, 名字性格、表情引用这两项收起, 选回普通任务原样回来。 */}
-        {toCompanion ? null : (
-          <SettingsCard>
-            <SettingsRow title={t('settings.imBot.rows.persona')} chevron onClick={() => nav.open('persona')} />
-            <SettingsRow title={t('settings.imBot.rows.behavior')} chevron onClick={() => nav.open('behavior')} />
-          </SettingsCard>
-        )}
+    <ImPersonalBotLayout
+      id={imBotSettings.telegram.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="telegram" />}
+      defaults={<ImBotDefaultsCard channel="telegram" appName={name} settingId={imBotSettings.telegram.id} />}
+      chats={<ImChatSettingsCard channel="telegram" />}
+      more={(
+        <>
+          <SettingsRow title={t('settings.imBot.rows.groupReply')} hint={t('settings.imBot.rows.groupReplyHint')}
+            chevron onClick={() => nav.open('groups')} />
+          {toCompanion ? null : (
+            <>
+              <SettingsRow title={t('settings.imBot.rows.persona')} chevron onClick={() => nav.open('persona')} />
+              <SettingsRow title={t('settings.imBot.rows.behavior')} chevron onClick={() => nav.open('behavior')} />
+            </>
+          )}
+        </>
+      )}
+      connection={(
         <SettingsCard>
           <SettingsRow
             title={botUsername ? `@${botUsername}` : status.appId}
@@ -686,7 +646,6 @@ export function TelegramBotSettings() {
               {[t(statusKey[status.kind]), ownerUserId ? t('settings.imBot.rows.ownerId', { id: ownerUserId }) : null].filter(Boolean).join(' · ')}
             </ImBotStatusText>}
           />
-          {/* 下线/上线: 可逆且零数据损失, 不加二次确认(解绑才需要确认)。 */}
           <SettingsRow
             title={t('settings.imBot.rows.receiveHere')}
             hint={t(status.kind === 'conflict' ? 'settings.telegramBot.connected.noteConflict' : 'settings.imBot.rows.receiveHereHint')}
@@ -700,13 +659,11 @@ export function TelegramBotSettings() {
           <SettingsRow data-settings-search-action="Disconnect this bot account" danger title={t('settings.imBot.rows.unbind')}
             disabled={isDisconnecting} onClick={() => void handleDisconnectClick()} />
         </SettingsCard>
-      </ImBotPersonalWay>
-      <ImCompanionBotsSection channel="telegram" />
-    </>
+      )}
+    />
   );
 }
 
-/** 「我的其他设备」: 没有其他设备时组件自身渲染 null, 不留空块。 */
 function TelegramRemoteDevicesBlock({ appId }: { appId: string }) {
   return (
     <SettingsBlock className="empty:hidden">
@@ -715,7 +672,6 @@ function TelegramRemoteDevicesBlock({ appId }: { appId: string }) {
   );
 }
 
-/** 填 Bot Token 与自己的用户 ID 的表单 + 创建步骤(未配好或连接失败时)。 */
 function TelegramSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useTelegramBot>; onDisconnect: () => Promise<void> }) {
   const { token, setToken, ownerUserId, setOwnerUserId, status, validationError, saveTimedOut, isSaving,
     isDisconnecting, isTogglingOnline, canConnect, connect, setOnline } = bot;
@@ -728,8 +684,6 @@ function TelegramSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useTe
     })),
     [t],
   );
-  // 非 idle = 主进程已有保存的凭证(连接中/冲突/失败也算), 给小垃圾桶解绑入口。
-  // 新绑定刚超时: 凭证已回滚, 表单里只是刚填的内容 —— 不显示解绑与「重新连接」。
   const hasSavedCreds = status.kind !== 'idle' && !saveTimedOut;
   const inputClass = cn(
     'h-[42px] w-full rounded-full pl-3.5',

@@ -7,12 +7,15 @@ const FILE_ERROR_CODES = new Set([
   'ENFILE', 'ENOENT', 'ENOSPC', 'ENOTDIR', 'EPERM', 'EROFS',
 ]);
 
-/** Run inside the existing uninstall journal, after the package is isolated
- * and incoming credential references are revoked. Each store owns its data. */
+export function ghostUninstallStorageErrorCode(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  return typeof code === 'string' && FILE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+}
+
 export function createGhostUninstallDataCleanup(ports: {
   withCredentialMutation(id: string, remove: () => void): Promise<void>;
   removeSecrets(id: string): void;
-  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses', Pick<GhostKvStore, 'remove'>>>;
+  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses' | 'mail-records', Pick<GhostKvStore, 'remove'>>>;
   removeDownloads(id: string, assertCurrent: () => void): Promise<void>;
   privateFiles(id: string): string;
   removeHandoff(id: string, assertCurrent: () => void): Promise<void>;
@@ -39,12 +42,10 @@ export function createGhostUninstallDataCleanup(ports: {
       try { await remove(); }
       catch (error) {
         complete = false;
-        const rawCode = error && typeof error === 'object' && 'code' in error ? error.code : null;
-        // Storage error messages may contain private paths. Only known OS codes enter diagnostics.
-        const code = typeof rawCode === 'string' && FILE_ERROR_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
-        ports.warn?.('plugin uninstall private data cleanup failed; journal retained', { id, stage, code });
+        ports.warn?.('plugin uninstall private data cleanup failed; journal retained', {
+          id, stage, code: ghostUninstallStorageErrorCode(error),
+        });
       }
-      // An owner's or journal's invalidation is never a retryable storage error.
       check();
     };
     await attempt('downloads', () => ports.removeDownloads(id, check));

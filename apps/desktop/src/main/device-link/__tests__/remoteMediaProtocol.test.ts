@@ -1,13 +1,3 @@
-/**
- * remoteMediaProtocol.test.ts — 控制端 cindy-remote-media:// handler 编排:
- *   - 畸形 URL → 400
- *   - cindy-media:// 且本机字节仓命中 → 本地直接服务,不触发远程取件
- *   - 缓存命中 local → 内存切片 200 / range 206
- *   - 未命中 + 图片 → media:fetch → 整下 → 删 OSS(用后删)→ recordLocal → 200
- *   - 未命中 + 视频 → media:fetch → recordStream → OSS range 206 透传(不整下、不删 OSS)
- *   - media:fetch 失败 → 502
- *   - 同 key 并发首取去重 → media:fetch 只一次
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
 
@@ -17,20 +7,27 @@ vi.mock('electron', () => ({
 }));
 
 const tryPeerFile = vi.hoisted(() => vi.fn());
+const tryPeerFileRange = vi.hoisted(() => vi.fn());
 const persistentGet = vi.hoisted(() => vi.fn(async () => null));
 const persistentPut = vi.hoisted(() => vi.fn(async () => {}));
+const previewPersistentGet = vi.hoisted(() => vi.fn(async () => null));
+const previewPersistentPut = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../../cindy-media/integrationCache', () => ({ integrationCacheGet: vi.fn(), integrationCachePut: vi.fn() }));
 const owner = vi.hoisted(() => ({ key: 'owner:1', current: true }));
 vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => owner.key }));
 vi.mock('../remoteMediaPersistentCache', async (importOriginal) => {
   const original = await importOriginal<typeof import('../remoteMediaPersistentCache')>();
-  return { ...original, remoteMediaPersistentCache: () => ({ get: persistentGet, put: persistentPut }) };
+  return {
+    ...original,
+    remoteMediaPersistentCache: () => ({ get: persistentGet, put: persistentPut }),
+    remoteMediaPreviewPersistentCache: () => ({ get: previewPersistentGet, put: previewPersistentPut }),
+  };
 });
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
   isDataOwnerBroadcastScopeCurrent: () => owner.current,
 }));
-vi.mock('../filePeer', () => ({ tryPeerFile }));
+vi.mock('../filePeer', () => ({ tryPeerFile, tryPeerFileRange }));
 
 const remoteInvoke = vi.hoisted(() => vi.fn());
 vi.mock('../index', () => ({ remoteInvoke }));
@@ -54,6 +51,7 @@ vi.mock('../remoteMediaCacheStore', () => ({
   releaseStream,
   evictEntry,
   sweepIdleStreams: vi.fn(),
+  sweepIdleLocalEntries: vi.fn(),
   __testing: { STREAM_TTL_MS: 1000 },
 }));
 vi.mock('../../logger', () => ({
@@ -63,8 +61,6 @@ vi.mock('../../logger', () => ({
 const serveSshRemoteMedia = vi.hoisted(() => vi.fn());
 vi.mock('../../file-browser/ssh-media', () => ({ serveSshRemoteMedia }));
 
-// cindy-media 本地优先短路的依赖:blobStore 解析、ledger LRU 刷新、fs 读盘。
-// 默认(beforeEach)设为「本机无此 blob」,既有远程管线用例语义不变。
 const blobResolveSafe = vi.hoisted(() => vi.fn());
 const openBlobFile = vi.hoisted(() => vi.fn());
 vi.mock('../../cindy-media/blobStore.desktop', () => ({ resolveSafe: blobResolveSafe, openBlobFile }));
@@ -76,16 +72,20 @@ vi.mock('node:fs/promises', () => ({
   readFile: fsReadFile,
 }));
 
-// fetchRemoteMediaImageBytes 的限流读取:保留真实 collectStreamWithLimit,
-// 只把上限缩小到 16 字节,避免测试造 100MB 数据。
 vi.mock('../../lightboxMediaActions', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../lightboxMediaActions')>();
   return { ...orig, REMOTE_IMAGE_MAX_BYTES: 16 };
 });
 
 import { __testing, fetchRemoteMediaImageBytes, openRemoteMediaForSave } from '../remoteMediaProtocol';
-import { buildRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
+  toRemoteMediaManualRetryUrl,
+  toRemoteMediaPreviewUrl,
+} from '../../../shared/remoteMediaUrl';
 import { invalidateRemoteMediaPersistentWrites } from '../remoteMediaPersistentCache';
+import { invalidateFilePeerScopes } from '../filePeerScope';
 
 const { handleRemoteMedia } = __testing;
 const URL_IMG = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-image://s/a.png');
@@ -93,13 +93,17 @@ const URL_VID = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-
 
 beforeEach(() => {
   vi.clearAllMocks();
+  __testing.clearActivePeerStreams();
+  __testing.clearMissingMediaCache();
+  invalidateFilePeerScopes();
   owner.current = true;
   owner.key = 'owner:1';
   persistentGet.mockResolvedValue(null);
+  previewPersistentGet.mockResolvedValue(null);
   tryPeerFile.mockResolvedValue(null);
+  tryPeerFileRange.mockResolvedValue(null);
   lookup.mockReturnValue(undefined);
-  evictEntry.mockReturnValue(true); // 默认无 in-flight 消费者,可逐出
-  // 默认:本机字节仓不命中(readFile ENOENT)→ cindy-media 用例照走远程管线
+  evictEntry.mockReturnValue(true);
   blobResolveSafe.mockImplementation((url: string) => ({
     absPath: `/tmp/blobs/${url.slice(-8)}`,
     mimeType: 'image/png',
@@ -109,8 +113,6 @@ beforeEach(() => {
 });
 
 describe('handleRemoteMedia', () => {
-  // #10128: the save consumer must retain a streaming body and cancellation,
-  // whereas annotation/copy keep the tested image collector cap below.
   it('opens a remote save stream beyond the image cap and releases it on cancellation', async () => {
     const cancel = vi.fn();
     lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 1024 });
@@ -130,11 +132,6 @@ describe('handleRemoteMedia', () => {
     expect(signal.aborted).toBe(false);
   });
 
-  // Regression: Electron 42 can keep the native HTTP connection after a body
-  // reader is cancelled. The production handler must abort its own upstream
-  // request, not just cancel the Web stream or decrement the cache lease.
-  // Existing tests only checked reader.cancel(); these unit cases distinguish
-  // cancellation, EOF/error, and caller abort (including late response headers).
   it.each(['eof', 'error'] as const)('aborts the upstream request when its body reaches %s', async (ending) => {
     lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
     openMediaStream.mockResolvedValue(new Response(new ReadableStream({
@@ -377,7 +374,7 @@ describe('handleRemoteMedia', () => {
       expect(r.headers.get('cache-control')).toContain('immutable');
       expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([1, 2, 3, 4]);
       expect(blobResolveSafe).toHaveBeenCalledWith(BLOB_URL);
-      expect(touchBlob).toHaveBeenCalledWith('h'.repeat(64)); // 刷 LRU,防回收器误清
+      expect(touchBlob).toHaveBeenCalledWith('h'.repeat(64));
       expect(remoteInvoke).not.toHaveBeenCalled();
       expect(lookup).not.toHaveBeenCalled();
     });
@@ -433,6 +430,18 @@ describe('handleRemoteMedia', () => {
     });
   });
 
+  it.each([
+    { range: null, expected: [1, 2, 3, 4] },
+    { range: 'bytes=1-2', expected: [2, 3] },
+  ])('serves only the requested view and isolates it from later writes ($range)', async ({ range, expected }) => {
+    const bytes = Buffer.from([99, 1, 2, 3, 4, 99]).subarray(1, 5);
+    lookup.mockReturnValue({ kind: 'local', bytes, mimeType: 'image/png' });
+    const response = await handleRemoteMedia(URL_IMG, range);
+    bytes.fill(0);
+    expect(response.headers.get('content-length')).toBe(String(expected.length));
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual(expected);
+  });
+
   it('缓存命中 local(无 range)→ 200 整文件,不触发取件', async () => {
     lookup.mockReturnValue({
       kind: 'local',
@@ -475,7 +484,7 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', prepareOnly: true, metadataOnly: true },
     ]);
     expect(downloadToBuffer).toHaveBeenCalledWith('oss/k.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/k.png'); // 用后删
+    expect(removeRemote).toHaveBeenCalledWith('oss/k.png');
     expect(recordLocal).toHaveBeenCalledWith(
       'dev-1',
       'xdt-image://s/a.png',
@@ -513,7 +522,7 @@ describe('handleRemoteMedia', () => {
     );
     expect(openMediaStream).toHaveBeenCalledWith('oss/v.mp4', 'bytes=0-1', expect.any(AbortSignal));
     expect(downloadToBuffer).not.toHaveBeenCalled();
-    expect(removeRemote).not.toHaveBeenCalled(); // 流式保活
+    expect(removeRemote).not.toHaveBeenCalled();
     expect(r.status).toBe(206);
     expect(r.headers.get('content-range')).toBe('bytes 0-1/1000');
     expect(r.headers.get('content-type')).toBe('video/mp4');
@@ -541,8 +550,8 @@ describe('handleRemoteMedia', () => {
       null,
     );
     expect(recordStream).toHaveBeenCalled();
-    expect(downloadToBuffer).not.toHaveBeenCalled(); // 不整下进内存
-    expect(removeRemote).not.toHaveBeenCalled(); // OSS 保活
+    expect(downloadToBuffer).not.toHaveBeenCalled();
+    expect(removeRemote).not.toHaveBeenCalled();
   });
 
   it('media:fetch 失败 → 502', async () => {
@@ -552,6 +561,506 @@ describe('handleRemoteMedia', () => {
     });
     const r = await handleRemoteMedia(URL_IMG, null);
     expect(r.status).toBe(502);
+  });
+
+  it('reproduces 5 missing images across 17 retry/focus rounds with HTTP 404 negative caching (5 RPCs instead of 85)', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-14T00:00:00Z'));
+      remoteInvoke.mockResolvedValue({
+        ok: false,
+        error: {
+          code: 'MEDIA_FETCH_FAILED',
+          message: '[MEDIA_SOURCE_MISSING] Media source is missing on this Host',
+        },
+      });
+      const previewUrls = Array.from({ length: 5 }, (_, idx) =>
+        toRemoteMediaPreviewUrl(
+          buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, `xdt-image://s/missing-${idx}.png`),
+        ),
+      );
+      for (let round = 0; round < 17; round++) {
+        const responses = await Promise.all(previewUrls.map((url) => handleRemoteMedia(url, null)));
+        for (const response of responses) {
+          expect(response.status).toBe(404);
+          expect(response.headers.get('cache-control')).toBe('no-store');
+        }
+        vi.advanceTimersByTime(5_000);
+      }
+      expect(remoteInvoke).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps transient and path-injected errors as HTTP 502 without entering negative cache', async () => {
+    remoteInvoke
+      .mockResolvedValueOnce({
+        ok: false,
+        error: {
+          code: 'MEDIA_FETCH_FAILED',
+          message: '[PERMISSION_DENIED] path /tmp/[MEDIA_SOURCE_MISSING].png',
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'MEDIA_FETCH_FAILED', message: 'timeout' },
+      });
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(502);
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(502);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(__testing.missingMediaCacheSize()).toBe(0);
+  });
+
+  it('shares negative cache between preview and original while honoring hard TTL, manual retry, save bypass, and replay guard', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-14T00:00:00Z'));
+      const previewUrl = toRemoteMediaPreviewUrl(URL_IMG);
+      remoteInvoke.mockResolvedValue({
+        ok: false,
+        error: {
+          code: 'MEDIA_FETCH_FAILED',
+          message: '[MEDIA_SOURCE_MISSING] Media source is missing on this Host',
+        },
+      });
+
+      expect((await handleRemoteMedia(previewUrl, null)).status).toBe(404);
+      expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(__testing.MISSING_MEDIA_TTL_MS - 1);
+      expect((await handleRemoteMedia(previewUrl, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+      const retry1 = toRemoteMediaManualRetryUrl(previewUrl, 'win1-1');
+      expect(parseRemoteMediaManualRetry(retry1)).toBe('win1-1');
+      expect((await handleRemoteMedia(retry1, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+      expect((await handleRemoteMedia(retry1, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+      const retry2 = toRemoteMediaManualRetryUrl(previewUrl, 'win2-1');
+      const restoredBytes = Buffer.from('restored');
+      remoteInvoke.mockResolvedValueOnce({
+        ok: true,
+        result: { ossKey: '', size: restoredBytes.length, mimeType: 'image/png', inlineBase64: restoredBytes.toString('base64') },
+      });
+      recordLocal.mockReturnValueOnce({ kind: 'local', bytes: restoredBytes, mimeType: 'image/png' });
+      const recovered = await handleRemoteMedia(retry2, null);
+      expect(recovered.status).toBe(200);
+      expect(remoteInvoke).toHaveBeenCalledTimes(3);
+      expect(__testing.missingMediaCacheSize()).toBe(0);
+
+      remoteInvoke.mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'MEDIA_SOURCE_MISSING', message: 'gone again' },
+      });
+      expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(4);
+
+      remoteInvoke.mockResolvedValueOnce({
+        ok: true,
+        result: { ossKey: '', size: restoredBytes.length, mimeType: 'image/png', inlineBase64: restoredBytes.toString('base64') },
+      });
+      recordLocal.mockReturnValueOnce({ kind: 'local', bytes: restoredBytes, mimeType: 'image/png' });
+      const saved = await openRemoteMediaForSave(URL_IMG, new AbortController().signal);
+      expect(saved.status).toBe(200);
+      expect(remoteInvoke).toHaveBeenCalledTimes(5);
+      expect(__testing.missingMediaCacheSize()).toBe(0);
+
+      remoteInvoke.mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] gone' },
+      });
+      expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(6);
+
+      vi.advanceTimersByTime(__testing.MISSING_MEDIA_TTL_MS - 1);
+      expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(6);
+
+      vi.advanceTimersByTime(1);
+      remoteInvoke.mockResolvedValueOnce({
+        ok: true,
+        result: { ossKey: '', size: restoredBytes.length, mimeType: 'image/png', inlineBase64: restoredBytes.toString('base64') },
+      });
+      recordLocal.mockReturnValueOnce({ kind: 'local', bytes: restoredBytes, mimeType: 'image/png' });
+      expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(200);
+      expect(remoteInvoke).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears stale negative cache when a manual retry hits a transient 502 error', async () => {
+    remoteInvoke
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] missing' },
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'DEVICE_OFFLINE', message: 'offline' },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { ossKey: '', size: 2, mimeType: 'image/png', inlineBase64: 'b2s=' },
+      });
+    recordLocal.mockReturnValueOnce({ kind: 'local', bytes: Buffer.from('ok'), mimeType: 'image/png' });
+
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect((await handleRemoteMedia(toRemoteMediaManualRetryUrl(URL_IMG, 'r-1'), null)).status).toBe(502);
+    expect(__testing.missingMediaCacheSize()).toBe(0);
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(200);
+    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('isolates negative cache across account switches, cache cleanup, peer invalidation, and stale in-flight refills', async () => {
+    remoteInvoke.mockResolvedValue({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] missing' },
+    });
+
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    owner.key = 'owner:2';
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+    invalidateRemoteMediaPersistentWrites();
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+
+    invalidateFilePeerScopes('dev-1');
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(4);
+
+    let finishOwnerSwitch!: (value: unknown) => void;
+    const ownerSwitchStarted = Promise.withResolvers<void>();
+    remoteInvoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOwnerSwitch = resolve;
+          ownerSwitchStarted.resolve();
+        }),
+    );
+    invalidateRemoteMediaPersistentWrites();
+    const pendingSwitch = handleRemoteMedia(URL_IMG, null);
+    await ownerSwitchStarted.promise;
+    owner.current = false;
+    owner.key = 'owner:3';
+    finishOwnerSwitch({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] stale' },
+    });
+    expect((await pendingSwitch).status).toBe(502);
+    expect(__testing.missingMediaCacheSize()).toBe(0);
+
+    owner.current = true;
+    let finishCleared!: (value: unknown) => void;
+    const clearedStarted = Promise.withResolvers<void>();
+    remoteInvoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCleared = resolve;
+          clearedStarted.resolve();
+        }),
+    );
+    const pendingCleared = handleRemoteMedia(URL_IMG, null);
+    await clearedStarted.promise;
+    invalidateRemoteMediaPersistentWrites();
+    finishCleared({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] stale-after-clear' },
+    });
+    expect((await pendingCleared).status).toBe(404);
+    expect(__testing.missingMediaCacheSize()).toBe(0);
+
+    let finishSlowPreview!: (value: unknown) => void;
+    const slowPreviewStarted = Promise.withResolvers<void>();
+    const previewUrl = toRemoteMediaPreviewUrl(URL_IMG);
+    const freshBytes = Buffer.from('fresh');
+    remoteInvoke
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSlowPreview = resolve;
+            slowPreviewStarted.resolve();
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { ossKey: '', size: freshBytes.length, mimeType: 'image/png', inlineBase64: freshBytes.toString('base64') },
+      });
+    recordLocal.mockReturnValueOnce({ kind: 'local', bytes: freshBytes, mimeType: 'image/png' });
+    const slowPreview = handleRemoteMedia(previewUrl, null);
+    await slowPreviewStarted.promise;
+    const fastSave = await openRemoteMediaForSave(URL_IMG, new AbortController().signal);
+    expect(fastSave.status).toBe(200);
+    finishSlowPreview({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] late' },
+    });
+    expect((await slowPreview).status).toBe(404);
+    expect(__testing.missingMediaCacheSize()).toBe(0);
+  });
+
+  it('serves retained persistent preview when original is negatively cached while keeping original 404 cached', async () => {
+    const thumbBytes = Buffer.from('retained-disk-webp-thumb');
+    const previewUrl = toRemoteMediaPreviewUrl(URL_IMG);
+    const cacheMap = new Map<string, { kind: 'local'; bytes: Buffer; mimeType: string }>();
+    lookup.mockImplementation((dev: string, url: string) => cacheMap.get(`${dev}\0${url}`));
+    recordLocal.mockImplementation((dev: string, url: string, bytes: Buffer, mimeType: string) => {
+      const entry = { kind: 'local' as const, bytes, mimeType };
+      cacheMap.set(`${dev}\0${url}`, entry);
+      return entry;
+    });
+    remoteInvoke.mockResolvedValue({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] missing original' },
+    });
+
+    const firstOriginal = await handleRemoteMedia(URL_IMG, null);
+    expect(firstOriginal.status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    expect(__testing.missingMediaCacheSize()).toBe(1);
+
+    previewPersistentGet.mockResolvedValue({ bytes: thumbBytes, mimeType: 'image/webp' } as never);
+
+    const previewFromDisk = await handleRemoteMedia(previewUrl, null);
+    expect(previewFromDisk.status).toBe(200);
+    expect(previewFromDisk.headers.get('Content-Type')).toBe('image/webp');
+    expect(Buffer.from(await previewFromDisk.arrayBuffer())).toEqual(thumbBytes);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    expect(previewPersistentGet).toHaveBeenCalledTimes(1);
+    expect(__testing.missingMediaCacheSize()).toBe(1);
+
+    const secondOriginal = await handleRemoteMedia(URL_IMG, null);
+    expect(secondOriginal.status).toBe(404);
+    expect(secondOriginal.headers.get('Cache-Control')).toBe('no-store');
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    const previewFromMemory = await handleRemoteMedia(previewUrl, null);
+    expect(previewFromMemory.status).toBe(200);
+    expect(Buffer.from(await previewFromMemory.arrayBuffer())).toEqual(thumbBytes);
+    expect(previewPersistentGet).toHaveBeenCalledTimes(1);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves retained persistent original when negative cache is populated and clears stale 404', async () => {
+    const origBytes = Buffer.from('retained-disk-png-original');
+    remoteInvoke.mockResolvedValue({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] missing' },
+    });
+    recordLocal.mockReturnValueOnce({ kind: 'local', bytes: origBytes, mimeType: 'image/png' });
+
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    expect(__testing.missingMediaCacheSize()).toBe(1);
+
+    persistentGet.mockResolvedValueOnce({ bytes: origBytes, mimeType: 'image/png' } as never);
+
+    const res = await handleRemoteMedia(URL_IMG, null);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('image/png');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(origBytes);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    expect(__testing.missingMediaCacheSize()).toBe(0);
+  });
+
+  it('keeps original missing entry when concurrent thumbnail is served from local persistent preview', async () => {
+    let finishOriginal!: (value: unknown) => void;
+    const originalStarted = Promise.withResolvers<void>();
+    const thumbBytes = Buffer.from('concurrent-disk-webp-thumb');
+    const previewUrl = toRemoteMediaPreviewUrl(URL_IMG);
+    remoteInvoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOriginal = resolve;
+          originalStarted.resolve();
+        }),
+    );
+    previewPersistentGet.mockResolvedValueOnce({ bytes: thumbBytes, mimeType: 'image/webp' } as never);
+    recordLocal.mockReturnValueOnce({ kind: 'local', bytes: thumbBytes, mimeType: 'image/webp' });
+
+    const originalReq = handleRemoteMedia(URL_IMG, null);
+    await originalStarted.promise;
+
+    const previewRes = await handleRemoteMedia(previewUrl, null);
+    expect(previewRes.status).toBe(200);
+    expect(Buffer.from(await previewRes.arrayBuffer())).toEqual(thumbBytes);
+
+    finishOriginal({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] missing' },
+    });
+    expect((await originalReq).status).toBe(404);
+    expect(__testing.missingMediaCacheSize()).toBe(1);
+
+    expect((await handleRemoteMedia(URL_IMG, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['cache-clear', 'peer-invalidate'] as const)(
+    'does not let a newer request join an obsolete in-flight failure after %s',
+    async (invalidation) => {
+      let finishObsolete!: (value: unknown) => void;
+      const obsoleteStarted = Promise.withResolvers<void>();
+      let finishFresh!: (value: unknown) => void;
+      const freshStarted = Promise.withResolvers<void>();
+      const restoredBytes = Buffer.from('restored-after-invalidation');
+      remoteInvoke
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishObsolete = resolve;
+              obsoleteStarted.resolve();
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishFresh = resolve;
+              freshStarted.resolve();
+            }),
+        );
+      recordLocal.mockReturnValueOnce({
+        kind: 'local',
+        bytes: restoredBytes,
+        mimeType: 'image/png',
+      });
+
+      const obsoleteRequest = handleRemoteMedia(URL_IMG, null);
+      await obsoleteStarted.promise;
+
+      if (invalidation === 'cache-clear') {
+        invalidateRemoteMediaPersistentWrites();
+      } else {
+        invalidateFilePeerScopes('dev-1');
+      }
+
+      const freshRequest = handleRemoteMedia(URL_IMG, null);
+      await freshStarted.promise;
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+      finishObsolete({
+        ok: false,
+        error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] obsolete' },
+      });
+      const obsoleteRes = await obsoleteRequest;
+      expect(obsoleteRes.status).toBe(404);
+      expect(__testing.missingMediaCacheSize()).toBe(0);
+
+      finishFresh({
+        ok: true,
+        result: {
+          ossKey: '',
+          size: restoredBytes.length,
+          mimeType: 'image/png',
+          inlineBase64: restoredBytes.toString('base64'),
+        },
+      });
+      const freshRes = await freshRequest;
+      expect(freshRes.status).toBe(200);
+      expect(Buffer.from(await freshRes.arrayBuffer())).toEqual(restoredBytes);
+      expect(__testing.missingMediaCacheSize()).toBe(0);
+    },
+  );
+
+  it('bounds negative cache entries at MISSING_MEDIA_CACHE_MAX with FIFO/LRU eviction', async () => {
+    remoteInvoke.mockResolvedValue({
+      ok: false,
+      error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] missing' },
+    });
+    const total = __testing.MISSING_MEDIA_CACHE_MAX + 8;
+    for (let i = 0; i < total; i++) {
+      const url = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, `xdt-image://s/cap-${i}.png`);
+      expect((await handleRemoteMedia(url, null)).status).toBe(404);
+    }
+    expect(__testing.missingMediaCacheSize()).toBe(__testing.MISSING_MEDIA_CACHE_MAX);
+    const evictedUrl = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-image://s/cap-0.png');
+    const retainedUrl = buildRemoteMediaUrl(
+      { kind: 'device', deviceId: 'dev-1' },
+      `xdt-image://s/cap-${total - 1}.png`,
+    );
+    expect((await handleRemoteMedia(retainedUrl, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(total);
+    expect((await handleRemoteMedia(evictedUrl, null)).status).toBe(404);
+    expect(remoteInvoke).toHaveBeenCalledTimes(total + 1);
+  });
+
+  it('caches SSH 404 responses within TTL and allows manual retry and save bypass', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-14T00:00:00Z'));
+      const sshOrigin = { kind: 'ssh', remoteHostId: 'h1', workdir: '/wd' } as const;
+      const url = buildRemoteMediaUrl(sshOrigin, 'xdt-file://local/?path=%2Fwd%2Fmissing.png');
+      serveSshRemoteMedia.mockResolvedValue(new Response(null, { status: 404 }));
+
+      expect((await handleRemoteMedia(url, null)).status).toBe(404);
+      expect((await handleRemoteMedia(url, null)).status).toBe(404);
+      expect(serveSshRemoteMedia).toHaveBeenCalledTimes(1);
+
+      serveSshRemoteMedia.mockResolvedValueOnce(new Response(new Uint8Array([1]), { status: 200 }));
+      expect((await handleRemoteMedia(toRemoteMediaManualRetryUrl(url, 'ssh-1'), null)).status).toBe(200);
+      expect(serveSshRemoteMedia).toHaveBeenCalledTimes(2);
+      expect(__testing.missingMediaCacheSize()).toBe(0);
+
+      serveSshRemoteMedia.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      expect((await handleRemoteMedia(url, null)).status).toBe(404);
+      serveSshRemoteMedia.mockResolvedValueOnce(new Response(new Uint8Array([2]), { status: 200 }));
+      expect((await openRemoteMediaForSave(url, new AbortController().signal)).status).toBe(200);
+      expect(serveSshRemoteMedia).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records negative cache when peer-stream OSS fallback hits [MEDIA_SOURCE_MISSING]', async () => {
+    const hash = '7'.repeat(64);
+    const blobVideo = `cindy-media://blobs/${hash}.mp4`;
+    const remoteBlobVideo = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, blobVideo);
+    const probeSize = 256 * 1024;
+    const totalSize = probeSize + 32;
+    const version = '6'.repeat(64);
+    const probeBytes = Buffer.alloc(probeSize, 0x5a);
+    const dispose = vi.fn(async () => {});
+    const nodeFs = await import('node:fs');
+    const readFileSpy = vi.spyOn(nodeFs.promises, 'readFile').mockImplementation(async (p: unknown) => {
+      if (p === '/tmp/probe-missing') return probeBytes;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    tryPeerFileRange
+      .mockResolvedValueOnce({ path: '/tmp/probe-missing', size: probeSize, mimeType: 'video/mp4', version, dispose })
+      .mockResolvedValueOnce(null);
+    remoteInvoke.mockImplementation(async (_dev: string, _ch: string, [req]: [{ prepareOnly?: boolean }]) => {
+      if (req.prepareOnly) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: totalSize, mimeType: 'video/mp4', version, transferRequired: true },
+        };
+      }
+      return {
+        ok: false,
+        error: { code: 'MEDIA_FETCH_FAILED', message: '[MEDIA_SOURCE_MISSING] Media source is missing on this Host' },
+      };
+    });
+    try {
+      const firstRes = await handleRemoteMedia(remoteBlobVideo, 'bytes=0-');
+      expect(firstRes.status).toBe(206);
+      await expect(firstRes.arrayBuffer()).rejects.toThrow();
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+      const retryRes = await handleRemoteMedia(remoteBlobVideo, 'bytes=0-');
+      expect(retryRes.status).toBe(404);
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    } finally {
+      readFileSpy.mockRestore();
+    }
   });
 
   it('下载失败(被控端去重缓存悬空 key)→ 带 skipCache 重取一次并成功', async () => {
@@ -581,7 +1090,6 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', skipCache: true },
     ]);
     expect(downloadToBuffer).toHaveBeenNthCalledWith(2, 'oss/fresh.png');
-    // 两把 key 都被清理(悬空 key 删除幂等,新 key 用后删)
     expect(removeRemote).toHaveBeenCalledWith('oss/stale.png');
     expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png');
     expect(r.status).toBe(200);
@@ -616,8 +1124,8 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_IMG, null, ctl.signal);
     expect(r.status).toBe(502);
-    expect(evictEntry).not.toHaveBeenCalled(); // 健康对象不被误删
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不触发 skipCache 白重传
+    expect(evictEntry).not.toHaveBeenCalled();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
   });
 
   it('大图流式条目首开失败(悬空 key)→ 逐出坏条目 + skipCache 重取并成功', async () => {
@@ -654,7 +1162,7 @@ describe('handleRemoteMedia', () => {
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
       { url: 'xdt-image://s/a.png', skipCache: true },
     ]);
-    expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png'); // 只逐出失败的那把 key
+    expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png');
     expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, expect.any(AbortSignal));
     expect(r.status).toBe(200);
   });
@@ -718,11 +1226,11 @@ describe('handleRemoteMedia', () => {
       size: BIG,
     });
     openMediaStream.mockRejectedValue(new Error('aborted'));
-    evictEntry.mockReturnValue(false); // 别的响应正在从该 key 出流
+    evictEntry.mockReturnValue(false);
 
     const r = await handleRemoteMedia(URL_IMG, null);
     expect(r.status).toBe(502);
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不做 skipCache 重取
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
   });
 
   it('并发失败请求:条目已被并发自愈换成新对象 → 改服新条目,不误删不重传', async () => {
@@ -742,10 +1250,9 @@ describe('handleRemoteMedia', () => {
       .mockResolvedValueOnce(
         new Response(new Uint8Array([2]).buffer, { status: 200, headers: {} }),
       );
-    // 后到的失败请求执行 evict 时,条目已被先到者换成 fresh:evictEntry 拒绝
     evictEntry.mockReturnValueOnce(false);
     lookup
-      .mockReturnValueOnce(undefined) // ensureEntry 首查未命中 → 走取件
+      .mockReturnValueOnce(undefined)
       .mockReturnValueOnce({
         kind: 'stream',
         ossKey: 'oss/fresh.png',
@@ -756,7 +1263,7 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_IMG, null);
     expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png');
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不再触发第二次上传
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
     expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, expect.any(AbortSignal));
     expect(r.status).toBe(200);
   });
@@ -790,8 +1297,6 @@ describe('handleRemoteMedia', () => {
       });
     openMediaStream
       .mockRejectedValueOnce(new Error('OSS GET 失败 (404)'))
-      // 每次调用返回新 Response:body 流只能被消费一次,复用同一对象会让第二个
-      // 请求拿到已锁定的流、误入二次自愈
       .mockImplementation(
         async () => new Response(new Uint8Array([1]).buffer, { status: 200, headers: {} }),
       );
@@ -799,8 +1304,8 @@ describe('handleRemoteMedia', () => {
     const p1 = handleRemoteMedia(URL_IMG, null);
     await new Promise((r) => {
       setTimeout(r, 0);
-    }); // p1 走到 skipCache 重取挂起
-    const p2 = handleRemoteMedia(URL_IMG, null); // 窗口期并发请求:必须并入 inflight
+    });
+    const p2 = handleRemoteMedia(URL_IMG, null);
     await new Promise((r) => {
       setTimeout(r, 0);
     });
@@ -809,7 +1314,7 @@ describe('handleRemoteMedia', () => {
       result: { ossKey: 'oss/fresh.png', mimeType: 'image/png', size: BIG },
     });
     const [r1, r2] = await Promise.all([p1, p2]);
-    expect(remoteInvoke).toHaveBeenCalledTimes(2); // 初始 + skipCache,没有第三次普通取件
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
       { url: 'xdt-image://s/a.png', skipCache: true },
     ]);
@@ -851,12 +1356,10 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_VID, 'bytes=0-1');
     expect(r.status).toBe(502);
-    // retain 发生在 openMediaStream 之前(开流窗口内 inFlight > 0,自愈 evict 会被拒)
     expect(retainStream).toHaveBeenCalledTimes(1);
     expect(retainStream.mock.invocationCallOrder[0]).toBeLessThan(
       openMediaStream.mock.invocationCallOrder[0],
     );
-    // 失败后成对 release,不泄漏 in-flight 计数
     expect(releaseStream).toHaveBeenCalledTimes(1);
   });
 
@@ -881,7 +1384,7 @@ describe('handleRemoteMedia', () => {
       null,
     );
     expect(r.status).toBe(502);
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不触发 skipCache 重传
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
     expect(evictEntry).not.toHaveBeenCalled();
   });
 
@@ -934,8 +1437,6 @@ describe('fetchRemoteMediaImageBytes', () => {
       mimeType: 'image/png',
       size: BIG,
     });
-    // body 32 字节 > mock 的 16 字节上限:collectStreamWithLimit 必须中途抛,
-    // 而不是 arrayBuffer() 整读成功。
     openMediaStream.mockResolvedValue(
       new Response(new Uint8Array(32).buffer, {
         status: 200,
@@ -943,5 +1444,196 @@ describe('fetchRemoteMediaImageBytes', () => {
       }),
     );
     await expect(fetchRemoteMediaImageBytes(URL_IMG)).rejects.toThrow('图片过大');
+  });
+
+  it('isolates preview cache from original cache and keeps save/fetchBytes on original', async () => {
+    const previewUrl = toRemoteMediaPreviewUrl(URL_IMG);
+    const thumbBytes = Buffer.from('webp-thumb');
+    const origBytes = Buffer.from('full-png');
+    const version = 'b'.repeat(64);
+    const cacheMap = new Map<string, { kind: 'local'; bytes: Buffer; mimeType: string }>();
+    lookup.mockImplementation((dev: string, url: string) => cacheMap.get(`${dev}\0${url}`));
+    recordLocal.mockImplementation((dev: string, url: string, bytes: Buffer, mimeType: string) => {
+      const entry = { kind: 'local' as const, bytes, mimeType };
+      cacheMap.set(`${dev}\0${url}`, entry);
+      return entry;
+    });
+
+    remoteInvoke.mockImplementation(async (_dev: string, _ch: string, [req]: [{ prepareOnly?: boolean; thumbnail?: boolean }]) => {
+      if (req.prepareOnly) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: 2_000_000, mimeType: 'image/png', version, transferRequired: true },
+        };
+      }
+      if (req.thumbnail) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: thumbBytes.length, mimeType: 'image/webp', inlineBase64: thumbBytes.toString('base64') },
+        };
+      }
+      return {
+        ok: true,
+        result: { ossKey: 'oss/full', size: origBytes.length, mimeType: 'image/png', version },
+      };
+    });
+    downloadToBuffer.mockResolvedValue({ bytes: origBytes });
+
+    const previewRes = await handleRemoteMedia(previewUrl, null);
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.headers.get('Content-Type')).toBe('image/webp');
+    expect(Buffer.from(await previewRes.arrayBuffer())).toEqual(thumbBytes);
+    expect(persistentPut).not.toHaveBeenCalled();
+    expect(cacheMap.has('dev-1\0xdt-image://s/a.png')).toBe(false);
+
+    const fetched = await fetchRemoteMediaImageBytes(previewUrl);
+    expect(fetched.mimeType).toBe('image/png');
+    expect(fetched.buffer).toEqual(origBytes);
+    expect(cacheMap.has('dev-1\0xdt-image://s/a.png')).toBe(true);
+    expect(persistentPut).toHaveBeenCalledWith(origBytes, 'image/png');
+
+    const saveRes = await openRemoteMediaForSave(previewUrl, new AbortController().signal);
+    expect(saveRes.headers.get('Content-Type')).toBe('image/png');
+    expect(Buffer.from(await saveRes.arrayBuffer())).toEqual(origBytes);
+
+    const previewAfterOriginal = await handleRemoteMedia(previewUrl, null);
+    expect(previewAfterOriginal.headers.get('Content-Type')).toBe('image/png');
+    expect(Buffer.from(await previewAfterOriginal.arrayBuffer())).toEqual(origBytes);
+  });
+
+  it('reuses active peer-stream across range requests for immutable video blobs and evicts when unavailable', async () => {
+    const hash = 'f'.repeat(64);
+    const blobVideo = `cindy-media://blobs/${hash}.mp4`;
+    const remoteBlobVideo = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, blobVideo);
+    const version = 'e'.repeat(64);
+    let streamAvailable = true;
+    const serve = vi.fn(async (range: string | null) => {
+      if (!streamAvailable) throw new Error('FILE_PEER_UNAVAILABLE');
+      return new Response(new Uint8Array([1, 2]), {
+        status: range ? 206 : 200,
+        headers: { 'Content-Type': 'video/mp4' },
+      });
+    });
+    const peerStreamEntry = {
+      kind: 'peer-stream' as const,
+      ossKey: '',
+      size: 4 * 1024 * 1024,
+      mimeType: 'video/mp4',
+      version,
+      isAvailable: () => streamAvailable,
+      serve,
+    };
+    const fileAccess = await import('../fileAccess');
+    const readSpy = vi.spyOn(fileAccess, 'readRemoteDeviceFile');
+    readSpy.mockResolvedValueOnce(peerStreamEntry);
+
+    try {
+      const r1 = await handleRemoteMedia(remoteBlobVideo, 'bytes=0-1');
+      expect(r1.status).toBe(206);
+      const r2 = await handleRemoteMedia(remoteBlobVideo, 'bytes=2-3');
+      expect(r2.status).toBe(206);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(serve).toHaveBeenCalledTimes(2);
+      expect(persistentGet).not.toHaveBeenCalled();
+
+      streamAvailable = false;
+      readSpy.mockResolvedValueOnce({
+        ossKey: 'oss/fallback.mp4',
+        size: 4 * 1024 * 1024,
+        mimeType: 'video/mp4',
+      });
+      recordStream.mockReturnValueOnce({
+        kind: 'stream',
+        ossKey: 'oss/fallback.mp4',
+        mimeType: 'video/mp4',
+        size: 4 * 1024 * 1024,
+      });
+      openMediaStream.mockResolvedValueOnce(
+        new Response(new Uint8Array([3, 4]), { status: 206, headers: { 'content-type': 'video/mp4' } }),
+      );
+      const r3 = await handleRemoteMedia(remoteBlobVideo, 'bytes=4-5');
+      expect(r3.status).toBe(206);
+      expect(readSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('splices an active video stream seamlessly onto OSS when a post-probe peer range falls back due to slow speed', async () => {
+    const hash = '9'.repeat(64);
+    const blobVideo = `cindy-media://blobs/${hash}.mp4`;
+    const remoteBlobVideo = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, blobVideo);
+    const probeSize = 256 * 1024;
+    const totalSize = probeSize + 32;
+    const version = '8'.repeat(64);
+    const probeBytes = Buffer.alloc(probeSize, 0x5a);
+    const tailBytes = Buffer.alloc(32, 0xa5);
+    const dispose = vi.fn(async () => {});
+    const cacheMap = new Map<string, { kind: 'stream'; ossKey: string; mimeType: string; size: number }>();
+
+    lookup.mockImplementation((dev: string, url: string) => cacheMap.get(`${dev}\0${url}`));
+    recordStream.mockImplementation((dev: string, url: string, ossKey: string, mimeType: string, size: number) => {
+      const entry = { kind: 'stream' as const, ossKey, mimeType, size };
+      cacheMap.set(`${dev}\0${url}`, entry);
+      return entry;
+    });
+    const nodeFs = await import('node:fs');
+    const readFileSpy = vi.spyOn(nodeFs.promises, 'readFile').mockImplementation(async (p: unknown) => {
+      if (p === '/tmp/probe-block') return probeBytes;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    tryPeerFileRange
+      .mockResolvedValueOnce({ path: '/tmp/probe-block', size: probeSize, mimeType: 'video/mp4', version, dispose })
+      .mockResolvedValueOnce(null);
+    remoteInvoke.mockImplementation(async (_dev: string, _ch: string, [req]: [{ prepareOnly?: boolean }]) => {
+      if (req.prepareOnly) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: totalSize, mimeType: 'video/mp4', version, transferRequired: true },
+        };
+      }
+      return {
+        ok: true,
+        result: { ossKey: 'oss/slow-fallback.mp4', size: totalSize, mimeType: 'video/mp4', version },
+      };
+    });
+    openMediaStream.mockImplementation(async (_ossKey: string, range?: string) => {
+      if (range === `bytes=${probeSize}-${totalSize - 1}`) {
+        return new Response(new Uint8Array(tailBytes), {
+          status: 206,
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Range': `bytes ${probeSize}-${totalSize - 1}/${totalSize}`,
+            'Content-Length': String(tailBytes.byteLength),
+          },
+        });
+      }
+      return new Response(new Uint8Array(tailBytes.subarray(0, 8)), {
+        status: 206,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Range': `bytes ${probeSize}-${probeSize + 7}/${totalSize}`,
+          'Content-Length': '8',
+        },
+      });
+    });
+
+    try {
+      const firstRes = await handleRemoteMedia(remoteBlobVideo, 'bytes=0-');
+      expect(firstRes.status).toBe(206);
+      const full = Buffer.from(await firstRes.arrayBuffer());
+      expect(full.equals(Buffer.concat([probeBytes, tailBytes]))).toBe(true);
+      expect(tryPeerFileRange).toHaveBeenCalledTimes(2);
+      expect(recordStream).toHaveBeenCalledWith('dev-1', blobVideo, 'oss/slow-fallback.mp4', 'video/mp4', totalSize);
+      expect(releaseStream).toHaveBeenCalledTimes(1);
+
+      const seekRes = await handleRemoteMedia(remoteBlobVideo, `bytes=${probeSize}-${probeSize + 7}`);
+      expect(seekRes.status).toBe(206);
+      expect(Buffer.from(await seekRes.arrayBuffer())).toEqual(tailBytes.subarray(0, 8));
+      expect(tryPeerFileRange).toHaveBeenCalledTimes(2);
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    } finally {
+      readFileSpy.mockRestore();
+    }
   });
 });

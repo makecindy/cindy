@@ -29,7 +29,7 @@ const bulkModels = Array.from({ length: 36 }, (_, i) => ({
 mountPage({
   host: ctx => {
     const item = cases.find(c => c.id === ctx.case) ?? cases[0];
-    const engine = { name: 'Antigravity', ghostId: 'cindy-antigravity-acp', pluginId: 'official-engine',
+    const engine = { name: 'DeepSeek Harness', ghostId: 'dsh-acp', pluginId: 'official-engine',
       sourceType: 'server', scope: 'public', publisherKind: 'official', releaseId: 'official-release' };
     return { ...(ctx.case === 'official-model-plugins' ? { ghosts: { listSync: () => ({ ghosts: [] }), onChanged: () => () => {} }, pluginMarket: {
       detail: async () => ({ ...engine, installState: 'not-installed', manifest: { harnesses: [{ protocol: 'acp' }] } }),

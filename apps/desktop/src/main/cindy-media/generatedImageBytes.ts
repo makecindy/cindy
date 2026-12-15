@@ -1,9 +1,3 @@
-/**
- * The bytes of a Codex generated image: decoding and bounded reading, with no media store.
- * Moved verbatim from generatedMedia.ts so the Node Host loads it without the desktop's
- * blob store (generatedMedia.ts re-exports these names).
- */
-
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import { sniffMediaMime } from './sniffMediaMime';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile';
@@ -17,7 +11,6 @@ export interface GeneratedImageSource {
 
 export const MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024;
 
-/** Decode only in the Host. Declared MIME and filename do not establish the image type. */
 export function generatedImageBytes(data: GeneratedImageSource): { mimeType: string; buffer: Buffer } | null {
   const encoded = data.data ?? (data.url?.startsWith('data:')
     ? parseBase64DataUrl(data.url, /^data:image\/[a-zA-Z0-9.+-]+;base64$/, {
@@ -40,7 +33,6 @@ export function generatedImageBytes(data: GeneratedImageSource): { mimeType: str
   return { buffer, mimeType };
 }
 
-/** Read on the machine that owns the native file, before crossing the transport boundary. */
 export async function readGeneratedImageFile(sourcePath: string): Promise<{ buffer: Buffer; mimeType: string }> {
   if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(sourcePath)) throw new Error('INVALID_IMAGE_SOURCE');
   const buffer = await readBoundedFileNoFollow(sourcePath, MAX_GENERATED_IMAGE_BYTES, { nonBlocking: true });

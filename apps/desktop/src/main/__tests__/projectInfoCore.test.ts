@@ -1,10 +1,19 @@
-// Unit tier: project settings mutations must reject stale accounts and controller identities;
-// the old alias tests did not cover icon writes or the new remote entry point.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-vi.mock('../projectCreation.js', () => ({
-  projectCreationRoot: async () => '/Projects',
-  prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
-}));
+vi.mock('../projectCreation.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../projectCreation.js')>();
+  return {
+    ...actual,
+    projectCreationRoot: async () => '/Projects', projectCreationRootDetails: async () => ({ path: '/Projects', source: 'default' }),
+    prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
+    reserveNewProject: vi.fn(async () => ({
+      directory: '/Projects/Created',
+      repository: { url: 'https://github.com/org/repo.git', name: 'repo' },
+      owned: true,
+      cleanup: vi.fn(),
+    })),
+    runReservedRepositoryClone: vi.fn(async () => {}),
+  };
+});
 const h = vi.hoisted(() => ({
   stamp: { dataOwnerId: 'a', ownerGeneration: 1 },
   pending: false,
@@ -18,8 +27,13 @@ const h = vi.hoisted(() => ({
   setDirectories: vi.fn(),
   validateDirectories: vi.fn(),
   register: vi.fn(),
+  hasWorkdir: vi.fn(),
+  unregister: vi.fn(),
   validateRoot: vi.fn(),
   directories: {} as Record<string, Array<{ path: string; access: 'read' | 'write' }>>,
+  mutedProjects: [] as string[],
+  setMuted: vi.fn(),
+  restoreVisibility: vi.fn(),
 }));
 vi.mock('../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => '/mock/' + file,
@@ -35,21 +49,22 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
 }));
 vi.mock('../projectDirectoryStore.js', () => ({
   readProjectDirectories: () => h.directories,
+  readProjectDirectoryIdentities: () => [],
   setProjectDirectories: h.setDirectories,
 }));
 vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({
   upsertRecentWorkdir: h.register,
-  hasRecentWorkdir: async () => false,
-  removeRecentWorkdir: vi.fn(),
+  hasRecentWorkdir: h.hasWorkdir,
+  removeRecentWorkdir: h.unregister,
 }));
-vi.mock('../sidebarSettingsStoreCore.js', () => ({ restoreLocalProjectVisibility: vi.fn() }));
+vi.mock('../sidebarSettingsStoreCore.js', () => ({
+  restoreLocalProjectVisibility: h.restoreVisibility,
+}));
 vi.mock('../projectDirectoryValidation.js', async (original) => ({
   ...await original<typeof import('../projectDirectoryValidation.js')>(),
   validateProjectDirectories: h.validateDirectories,
 }));
 vi.mock('../projectDirectoryRoot.js', () => ({
-  // Production normalizes separators before comparing project identity; the
-  // Windows allocator hands back native `C:\\` paths.
   validateLocalProjectDirectory: (workingDir: string) => ({
     ok: true,
     workingDir: workingDir.replace(/\\/g, '/'),
@@ -65,14 +80,31 @@ vi.mock('../projectIconStore.js', () => ({
   readProjectIcons: () => h.icons,
   setProjectIcon: h.set,
 }));
+vi.mock('../projectNotificationMuteStore.js', () => ({
+  readMutedProjects: () => h.mutedProjects,
+  isProjectKeyMutedSync: (key: string) => h.mutedProjects.includes(key),
+  setProjectNotificationsMuted: h.setMuted,
+}));
 vi.mock('../localDb/ipc/projectAliasesCore.js', () => ({
   listProjectAliases: h.read,
   upsertProjectAlias: h.rename,
 }));
 vi.mock('../localDb/client/current.js', () => ({ getDbClient: () => ({}) }));
 import { readProjectIconImage, readProjectInfo, updateProjectInfo } from '../projectInfoCore';
-import { prepareNewProject } from '../projectCreation.js';
+import {
+  prepareNewProject,
+  reserveNewProject,
+  runReservedRepositoryClone,
+} from '../projectCreation.js';
+import {
+  abortAllProjectImports,
+  hasActiveProjectImports,
+  listProjectImports,
+  resetProjectImportsForTests,
+} from '../projectImportCore';
+import { GitRunError } from '../git-review/gitRunner';
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { projectDirectoryGrantScope, projectRendererAuthorization } from '../projectInfoAuthorization';
 import {
@@ -85,8 +117,13 @@ beforeEach(() => {
   vi.resetAllMocks();
   clearWritableDirectoryPickerGrantsForTesting();
   h.directories = {};
+  h.mutedProjects = [];
+  h.setMuted.mockReset().mockResolvedValue(undefined);
+  h.restoreVisibility.mockReset().mockResolvedValue(undefined);
   h.cleanup.mockResolvedValue(undefined);
   h.register.mockResolvedValue(true);
+  h.hasWorkdir.mockResolvedValue(false);
+  h.unregister.mockResolvedValue({ deleted: true });
   h.validateRoot.mockImplementation(async (workingDir) => ({ ok: true, workingDir }));
   h.setDirectories.mockResolvedValue(undefined);
   h.validateDirectories.mockImplementation(async (_key, directories) => directories);
@@ -222,6 +259,16 @@ it('reads only the image attached to the requested project', async () => {
   h.icons['local:/repo'] = `cindy-media://blobs/${'a'.repeat(64)}.png`;
   expect(await readProjectIconImage({ projectKey: 'local:/different' })).toBeNull();
   expect(h.readImage).not.toHaveBeenCalled();
+
+  h.readImage.mockResolvedValueOnce('data:image/png;base64,PNG');
+  expect(await readProjectIconImage({ projectKey: 'local:/repo' })).toBe('data:image/png;base64,PNG');
+  expect(h.readImage).toHaveBeenLastCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
+
+  h.readImage.mockResolvedValueOnce('data:image/png;base64,PNG');
+  expect(
+    await readProjectIconImage({ projectKey: 'local:/repo', format: 'webp', maxSize: 96 }),
+  ).toBe('data:image/png;base64,PNG');
+  expect(h.readImage).toHaveBeenLastCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
 });
 it('never returns image bytes after the account changes during a read', async () => {
   h.icons['local:/repo'] = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -350,11 +397,6 @@ it('allocates an automatic project and returns its real identity', async () => {
   expect(h.register).toHaveBeenCalled();
 });
 
-// Regression #11632: on Windows the allocator returns a native backslash path.
-// The recursive save normalizes `projectKey` but compared the raw
-// `authorizedCreation`, so a directory Main had just created for this request
-// re-entered picker authorization and was rejected. Tier 1, minimum input:
-// renderer-authorized automatic creation returning a `C:\\` path.
 it('keeps an auto-allocated Windows path authorized through the recursive save', async () => {
   vi.mocked(prepareNewProject).mockResolvedValueOnce({
     directory: 'C:\\Projects\\Demo',
@@ -375,9 +417,6 @@ it('keeps an auto-allocated Windows path authorized through the recursive save',
   expect(h.register.mock.calls[0]![0]).toBe('C:/Projects/Demo');
 });
 
-// PR #11126: actual core writes previously trusted arbitrary Renderer paths.
-// Existing profile tests checked validation/rollback, not caller authority. Unit tier:
-// fake realpath is the filesystem boundary; the real Main picker ledger is exercised.
 it('rejects forged caller flags and clone requests before any side effect', async () => {
   const request = {
     ...h.stamp,
@@ -434,7 +473,6 @@ it('consumes only this window, form and account generation picker proof', async 
     request.value.directories,
     expect.any(Function),
   );
-  // The fake store does not retain the directory: a second write needs fresh proof.
   await expect(updateProjectInfo(request, authorization)).rejects.toThrow('AUTHORIZATION_REQUIRED');
 });
 
@@ -495,7 +533,6 @@ it('authorizes supplied roots before cloning, then saves the same complete profi
   expect(h.set).toHaveBeenCalledWith(result.createdProjectKey, '🚀', expect.any(Function));
 });
 
-// Unit: the profile entry must bind native SSH consent to the actual save and access level.
 it('confirms only new SSH access and never writes a cancelled or stale request', async () => {
   const key = 'remote:build%20host:/work/project';
   const read = { path: '/data/art', access: 'read' as const };
@@ -518,4 +555,511 @@ it('confirms only new SSH access and never writes a cancelled or stale request',
   expect(h.setDirectories).not.toHaveBeenCalled();
   await save([write]);
   expect(h.setDirectories).toHaveBeenCalledWith(key, [write], expect.any(Function));
+});
+
+it('toggles notificationsMuted directly and rolls back profile mute changes if alias write fails', async () => {
+  await expect(
+    saveFromHost({ ...h.stamp, projectKey: 'local:/repo', field: 'notificationsMuted', value: 'yes' }),
+  ).rejects.toThrow('INVALID_PARAMS');
+  expect(h.setMuted).not.toHaveBeenCalled();
+
+  h.setMuted.mockImplementationOnce(async (key: string, muted: boolean) => {
+    h.mutedProjects = muted ? [key] : [];
+  });
+  const saved = await saveFromHost({
+    ...h.stamp,
+    projectKey: 'local:/repo',
+    field: 'notificationsMuted',
+    value: true,
+  });
+  expect(h.setMuted).toHaveBeenCalledWith('local:/repo', true, expect.any(Function));
+  expect(saved.mutedProjects).toEqual(['local:/repo']);
+  expect(h.rename).not.toHaveBeenCalled();
+
+  h.setMuted.mockClear();
+  h.mutedProjects = [];
+  h.rename.mockRejectedValueOnce(new Error('DB unavailable'));
+  await expect(
+    saveFromHost({
+      ...h.stamp,
+      projectKey: 'local:/repo',
+      field: 'profile',
+      value: { name: 'Renamed', notificationsMuted: true },
+    }),
+  ).rejects.toThrow('DB unavailable');
+  expect(h.setMuted.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+    ['local:/repo', true],
+    ['local:/repo', false],
+  ]);
+});
+
+it.each(['explicit folder', 'one-time parent'])('reauthorizes the %s on retry without fresh picker grants', async (mode) => {
+  const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-info-retry-')));
+  const chosenDir = path.join(tmpRoot, 'chosen');
+  const extraDir = path.join(tmpRoot, 'extra');
+  await fs.mkdir(chosenDir);
+  await fs.mkdir(extraDir);
+  try {
+    const oneTime = mode === 'one-time parent';
+    const projectKey = oneTime ? 'local:' : `local:${chosenDir}`;
+    resetProjectImportsForTests();
+    const confirm = vi.fn();
+    const initialAuth = projectRendererAuthorization(7, 'create-form', h.stamp, confirm, () => {});
+    const retryAuth = projectRendererAuthorization(7, 'retry-form', h.stamp, confirm, () => {});
+
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'create-form'),
+      senderId: 7,
+      directory: chosenDir,
+    });
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'create-form'),
+      senderId: 7,
+      directory: extraDir,
+    });
+
+    vi.mocked(reserveNewProject).mockImplementation(async ({ directory, importParent, confirmImport, repositoryUrl }) => {
+      expect(importParent).toBe(oneTime ? chosenDir : undefined);
+      const target = directory || path.join(importParent || tmpRoot, 'Demo');
+      await confirmImport?.('https://gitlab.com/team/demo.git', target);
+      return {
+        directory: target,
+        repository: { url: repositoryUrl?.endsWith('.git') ? repositoryUrl : `${repositoryUrl}.git`, name: 'demo' },
+        owned: false,
+        gitArgs: [],
+        markCloneStarted: vi.fn(),
+        cleanup: vi.fn(async () => {}),
+      };
+    });
+    vi.mocked(runReservedRepositoryClone)
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const first = await updateProjectInfo(
+      {
+        ...h.stamp,
+        create: true,
+        asyncImport: true,
+        projectKey,
+        ...(oneTime ? { importParent: chosenDir } : {}),
+        repositoryUrl: 'https://gitlab.com/team/demo',
+        field: 'profile',
+        value: {
+          name: 'Demo',
+          directories: [{ path: extraDir, access: 'write' }],
+        },
+      },
+      initialAuth,
+    );
+    expect(first.importJob?.id).toBeTruthy();
+    expect(first.importJob).not.toHaveProperty('importParent');
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    const retryRequest = {
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: first.importJob!.id,
+      projectKey,
+      repositoryUrl: 'https://gitlab.com/team/demo.git',
+      field: 'profile',
+      value: {
+        name: 'Demo',
+        directories: [{ path: extraDir, access: 'write' }],
+      },
+    };
+    const retried = await updateProjectInfo(retryRequest, retryAuth);
+    expect(retried.importJob?.id).toBeTruthy();
+    expect(retried.importJob?.id).not.toBe(first.importJob!.id);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('completed'));
+    await expect(updateProjectInfo(retryRequest, retryAuth)).rejects.toThrow(/no longer available/);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+it('preserves uploaded project image drafts across consecutive retries without exposing them in broadcast jobs', async () => {
+  const imageDraft = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+  resetProjectImportsForTests();
+  try {
+    h.importImage.mockResolvedValue('image:imported-icon.png');
+    vi.mocked(reserveNewProject).mockImplementation(async ({ repositoryUrl }) => ({
+      directory: '/Projects/IconRepo',
+      repository: {
+        url: repositoryUrl?.endsWith('.git') ? repositoryUrl : `${repositoryUrl}.git`,
+        name: 'IconRepo',
+      },
+      owned: true,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup: vi.fn(async () => {}),
+    }));
+    vi.mocked(runReservedRepositoryClone)
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const first = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo',
+      field: 'profile',
+      value: { name: 'IconRepo', icon: imageDraft },
+    });
+    expect(first.importJob?.icon).toBeNull();
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(listProjectImports()[0]?.icon).toBeNull();
+
+    const second = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: first.importJob!.id,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo.git',
+      field: 'profile',
+      value: { name: 'IconRepo' },
+    });
+    expect(second.importJob?.icon).toBeNull();
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+
+    const third = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: second.importJob!.id,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo.git',
+      field: 'profile',
+      value: { name: 'IconRepo' },
+    });
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === third.importJob!.id)?.status).toBe(
+        'completed',
+      ),
+    );
+    expect(h.importImage).toHaveBeenCalledTimes(1);
+    expect(h.importImage).toHaveBeenCalledWith(
+      imageDraft,
+      'local:/Projects/IconRepo',
+      expect.any(Function),
+    );
+    expect(h.set).toHaveBeenCalledWith(
+      'local:/Projects/IconRepo',
+      'image:imported-icon.png',
+      expect.any(Function),
+    );
+
+    h.importImage.mockClear();
+    vi.mocked(runReservedRepositoryClone)
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+    const failedOther = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo',
+      field: 'profile',
+      value: { name: 'IconRepo', icon: imageDraft },
+    });
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === failedOther.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+    const unrelated = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: failedOther.importJob!.id,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/other-repo.git',
+      field: 'profile',
+      value: { name: 'OtherRepo' },
+    });
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === unrelated.importJob!.id)?.status).toBe(
+        'completed',
+      ),
+    );
+    expect(h.importImage).not.toHaveBeenCalled();
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
+
+it('keeps the cloned directory when the account switches right after async import registration commits', async () => {
+  resetProjectImportsForTests();
+  const cleanup = vi.fn(async () => {});
+  try {
+    vi.mocked(reserveNewProject).mockResolvedValueOnce({
+      directory: '/Projects/PostCommitSwitch',
+      repository: { url: 'https://github.com/org/post-commit.git', name: 'post-commit' },
+      owned: true,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup,
+    });
+    vi.mocked(runReservedRepositoryClone).mockResolvedValueOnce(undefined);
+    h.register.mockImplementationOnce(async () => {
+      h.stamp = { dataOwnerId: 'b', ownerGeneration: 2 };
+      return true;
+    });
+
+    await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/post-commit',
+      field: 'profile',
+      value: { name: 'PostCommitSwitch' },
+    });
+
+    await vi.waitFor(() => expect(hasActiveProjectImports()).toBe(false));
+    expect(h.register).toHaveBeenCalledTimes(1);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(h.restoreVisibility).not.toHaveBeenCalled();
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(listProjectImports()).toEqual([]);
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
+
+it('rolls back sync project creation when visibility restoration fails', async () => {
+  h.restoreVisibility.mockRejectedValueOnce(new Error('sidebar settings busy'));
+
+  await expect(
+    saveFromHost({
+      ...h.stamp,
+      create: true,
+      projectKey: 'local:/repo',
+      field: 'profile',
+      value: { name: 'HiddenRestoreFail', directories: [] },
+    }),
+  ).rejects.toThrow('sidebar settings busy');
+  expect(h.unregister).toHaveBeenCalledWith('/repo', process.platform);
+  expect(h.rename.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+    ['local:/repo', 'HiddenRestoreFail'],
+    ['local:/repo', ''],
+  ]);
+});
+
+it('keeps the cloned directory and marks failed when async visibility restoration fails and rollback cannot unregister', async () => {
+  resetProjectImportsForTests();
+  const cleanup = vi.fn(async () => {});
+  try {
+    vi.mocked(reserveNewProject).mockResolvedValueOnce({
+      directory: '/Projects/RollbackFail',
+      repository: { url: 'https://github.com/org/rollback-fail.git', name: 'rollback-fail' },
+      owned: true,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup,
+    });
+    vi.mocked(runReservedRepositoryClone).mockResolvedValueOnce(undefined);
+    h.restoreVisibility.mockRejectedValueOnce(new Error('sidebar settings busy'));
+    h.unregister.mockRejectedValueOnce(new Error('db busy'));
+
+    const created = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/rollback-fail',
+      field: 'profile',
+      value: { name: 'RollbackFail' },
+    });
+
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === created.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+    expect(cleanup).not.toHaveBeenCalled();
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
+
+it('preserves an already-registered directory and marks failed when visibility restoration fails after rollback', async () => {
+  resetProjectImportsForTests();
+  const cleanup = vi.fn(async () => {});
+  try {
+    h.hasWorkdir.mockResolvedValueOnce(true);
+    vi.mocked(reserveNewProject).mockResolvedValueOnce({
+      directory: '/Projects/ExistingRegistered',
+      repository: { url: 'https://github.com/org/existing-registered.git', name: 'existing-registered' },
+      owned: false,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup,
+    });
+    vi.mocked(runReservedRepositoryClone).mockResolvedValueOnce(undefined);
+    h.restoreVisibility.mockRejectedValueOnce(new Error('sidebar settings busy'));
+
+    const created = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/existing-registered',
+      field: 'profile',
+      value: { name: 'ExistingRegistered' },
+    });
+
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === created.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+    expect(h.unregister).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(h.rename.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+      ['local:/Projects/ExistingRegistered', 'ExistingRegistered'],
+      ['local:/Projects/ExistingRegistered', ''],
+    ]);
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
+
+it('cleans up the cloned directory when async visibility restoration fails and rollback unregisters cleanly', async () => {
+  resetProjectImportsForTests();
+  const cleanup = vi.fn(async () => {});
+  try {
+    vi.mocked(reserveNewProject).mockResolvedValueOnce({
+      directory: '/Projects/VisibilityRollback',
+      repository: { url: 'https://github.com/org/visibility-rollback.git', name: 'visibility-rollback' },
+      owned: true,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup,
+    });
+    vi.mocked(runReservedRepositoryClone).mockResolvedValueOnce(undefined);
+    h.restoreVisibility.mockRejectedValueOnce(new Error('sidebar settings busy'));
+
+    const created = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/visibility-rollback',
+      field: 'profile',
+      value: { name: 'VisibilityRollback' },
+    });
+
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === created.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+    expect(h.unregister).toHaveBeenCalledWith('/Projects/VisibilityRollback', process.platform);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
+
+it('rolls back metadata and cleans up the cloned directory if async import registration returns false', async () => {
+  resetProjectImportsForTests();
+  const cleanup = vi.fn(async () => {});
+  try {
+    vi.mocked(reserveNewProject).mockResolvedValueOnce({
+      directory: '/Projects/RegisterFail',
+      repository: { url: 'https://github.com/org/register-fail.git', name: 'register-fail' },
+      owned: true,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup,
+    });
+    vi.mocked(runReservedRepositoryClone).mockResolvedValueOnce(undefined);
+    h.register.mockResolvedValueOnce(false);
+
+    const created = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/register-fail',
+      field: 'profile',
+      value: { name: 'RegisterFail' },
+    });
+
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === created.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(h.rename.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+      ['local:/Projects/RegisterFail', 'RegisterFail'],
+      ['local:/Projects/RegisterFail', ''],
+    ]);
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
+
+it('still rejects sync updateProjectInfo if the account changes during project registration', async () => {
+  h.register.mockImplementationOnce(async () => {
+    h.stamp = { dataOwnerId: 'b', ownerGeneration: 2 };
+    return true;
+  });
+
+  await expect(
+    saveFromHost({
+      ...h.stamp,
+      create: true,
+      projectKey: 'local:/repo',
+      field: 'profile',
+      value: { name: 'SyncSwitch', directories: [] },
+    }),
+  ).rejects.toThrow('PRECONDITION_FAILED');
+  expect(h.restoreVisibility).not.toHaveBeenCalled();
 });

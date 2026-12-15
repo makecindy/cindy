@@ -30,17 +30,11 @@ vi.mock('../../custom-wallpaper.js', () => ({
 }));
 import { configurePluginAppearanceFiles, reconcilePluginAppearanceSources, releasePluginAppearance } from '../appearance.js';
 
-// PR #9496: service lifetime differs from the pure service tests. Simulate one
-// fresh Main process: no selected resource, then only a persisted plugin wallpaper,
-// a pending registry boundary, and revocation. Real bridge/service, IO at boundaries.
-// This module-initialization lifecycle needs its own file; tier: unit, no resetModules.
 it('releases a wallpaper-only persisted selection without eager resource work during a cold start', async () => {
   const describe = vi.fn(), read = vi.fn();
   configurePluginAppearanceFiles({ describe, read });
   await reconcilePluginAppearanceSources(() => undefined, () => true);
   expect(h.publish).not.toHaveBeenCalled();
-  // A selected theme font belongs to the common owner, not the plugin registry.
-  // It must not eagerly load the plugin resource service on registry refresh.
   h.settings.uiFontResource = { source: { themeId: 'paper-light-local', packageSha256: 'a'.repeat(64) },
     reference: 'asset:font', hash: 'b'.repeat(64), family: `CindyTheme_${'b'.repeat(64)}` };
   await reconcilePluginAppearanceSources(() => undefined, () => true);

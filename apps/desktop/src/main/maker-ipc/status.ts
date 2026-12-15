@@ -1,11 +1,3 @@
-/**
- * apps/desktop/src/main/maker-ipc/status.ts
- *
- * maker:agent:status IPC 的 Electron adapter —— 取代老 codex:binary:status。
- *
- * handler body 在 statusHandlers.ts，便于不启动 Electron 直接测试。
- */
-
 import type { Maker } from '@cindy/maker-core';
 import { createLogger } from '../logger.js';
 

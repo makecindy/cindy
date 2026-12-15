@@ -2,26 +2,31 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   parseGithubPr,
   parseGithubReadArgs,
+  PR_DETAIL_MAX_ROWS,
+  type GithubReadArgs,
   type GithubDetailKind,
   type GithubReadMethod,
 } from '@cindy/maker-shared';
 import type { PrStatusQuery, PrStatusResult } from './prStatusService';
 import type { GithubDetails, GithubFact } from './githubPrDetails';
+import { SharedRead } from './sharedRead.js';
 
 export interface GithubReadContext {
-  /** Persistent account + credential identity; never a credential itself. */
   scope: string;
+  observationScope?: string;
   sourceDevice: string;
   assertCurrent(): Promise<void>;
-  status(pr: PrStatusQuery, refresh: boolean): Promise<PrStatusResult>;
+  status(pr: PrStatusQuery, refresh: boolean, signal?: AbortSignal): Promise<PrStatusResult>;
   details(
     pr: PrStatusQuery,
     kind: GithubDetailKind,
     head: string,
     base: string,
     refresh: boolean,
+    view?: GithubReadArgs['view'],
+    signal?: AbortSignal,
   ): Promise<GithubDetails>;
-  prepareObservation?(pr: PrStatusQuery, head: string, refresh: boolean): Promise<void>;
+  prepareObservation?(pr: PrStatusQuery, head: string, refresh: boolean, signal: AbortSignal): Promise<void>;
   readJournal(key: string): Promise<Journal | null>;
   writeJournal(key: string, value: Journal): Promise<void>;
 }
@@ -45,18 +50,19 @@ const cursor = (scope: string, journal: Journal, sequence = journal.sequence) =>
     'base64url',
   );
 
-/** No timers, associations or acknowledgements. Callers own when to read and when to commit a cursor. */
 export class GithubReadService {
-  private observations = new Map<string, Promise<Journal>>();
+  private observations = new Map<string, { shared: SharedRead; task: Promise<Journal> }>();
   constructor(private readonly capture: () => Promise<GithubReadContext>) {}
 
-  async read(method: GithubReadMethod, raw: unknown): Promise<Record<string, unknown>> {
+  async read(method: GithubReadMethod, raw: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    signal?.throwIfAborted();
     const args = parseGithubReadArgs(raw);
     const pr = parseGithubPr(args.pr);
     const ctx = await this.capture();
     const scope = hash([ctx.scope, ctx.sourceDevice, pr.owner, pr.repo, pr.prNumber]);
-    const status = await ctx.status(pr, args.freshness === 'refresh');
+    const status = await ctx.status(pr, args.freshness === 'refresh', signal);
     await ctx.assertCurrent();
+    signal?.throwIfAborted();
     if (!status.ok) return { ok: false, errorCode: status.reason, source_device: ctx.sourceDevice };
     const snapshot = {
       pr: { repo: `${pr.owner}/${pr.repo}`, number: pr.prNumber, url: pr.url, title: status.title },
@@ -90,7 +96,10 @@ export class GithubReadService {
         status.headSha ?? '',
         status.baseBranch ?? '',
         args.freshness === 'refresh',
+        args.view,
+        signal,
       );
+      signal?.throwIfAborted();
       await ctx.assertCurrent();
       const items = args.item
         ? details.items.filter(
@@ -117,7 +126,8 @@ export class GithubReadService {
           return { ok: false, errorCode: 'RESYNC_REQUIRED', snapshot };
         }
       }
-      const end = Math.min(items.length, offset + (args.limit ?? 50));
+      const pageSize = args.view === 'panel' ? PR_DETAIL_MAX_ROWS : (args.limit ?? 50);
+      const end = Math.min(items.length, offset + pageSize);
       return {
         ok: true,
         kind: args.kind,
@@ -140,17 +150,18 @@ export class GithubReadService {
       };
     }
     const key = scope;
-    let pending = this.observations.get(key);
-    if (!pending) {
-      pending = this.observe(ctx, pr, status, key, args.freshness === 'refresh');
-      this.observations.set(key, pending);
+    const pendingKey = ctx.observationScope === undefined ? key : hash([key, ctx.observationScope]);
+    let pending = this.observations.get(pendingKey);
+    if (!pending || pending.shared.signal.aborted) {
+      const shared = new SharedRead();
+      const task = this.observe(ctx, pr, status, key, args.freshness === 'refresh', shared.signal).finally(() => {
+        if (this.observations.get(pendingKey)?.task === task) this.observations.delete(pendingKey);
+      });
+      pending = { shared, task };
+      this.observations.set(pendingKey, pending);
     }
-    let journal: Journal;
-    try {
-      journal = await pending;
-    } finally {
-      if (this.observations.get(key) === pending) this.observations.delete(key);
-    }
+    const journal = await pending.shared.wait(pending.task, signal);
+    signal?.throwIfAborted();
     await ctx.assertCurrent();
     if (!args.after)
       return {
@@ -202,6 +213,7 @@ export class GithubReadService {
     status: Extract<PrStatusResult, { ok: true }>,
     key: string,
     refresh: boolean,
+    signal: AbortSignal,
   ): Promise<Journal> {
     const previous = await ctx.readJournal(key);
     const journal: Journal = previous ?? {
@@ -211,14 +223,16 @@ export class GithubReadService {
       events: [],
     };
     const kinds: GithubDetailKind[] = ['checks', 'threads', 'comments', 'reviews'];
-    await ctx.prepareObservation?.(pr, status.headSha ?? '', refresh);
+    signal.throwIfAborted();
+    await ctx.prepareObservation?.(pr, status.headSha ?? '', refresh, signal);
+    signal.throwIfAborted();
     const details = await Promise.all(
       kinds.map((kind) =>
-        ctx.details(pr, kind, status.headSha ?? '', status.baseBranch ?? '', refresh),
+        ctx.details(pr, kind, status.headSha ?? '', status.baseBranch ?? '', refresh, undefined, signal),
       ),
     );
     await ctx.assertCurrent();
-    // Never advance a cursor through a failed or truncated observation.
+    signal.throwIfAborted();
     if (details.some((detail) => detail.partial)) throw new Error('GITHUB_OBSERVATION_INCOMPLETE');
     const facts: Array<[string, GithubFact[]]> = [
       ['head', [{ id: 'head', head_sha: status.headSha }]],
@@ -248,11 +262,11 @@ export class GithubReadService {
         if (!Object.hasOwn(signatures, id)) recordEvent(kind, id, { id, deleted: true });
       journal.signatures[kind] = signatures;
     }
-    // Bounded durable log; an evicted consumer receives RESYNC_REQUIRED.
     journal.events = journal.events.slice(-1000);
     while (journal.events.length && Buffer.byteLength(JSON.stringify(journal)) > 4 * 1024 * 1024)
       journal.events.shift();
     await ctx.assertCurrent();
+    signal.throwIfAborted();
     await ctx.writeJournal(key, journal);
     return journal;
   }

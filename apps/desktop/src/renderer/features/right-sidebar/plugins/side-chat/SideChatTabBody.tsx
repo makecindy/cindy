@@ -6,10 +6,20 @@ import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { useSidebarNavigate } from '@/features/cc-agent/sidebar/sidebarNavigation';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { makerChatStore } from '@/lib/makerChatStore';
+import {
+  clearSessionAttention,
+  registerActiveViewedSession,
+  useSessionAttentionKind,
+} from '@/lib/sessionAttentionStore';
 import { clearDraft, discardDraft } from '@/lib/composerDraftStore';
+import {
+  invalidateLocalSessionReadFlight,
+  readLocalSessionInFlight,
+} from '@/lib/localSessionReadFlight';
 import { setStatus } from '@/lib/sessionService';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
@@ -82,11 +92,26 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [unavailableChild, setUnavailableChild] = useState<string | null>(null);
-  // Register before mounting the child: hidden branches are absent from the ordinary task list.
   const [registeredChild, setRegisteredChild] = useState<string | null>(null);
+  const sideChatAttentionKind = useSessionAttentionKind(childId ?? '', state.deviceId);
+  const sideChatRemoteActivity = useRemoteSessionActivity(childId ?? '', state.deviceId);
+  useEffect(() => {
+    if (!viewVisible || !childId) return;
+    return registerActiveViewedSession(childId, state.deviceId);
+  }, [childId, state.deviceId, viewVisible]);
+  useEffect(() => {
+    if (!viewVisible || !childId) return;
+    if (state.deviceId) {
+      if (sideChatRemoteActivity?.phase !== 'completed' || !sideChatRemoteActivity.attention) return;
+      clearSessionAttention(childId, { intent: 'passive', deviceId: state.deviceId });
+      return;
+    }
+    if (sideChatAttentionKind !== 'done') return;
+    clearSessionAttention(childId, { intent: 'passive' });
+  }, [childId, sideChatAttentionKind, sideChatRemoteActivity, state.deviceId, viewVisible]);
   const readChild = useCallback(async (id: string) => (state.deviceId
     ? await window.electronAPI.deviceLink.invoke(state.deviceId, 'local-db:sessions:get', [id])
-    : await window.electronAPI.localDb.sessions.get(id)) as Session | null, [state.deviceId]);
+    : await readLocalSessionInFlight(id)) as Session | null, [state.deviceId]);
   useEffect(() => {
     if (childId && state.deviceId) remoteProjectsStore.pinSessionOrigin(state.deviceId, childId);
     if (childId && state.deviceId && pendingChildSession) {
@@ -108,7 +133,6 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       if (!valid() || unavailable) return;
       unavailable = true;
       retiredChildRef.current = childId;
-      // Unmount the composer immediately, even while tab persistence settles.
       setUnavailableChild(childId);
       makerChatStore.purgeSession(childId);
       if (status === 'deleted') {
@@ -150,7 +174,6 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
         });
       }
     };
-    // Hidden tabs still need deletion notifications; subscribe before reading.
     const off = deviceId ? window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (push.deviceId !== deviceId || push.channel !== 'local-db:sessions:patched'
         || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
@@ -160,15 +183,13 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     });
     setLoadFailed(false);
     const read = async () => {
-      if (!active) return;
+      if (!active || !shellVisible) return;
       const value = await readChild(childId);
       if (!valid() || unavailable) return;
       if (!value) { dismiss(); return; }
       if (value.id !== childId || value.parentSessionId !== ctx.sessionId) {
         throw new Error('Side chat owner mismatch');
       }
-      // An archived linked Lead may still be stopping its team. Keep the
-      // original tab available for an explicit retry, including after reload.
       if (value.status === 'deleted' || (value.status === 'archived' && value.sideChatPromoted && value.orcaRole !== 'lead')) {
         dismiss(value.status); return;
       }
@@ -177,15 +198,13 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       updateCollaboration(merged);
       if (!deviceId) return;
       const snapshot: Session = { ...merged, id: childId, deviceLinkDeviceId: deviceId };
-      // The shared editor also reads metadata from the remote task store. Restore
-      // hidden branches there before mounting it, without changing the main route.
       remoteProjectsStore.mergeDeviceSessions(deviceId,
         remoteProjectsStore.getDeviceName(deviceId) ?? '', [snapshot]);
       setRemoteSession(snapshot);
     };
     void read().catch(() => { if (valid() && !unavailable) setLoadFailed(true); });
     return () => { disposed = true; off(); };
-  }, [active, childId, ctx.sessionId, ctx.tabId, readChild, retry, state.deviceId, t]);
+  }, [active, childId, ctx.sessionId, ctx.tabId, readChild, retry, shellVisible, state.deviceId, t]);
   const close = useCallback(() => {
     const childId = closeChildId;
     if (!childId) {
@@ -222,7 +241,12 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           childId, { status: 'archived', archiveSideChatParentId: ctx.sessionId },
         ]);
       } else {
-        await window.electronAPI.localDb.sessions.archiveLinkedSideChat(childId, ctx.sessionId);
+        invalidateLocalSessionReadFlight(childId);
+        try {
+          await window.electronAPI.localDb.sessions.archiveLinkedSideChat(childId, ctx.sessionId);
+        } finally {
+          invalidateLocalSessionReadFlight(childId);
+        }
       }
       if (current()) makerChatStore.purgeSession(childId);
       return current();

@@ -1,6 +1,7 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { chunkDiscordText, MAX_MESSAGE_LEN, SPLIT_THRESHOLD } from '../chunk.js';
+import { chunkDiscordFinalText, chunkDiscordText, MAX_MESSAGE_LEN, SPLIT_THRESHOLD } from '../chunk.js';
 
 describe('chunkDiscordText', () => {
   it('exports Discord message size constants', () => {
@@ -37,7 +38,6 @@ describe('chunkDiscordText', () => {
   it('closes an unterminated code fence in the final chunk', () => {
     const chunks = chunkDiscordText(`\`\`\`ts\n${'x'.repeat(25)}`, 20);
 
-    // 源码末尾仍在代码块内时，出站的最后一段也必须闭合，不能把未闭合围栏交给客户端渲染。
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((chunk) => chunk.length <= 20)).toBe(true);
     expect(chunks[0].startsWith('```ts\n')).toBe(true);
@@ -63,5 +63,72 @@ describe('chunkDiscordText', () => {
         (chunk) => chunk.length <= 11 && !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(chunk),
       ),
     ).toBe(true);
+  });
+});
+
+const FENCE_LINE = /^```[^`\n]*$/;
+const chunkWord = fc.constantFrom('word', 'longerword', '代码', '🙂', 'x', 'é', 'ab🚀cd');
+const chunkLine = fc.array(chunkWord, { minLength: 0, maxLength: 12 }).map((ws) => ws.join(' '));
+const chunkDoc = fc
+  .array(
+    fc.oneof(
+      chunkLine,
+      fc.array(chunkLine, { minLength: 1, maxLength: 6 }).map((ls) => ['```ts', ...ls, '```'].join('\n')),
+      fc.array(chunkLine, { minLength: 1, maxLength: 6 }).map((ls) => ['```', ...ls].join('\n')),
+    ),
+    { minLength: 1, maxLength: 10 },
+  )
+  .map((parts) => parts.join('\n'));
+const visible = (s: string) =>
+  s
+    .split('\n')
+    .filter((l) => !FENCE_LINE.test(l))
+    .join('');
+
+describe('properties from fix history (chunkDiscordText)', () => {
+  it('chunks fit, keep surrogate pairs and content, and close every fence they open', () => {
+    fc.assert(
+      fc.property(chunkDoc, fc.integer({ min: 20, max: 120 }), (text, limit) => {
+        const chunks = chunkDiscordText(text, limit);
+        for (const chunk of chunks) {
+          expect(chunk.length).toBeLessThanOrEqual(limit);
+          expect(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(chunk)).toBe(false);
+        }
+        expect(visible(chunks.join('\n'))).toBe(visible(text));
+        if (chunks.length > 1) {
+          for (const chunk of chunks) {
+            expect(chunk.split('\n').filter((l) => FENCE_LINE.test(l)).length % 2).toBe(0);
+          }
+        }
+      }),
+      { seed: 0x5549, numRuns: 400 },
+    );
+  });
+
+  it('never breaks a word when the overlong line has whitespace to cut at', () => {
+    const shortWord = fc.constantFrom('word', 'longerword', '代码', '🙂', 'ab🚀cd');
+    fc.assert(
+      fc.property(fc.array(shortWord, { minLength: 1, maxLength: 60 }), fc.integer({ min: 24, max: 80 }), (words, limit) => {
+        const text = words.join(' ');
+        const chunks = chunkDiscordText(text, limit);
+        expect(chunks.join('')).toBe(text);
+        for (const chunk of chunks.slice(0, -1)) expect(/\s$/.test(chunk)).toBe(true);
+      }),
+      { seed: 0x2000, numRuns: 300 },
+    );
+  });
+
+  it('chunkDiscordFinalText delivers non-blank answers in non-blank messages only', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof(chunkLine, fc.constantFrom('', ' ', '\n', '   \n')), { minLength: 1, maxLength: 400 }).map((ls) => ls.join('\n')),
+        (text) => {
+          const chunks = chunkDiscordFinalText(text);
+          expect(chunks.length > 0).toBe(text.trim().length > 0);
+          for (const chunk of chunks) expect(chunk.trim().length).toBeGreaterThan(0);
+        },
+      ),
+      { seed: 0x739e, numRuns: 200 },
+    );
   });
 });

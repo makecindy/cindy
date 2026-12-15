@@ -1,11 +1,3 @@
-/**
- * Review models that a complete refresh no longer found upstream (#11298).
- *
- * Refresh never deletes by itself: the user sees the exact list and removes only
- * what stays checked. When the result looks like a broken upstream response
- * (empty catalog, or at least half of the discovered models missing), nothing is
- * preselected and a warning asks the user to refresh again later.
- */
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle } from 'lucide-react';
@@ -18,7 +10,6 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 export interface WithdrawnModelCandidate {
   id: string;
   name: string;
-  /** Runtimes whose complete catalog no longer lists this model. */
   agents: AgentKind[];
 }
 
@@ -43,15 +34,10 @@ export function WithdrawnModelsDialog({
   const { t } = useTranslation();
   const listId = useId();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  // The shared dialog's primary action also requests close; keep the list open
-  // with its progress state until the caller finishes and clears the review.
   const confirmingRef = useRef(false);
   useEffect(() => {
-    // Ordinary withdrawals are preselected; suspicious ones need an explicit choice.
-    // Keep the last selection while closing so the button label does not flash.
     if (review) setSelected(new Set(review.suspicious ? [] : review.models.map((model) => model.id)));
   }, [review]);
-  // Keep the last review rendered while the dialog plays its close animation.
   const shownRef = useRef<WithdrawnModelsReview | null>(null);
   if (review) shownRef.current = review;
   const shown = review ?? shownRef.current;

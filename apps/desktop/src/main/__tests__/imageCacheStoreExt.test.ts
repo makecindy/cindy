@@ -1,10 +1,4 @@
-/**
- * copyFromPath must preserve the original extension of NON-image attachments
- * (device-link OSS-ref materializer) instead of collapsing them to `.bin`.
- * Regression for #306.
- */
-
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
 import { pipeline } from 'node:stream/promises';
@@ -21,13 +15,24 @@ vi.mock('electron', () => ({
 
 const imageCacheStore = await import('../imageCacheStore.desktop');
 
+const tempDirs: string[] = [];
+
 async function makeSource(contents = 'data'): Promise<string> {
   const dir = path.join(os.tmpdir(), `ext-src-${randomUUID()}`);
+  tempDirs.push(dir);
   await fs.mkdir(dir, { recursive: true });
   const p = path.join(dir, 'src.tmp');
   await fs.writeFile(p, contents);
   return p;
 }
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+afterAll(async () => {
+  await fs.rm(userDataDir, { recursive: true, force: true });
+});
 
 async function copiedExt(originalName: string): Promise<string> {
   const sourcePath = await makeSource();
@@ -50,7 +55,7 @@ describe('imageCacheStore.copyFromPath — extension preservation', () => {
     expect(await copiedExt('report.docx')).toBe('.docx');
     expect(await copiedExt('sheet.xlsx')).toBe('.xlsx');
     expect(await copiedExt('notes.txt')).toBe('.txt');
-    expect(await copiedExt('readme.MD')).toBe('.md'); // lowercased
+    expect(await copiedExt('readme.MD')).toBe('.md');
     expect(await copiedExt('archive.zip')).toBe('.zip');
     expect(await copiedExt('model.blend')).toBe('.blend');
     expect(await copiedExt('design.psd')).toBe('.psd');
@@ -64,7 +69,7 @@ describe('imageCacheStore.copyFromPath — extension preservation', () => {
 
   it('falls back to .bin when there is no usable extension', async () => {
     expect(await copiedExt('no-extension')).toBe('.bin');
-    expect(await copiedExt('trailing.')).toBe('.bin'); // dot with nothing after
+    expect(await copiedExt('trailing.')).toBe('.bin');
     expect(await copiedExt(`name.${'a'.repeat(25)}`)).toBe('.bin');
   });
 
@@ -93,6 +98,7 @@ describe('imageCacheStore.copyFromPath — extension preservation', () => {
     expect(path.extname(cachedPath).toLowerCase()).toBe('.bin');
 
     const targetDir = path.join(os.tmpdir(), `ext-save-${randomUUID()}`);
+    tempDirs.push(targetDir);
     const targetPath = path.join(targetDir, 'chosen-setup.exe');
     await fs.mkdir(targetDir, { recursive: true });
     const showSaveDialog = vi.fn(async () => ({ canceled: false, filePath: targetPath }));

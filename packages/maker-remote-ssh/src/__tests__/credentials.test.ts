@@ -1,18 +1,3 @@
-/**
- * resolveAuth — identityFile path-resolution regression (#1837).
- *
- * 背景:用户配了 LAN 主机 + 私钥路径,直接连接正常,但解锁/连接时报
- * "找不到私钥文件"。根因之一是 `~` 展开在 ADD/UPDATE 边界缺失(connect
- * 用 fs.readFile 读配置里的 identityFile,而 Node 不会展开 `~`),另一个是
- * fs ENOENT 被吞成笼统的 SSH_CONNECT_FAILED。
- *
- * 这里固定两条不变量:
- *   1. identityFile 指向不存在的文件 → resolveAuth 抛 `identity file not
- *      found: <path>`(可被 connect IPC 分类为 SSH_KEY_FILE_NOT_FOUND,而不是
- *      泛化的 SSH_CONNECT_FAILED)。
- *   2. 其它 IO 错误仍保留原有 "failed to read identityFile" 包装。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,8 +14,11 @@ import {
   previewAgentEndpoint,
   resolveAgentEndpoint,
   SSH_AGENT_UNAVAILABLE_CODE,
+  resolveIdentityFingerprints,
 } from '../sshAuthentication.js';
 import type { HostConfig } from '../types.js';
+const TEST_PUBLIC_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPFqmiBYVCrZsGBJy/djBu4yIr1lYkTuOXI0A9vPN/lD cindy-test\n';
+const TEST_PUBLIC_KEY_2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkv84ni34F924G7htx9qVI7CcGG5xYDJQoabgKUbMiv cindy-test-2\n';
 
 function keyHost(over: Partial<HostConfig> & Pick<HostConfig, 'identityFile'>): HostConfig {
   return {
@@ -64,13 +52,11 @@ describe('resolveAuth key-mode identityFile handling', () => {
   });
 
   it('does not swallow a tilde-prefixed path into a generic message — surfaces the raw path', async () => {
-    // `~` 未展开时 fs.readFile 也会 ENOENT;报错应把真实路径说清楚。
     const tilde = String.raw`~\foo\.ssh\id_ed25519`;
     await expect(resolveAuth(keyHost({ identityFile: tilde }))).rejects.toThrow(/identity file not found:/);
   });
 
   it('still wraps non-ENOENT read failures with the original message', async () => {
-    // 指向一个目录,fs.readFile 会抛 EISDIR(而非 ENOENT)→ 保留原包装。
     const host = keyHost({ identityFile: process.cwd() });
     await expect(resolveAuth(host)).rejects.toThrow(/failed to read identityFile .*EISDIR|failed to read identityFile/);
   });
@@ -92,11 +78,6 @@ describe('resolveAuth key-mode identityFile handling', () => {
     });
   });
 
-  // SSH access to the person's own devices (decision 7): the dedicated key Cindy generates is an unencrypted
-  // OpenSSH ed25519 key whose public half is the canonical one-line key the device enrolls; resolveAuth reads it
-  // as direct key auth and ssh2 parses it back to the same public key. Unit tier (scratch file).
-  // ssh2 drops a leading zero byte of about one ed25519 key in 256 (found 2026-11-28: 17 of 5000 generated keys
-  // were `AAAAC3NzaC1lZDI1NTE5AAAAH…=`, a 31-byte key), which the device's enrollment and OpenSSH reject.
   it('generates again when ssh2 returns a shortened ed25519 key', async () => {
     const shortened = { public: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAH5cDVzorRC1b4Aih8nOS1HCvhqkWzQ8jZa4X6nbuQpQ= c', private: 'short' };
     const good = await generateOpenSshEd25519KeyPair('c');
@@ -192,16 +173,56 @@ describe('resolveAuth OpenSSH agent metadata', () => {
         },
       });
       expect(resolved).toMatchObject({
-        // Windows OpenSSH uses its named pipe by default; POSIX uses the
-        // SSH_AUTH_SOCK environment variable.
         agent: process.platform === 'win32'
           ? '\\\\.\\pipe\\openssh-ssh-agent'
           : '/tmp/cindy-test-agent.sock',
         label: 'ssh-agent',
+        pinnedIdentityFiles: [],
       });
     } finally {
       if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
       else process.env.SSH_AUTH_SOCK = previous;
+    }
+  });
+
+  it('pins only the configured identity files whose public key is in the fingerprint set (#4201)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pin-'));
+    const previous = process.env.SSH_AUTH_SOCK;
+    process.env.SSH_AUTH_SOCK = '/tmp/cindy-test-agent.sock';
+    try {
+      const pinned = path.join(dir, 'id_ed25519');
+      const other = path.join(dir, 'id_ecdsa');
+      const missing = path.join(dir, 'id_rsa');
+      await fs.writeFile(`${pinned}.pub`, TEST_PUBLIC_KEY);
+      await fs.writeFile(`${other}.pub`, TEST_PUBLIC_KEY_2);
+      const { fingerprints } = await resolveIdentityFingerprints(pinned);
+      const resolved = await resolveAuth({
+        id: 'lab',
+        hostname: '192.0.2.10',
+        port: 22,
+        user: 'developer',
+        authMethod: 'agent',
+        source: 'ssh-config',
+        managedByCindy: false,
+        sshAuthentication: {
+          identitiesOnly: true,
+          configuredIdentityFiles: [missing, pinned, other],
+          identityFileDirectiveSeen: false,
+          identityFileNoneSeen: false,
+          allowedAgentFingerprints: fingerprints,
+        },
+      });
+      expect(resolved.label).toBe('ssh-agent[filtered]');
+      expect(resolved.pinnedIdentityFiles).toEqual([pinned]);
+      expect(resolved.readAgentAuthOutcome?.()).toEqual({
+        offeredCount: null,
+        signedCount: 0,
+        signFailureCount: 0,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
+      else process.env.SSH_AUTH_SOCK = previous;
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 

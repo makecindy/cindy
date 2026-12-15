@@ -66,7 +66,6 @@ const decompressors: Record<string, (bytes: Uint8Array) => Promise<Buffer>> = {
       if (!decodeForwarded) throw error;
       parsed = JSON.parse((await decodeForwarded(body)).toString('utf8'));
     }
-    // Re-read after asynchronous decompression too.
     dispatchedWithFastAllowed = allowsRequest();
     const next = dispatchedWithFastAllowed ? parsed : (standardSpeedRequest(parsed) ?? parsed);
     return Buffer.from(JSON.stringify(next));
@@ -109,8 +108,6 @@ const decompressors: Record<string, (bytes: Uint8Array) => Promise<Buffer>> = {
           ],
         }
       : {}),
-    // If policy changes during asynchronous routing/forwarding or a transparent retry,
-    // reject a previously admitted Fast payload rather than leaking it to the upstream.
     dispatchGenerationValid: () =>
       decision?.dispatchGenerationValid?.() !== false &&
       (!dispatchedWithFastAllowed || allowsRequest()),

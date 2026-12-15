@@ -68,12 +68,8 @@ describe("display pricing contract", () => {
   });
 });
 
-// Contract regression: the old parser dropped a valid summary. Unit tier; existing cases only covered items.
-// Minimum input: one summary.input quote. Invalid roles must drop the summary, preserving the full table.
 describe("optional primary quote summary", () => {
   const quote = { price: 0, unit: "image", quantity: 1 };
-  // Unit contract: component is an optional hint, never a reason to lose a quote or table.
-  // Earlier parser cases had no category; one input quote exercises preservation and field-only fallback.
   it.each(["text", "image", "audio", "video", "future_type2", "a".repeat(32)])(
     "preserves a valid component identifier: %s", (component) => {
       const summary = { input: [{ ...quote, component }] };
@@ -142,7 +138,6 @@ describe("optional primary quote summary", () => {
       { unit: "x".repeat(129) },
       { tier: "" },
       { priceType: "future" },
-      // Summary-only contract: one unsupported segment invalidates all roles, not the table.
       { priceType: "starting_at" },
       { priceType: "starting_at", maxPrice: 2 },
       { maxPrice: 0 },

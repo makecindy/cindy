@@ -1,4 +1,3 @@
-/** CIS refusals the owner can act on, each with its own message instead of a generic failure. */
 export const CLOUD_REFUSALS = {
   MANAGEMENT_ACCESS_DENIED: 'CLOUD_SETTINGS_ACCESS_DENIED',
   CLOUD_MEMBER_SUSPENDED: 'CLOUD_SETTINGS_MEMBER_SUSPENDED',
@@ -25,7 +24,6 @@ export const CLOUD_CLIENT_ERRORS = [
 ] as const;
 export type CloudClientErrorCode = (typeof CLOUD_CLIENT_ERRORS)[number];
 
-/** A throttled reply's message carries the service's earliest retry, so the renderer can wait for it. */
 export function cloudBusyMessage(retryAfterMs: number | undefined): string {
   return retryAfterMs === undefined ? 'CLOUD_SETTINGS_BUSY' : `CLOUD_SETTINGS_BUSY retryAfterMs=${Math.round(retryAfterMs)}`;
 }
@@ -34,14 +32,12 @@ export function cloudBusyRetryAfterMs(message: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/** The client code for a CIS error code that refuses the request, or null for anything else. */
 export function cloudRefusal(serverCode: unknown): CloudRefusalCode | null {
   return typeof serverCode === 'string' && Object.hasOwn(CLOUD_REFUSALS, serverCode)
     ? CLOUD_REFUSALS[serverCode as keyof typeof CLOUD_REFUSALS]
     : null;
 }
 
-/** Whether a client error code (or an error carrying one as its message) is a CIS refusal. */
 export function isCloudRefusal(value: unknown): value is CloudRefusalCode {
   const code = value instanceof Error ? value.message : value;
   return typeof code === 'string' && REFUSAL_CODES.includes(code);

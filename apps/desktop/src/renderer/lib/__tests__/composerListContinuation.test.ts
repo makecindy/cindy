@@ -49,9 +49,7 @@ describe('computeListContinuation', () => {
     });
 
     it('光标在标记后、正文前(`1. |todo`)不算空项 → 接续拆分,不退出', () => {
-      // 光标前 = "1. "(rest 空),但光标后仍有 "todo" → 整行非空 → continue
       expect(computeListContinuation('1. ', 'todo')).toEqual({ action: 'continue', insert: '2. ' });
-      // 光标后是空白也算空项
       expect(computeListContinuation('1. ', '   ')).toEqual({ action: 'exit' });
     });
 

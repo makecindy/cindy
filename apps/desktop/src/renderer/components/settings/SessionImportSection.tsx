@@ -1,14 +1,3 @@
-/**
- * 设置 → 任务导入。
- *
- * 列出这台电脑上其他 AI 编程工具里的任务（只读扫描），用户勾选后在后台导入；导入过程与结果
- * 留在本页，可以离开页面再回来。界面状态按「扫描中 → 列表 / 没找到 → 导入中 → 结果」走，
- * 导入任务的真实进度由主进程推送（session-import:progress）。
- *
- * 噪音（Cindy 自己运行过的、临时文件夹里的、Agent 内部会话、已导入的）默认不列，收在
- * 「已隐藏 N 个」里，前两类可以手动显示。来源图标与名称见 ImportSourceMark。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -70,12 +59,13 @@ import { SessionShareImportWizard } from './SessionShareImportWizard';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
 const MB = 1024 * 1024;
-/** 结果里「可以继续」超过这么多条时折叠成一行。 */
+const DAY_MS = 24 * 60 * 60 * 1000;
 const READY_COLLAPSE_AT = 8;
+
+type TimeRangeFilter = 'all' | '7d' | '30d';
 
 const HARNESS_LABEL: Record<NativeHarness, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
-/** 离开页面再回来时直接显示上次扫描结果，后台再刷新。 */
 let cachedScan: ImportScanResult | null = null;
 
 interface Group {
@@ -83,7 +73,7 @@ interface Group {
   name: string;
   path: string | null;
   dialogue: boolean;
-  missingDir: boolean;
+  missingDir: boolean | null;
   items: ImportCandidate[];
   latest: number;
 }
@@ -111,7 +101,6 @@ export function useFormatSize(): (bytes: number) => string {
   );
 }
 
-/** 大致时间：按约 12 MB/s 的读写速度加每条任务的固定开销估算，至少 1 分钟。 */
 export function estimateMinutes(count: number, bytes: number): number {
   return Math.max(1, Math.ceil((bytes / (12 * MB) + count * 0.6) / 60));
 }
@@ -126,11 +115,10 @@ function buildGroups(candidates: ImportCandidate[]): Group[] {
     }
     g.items.push(c);
     g.latest = Math.max(g.latest, c.updatedAt);
-    if (c.missingDir) g.missingDir = true;
+    if (c.missingDir === true || (c.missingDir === null && g.missingDir === false)) g.missingDir = c.missingDir;
   }
   const groups = [...map.values()];
   for (const g of groups) g.items.sort((a, b) => b.updatedAt - a.updatedAt);
-  // 对话放最后，其余按最近更新排。
   return groups.sort((a, b) => Number(a.dialogue) - Number(b.dialogue) || b.latest - a.latest);
 }
 
@@ -139,7 +127,6 @@ function checkStateOf(items: ImportCandidate[], selected: Set<string>): CheckSta
   return n === 0 ? 'off' : n === items.length ? 'on' : 'mixed';
 }
 
-/** 菜单项里的勾选外观：共享 Checkbox 只作显示，勾选由菜单项本身承担。 */
 function MenuCheckMark({ checked }: { checked: boolean }) {
   return (
     <Checkbox
@@ -153,7 +140,6 @@ function MenuCheckMark({ checked }: { checked: boolean }) {
   );
 }
 
-/** 用户点过「完成」的那次导入结果；重新打开页面时不再显示它。 */
 const DISMISSED_JOB_KEY = 'cindy.sessionImport.dismissedJob';
 
 function dismissedJobId(): string | null {
@@ -176,6 +162,7 @@ export function SessionImportSection() {
   const [scanFailed, setScanFailed] = useState(false);
   const [job, setJob] = useState<ImportJobView | null>(null);
   const [source, setSource] = useState<ImportSourceId | 'all'>('all');
+  const [timeRange, setTimeRange] = useState<TimeRangeFilter>('all');
   const [query, setQuery] = useState('');
   const [shownHidden, setShownHidden] = useState<Set<HiddenCategory>>(() => new Set());
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -192,7 +179,6 @@ export function SessionImportSection() {
       const result = await window.electronAPI.localDb.sessionImport.scan({ force });
       cachedScan = result;
       setScan(result);
-      // 已经不在列表里的勾选（刚导入的、被隐藏的）一并去掉。
       setSelected((prev) => {
         const keys = new Set(result.candidates.map((c) => c.key));
         return new Set([...prev].filter((k) => keys.has(k)));
@@ -204,7 +190,6 @@ export function SessionImportSection() {
     }
   }, []);
 
-  // 打开页面只扫描一次（StrictMode 双挂载也不重复扫）。
   const initialScanStartedRef = useRef(false);
   useEffect(() => {
     if (initialScanStartedRef.current) return;
@@ -212,7 +197,6 @@ export function SessionImportSection() {
     void runScan(false);
   }, [runScan]);
 
-  // 接上正在进行的导入，或还没点「完成」的上次结果（离开页面期间导入完成也能看到重试与选择文件夹）。
   useEffect(() => {
     let alive = true;
     void window.electronAPI.localDb.sessionImport.status().then((view) => {
@@ -255,19 +239,30 @@ export function SessionImportSection() {
 
   const visible = useMemo(() => {
     const kw = query.trim().toLowerCase();
+    const cutoff = timeRange === '7d' ? Date.now() - 7 * DAY_MS : timeRange === '30d' ? Date.now() - 30 * DAY_MS : 0;
     return listable.filter((c) => {
       if (source !== 'all' && c.source !== source) return false;
+      if (cutoff > 0 && c.updatedAt < cutoff) return false;
       if (projectKey && (c.dialogue || c.groupKey !== projectKey)) return false;
       if (!kw) return true;
       return c.title.toLowerCase().includes(kw) || c.groupName.toLowerCase().includes(kw)
         || (c.groupPath ?? '').toLowerCase().includes(kw);
     });
-  }, [listable, projectKey, query, source]);
+  }, [listable, projectKey, query, source, timeRange]);
 
   const groups = useMemo(() => buildGroups(visible), [visible]);
   const openGroups = useMemo(() => open ?? new Set(groups.slice(0, 1).map((g) => g.key)), [groups, open]);
 
   const selectable = useMemo(() => visible.filter((c) => !c.unsupportedVersion), [visible]);
+  const recent7dKeys = useMemo(() => {
+    const cutoff = Date.now() - 7 * DAY_MS;
+    return selectable.filter((c) => c.updatedAt >= cutoff).map((c) => c.key);
+  }, [selectable]);
+  const existingDirKeys = useMemo(
+    () => selectable.filter((c) => c.missingDir === false).map((c) => c.key),
+    [selectable],
+  );
+  const hasMissingDirSelectable = selectable.length > existingDirKeys.length && existingDirKeys.length > 0;
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map((c) => [c.key, c])), [scan]);
   const selectedList = useMemo(() => [...selected].map((k) => byKey.get(k)).filter((c): c is ImportCandidate => !!c), [byKey, selected]);
   const selectedBytes = useMemo(() => selectedList.reduce((acc, c) => acc + c.sizeBytes, 0), [selectedList]);
@@ -327,7 +322,7 @@ export function SessionImportSection() {
     if (jobIdRef.current) {
       try {
         window.localStorage.setItem(DISMISSED_JOB_KEY, jobIdRef.current);
-      } catch { /* storage unavailable: the result simply shows again next time */ }
+      } catch { }
     }
     jobIdRef.current = null;
     setJob(null);
@@ -354,7 +349,6 @@ export function SessionImportSection() {
   } else if (!scan) {
     body = scanFailed ? <ScanFailed onRetry={() => void runScan(true)} /> : <ScanningSkeleton />;
   } else if (scan.candidates.length === 0 && !projectKey) {
-    // 只有真的没有记录时才显示空状态；记录都被默认隐藏时留在列表里，右上角可以打开隐藏项。
     body = <EmptyState onRescan={() => void runScan(true)} scanning={scanning} />;
   } else {
     const allState = checkStateOf(selectable, selected);
@@ -362,6 +356,7 @@ export function SessionImportSection() {
       <>
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--settings-input-border)] px-4 py-3">
           <SourceFilter value={source} counts={sourceCounts} total={listable.length} onChange={setSource} />
+          <TimeRangeSelect value={timeRange} onChange={setTimeRange} />
           <SearchInput
             className="w-[240px] min-w-0"
             value={query}
@@ -410,15 +405,41 @@ export function SessionImportSection() {
             </div>
           ) : (
             <>
-              <label className="flex h-9 w-full cursor-pointer items-center gap-2.5 border-b border-[var(--settings-input-border)] px-4 text-12 font-medium text-[var(--text-secondary)] select-none">
-                <Checkbox
-                  data-settings-search-action="Select every importable task in the session import list"
-                  checked={allState === 'on'}
-                  indeterminate={allState === 'mixed'}
-                  onChange={() => toggleKeys(selectable.map((c) => c.key), allState !== 'on')}
-                />
-                {t('settings.sessionImport.selectAll')}
-              </label>
+              <div className="flex min-h-9 w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--settings-input-border)] px-4 py-1 text-12 font-medium text-[var(--text-secondary)] select-none">
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <Checkbox
+                    data-settings-search-action="Select every importable task in the session import list"
+                    checked={allState === 'on'}
+                    indeterminate={allState === 'mixed'}
+                    onChange={() => toggleKeys(selectable.map((c) => c.key), allState !== 'on')}
+                  />
+                  {t('settings.sessionImport.selectAll')}
+                </label>
+                {(recent7dKeys.length > 0 || hasMissingDirSelectable) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {recent7dKeys.length > 0 && (
+                      <button
+                        type="button"
+                        data-settings-search-action="Select only importable tasks updated in the last 7 days"
+                        onClick={() => setSelected(new Set(recent7dKeys))}
+                        className="rounded-full bg-[var(--surface-chip)] px-2.5 py-0.5 text-12 font-normal text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t('settings.sessionImport.quickSelect7d', { count: recent7dKeys.length })}
+                      </button>
+                    )}
+                    {hasMissingDirSelectable && (
+                      <button
+                        type="button"
+                        data-settings-search-action="Select only importable tasks whose original folder still exists"
+                        onClick={() => setSelected(new Set(existingDirKeys))}
+                        className="rounded-full bg-[var(--surface-chip)] px-2.5 py-0.5 text-12 font-normal text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t('settings.sessionImport.quickSelectExistingDir')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
               {groups.map((g, i) => (
                 <ImportGroup
                   key={g.key}
@@ -480,7 +501,9 @@ export function SessionImportSection() {
                   onClick={() => void runScan(true)}
                   className="w-9 px-0"
                 >
-                  <RefreshCw size={15} className={cn(scanning && 'animate-spin')} />
+                  <span className={cn('inline-flex', scanning && 'animate-spin')}>
+                    <RefreshCw size={15} />
+                  </span>
                 </Button>
               </Tip>
             </div>
@@ -524,12 +547,9 @@ function SourceFilter({
   onChange: (value: ImportSourceId | 'all') => void;
 }) {
   const { t } = useTranslation();
-  // A single-value field is the shared Select, not a menu (DESIGN.md §4 Desktop settings controls).
   const count = (n: number) => (
     <span className="text-12 tabular-nums text-[var(--text-tertiary)]">{n}</span>
   );
-  // Importing every task of the chosen source drops it from the rescan counts; keep it as a
-  // 0-count option so the trigger still names the active filter (as the old menu trigger did).
   const options: Array<[ImportSourceId, number]> =
     value !== 'all' && !counts.some(([id]) => id === value) ? [...counts, [value, 0]] : counts;
   return (
@@ -538,11 +558,37 @@ function SourceFilter({
       label={t('settings.sessionImport.sourceFilterAria')}
       value={value}
       size="compact"
+      width="sm"
       options={[
         { value: 'all', label: t('settings.sessionImport.allSources'), endAdornment: count(total) },
         ...options.map(([id, n]) => ({ value: id, label: IMPORT_SOURCE_NAMES[id], endAdornment: count(n) })),
       ]}
       onValueChange={(next) => onChange(next as ImportSourceId | 'all')}
+    />
+  );
+}
+
+function TimeRangeSelect({
+  value,
+  onChange,
+}: {
+  value: TimeRangeFilter;
+  onChange: (value: TimeRangeFilter) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Select
+      data-settings-search-action="Filters the importable task list by time range"
+      label={t('settings.sessionImport.timeRangeAria')}
+      value={value}
+      size="compact"
+      width="sm"
+      options={[
+        { value: 'all', label: t('settings.sessionImport.timeRangeAll') },
+        { value: '7d', label: t('settings.sessionImport.timeRange7d') },
+        { value: '30d', label: t('settings.sessionImport.timeRange30d') },
+      ]}
+      onValueChange={(next) => onChange(next as TimeRangeFilter)}
     />
   );
 }
@@ -586,8 +632,9 @@ function HiddenMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
+          data-settings-search-action="Open the hidden task counts and filters for this session import scan"
           type="button"
-          className="inline-flex h-7 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-tertiary)] select-none hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-secondary)]"
+          className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-12 text-[var(--text-tertiary)] select-none hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-secondary)] [&_svg]:shrink-0"
         >
           <EyeOff size={14} aria-hidden />
           <span className="tabular-nums">{t('settings.sessionImport.hiddenCount', { count: total })}</span>
@@ -670,6 +717,7 @@ function ImportGroup({
             {group.missingDir && (
               <span className="text-[var(--warning-fg)]">{t('settings.sessionImport.missingDir')}{group.path ? ' · ' : ''}</span>
             )}
+            {group.missingDir === null && <>{t('settings.sessionImport.directoryUnconfirmed')}{group.path ? ' · ' : ''}</>}
             {group.path}
           </span>
           <span className="whitespace-nowrap text-right text-12 tabular-nums text-[var(--text-tertiary)]">
@@ -783,7 +831,7 @@ function EmptyState({ onRescan, scanning }: { onRescan: () => void; scanning: bo
     <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center">
       <p className="text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{t('settings.sessionImport.emptyTitle')}</p>
       <p className="max-w-[440px] text-13 leading-[1.5] text-[var(--text-secondary)]">{t('settings.sessionImport.emptyDescription')}</p>
-      <div className="mt-1 grid grid-cols-[repeat(3,max-content)] justify-center gap-x-8 gap-y-2.5">
+      <div className="mt-1 grid grid-cols-[repeat(3,max-content)] justify-center gap-x-6 gap-y-2.5 sm:grid-cols-[repeat(4,max-content)]">
         {IMPORT_SOURCE_IDS.map((id) => (
           <div key={id} className="flex items-center gap-2 whitespace-nowrap text-13 leading-[1.38] text-[var(--text-secondary)]">
             <ImportSourceMark source={id} size={16} />
@@ -994,7 +1042,9 @@ function JobRow({
         : t('settings.sessionImport.progress.messages', { count: item.messagesWritten });
   } else if (item.status === 'action') {
     icon = <TriangleAlert size={14} className="text-[var(--warning-fg)]" aria-hidden />;
-    line = t('settings.sessionImport.result.missingDir');
+    line = item.issue === 'directory-unconfirmed'
+      ? t('settings.sessionImport.directoryUnconfirmed')
+      : t('settings.sessionImport.result.missingDir');
   } else if (item.status === 'failed') {
     icon = <CircleX size={14} className="text-[var(--error-fg)]" aria-hidden />;
     line = t(`settings.sessionImport.failure.${item.issue ?? 'read-failed'}`);
@@ -1003,7 +1053,10 @@ function JobRow({
     line = t('settings.sessionImport.result.cancelled');
   } else {
     icon = <CircleCheck size={14} className="text-[var(--status-success)]" aria-hidden />;
-    const harness = HARNESS_LABEL[item.harness ?? 'cc'];
+    const harness =
+      item.harnessLabel
+      || (item.harness && item.harness !== 'acp' ? HARNESS_LABEL[item.harness] : null)
+      || 'Claude Code';
     line = item.mode === 'native'
       ? t('settings.sessionImport.result.readyNative', { harness })
       : t('settings.sessionImport.result.readyHandoff', { harness });

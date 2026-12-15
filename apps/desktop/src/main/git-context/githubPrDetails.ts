@@ -1,4 +1,4 @@
-import type { GithubDetailKind } from '@cindy/maker-shared';
+import { PR_DETAIL_MAX_ROWS, PR_DETAIL_PAGE, type GithubDetailKind } from '@cindy/maker-shared';
 import type { PrStatusQuery } from './prStatusService';
 import type { GithubReadTransport } from './githubReadTransport';
 
@@ -17,13 +17,15 @@ const PAGE = 'pageInfo { hasNextPage endCursor }';
 const COMMENT = 'id databaseId body createdAt updatedAt url author { login }';
 const CHECK =
   '__typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt detailsUrl checkSuite { id workflowRun { workflow { name } } } } ... on StatusContext { id context state targetUrl createdAt }';
+const PANEL_CHECK = CHECK.replace('checkSuite { id workflowRun { workflow { name } } }',
+  'checkSuite { id databaseId app { slug } workflowRun { workflow { databaseId name } } }');
+const PANEL_REVIEW = 'state submittedAt createdAt author { login }';
 const FIELDS = {
   comments: COMMENT,
   reviews: `${COMMENT} state submittedAt commit { oid }`,
   threads: `id isResolved isOutdated path line startLine diffSide resolvedBy { login } comments(first:100) { nodes { ${COMMENT} diffHunk originalCommit { oid } pullRequestReview { id } } ${PAGE} }`,
 };
 
-/** One normal observation reads all four connections; pagination remains explicit. */
 export async function readGithubFirstPages(
   transport: GithubReadTransport,
   scope: string,
@@ -31,6 +33,7 @@ export async function readGithubFirstPages(
   pr: PrStatusQuery,
   head: string,
   refresh = false,
+  signal?: AbortSignal,
 ) {
   const data = (await transport.read(scope, token, '/graphql', {
     body: {
@@ -45,6 +48,7 @@ export async function readGithubFirstPages(
       variables: { owner: pr.owner, repo: pr.repo, number: pr.prNumber, head },
     },
     refresh,
+    signal,
   })) as {
     data?: {
       repository?: {
@@ -69,7 +73,6 @@ export async function readGithubFirstPages(
   };
 }
 
-/** Fully follows outer and nested connections; hitting the bounded budget is explicit. */
 export async function readGithubDetails(params: {
   transport: GithubReadTransport;
   scope: string;
@@ -79,10 +82,12 @@ export async function readGithubDetails(params: {
   head: string;
   base: string;
   refresh?: boolean;
+  view?: 'panel';
   seed?: Connection;
   seedObservedAt?: number;
+  signal?: AbortSignal;
 }): Promise<GithubDetails> {
-  const { transport, scope, token, pr, kind, head, base, refresh } = params;
+  const { transport, scope, token, pr, kind, head, base, refresh, view, signal } = params;
   let observed_at = params.seedObservedAt ?? Number.POSITIVE_INFINITY;
   const items: GithubFact[] = [];
   const errors: string[] = [];
@@ -91,12 +96,13 @@ export async function readGithubDetails(params: {
     const response = (await transport.read(scope, token, '/graphql', {
       body: { query, variables: vars },
       refresh,
+      signal,
     })) as { data?: Record<string, unknown>; errors?: unknown[] };
     observed_at = Math.min(observed_at, transport.observedAt(response));
     if (response.errors?.length || !response.data) throw new Error('GITHUB_GRAPHQL_UNAVAILABLE');
     return response.data;
   };
-  let budget = 100;
+  let budget = view === 'panel' ? Math.ceil(PR_DETAIL_MAX_ROWS / PR_DETAIL_PAGE) : 100;
   const collect = async (
     load: (after: string | null) => Promise<Connection>,
     output: GithubFact[],
@@ -123,7 +129,7 @@ export async function readGithubDetails(params: {
           scope,
           token,
           `/repos/${pr.owner}/${pr.repo}/rules/branches/${encodeURIComponent(base)}?per_page=100&page=${page}`,
-          { ttl: 300_000, refresh },
+          { ttl: 300_000, refresh, signal },
         )) as GithubFact[];
         if (!Array.isArray(batch)) throw new Error('INVALID_GITHUB_RESPONSE');
         observed_at = Math.min(observed_at, transport.observedAt(batch));
@@ -137,7 +143,7 @@ export async function readGithubDetails(params: {
         const data = await graphql(
           `query($owner:String!,$repo:String!,$head:String!,$after:String) {
           repository(owner:$owner,name:$repo) { object(expression:$head) { ... on Commit {
-            statusCheckRollup { contexts(first:100,after:$after) { nodes { ${CHECK} } ${PAGE} } }
+            statusCheckRollup { contexts(first:100,after:$after) { nodes { ${view === 'panel' ? PANEL_CHECK : CHECK} } ${PAGE} } }
           } } }
         }`,
           { owner: pr.owner, repo: pr.repo, head, after },
@@ -160,7 +166,7 @@ export async function readGithubDetails(params: {
         const data = await graphql(
           `query($owner:String!,$repo:String!,$number:Int!,$after:String) {
           repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-            ${field}(first:100,after:$after) { nodes { ${FIELDS[kind]} } ${PAGE} }
+            ${field}(first:100,after:$after) { nodes { ${view === 'panel' && kind === 'reviews' ? PANEL_REVIEW : FIELDS[kind]} } ${PAGE} }
           } }
         }`,
           { ...variables, after },

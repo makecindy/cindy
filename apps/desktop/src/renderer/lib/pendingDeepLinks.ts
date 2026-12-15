@@ -1,6 +1,5 @@
 import { isSecondaryWindow } from './secondaryWindow';
 
-/** Drain retained invitations before the existing last ordinary navigation intent. */
 export async function drainPendingDeepLinks<T extends { type: string }>(
   take: () => Promise<T | null>,
   receive: (payload: T) => void,
@@ -10,5 +9,5 @@ export async function drainPendingDeepLinks<T extends { type: string }>(
   do {
     payload = await take();
     if (payload) receive(payload);
-  } while (payload?.type === 'chat-invite' || payload?.type === 'chat-invite-malformed');
+  } while (payload?.type === 'chat-invite' || payload?.type === 'chat-invite-malformed' || payload?.type === 'public-group');
 }

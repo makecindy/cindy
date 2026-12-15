@@ -23,7 +23,6 @@ export default {
       clearError: () => {},
     });`,
   },
-  // `default` is the longest copy (the database case); every other reason is its own case.
   cases: Object.fromEntries(REASONS.map(reason => [
     reason === 'HOST_DATABASE_UNAVAILABLE' ? 'default' : reason.toLowerCase().replaceAll('_', '-'),
     { about: `The Host did not start: ${reason}`, data: { reason } },
@@ -34,7 +33,6 @@ export default {
     await page.getByText(await ui.t('login.hostUnavailable.title'), { exact: true }).waitFor();
     assert.equal(await page.getByTestId('login-skip-entry').count(), 0);
     assert.equal(await page.getByTestId('login-local-mode').count(), 0);
-    // No action under the text: the panel lays out with its title and body only.
     assert.equal(await panel.getByRole('button').count(), 0);
     await ui.capture('panel', { locator: panel });
   },

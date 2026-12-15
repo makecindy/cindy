@@ -5,22 +5,19 @@ import { sessions, botSessionLinks } from './schema.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSessionRouteLock } from './sessionRouteLock.js';
 
-/** The status writer and owner fence the caller restores through (the desktop: localDb/ipc/sessions.ts). */
 export interface ArchivedTaskRestorePorts<OwnerScope> {
   patchSessionMetaInDb(
     sessionId: string,
     patch: { status: 'active' },
-    options: { routeLockHeld?: boolean; signal?: AbortSignal },
+    options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },
   ): Promise<unknown>;
   captureOwnerScope(): OwnerScope;
   isOwnerScopeCurrent(scope: OwnerScope): boolean;
 }
 
-/** Sending continues an ordinary archived task. Serialize with archive/delete and
- * use the normal status writer so native projection and all clients see active. */
 export async function restoreArchivedTaskForSend<OwnerScope>(
   sessionId: string,
-  options: { routeLockHeld?: boolean; signal?: AbortSignal },
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },
   { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent }: ArchivedTaskRestorePorts<OwnerScope>,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
@@ -43,11 +40,6 @@ export async function restoreArchivedTaskForSend<OwnerScope>(
   else await withSessionRouteLock(sessionId, restore);
 }
 
-/**
- * Routine, channel and group lanes are listed with ordinary tasks (`ordinaryTaskListFilter`)
- * and hold no Profile pointer, so they archive, restore and delete like ordinary tasks.
- * IM/routine triggers resume archived lanes; group triggers create a fresh active lane.
- */
 export async function isTaskListBotLane(db: DbClient['drizzle'], sessionId: string): Promise<boolean> {
   const [link] = await db
     .select({ role: botSessionLinks.role })
@@ -58,4 +50,21 @@ export async function isTaskListBotLane(db: DbClient['drizzle'], sessionId: stri
     ))
     .limit(1);
   return !!link;
+}
+
+export async function assertGenericSessionLifecycleAllowed(
+  db: DbClient['drizzle'],
+  sessionId: string,
+): Promise<void> {
+  const [target] = await db
+    .select({ source: sessions.source })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (target?.source === 'bot' && !(await isTaskListBotLane(db, sessionId))) {
+    throwIpcError(
+      'PRECONDITION_FAILED',
+      'Bot task lifecycle is managed by teammate recovery and history controls',
+    );
+  }
 }

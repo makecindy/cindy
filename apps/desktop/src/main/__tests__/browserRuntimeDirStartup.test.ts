@@ -2,12 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * Chrome --user-data-dir joins CONFIG_DIR at launch. Vite's main bundle
- * require()s @cindy/browser-control-runtime before index.ts body, so the pin
- * must sit after the last userData setPath, refresh the live CONFIG_DIR
- * binding, and happen before dispatch.
- */
 describe('browser runtime dir startup pin', () => {
   const indexSource = readFileSync(resolve(process.cwd(), 'src/main/index.ts'), 'utf8').replace(
     /\r\n/g,

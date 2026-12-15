@@ -108,9 +108,6 @@ describe('Hermes-style Bot roster display', () => {
     expect(botRosterActivityAt(row)).toBe(900);
   });
 
-  // Issue #13461 (unit): remote roster partitioning and stale-key pruning must distinguish
-  // devices for identical bot IDs and keep offline/startup preferences intact while dropping
-  // keys deleted on online hosts or migrated home via companion cloud.
   it('partitions hidden remote bots by device+bot key and sorts hidden rows by recency', () => {
     const result = partitionRemoteBotRoster(
       [
@@ -129,7 +126,6 @@ describe('Hermes-style Bot roster display', () => {
 
   it('prunes migrated-home and malformed keys while preserving absent online-host hide choices', () => {
     const emptyCloud = { enabled: false, selfDeviceId: null, actors: [], demotedBotIds: [] };
-    // Startup/offline empty roster keeps stored keys intact.
     expect(
       pruneHiddenRemoteBotKeys(['mac-1:temporarily-absent', 'offline-mac:cached'], {
         remoteBots: [],
@@ -138,8 +134,6 @@ describe('Hermes-style Bot roster display', () => {
       }),
     ).toEqual(['mac-1:temporarily-absent', 'offline-mac:cached']);
 
-    // Roster absence on an online host (e.g. hidden/archived on home host or >200 limit)
-    // must not wipe local hide choice; migrated cloud companion and malformed keys are pruned.
     expect(
       pruneHiddenRemoteBotKeys(
         ['mac-1:keep', 'mac-1:temporarily-absent', 'offline-mac:keep-offline', 'mac-2:migrated', 'malformed'],

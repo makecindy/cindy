@@ -6,13 +6,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { spawnPiSubagentRunner } from '../piSubagentRunnerHost.js';
+import { exitWhenEventLoopIdle } from '../utilityProcessIdleExit.js';
 
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 
 beforeEach(() => {
-  // Never signal a real PID or run taskkill from this synthetic process fixture.
   vi.spyOn(process, 'kill').mockReturnValue(true);
   vi.mocked(spawnSync).mockReset().mockReturnValue({
     pid: 0, output: [], stdout: '', stderr: '', status: 1, signal: null,
@@ -112,7 +112,6 @@ describe('piSubagentRunnerHost', () => {
   });
 
   it.each(['darwin', 'linux', 'win32'])('signals SIGTERM on %s, falling back when taskkill fails', (platform) => {
-    // Only signal routing is simulated; the synthetic launch layout uses host paths.
     Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
     const child = new FakeUtilityProcess();
     const fork = vi.fn(() => child);
@@ -174,5 +173,23 @@ describe('piSubagentRunnerHost', () => {
       env: {},
     }, fork as never)).toThrow(/paths are invalid/);
     expect(fork).not.toHaveBeenCalled();
+  });
+});
+
+describe('exitWhenEventLoopIdle', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('exits once, only after the loop stayed empty for consecutive samples', () => {
+    vi.useFakeTimers();
+    const samples = [['ProcessWrap'], [], ['Timeout'], [], []];
+    const exit = vi.fn();
+    exitWhenEventLoopIdle({ pollMs: 100, idleSamples: 2, activeResources: () => samples.shift() ?? [], exit });
+
+    vi.advanceTimersByTime(400);
+    expect(exit).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(exit).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1_000);
+    expect(exit).toHaveBeenCalledTimes(1);
   });
 });

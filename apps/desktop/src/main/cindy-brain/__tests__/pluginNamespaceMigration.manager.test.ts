@@ -7,6 +7,7 @@ import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { StableOwnerPostCommitCoordinator } from '../../stableOwnerPostCommit.js';
 import { GhostManager, CINDY_OFFICIAL_GHOST_TRUST, type GhostManagerOptions } from '../GhostManager.js';
+import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from '../repoRoot.js';
 import { fingerprintDirContent } from '../builtinGhostProvisioner.js';
 import { resolveGhostFirstPartyPrivilege } from '../ghostFirstPartyPrivilege.js';
 import {
@@ -25,6 +26,7 @@ import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { installedGhostStoragePart, pluginStoragePart } from '../../../shared/pluginIdentity.js';
 import { pluginInstanceRegistryPath, type PluginInstanceRecord } from '../pluginInstanceRegistry.js';
 import { buildUnconfirmedConfirmationEvidence } from '../pluginInstanceConfirmation.js';
+import { remapMissingPluginSkillProjection, shellQuotePath } from '../../scheduler-host/hookCommandCore.js';
 
 let workDir: string;
 let rootDir: string;
@@ -169,8 +171,6 @@ async function makeCindy(id: string, withSkill = false): Promise<string> {
   });
 }
 
-// Model a released pre-namespace seed receipt, whose provenance is a directory
-// digest rather than the archive digest used by marketplace/manual installs.
 async function approveLegacySeed(id: string): Promise<void> {
   const store = receiptStore(mutateSnapshot);
   const approval = store.read(id);
@@ -185,10 +185,57 @@ async function stampLegacyOrganizationInstall(id = 'hello', withSkill = false): 
   await manager.commitPendingNamespace(id, 'acme', 'market-organization');
 }
 
+it('keeps the cold owner legacy root intact during handoff lookup', () => {
+  let owner = 'a', cache: GhostRepoRootCacheEntry | null = null;
+  const lookup = new GhostManager({ getOwnerContextKey: () => owner,
+    getRootDirForRead: () => cache?.ownerScopeKey === owner ? cache.rootDir : null,
+    getRootDir: () => {
+      cache = resolveCachedGhostRepoRoot(cache, owner, { userDataDir: path.join(workDir, owner),
+        exists: fs.existsSync, rename: fs.renameSync, log: { info() {}, warn() {} } });
+      return cache.rootDir;
+    } });
+  owner = 'b';
+  const root = path.join(workDir, owner), legacy = path.join(root, 'brain');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'sentinel'), 'legacy');
+  const snapshot = () => [root, ...fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()
+    .map(rel => path.join(root, rel))].map(p => {
+    const stat = fs.lstatSync(p, { bigint: true });
+    return [p, stat.ino, stat.mtimeNs, stat.isFile() && fs.readFileSync(p)];
+  });
+  const before = snapshot();
+  expect(lookup.readHandoffStorageKey('art', () => true)).toBeNull();
+  expect(snapshot()).toEqual(before);
+});
+
+it('proves the exact handoff installation before checking session visibility', async () => {
+  await stampLegacyOrganizationInstall();
+  const fresh = await manager.install(await makeCindy('hello', true), { namespace: 'other' });
+  if ('rejection' in fresh) throw new Error(JSON.stringify(fresh.rejection));
+  const visible = (item: InstalledGhost['manifest']) => !!item.skill;
+  expect(manager.readHandoffStorageKey('hello', visible)).toBeNull();
+  const key = installedGhostStoragePart(fresh.ghost);
+  expect(manager.readHandoffStorageKey(key, visible)).toBe(key);
+  const other = await manager.install(await makeCindy('helper'), { namespace: 'acme' });
+  if ('rejection' in other) throw new Error(JSON.stringify(other.rejection));
+  const otherKey = installedGhostStoragePart(other.ghost);
+  await manager.setEnabled(otherKey, false);
+  expect(manager.readHandoffStorageKey('helper', () => true)).toBe(otherKey);
+  const original = fs.lstatSync;
+  const read = vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+    if (String(file) === path.join(rootDir, '_ns', 'other')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return original(file, options as never);
+  });
+  try {
+    manager.listReadOnly();
+    expect(manager.isInstallationScanComplete()).toBe(false);
+    expect(manager.readHandoffStorageKey('hello', () => true)).toBe('hello');
+    expect(manager.readHandoffStorageKey(otherKey, () => true)).toBe(otherKey);
+    expect(manager.readHandoffStorageKey('helper', () => true)).toBeNull();
+  } finally { read.mockRestore(); }
+});
+
 describe('GhostManager namespace migration census', () => {
-  // Unit regression: a persisted pending row outside the census was skipped by
-  // both migration and confirmation. Recover only from positive market facts;
-  // keep the physical instance, approval, enabled state and skill snapshot.
   it.each(['market', 'missing', 'forge-stamped', 'write-failed', 'binding-before-lock', 'binding-before-commit'])('handles an orphan pending record without inventing migration eligibility (evidence=%s)', async (evidence) => {
     const positive = evidence === 'market';
     const bindingChanged = evidence.startsWith('binding-');
@@ -218,8 +265,6 @@ describe('GhostManager namespace migration census', () => {
       classifyPendingNamespace: () => ({ kind: 'commit', namespace: 'acme', basis: 'market-organization' }),
       readUnconfirmedConfirmationEvidence: () => {
         evidenceReads += 1;
-        // Simulate a binding replacement at either async commit boundary.
-        // A matching old package must not confirm the replacement plugin.
         if (bindingChanged && evidenceReads === (evidence === 'binding-before-lock' ? 1 : 2)) {
           const changed = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
           changed.instances.hello.pluginId = 'plugin-b';
@@ -233,8 +278,6 @@ describe('GhostManager namespace migration census', () => {
         };
       },
     });
-    // Waiting for positive evidence must preserve the install without making
-    // the startup coordinator repeatedly scan the entire plugin market.
     const scheduleRetry = vi.fn();
     const startup = new StableOwnerPostCommitCoordinator({
       snapshot: () => ({ scopeKey: 'owner:1', dataOwnerId: 'owner', stable: true }),
@@ -401,7 +444,6 @@ describe('GhostManager namespace migration census', () => {
     fs.writeFileSync(receiptFile, '{');
     expect(() => manager.readApprovedInstallOriginStrict('acme-tool')).toThrow();
     await manager.reconcilePendingRootNamespaces(true);
-    // An invalid receipt is not adopted, so the registry does not project pending.
     expect(manager.list()[0]?.namespaceState).not.toBe('pending');
     expect(manager.list()[0]?.namespace).toBeUndefined();
 
@@ -837,9 +879,6 @@ describe('GhostManager namespace migration census', () => {
     expect(resumed.mock.results[0]?.value).toBe('pending');
   });
 
-  // A background list may precede the resume callback by several awaits. A
-  // cached enabled projection must not restart a resident disabled meanwhile.
-  // Unit: one pending legacy resident; existing tests use only fresh sync lists.
   it('rechecks enabled state before resuming from a prepared background list', async () => {
     await plantLegacyInstall('hello');
     const resumed = vi.fn();
@@ -855,8 +894,6 @@ describe('GhostManager namespace migration census', () => {
     expect(resumed).not.toHaveBeenCalled();
   });
 
-  // Census publication changes namespace eligibility without a content
-  // transaction. A per-refresh view must observe that new registry (unit).
   it('invalidates a background refresh when the census changes without an install mutation', async () => {
     await plantLegacyInstall('hello');
     const read = vi.spyOn(GhostInstallReceiptStore.prototype, 'readAsync');
@@ -887,7 +924,6 @@ describe('GhostManager namespace migration census', () => {
       }),
     });
     await manager.reconcilePendingRootNamespaces(true);
-    // Planted after the empty census. Evidence for a different namespace must not adopt it.
     expect(manager.list()[0]).toMatchObject({ namespace: null, namespaceState: 'unconfirmed' });
     expect(manager.list()[0]?.namespaceState).not.toBe('pending');
     expect(manager.readDeliveryNamespace('hello')).toBeUndefined();
@@ -1206,10 +1242,6 @@ describe('GhostManager namespace migration census', () => {
     expect(fs.existsSync(path.join(rootDir, '_ns', 'acme', 'hello'))).toBe(false);
   });
 
-  // Unit, #9896 / plugin-security-and-authoring §1.1: an old client can remove
-  // receipt.namespace while the registry retains the original instance. Existing
-  // legacy-update cases kept that field and did not exercise a selected instance.
-  // Keep a same-name root beside the legacy organization to catch cross-ns writes.
   it('updates the selected legacy organization after a receipt rewrite without touching a same-name root', async () => {
     await stampLegacyOrganizationInstall();
     await manager.setEnabled('hello', false);
@@ -1239,8 +1271,6 @@ describe('GhostManager namespace migration census', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { namespace: 'acme' } });
   });
 
-  // Unit: package placement alone leaves runtime namespace unavailable. Confirm
-  // only the selected update after its market route commits; other rows stay put.
   it.each(['matching', 'wrong-organization', 'wrong-package', 'replacement', 'unapproved-replacement'] as const)(
     'confirms only the updated instance after fresh %s market evidence', async evidence => {
       const originalPluginId = 'c' + 'e'.repeat(24);
@@ -1955,5 +1985,94 @@ describe('unconfirmed organization recovery', () => {
     ]);
     expect(manager.list().filter((ghost) => ghost.manifest.id === 'hello')).toHaveLength(1);
     expect(fs.existsSync(path.join(state, 'namespace-migration.v1.json'))).toBe(false);
+  });
+
+  it('verifies confirmed plugin logical identity from GhostManager before remapping missing skill hooks', async () => {
+    const owner = 'abae59844621cadf5062';
+    const stateDir = path.join(workDir, 'CindyGlobal', 'owners', owner, 'ghost-install-state');
+    const skillsRoot = path.join(stateDir, 'agent-skills', 'skills');
+    const bareTarget = path.join(skillsRoot, 'hello--demo', 'scripts', 'check.mjs');
+    const rootTarget = path.join(skillsRoot, '_root__hello--demo', 'scripts', 'check.mjs');
+    await fs.promises.mkdir(path.dirname(bareTarget), { recursive: true });
+    await fs.promises.writeFile(bareTarget, '// bare target\n', 'utf8');
+
+    const foreignSkillsRoot = path.join(workDir, 'CindyGlobal-dev2', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+    const missingRootHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, '_root__hello--demo', 'scripts', 'check.mjs'))} --check`;
+    const missingAcmeHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, '_ns__acme__hello--demo', 'scripts', 'check.mjs'))} --check`;
+    const missingBareHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, 'hello--demo', 'scripts', 'check.mjs'))} --check`;
+
+    const dir = path.join(rootDir, 'hello');
+    const declared = manifest('hello', true);
+    const approvedManifest = { ...declared } as InstalledGhost['manifest'];
+    await fs.promises.mkdir(path.join(dir, 'skills', 'demo'), { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify(declared));
+    await fs.promises.writeFile(path.join(dir, 'main.js'), '// ok\n');
+    await fs.promises.writeFile(path.join(dir, 'skills', 'demo', 'SKILL.md'), demoSkillSource);
+    const ownerReceipts = new GhostInstallReceiptStore(() => stateDir, mutateSnapshot);
+    await ownerReceipts.write(
+      createGhostInstallReceipt({
+        manifest: approvedManifest,
+        localeResources: {},
+        enabled: true,
+        trust: {
+          level: 'unverified',
+          publisherSigned: false,
+          publisherVerified: false,
+          reviewed: false,
+        },
+        skillContentSha256: await hashApprovedSkillContent(approvedManifest, dir),
+      }),
+      { skillSourceDir: dir, relId: 'hello' },
+    );
+
+    const ownerManager = createManager({
+      mutateSnapshot,
+      getStateDir: () => stateDir,
+      getOwnerContextKey: () => owner,
+    });
+    const remap = (command: string) =>
+      remapMissingPluginSkillProjection(command, {
+        skillsRoot,
+        resolveStoragePart: (identity) => ownerManager.resolveConfirmedSkillProjectionStoragePart(identity),
+      });
+
+    ownerManager.list();
+    expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: null })).toBeNull();
+    expect(remap(missingRootHook)).toBe(missingRootHook);
+    expect(remap(missingAcmeHook)).toBe(missingAcmeHook);
+
+    await expect(ownerManager.commitPendingNamespace('hello', 'acme', 'market-organization')).resolves.toEqual({ ok: true });
+    expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: null })).toBeNull();
+    expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: 'acme' })).toBe('hello');
+    expect(remap(missingRootHook)).toBe(missingRootHook);
+    expect(remap(missingAcmeHook)).toBe(`node ${shellQuotePath(bareTarget)} --check`);
+    expect(remap(missingBareHook)).toBe(missingBareHook);
+
+    const rootPkg = await makeCindy('hello', true);
+    const installedRoot = await ownerManager.install(rootPkg, { namespace: null });
+    if (!('ghost' in installedRoot)) throw new Error('expected root install to succeed');
+    expect(installedRoot.ghost.instanceKey).toBe('_root__hello');
+    await fs.promises.mkdir(path.dirname(rootTarget), { recursive: true });
+    await fs.promises.writeFile(rootTarget, '// root target\n', 'utf8');
+    expect(remap(missingRootHook)).toBe(`node ${shellQuotePath(rootTarget)} --check`);
+    expect(remap(missingAcmeHook)).toBe(`node ${shellQuotePath(bareTarget)} --check`);
+
+    await expect(ownerManager.setEnabled('_ns/_root/hello', false)).resolves.toEqual({ ok: true });
+    expect(remap(missingRootHook)).toBe(missingRootHook);
+
+    const acmeApproval = ownerReceipts.read('hello');
+    if (acmeApproval.state !== 'approved') throw new Error('expected approved acme receipt');
+    const stripped = { ...acmeApproval.receipt };
+    delete stripped.namespace;
+    await ownerReceipts.write(stripped, { skillSourceDir: dir, relId: 'hello' });
+    expect(remap(missingAcmeHook)).toBe(missingAcmeHook);
+
+    fs.writeFileSync(pluginInstanceRegistryPath(stateDir), JSON.stringify({ schemaVersion: 99, instances: {} }));
+    const blockedManager = createManager({
+      mutateSnapshot,
+      getStateDir: () => stateDir,
+      getOwnerContextKey: () => owner,
+    });
+    expect(blockedManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: 'acme' })).toBeNull();
   });
 });

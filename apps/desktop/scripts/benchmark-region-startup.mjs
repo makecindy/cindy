@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Native startup stage only. Queries geometry, never captures desktop pixels.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
@@ -19,8 +18,6 @@ const results = [];
 try {
   for (const side of ['before', 'after']) {
     const original = await readFile(path.join(side === 'before' ? option('baseline-dir') : root, 'apps/desktop/native/region-screenshot/macos-snapshot.swift'), 'utf8');
-    // Reproduce the rejected batching experiment without changing production.
-    // The measured cold-start improvement was not stable enough to retain it.
     const candidate = side === 'before' ? original : original.replace(
       'emit(["id": id, "windows": onScreenWindows()])',
       'emit(["id": id, "windows": onScreenWindows(), "pid": NSWorkspace.shared.frontmostApplication.map { Int($0.processIdentifier) } ?? NSNull(), "screens": screenInsets()])');

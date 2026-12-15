@@ -5,15 +5,27 @@ import { PluginProtocolError, isoDate, object, string } from './internal/parse.j
 
 export interface PluginCatalogCounts {
   all: number; public: number; organization: number; personal: number;
-  /** Subsets of public. Older catalog responses omit the publisher breakdown. */
   official?: number; community?: number;
+  organizationAdopted?: number;
 }
 export function pluginCatalogPublisherGroup(scope: VisiblePluginSummary['scope'], kind: string | null | undefined) {
   if (scope !== 'public') return null;
   return kind === 'official' ? 'official' : kind === 'personal' ? 'community' : null;
 }
 export type PluginReadPage = Omit<ListPluginsResponse, 'removals'>;
-export interface PluginCatalogPage extends PluginReadPage { counts: PluginCatalogCounts | null }
+export type PluginCatalogFilter = 'official-model-engines';
+export interface PluginCatalogPage extends PluginReadPage {
+  counts: PluginCatalogCounts | null;
+  filterApplied?: PluginCatalogFilter;
+}
+export type PluginRecommendationPublishers = 'official' | 'public';
+export function isPluginRecommendationSource(
+  scope: VisiblePluginSummary['scope'],
+  kind: string | null | undefined,
+  publishers: PluginRecommendationPublishers,
+): boolean {
+  return scope === 'public' && (kind === 'official' || (publishers === 'public' && (kind === 'personal' || kind == null)));
+}
 export interface PluginRecommendations {
   schemaVersion: ListPluginsResponse['schemaVersion'];
   windowStart: string;
@@ -41,7 +53,13 @@ export function parsePluginReadPage(value: unknown, options?: PluginObjectUrlOpt
 
 export function parsePluginCatalogPage(value: unknown, options?: PluginObjectUrlOptions): PluginCatalogPage {
   const raw = object(value, 'response');
-  const page = parsePluginReadPage(raw, options);
+  const page: PluginReadPage & { filterApplied?: PluginCatalogFilter } = parsePluginReadPage(raw, options);
+  if (raw.filterApplied !== undefined) {
+    if (raw.filterApplied !== 'official-model-engines'
+      || page.plugins.some(plugin => plugin.scope !== 'public' || plugin.publisherKind !== 'official'))
+      throw new PluginProtocolError('response.filterApplied 或筛选来源不合法');
+    page.filterApplied = raw.filterApplied;
+  }
   if (raw.counts === null) return { ...page, counts: null };
   const counts = object(raw.counts, 'response.counts');
   const result = {} as PluginCatalogCounts;
@@ -52,20 +70,30 @@ export function parsePluginCatalogPage(value: unknown, options?: PluginObjectUrl
       throw new PluginProtocolError(`response.counts.${key} 不合法`);
     result[key] = count;
   }
+  const adopted = counts.organizationAdopted;
+  if (adopted !== undefined) {
+    if (typeof adopted !== 'number' || !Number.isSafeInteger(adopted) || adopted < 0)
+      throw new PluginProtocolError('response.counts.organizationAdopted 不合法');
+    result.organizationAdopted = adopted;
+  }
   if (result.all !== result.public + result.organization + result.personal
-    || (result.official ?? 0) + (result.community ?? 0) > result.public)
+    || (result.official ?? 0) + (result.community ?? 0) > result.public
+    || (result.organizationAdopted ?? 0) > result.public)
     throw new PluginProtocolError('response.counts 总数不一致');
   return { ...page, counts: result };
 }
 
-export function parsePluginRecommendations(value: unknown, options?: PluginObjectUrlOptions): PluginRecommendations {
+export function parsePluginRecommendations(
+  value: unknown,
+  options?: PluginObjectUrlOptions & { publishers?: PluginRecommendationPublishers },
+): PluginRecommendations {
   const raw = object(value, 'response');
   const page = parsePluginReadPage({ ...raw, nextCursor: null }, options);
   const windowStart = isoDate(raw.windowStart, 'response.windowStart');
   const windowEnd = isoDate(raw.windowEnd, 'response.windowEnd');
   if ('nextCursor' in raw || page.plugins.length > 12
     || Date.parse(windowEnd) - Date.parse(windowStart) !== 86_400_000
-    || page.plugins.some(item => item.scope !== 'public' || item.publisherKind !== 'official'))
+    || page.plugins.some(item => !isPluginRecommendationSource(item.scope, item.publisherKind, options?.publishers ?? 'official')))
     throw new PluginProtocolError('推荐池、来源或统计窗口不合法');
   return { schemaVersion: page.schemaVersion, windowStart, windowEnd, plugins: page.plugins };
 }

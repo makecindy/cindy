@@ -15,11 +15,9 @@ function newer(candidate: string | undefined, current: string | null): boolean {
   for (let i = 0; i < 3; i++) {
     if (a[i] !== b[i]) return a[i] > b[i];
   }
-  // Upstream candidates are stable releases; the same core version supersedes a prerelease.
   return current.split('+', 1)[0].includes('-');
 }
 
-/** One harness, one row. Sources and recovery only appear in the action menu. */
 export function PiKernelVersionRow() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<PiKernelState | null>(null);
@@ -27,17 +25,35 @@ export function PiKernelVersionRow() {
   const [failed, setFailed] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [target, setTarget] = useState<PiKernelInstallRequest | null>(null);
+  const [verifying, setVerifying] = useState<PiKernelInstallRequest | null>(null);
+  const verifyingRef = useRef<PiKernelInstallRequest | null>(null);
   const mounted = useRef(false);
   const generation = useRef(0);
   const checkPending = useRef(false);
   const k = (key: string) => t(`settings.about.piKernel.${key}`);
+  const settle = useRef<(next: PiKernelState) => void>(() => {});
+  settle.current = (next: PiKernelState) => {
+    const request = verifyingRef.current;
+    if (!request || next.operation) return;
+    if (next.error && !next.selectedVersion) return;
+    verifyingRef.current = null;
+    setVerifying(null);
+    if (next.selectedVersion !== request.version) {
+      toast.error(t('settings.about.piKernel.notApplied', { version: request.version }));
+    } else if (next.error) {
+      toast.error(t('settings.about.piKernel.selectionInvalid'));
+    } else {
+      const restart = next.restartRequired || next.currentVersion !== request.version;
+      toast.success(t(`settings.about.piKernel.${restart ? 'restartRequired' : 'installed'}`, { version: request.version }));
+    }
+  };
   const refresh = useCallback(async (check = false) => {
     if (checkPending.current) return;
     const id = ++generation.current;
     if (check) { checkPending.current = true; setChecking(true); }
     try {
       const next = await window.electronAPI.maker.piKernel.getState(check);
-      if (mounted.current && id === generation.current) { setState(next); setFailed(false); }
+      if (mounted.current && id === generation.current) { setState(next); setFailed(false); settle.current(next); }
     } catch {
       if (mounted.current && id === generation.current) setFailed(true);
     } finally {
@@ -49,7 +65,6 @@ export function PiKernelVersionRow() {
     void refresh().then(() => { if (mounted.current) void refresh(true); });
     const onFocus = () => { void refresh(); };
     window.addEventListener('focus', onFocus);
-    // Also observes updates initiated through a managed Pi command.
     const interval = window.setInterval(() => { void refresh(); }, 3_000);
     return () => { mounted.current = false; generation.current++; window.clearInterval(interval); window.removeEventListener('focus', onFocus); };
   }, [refresh]);
@@ -66,25 +81,39 @@ export function PiKernelVersionRow() {
       toast.success(t(`settings.about.piKernel.${next.restartRequired ? 'restartRequired' : 'installed'}`, { version: request.version }));
     } catch (error) {
       const detail = extractIpcError(error);
+      if (detail?.code === 'RESULT_UNKNOWN') {
+        verifyingRef.current = request;
+        if (mounted.current) setVerifying(request);
+        return;
+      }
       const reason = detail?.message.replace(/^\[[A-Z_]+\]\s*/, '');
-      toast.error(k(reason === 'version-changed' ? 'versionChanged' : reason === 'busy' ? 'busy' : 'installFailed'));
+      toast.error(k(reason === 'version-changed' ? 'versionChanged' : reason === 'not-newer' ? 'notNewer'
+        : reason === 'version-unknown' ? 'versionUnknown' : reason === 'busy' ? 'busy' : 'installFailed'));
       if (mounted.current) void refresh(true);
     } finally {
       if (mounted.current) { setInstalling(false); void refresh(); }
     }
   };
-  const busy = installing || !!state?.operation;
+  const busy = installing || !!verifying || !!state?.operation;
   const upstream = state?.upstream.release;
   const official = state?.official.release;
   const checkError = failed || state?.upstream.error || state?.official.error;
-  const update = newer(upstream?.version, state?.currentVersion ?? null);
-  const status = busy ? k(state?.operation?.phase ?? 'lookup') : checking ? k('checking') : checkError ? k('checkFailed') : update ? k('available') : '';
+  const current = state?.currentVersion ?? null;
+  const next = state?.error ? current : state?.nextVersion ?? state?.selectedVersion ?? current;
+  const pendingRestart = !state?.error && !!next && !!current && next !== current;
+  const update = newer(upstream?.version, next);
+  const status = verifying && !state?.operation ? k('verifying')
+    : busy ? k(state?.operation?.phase ?? 'lookup')
+    : checking ? k('checking')
+    : state?.error ? k('selectionInvalid')
+    : pendingRestart ? t('settings.about.piKernel.selectedRestart', { version: next })
+    : checkError ? k('checkFailed') : update ? k('available') : '';
 
   return <>
     <HarnessVersionMenuRow label={t('settings.about.piVersionLabel')} manageLabel={k('manage')} testId="pi-kernel-row"
       version={state?.currentVersion ?? t(`settings.about.version.${state ? 'notReady' : failed ? 'unknown' : 'loading'}`)}
       status={status} pending={busy || checking}>
-      <HarnessVersionMenuItem label={k('update')} version={upstream?.version} disabled={busy || !upstream || (!!state?.currentVersion && !newer(upstream.version, state.currentVersion))} onSelect={() => upstream && setTarget({ source: 'upstream', version: upstream.version })} />
+      <HarnessVersionMenuItem label={k('update')} version={upstream?.version} disabled={busy || !upstream || (!!next && !newer(upstream.version, next))} onSelect={() => upstream && setTarget({ source: 'upstream', version: upstream.version })} />
       <HarnessVersionMenuItem label={k('restore')} version={official?.version} disabled={busy || !official} onSelect={() => official && setTarget({ source: 'official', version: official.version })} />
       <DropdownMenuSeparator />
       <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={busy || checking} onSelect={() => void refresh(true)}>{checking ? k('checking') : k('check')}</DropdownMenuItem>

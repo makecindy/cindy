@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { useIsFocused } from 'expo-router';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { useTeammateRoster } from './useTeammateRoster';
@@ -10,9 +10,6 @@ const RosterContext = createContext<{
 
 const ReadersContext = createContext<((owner: string, active: boolean) => void) | null>(null);
 
-/** Account-scoped data, independent of native screen ownership. Moving between
- * task/private/group screens must not rediscover capabilities or discard the
- * current-epoch collection receipts that authorize legacy group rows. */
 export function HomeRosterStoreProvider({ children }: { children: ReactNode }) {
   const [readers, setReaders] = useState<ReadonlySet<string>>(() => new Set());
   const setReader = useCallback((owner: string, active: boolean) => {
@@ -29,7 +26,6 @@ export function HomeRosterStoreProvider({ children }: { children: ReactNode }) {
   </ReadersContext.Provider>;
 }
 
-/** Visible Homes share one reader; hidden drawers keep data without polling. */
 export function HomeRosterProvider({ children }: { children: ReactNode }) {
   const focused = useIsFocused();
   const setReader = useContext(ReadersContext);
@@ -39,7 +35,6 @@ export function HomeRosterProvider({ children }: { children: ReactNode }) {
     return () => setReader?.(owner, false);
   }, [setReader, owner, focused]);
   if (setReader) return children;
-  // Standalone surfaces and component previews retain their own reader.
   return <RemoteSessionStoreSubscriptionGate enabled={focused}>
     <HomeRosterContent enabled={focused}>{children}</HomeRosterContent>
   </RemoteSessionStoreSubscriptionGate>;
@@ -48,6 +43,17 @@ export function HomeRosterProvider({ children }: { children: ReactNode }) {
 function HomeRosterContent({ children, enabled }: { children: ReactNode; enabled: boolean }) {
   const roster = useTeammateRoster(enabled);
   const groups = useBotGroupRoster(roster.groupTargets, enabled);
-  return <RosterContext.Provider value={{ roster, groups }}>{children}</RosterContext.Provider>;
+  const value = useMemo(() => ({ roster, groups }), [roster, groups]);
+  return <RosterContext.Provider value={value}>{children}</RosterContext.Provider>;
 }
 export const useHomeRoster = () => useContext(RosterContext);
+
+export function useHomeRosterReader(active: boolean) {
+  const setReader = useContext(ReadersContext);
+  const owner = useId();
+  useLayoutEffect(() => {
+    setReader?.(owner, active);
+    return () => setReader?.(owner, false);
+  }, [setReader, owner, active]);
+  return useContext(RosterContext);
+}

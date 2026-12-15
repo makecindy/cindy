@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const holder = vi.hoisted(() => ({ root: '' }));
 
-vi.mock('../../ownerScopedStorage', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(holder.root, ...parts),
+vi.mock('../../../appSessionState', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(holder.root, ...parts),
 }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -126,7 +127,6 @@ describe('inbound file staging', () => {
     const dirA = path.join(accountA, 'telegram', 'sessions', 'same-id');
     fs.mkdirSync(dirA, { recursive: true });
 
-    // 删除后切到账号 B: 当前根目录变了, B 有同 id 的任务附件。
     const previousRoot = holder.root;
     holder.root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-inbound-files-b-'));
     const dirB = path.join(imAttachmentsRoot(), 'telegram', 'sessions', 'same-id');

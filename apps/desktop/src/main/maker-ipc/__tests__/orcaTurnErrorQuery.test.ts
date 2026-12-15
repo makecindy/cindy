@@ -13,13 +13,6 @@ const SESSION_ID = 'worker-session-1';
 
 let sqlite: Database.Database;
 
-/**
- * 最小 DDL:只建这个查询真正引用到的列。
- *
- * ⚠️ id 必须是 TEXT PRIMARY KEY(与生产 schema 一致):SQLite 的隐式 rowid 只有在表没有
- * INTEGER PRIMARY KEY 时才独立存在;写成 `id INTEGER PRIMARY KEY` 会让 id 直接别名
- * rowid,「同毫秒靠插入序定序」这条判据就测不出来了。也不要加 WITHOUT ROWID。
- */
 function createDb(): Database.Database {
   const raw = new Database(':memory:');
   raw.exec(`
@@ -48,11 +41,6 @@ function seedSession(clearedAt: number | null = null): void {
     .run(SESSION_ID, clearedAt);
 }
 
-/**
- * 插入顺序 == SQLite 的 rowid 顺序。
- * 「同毫秒、不同插入序」只能靠 INSERT 的先后造出来(rowid 自增),不能靠 created_at,
- * 也不应该显式指定 rowid。
- */
 function seedMessage(input: {
   id: string;
   role: string;
@@ -93,7 +81,6 @@ describe('readLatestWorkerTurnError', () => {
     });
   });
 
-  // ① 新消息插在 error 之后 → 本轮已经不是那一轮了, 必须返回 null
   it('returns null once a newer message lands after the error row', async () => {
     seedMessage({ id: 'e1', role: 'error', content: { message: 'stale' }, createdAt: 1000 });
     seedMessage({ id: 'm2', role: 'user', content: 'retry', createdAt: 1001 });
@@ -101,7 +88,6 @@ describe('readLatestWorkerTurnError', () => {
     await expect(readLatestWorkerTurnError(SESSION_ID)).resolves.toBeNull();
   });
 
-  // ② 同毫秒靠 rowid 定序: error 后插入 → 它是尾行
   it('orders same-millisecond rows by insertion order — error inserted last wins', async () => {
     seedMessage({ id: 'm1', role: 'user', content: 'go', createdAt: 1000 });
     seedMessage({ id: 'e1', role: 'error', content: { message: 'tail-error' }, createdAt: 1000 });
@@ -112,7 +98,6 @@ describe('readLatestWorkerTurnError', () => {
     });
   });
 
-  // ② 同毫秒靠 rowid 定序: error 先插入 → 被后到的同毫秒行挤掉
   it('orders same-millisecond rows by insertion order — error inserted first loses', async () => {
     seedMessage({ id: 'e1', role: 'error', content: { message: 'stale-error' }, createdAt: 1000 });
     seedMessage({ id: 'm2', role: 'user', content: 'go', createdAt: 1000 });
@@ -120,7 +105,6 @@ describe('readLatestWorkerTurnError', () => {
     await expect(readLatestWorkerTurnError(SESSION_ID)).resolves.toBeNull();
   });
 
-  // ③ rewind 过的 error 行自己不算
   it('ignores an error row that was itself rewound', async () => {
     seedMessage({
       id: 'e1',
@@ -133,7 +117,6 @@ describe('readLatestWorkerTurnError', () => {
     await expect(readLatestWorkerTurnError(SESSION_ID)).resolves.toBeNull();
   });
 
-  // ③ NOT EXISTS 两侧都要 rewind_at IS NULL: 只有后随行被 rewind 时 error 仍是尾行
   it('keeps the error row when only the later row was rewound', async () => {
     seedMessage({ id: 'e1', role: 'error', content: { message: 'boom' }, createdAt: 1000 });
     seedMessage({
@@ -149,7 +132,6 @@ describe('readLatestWorkerTurnError', () => {
     });
   });
 
-  // ④ /clear 边界是严格大于: 等于 cleared_at 的 error 行已不可见
   it('excludes an error row at sessions.cleared_at', async () => {
     sqlite.prepare(`UPDATE sessions SET cleared_at = 1000 WHERE id = ?`).run(SESSION_ID);
     seedMessage({ id: 'e1', role: 'error', content: { message: 'before clear' }, createdAt: 1000 });
@@ -166,8 +148,6 @@ describe('readLatestWorkerTurnError', () => {
     });
   });
 
-  // 与红点查询 listErrorTailPendingRows 的唯一差异: 诊断出口故意不过滤 dismissed,
-  // 用户点过「忽略」不该让「这一轮为什么终止」变成信息缺失。
   it('still reports a dismissed error (deliberate divergence from the red-dot query)', async () => {
     seedMessage({
       id: 'e1',

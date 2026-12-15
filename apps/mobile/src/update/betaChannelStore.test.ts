@@ -172,11 +172,9 @@ describe('betaChannelStore', () => {
     await hydrateBetaChannel();
     expect(isBetaChannel()).toBe(false);
 
-    // 模拟 AsyncStorage.setItem 失败
     vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk full'));
 
     await expect(syncBetaChannel(true)).rejects.toThrow('disk full');
-    // 写入成功前不发布新值，仍保持原来的 stable 状态。
     expect(isBetaChannel()).toBe(false);
   });
 
@@ -184,14 +182,12 @@ describe('betaChannelStore', () => {
     await hydrateBetaChannel();
     expect(isBetaChannel()).toBe(false);
 
-    // release → 开 → 关，两次存储操作都失败。
     vi.mocked(AsyncStorage.setItem)
       .mockRejectedValueOnce(new Error('full'))
       .mockRejectedValueOnce(new Error('full'));
 
     await expect(syncBetaChannel(true)).rejects.toThrow('full');
     await expect(syncBetaChannel(false)).rejects.toThrow('full');
-    // 磁盘仍是 release；内存不得漂移到已开。
     expect(isBetaChannel()).toBe(false);
   });
 
@@ -199,17 +195,14 @@ describe('betaChannelStore', () => {
     await hydrateBetaChannel();
     expect(isBetaChannel()).toBe(false);
 
-    // 第一次开：失败；第二次开（同值）：成功。两次并发在同一个 mutation 队列里。
     vi.mocked(AsyncStorage.setItem)
-      .mockRejectedValueOnce(new Error('full'))  // 第一次失败
-      .mockResolvedValueOnce(undefined);          // 第二次成功
+      .mockRejectedValueOnce(new Error('full'))
+      .mockResolvedValueOnce(undefined);
 
-    // 第二次调用（成功）先入队、第一次失败后到 —— 用两个 promise 同时发起。
     const p1 = syncBetaChannel(true);
     const p2 = syncBetaChannel(true);
     await expect(p1).rejects.toThrow('full');
     await expect(p2).resolves.toBeUndefined();
-    // 磁盘已是 beta（第二次成功落盘）；内存也应为 beta。
     expect(isBetaChannel()).toBe(true);
   });
 });

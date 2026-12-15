@@ -26,20 +26,14 @@ const log = createLogger('maker-ipc:bot-remote-resource');
 
 const localListeners = new Set<(botId: string) => void>();
 
-/** In-process observers of the same invalidation (e.g. cloud companion sync). */
 export function onBotRemoteResourceChanged(listener: (botId: string) => void): () => void {
   localListeners.add(listener);
   return () => { localListeners.delete(listener); };
 }
 
-/**
- * Notify every controller that a host-owned teammate projection must be re-read.
- * `local: false` skips in-process observers: a read position changes no profile or
- * conversation, so it must not wake the cloud mirror and profile upload.
- */
 export function broadcastBotRemoteResourceChanged(botId: string, options: { local?: boolean } = {}): void {
   if (options.local !== false) for (const listener of localListeners) {
-    try { listener(botId); } catch { /* observers never block the broadcast */ }
+    try { listener(botId); } catch { }
   }
   const payload = {
     collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
@@ -66,7 +60,7 @@ export function broadcastBotRemoteResourceChanged(botId: string, options: { loca
   }
 }
 
-const scheduledSessionLookups = new Set<string>();
+const scheduledSessionLookups = new Map<string, ((botId: string) => void) | undefined>();
 
 function isOwnerScopeCurrent(ownerScope: string): boolean {
   try {
@@ -76,13 +70,10 @@ function isOwnerScopeCurrent(ownerScope: string): boolean {
   }
 }
 
-/**
- * Message previews are projected from the canonical Session. Resolve ownership
- * after the persistence stack unwinds so ordinary message hot paths stay O(1).
- */
 export function scheduleBotRemoteResourceChangedForSession(
   sessionId: string,
   ownerScopeAtMutation?: string,
+  notifyCanonicalProfile?: (botId: string) => void,
 ): void {
   let ownerScope: string;
   try {
@@ -91,9 +82,13 @@ export function scheduleBotRemoteResourceChangedForSession(
     return;
   }
   const key = `${ownerScope}\u0000${sessionId}`;
-  if (scheduledSessionLookups.has(key)) return;
-  scheduledSessionLookups.add(key);
+  if (scheduledSessionLookups.has(key)) {
+    if (notifyCanonicalProfile) scheduledSessionLookups.set(key, notifyCanonicalProfile);
+    return;
+  }
+  scheduledSessionLookups.set(key, notifyCanonicalProfile);
   queueMicrotask(() => {
+    const notifyProfile = scheduledSessionLookups.get(key);
     scheduledSessionLookups.delete(key);
     if (!isOwnerScopeCurrent(ownerScope)) return;
     void getDbClient().drizzle
@@ -110,7 +105,10 @@ export function scheduleBotRemoteResourceChangedForSession(
         if (link.role === 'group') {
           const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
           if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
-        } else broadcastBotRemoteResourceChanged(link.botId);
+        } else {
+          broadcastBotRemoteResourceChanged(link.botId);
+          if (link.role === 'canonical') notifyProfile?.(link.botId);
+        }
       })
       .catch((error: unknown) => {
         log.warn('resolve teammate Session invalidation failed', {
@@ -120,11 +118,6 @@ export function scheduleBotRemoteResourceChangedForSession(
   });
 }
 
-/**
- * Roster rows link only open tasks, so archiving or restoring a task changes the rows of the
- * teammates that started it (send_to_session or an old V1 background task) or took it over. Extra rows re-read harmlessly; a missed one
- * would leave the mark stale.
- */
 export function scheduleBotRemoteResourceChangedForFollowedSession(sessionId: string): void {
   let ownerScope: string;
   try {
@@ -142,7 +135,6 @@ export function scheduleBotRemoteResourceChangedForFollowedSession(sessionId: st
     const botIds = new Set(started.map((row) => row.botId));
     const root = ownerScopedUserDataPath();
     await Promise.all(bots.filter(({ id }) => !botIds.has(id)).map(async ({ id }) => {
-      // A damaged store follows nothing (readFollowedTaskIds), so there is no row to refresh.
       const records = await readTaskResponsibilities(root, id).catch(() => ({}));
       if (Object.hasOwn(records, sessionId)) botIds.add(id);
     }));

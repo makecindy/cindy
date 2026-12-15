@@ -11,7 +11,6 @@ import {
   resolveAgentIslandVisibleSessionIdFromPath,
 } from '@/lib/agentIslandVisibleSessionRoute';
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
 
@@ -50,8 +49,6 @@ describe('bot and split route visibility', () => {
     expect(isAgentIslandVisibleSessionOwnedByBotRoute(pathname)).toBe(expected);
   });
 
-  // Unit #11517 regression: one ordinary task beside a companion remains viewed.
-  // Existing coverage assumed task panes disappeared on every companion route.
   it.each(['/bots/mate', '/bots/mate/session/chat', '/bots/groups/group', '/bots/remote/mac/mate'])(
     'keeps one visible task protected on %s', path => {
       expect(resolveAgentIslandVisibleSessionsFromPath(path, ['task-a'])).toEqual(['task-a']);
@@ -65,7 +62,6 @@ describe('bot and split route visibility', () => {
       '/bots/bot-a',
       '/bots/bot-a?settings=1',
       '/bots/bot-a/session/chat-a',
-      // The session settings drawer keeps the chat mounted underneath it.
       '/bots/bot-a/session/chat-a?settings=1',
       '/bots/bot-a/history/history-a',
       '/settings',

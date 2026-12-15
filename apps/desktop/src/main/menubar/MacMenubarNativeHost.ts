@@ -1,11 +1,3 @@
-/**
- * Runs the macOS menu bar helper (SwiftUI status item + panel) and talks to it over
- * newline-delimited JSON on stdin/stdout.
- *
- * Same lifecycle as the Agent Island helper: a `ready` handshake, a bounded number of
- * restarts with backoff, and `suspend()` for when the user turns the menu bar item off.
- */
-
 import { app } from 'electron';
 import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,6 +6,7 @@ import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
 import {
+  MENUBAR_ROUTING_SCOPES,
   MENUBAR_STATUS_TEXT_MODES,
   MENUBAR_USAGE_SCOPES,
   type MenubarHelperMessage,
@@ -60,7 +53,6 @@ export class MacMenubarNativeHost {
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
   private restartAttempts = 0;
   private permanentlyFailed = false;
-  /** Set by stop(): the app is quitting and the helper must never come back. */
   private stopped = false;
   private lifecycleToken = 0;
   private helperBinaryPath: string | null = null;
@@ -76,7 +68,6 @@ export class MacMenubarNativeHost {
     return this.ready && this.child !== null;
   }
 
-  /** Sends the latest view; the helper starts on first publish. */
   publish(view: MenubarView): boolean {
     if (this.permanentlyFailed) return false;
     this.pendingView = view;
@@ -88,7 +79,6 @@ export class MacMenubarNativeHost {
     return true;
   }
 
-  /** Opens the panel under the status item (used by the app menu and deep links). */
   open(): void {
     if (this.permanentlyFailed) return;
     if (this.ready && this.child) {
@@ -112,14 +102,12 @@ export class MacMenubarNativeHost {
     this.suspend();
   }
 
-  /** Gives a helper that hit the restart limit another chance, e.g. when the user turns the item back on. */
   resetFailure(): void {
     if (this.stopped) return;
     this.permanentlyFailed = false;
     this.restartAttempts = 0;
   }
 
-  /** Removes the status item but keeps the host reusable for a later publish. */
   suspend(): void {
     this.lifecycleToken += 1;
     this.clearRestartTimer();
@@ -136,7 +124,6 @@ export class MacMenubarNativeHost {
     try {
       child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
     } catch {
-      // The process may already be gone.
     }
     child.kill();
   }
@@ -154,7 +141,6 @@ export class MacMenubarNativeHost {
     if (this.ready && this.child) return true;
     if (this.starting) return this.starting;
     const starting = this.startChildProcess().finally(() => {
-      // A start abandoned by suspend() must not clear a newer one.
       if (this.starting === starting) this.starting = null;
     });
     this.starting = starting;
@@ -200,7 +186,6 @@ export class MacMenubarNativeHost {
             this.child = null;
             this.ready = false;
           }
-          // Also covers a child from an abandoned start that is no longer current.
           if (!child.killed) child.kill();
         }
         resolve(ok);
@@ -245,8 +230,6 @@ export class MacMenubarNativeHost {
         if (!settled) settle(false);
         log.debug('menu bar helper lost', { reason, code, signal });
         if (wasCurrent && this.pendingView && !this.permanentlyFailed) this.scheduleRestart(code, signal);
-        // The replacement starts with its panel closed. End the visible-panel lease now;
-        // schedule backoff first because clearing its readings can publish a new view.
         if (wasCurrent) this.options.onMessage({ type: 'panel', open: false });
       };
       child.stdin.on('error', (error) => onLost(`stdin: ${error.message}`, null, null));
@@ -344,7 +327,6 @@ export class MacMenubarNativeHost {
   }
 }
 
-/** Validates helper output; the helper is ours, but main never trusts a child process blindly. */
 export function parseHelperMessage(input: unknown): MenubarHelperMessage | null {
   if (!input || typeof input !== 'object') return null;
   const value = input as Record<string, unknown>;
@@ -353,7 +335,7 @@ export function parseHelperMessage(input: unknown): MenubarHelperMessage | null 
     case 'refresh':
     case 'open-app':
     case 'open-provider-settings':
-    case 'open-remote-control-settings':
+    case 'open-device-management':
       return { type: value.type };
     case 'error':
       return { type: 'error', message: typeof value.message === 'string' ? value.message.slice(0, 500) : '' };
@@ -383,6 +365,7 @@ function pickSettingsPatch(raw: Record<string, unknown>): MenubarSettingsPatch {
   if (MENUBAR_STATUS_TEXT_MODES.includes(raw.statusText as never)) patch.statusText = raw.statusText as MenubarSettingsPatch['statusText'];
   if (raw.currency === 'USD' || raw.currency === 'CNY' || raw.currency === 'auto') patch.currency = raw.currency;
   if (MENUBAR_USAGE_SCOPES.includes(raw.scope as never)) patch.scope = raw.scope as MenubarSettingsPatch['scope'];
+  if (MENUBAR_ROUTING_SCOPES.includes(raw.routingScope as never)) patch.routingScope = raw.routingScope as MenubarSettingsPatch['routingScope'];
   return patch;
 }
 
@@ -392,14 +375,11 @@ async function resolveHelperBinary(): Promise<string> {
   return devBinaryPath();
 }
 
-/** The embedded Info.plist gives AppKit an application domain for status-item autosave. */
 async function buildDevHelper(): Promise<void> {
   const source = devSourcePath(HELPER_SOURCE_RELATIVE);
   const binary = devBinaryPath();
   if (!fs.existsSync(source)) throw new Error(`menu bar helper source missing at ${source}`);
   copyDevAssets(path.dirname(source), path.dirname(binary));
-  // A profile keeps its placement across rebuilds without sharing it with release
-  // or another isolated dev instance. Never embed the user's path in metadata.
   const profile = createHash('sha256').update(app.getPath('userData')).digest('hex').slice(0, 24);
   const infoPlist = fs.readFileSync(path.join(path.dirname(source), 'Info.plist'), 'utf8')
     .replace('$(PRODUCT_BUNDLE_IDENTIFIER)', `${CURRENT_APP_ID}.menubar.dev-${profile}`);

@@ -1,0 +1,53 @@
+---
+import CindyWordmark from './CindyWordmark.astro';
+
+const { siteTitle, siteTitleHref, lang } = Astro.locals.starlightRoute;
+const isZh = lang.toLowerCase().startsWith('zh');
+---
+
+<a href={siteTitleHref} class="cindy-site-title" aria-label={siteTitle}>
+  <CindyWordmark class="cindy-nav-logo" />
+  <span class="cindy-title-sep" aria-hidden="true"></span>
+  <span class="cindy-title-badge" aria-hidden="true">{isZh ? 'DOCS · 文档' : 'DOCS'}</span>
+</a>
+
+<style>
+  .cindy-site-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.7rem;
+    text-decoration: none;
+    white-space: nowrap;
+    min-width: 0;
+    color: var(--cindy-fg-strong);
+  }
+  .cindy-site-title :global(.cindy-nav-logo) {
+    height: 1.25rem;
+    width: auto;
+    flex-shrink: 0;
+  }
+  .cindy-title-sep {
+    width: 1px;
+    height: 1rem;
+    background: var(--cindy-line-strong);
+    flex-shrink: 0;
+  }
+  .cindy-title-badge {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 650;
+    letter-spacing: 0.14em;
+    color: var(--cindy-red-text);
+    line-height: 1;
+    padding-top: 1px;
+  }
+  .cindy-site-title:hover .cindy-title-badge {
+    color: var(--cindy-red);
+  }
+  @media (max-width: 34rem) {
+    .cindy-title-sep,
+    .cindy-title-badge {
+      display: none;
+    }
+  }
+</style>

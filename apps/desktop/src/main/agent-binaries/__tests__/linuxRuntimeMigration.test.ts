@@ -62,8 +62,6 @@ afterAll(() => {
 });
 
 describe('legacy managed binary migration', () => {
-  // Unit regression, PR #9481: the real Linux fallback entry bypassed isolated
-  // version probing. Existing migration tests only checked Claude selection.
   it.each([false, true])('isolates Codex fallback verification and cleans up on cancellation=%s', async (cancel) => {
     const binaryPath = fallback.privateBinaryPath(tempDir, 'codex');
     fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
@@ -78,7 +76,6 @@ describe('legacy managed binary migration', () => {
       expect(home).not.toBe(process.env.CODEX_HOME);
       expect(fs.existsSync(home)).toBe(true);
       expect(options.timeout).toBe(15_000);
-      // Reproduce a CLI writing before the caller cancels, without real waits.
       fs.writeFileSync(path.join(home, 'helper'), 'temporary');
       if (cancel) controller.abort();
       expect(options.signal.aborted).toBe(cancel);

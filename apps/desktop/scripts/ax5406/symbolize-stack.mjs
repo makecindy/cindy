@@ -1,7 +1,3 @@
-/** Symbolize DbgEng-unwound PCs using the matching official Electron Breakpad symbols.
- * Usage: node symbolize-stack.mjs dump.dmp stack.txt electron.exe.sym
- * Export-symbol guesses from DbgEng are deliberately discarded.
- */
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { inspectDump } from './inspect-dump.mjs';
@@ -16,7 +12,6 @@ const pcs = [base + BigInt(metadata.faultModule.rva), ...rows.slice(0, -1).map(r
 const frames = pcs.map((pc, i) => ({ frame: i, pc: `0x${pc.toString(16)}`,
   module: pc >= base && pc < base + BigInt(metadata.faultModule.size) ? metadata.faultModule.name : 'other-module',
   rva: Number(pc - base),
-  // Return addresses point past the calling instruction.
   lookup: Number(pc - base) - (i ? 1 : 0), function: null, source: null }));
 const files = new Map();
 let first = true;

@@ -12,6 +12,7 @@ vi.mock('react-i18next', async (original) => ({
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ open, children }: { open: boolean; children: ReactNode }) =>
     open ? <>{children}</> : null,
+  DropdownMenuFixedAnchor: () => null,
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
@@ -23,7 +24,6 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
       {children}
     </button>
   ),
-  // 「打开方式」子菜单:测试只关心顶层菜单项路由,子菜单展开为直接渲染即可。
   DropdownMenuSub: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuSubTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSubContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,

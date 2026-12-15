@@ -49,6 +49,7 @@ vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, us
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => state.owner,
+  subscribeDataOwnerGeneration: () => () => {},
   isDataOwnerPushCurrent: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
     stamp.dataOwnerId === state.owner.dataOwnerId && stamp.ownerGeneration === state.owner.generation,
   isDataOwnerGenerationCurrent: (owner: typeof state.owner) =>
@@ -67,9 +68,9 @@ vi.mock('@/features/cc-agent/hooks/useOrcaLeadWorkerMap', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: (options: { includeArchived: string }) => ({
     sessions:
-      options.includeArchived === 'all' ? (state.history ?? state.sessions) : state.sessions,
-    isLoading: options.includeArchived === 'all' ? state.historyLoading : state.isLoading,
-    error: options.includeArchived === 'all' ? state.historyError : null,
+      options.includeArchived === 'archived' ? (state.history ?? state.sessions) : state.sessions,
+    isLoading: options.includeArchived === 'archived' ? state.historyLoading : state.isLoading,
+    error: options.includeArchived === 'archived' ? state.historyError : null,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -98,6 +99,9 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivityMap: () => state.empty }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
+}));
 
 import { AppBadgeAttentionSync } from '../components/layout/AppBadgeAttentionSync';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
@@ -128,8 +132,6 @@ afterEach(() => {
 });
 
 describe('app badge projection lifecycle', () => {
-  // Existing Dock tests did not verify the island or its read action. One unread local chat
-  // and one offline remote chat must survive task-list loading and use the same read positions (unit).
   it('syncs companion unread independently of task loading and applies owner-fenced island reads', () => {
     const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
     let read!: (chat: AgentIslandCompanionChatRead, stamp: DataOwnerPushStamp) => void;
@@ -166,6 +168,29 @@ describe('app badge projection lifecycle', () => {
     view.rerender(<AppBadgeAttentionSync />);
     expect(set.mock.calls.at(-1)![0].chats[0].unread).toBe(false);
   });
+  it('never sends a blank second line to the island card', () => {
+    const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish,
+      agentIsland: { setCompanionChats: set } });
+    const companion = { avatar: '', avatarColor: 'blue', createdAt: 1, lastMessageAt: 100 };
+    botState.bots = [
+      { ...companion, id: 'user-turn', name: 'Waiting', lastMessageRole: 'user',
+        lastMessagePreview: 'my question', description: '', sessions: [{ id: 'user-turn-chat', role: 'canonical' }] },
+      { ...companion, id: 'blank-preview', name: 'Blank', lastMessageRole: 'assistant',
+        lastMessagePreview: '   ', description: 'Delivery steward', sessions: [{ id: 'blank-chat', role: 'canonical' }] },
+    ];
+    botState.remote = [{ id: 'remote', sessionId: 'remote-chat', deviceId: 'other-computer', name: 'Remote',
+      avatar: '', avatarColor: 'blue', activityAt: 100, lastReplyAt: 100, description: '',
+      preview: ' \u200B ', online: false }];
+    render(<AppBadgeAttentionSync />);
+    const chats = set.mock.calls.at(-1)![0].chats;
+    expect(chats.map(chat => [chat.sessionId, chat.preview])).toEqual([
+      ['user-turn-chat', 'bots.list.startChat'],
+      ['blank-chat', 'Delivery steward'],
+      ['remote-chat', 'bots.list.startChat'],
+    ]);
+  });
+
   it.each(['done', 'awaiting', 'error'])('excludes hidden Make tasks with %s attention while retaining notification deduplication IDs', (kind) => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
     state.sessions = [
@@ -200,15 +225,12 @@ describe('app badge projection lifecycle', () => {
 
   it('keeps publishing the projection when the archived bucket is still loading or broken', () => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
-    // 历史桶只补齐去重目录；它一直 loading / 报错也不得把计入数的投影一次次吞掉，
-    // 否则角标会永久停在最后一次推送的旧值（界面上已经没有未读了）。
     state.historyLoading = true;
     state.historyError = new Error('db busy');
     const view = render(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(
       expect.objectContaining({ count: 3, sessionIds: ['a', 'b', 'c'] }),
     );
-    // 历史桶一直坏着，同一个组件在未读清零后也必须把 0 推下去。
     state.attention = new Map();
     view.rerender(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0 }));
@@ -253,7 +275,6 @@ describe('app badge projection lifecycle', () => {
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
   });
 
-  // commandWork:回合已结束但后台命令(跑测试、构建)仍在工作,与后台子代理同口径只点亮显示。
   it.each(['running', 'starting', 'background', 'commandWork'] as const)(
     'promotes %s workers without broadening operation guards',
     (source) => {
@@ -338,27 +359,69 @@ it('excludes archived group unread state from the app badge', () => {
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
 });
 
-// bot-group-chat.md, section 8.5: group settings must preserve unread while suppressing system reminders.
-// The archived-group case does not exercise a visible, unread group with notifications disabled (unit).
-it('keeps muted group unread in navigation without adding it to the Windows taskbar badge', () => {
-  vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+it('applies group notification settings to macOS Dock badge and sidebar navigation count', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  let group = {
+    id: 'group',
+    archived: false,
+    notificationMode: 'none' as 'all' | 'mentions' | 'none' | undefined,
+    serverUnread: { count: 2, mentioned: false },
+  };
+  botState.groups = [group];
+  botState.unreadGroups = new Set([group.id]);
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const check = (expected: number) => {
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 + expected }));
+    expect(navigation.result.current).toEqual({ tasks: 3, teammates: expected });
+    expect(botState.markRead).not.toHaveBeenCalled();
+    expect(group.serverUnread.count).toBe(2);
+  };
+
+  check(0);
+  group = { ...group, serverUnread: { count: 2, mentioned: true } };
+  botState.groups = [group];
+  check(0);
+
+  group = { ...group, notificationMode: 'mentions' };
+  botState.groups = [group];
+  check(1);
+  group = { ...group, serverUnread: { count: 2, mentioned: false } };
+  botState.groups = [group];
+  check(0);
+
+  group = { ...group, notificationMode: 'all' };
+  botState.groups = [group];
+  check(1);
+  botState.groups = [{ id: 'group', archived: false }];
+  check(1);
+
+  botState.unreadGroups.clear();
+  botState.groups = [{ id: 'group', archived: false }];
+  check(0);
+});
+
+it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and navigation without replaying alerts on unmute', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };
   botState.groups = [group];
   botState.unreadGroups = new Set([group.id]);
   const view = render(<AppBadgeAttentionSync />);
   const navigation = renderHook(useNavigationAttention);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+  expect(navigation.result.current.teammates).toBe(1);
 
   botState.groups = [{ ...group, notificationMode: 'none' }];
   view.rerender(<AppBadgeAttentionSync />);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
-  expect(navigation.result.current.teammates).toBe(1);
+  expect(navigation.result.current.teammates).toBe(0);
 
   state.publish.mockClear();
   botState.groups = [...botState.groups, { id: 'another-muted-group', notificationMode: 'none' }];
   botState.unreadGroups.add('another-muted-group');
   view.rerender(<AppBadgeAttentionSync />);
-  expect(navigation.result.current.teammates).toBe(2);
+  expect(navigation.result.current.teammates).toBe(0);
   expect(state.publish).not.toHaveBeenCalled();
 
   botState.groups = [group, botState.groups[1]];
@@ -367,12 +430,12 @@ it('keeps muted group unread in navigation without adding it to the Windows task
     count: 4,
     windowsHasNewAttention: false,
   }));
+  expect(navigation.result.current.teammates).toBe(1);
 
   botState.groups = [{ ...group, notificationMode: 'none' }];
   botState.unreadGroups.clear();
   view.rerender(<AppBadgeAttentionSync />);
 
-  // A single refresh can include unread that arrived during mute and the unmute.
   botState.groups = [{ ...group, lastReplyAt: 200 }];
   botState.unreadGroups.add(group.id);
   view.rerender(<AppBadgeAttentionSync />);
@@ -380,12 +443,34 @@ it('keeps muted group unread in navigation without adding it to the Windows task
     count: 4,
     windowsHasNewAttention: false,
   }));
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+  expect(navigation.result.current.teammates).toBe(0);
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 2, mentioned: true } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: true,
+  }));
+  expect(navigation.result.current.teammates).toBe(1);
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  botState.groups = [{ ...group, notificationMode: 'all', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: false,
+  }));
 });
 
-// PR #13211: a new unread group must request a Windows flash even when another
-// group is muted in the same refresh. The total alone can stay unchanged (unit).
-it('requests a Windows flash for a new unread group in a mixed refresh', () => {
-  vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unread group in a mixed refresh', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const restored = { id: 'restored', notificationMode: 'none' };
   const silenced = { id: 'silenced', notificationMode: 'all' };
   const arriving = { id: 'arriving', notificationMode: 'all' };

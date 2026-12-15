@@ -1,10 +1,4 @@
-﻿/**
- * foregroundRecoveryDiagnostics.test.ts
- * ---------------------------------------------------------------------------
- * focus / visibility 前台恢复诊断的纯函数测试。
- * 浏览器事件接线保持很薄,这里锁住可观察的快照和清理行为,
- * 不需要挂载完整 Electron renderer。
- */
+﻿
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

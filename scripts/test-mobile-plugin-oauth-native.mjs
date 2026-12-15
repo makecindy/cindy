@@ -1,7 +1,3 @@
-/** Runs the production Swift loopback listener against real local TCP requests.
- * Expo's thin Promise/Record bridge is stubbed; the listener/parser is not copied.
- * All callback material is synthetic and stays in a disposable directory.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

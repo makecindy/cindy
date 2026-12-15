@@ -1,10 +1,3 @@
-/**
- * SidebarIconButton —— 收起侧栏的统一图标按钮。
- * 36×36 圆形点击区、18px 图标；颜色跟随主题。
- * 菜单与搜索触发器复用 SIDEBAR_RAIL_ICON_BUTTON_CLASS，
- * 由 data-state=open 表达展开态。
- */
-
 import type { ReactNode, ButtonHTMLAttributes } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -18,7 +11,6 @@ const RAIL_GEOMETRY = 'h-9 w-9 rounded-full';
 const IDLE = 'text-[hsl(var(--titlebar-icon))] enabled:hover:[--button-face-bg:hsl(var(--sidebar-item-hover))] enabled:active:[--button-face-bg:hsl(var(--sidebar-item-hover))]';
 const ACTIVE = '[--button-face-bg:var(--chat-input-chip-bg)] text-[var(--msg-assistant-text)]';
 
-/** rail 图标钮类名(给 Radix trigger 直接套用):rail 几何(圆钮)+ 同套配色。 */
 export const SIDEBAR_RAIL_ICON_BUTTON_CLASS = cn(
   BTN_BASE,
   RAIL_GEOMETRY,
@@ -29,12 +21,9 @@ export const SIDEBAR_RAIL_ICON_BUTTON_CLASS = cn(
 export interface SidebarIconButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon: LucideIcon;
-  /** aria-label 与可见 tooltip 文案。 */
   label: string;
   active?: boolean;
-  /** 右上角 attention 状态点(如自动化未读)。 */
   showDot?: boolean;
-  /** 状态点语义色,默认 done(绿);有失败未读时传 'error'。 */
   dotTone?: DotTone;
   badge?: ReactNode;
 }

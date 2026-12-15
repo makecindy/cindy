@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { visibleMailAttachments, mailPreviewImages, type GhostCardFormField } from '@cindy/maker-shared/ghost-card-form';
 import { MailHtmlPreview } from './MailHtmlPreview';
 
-/** Historical snapshots are readable text, never a second composer. */
 export function GhostMailHistory({ fields, legacy = false }: { fields: GhostCardFormField[]; legacy?: boolean }) {
   const { t } = useTranslation();
   const values = Object.fromEntries(fields.map(field => [field.name, field.value]));

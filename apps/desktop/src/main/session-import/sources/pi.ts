@@ -1,19 +1,8 @@
-/**
- * Pi 来源适配器（原生续做）。
- *
- * - 历史：`~/.pi/agent/sessions/--<目录>--/<时间>_<编号>.jsonl`（可被 PI_CODING_AGENT_SESSION_DIR
- *   或 settings.json 的 sessionDir 改写）。格式有公开文档与版本号（v3）：首行 session 头，
- *   其后每条记录带 id / parentId 组成一棵树，分支都在同一个文件里；
- * - 显示：取当前分支（最后一条记录沿 parentId 回到根）；
- * - 复制：放进 Cindy 的 pi-agent-home，只改写首行的编号与工作目录，整棵树原样保留；
- *   Cindy 用文件绝对路径作为 Pi 的续做编号。
- */
-
 import { createReadStream, promises as fsp, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath.js';
 
 import { migrationNativeContext } from '../../session-share/migrationNativeContext.js';
 import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
@@ -23,33 +12,34 @@ import type {
   NormalizedImage,
   NormalizedMessage,
   ReadContext,
+  ScanContext,
   SourceAdapter,
   SourceListResult,
   SourceSession,
   VerifyOutcome,
 } from '../types.js';
-import { blocksText, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
+import { blocksText, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
   file: string;
 }
 
-function piSessionRoots(): string[] {
+function piSessionRoots(homeDir = os.homedir()): string[] {
   const roots = new Set<string>();
   if (process.env.PI_CODING_AGENT_SESSION_DIR) roots.add(path.resolve(process.env.PI_CODING_AGENT_SESSION_DIR));
-  const agentDir = path.join(os.homedir(), '.pi', 'agent');
+  const agentDir = path.join(homeDir, '.pi', 'agent');
   roots.add(path.join(agentDir, 'sessions'));
   try {
     const settings = JSON.parse(readFileSync(path.join(agentDir, 'settings.json'), 'utf-8')) as unknown;
     if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
-      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, os.homedir())));
+      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, homeDir)));
     }
-  } catch { /* 没有 settings.json */ }
+  } catch { }
   return [...roots];
 }
 
 export function cindyPiAgentHome(): string {
-  return path.join(app.getPath('userData'), 'pi-agent-home');
+  return path.join(getUserDataDir(), 'pi-agent-home');
 }
 
 interface PiEntry {
@@ -59,7 +49,6 @@ interface PiEntry {
   raw: Record<string, unknown>;
 }
 
-/** 读整棵树并取当前分支（最后一条可续接的记录沿 parentId 回到根）。 */
 async function activeBranch(file: string, ctx?: ReadContext): Promise<{ header: Record<string, unknown> | null; path: PiEntry[] }> {
   const entries = new Map<string, PiEntry>();
   let header: Record<string, unknown> | null = null;
@@ -101,7 +90,6 @@ function piText(content: unknown): string {
   return content.filter((b) => isRecord(b) && b.type === 'text' && typeof b.text === 'string').map((b) => (b as { text: string }).text).join('\n\n');
 }
 
-/** Pi 分支上的一条记录 → Cindy 消息（与 Cindy 自己的 Pi 树重建同口径）。 */
 export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMessage[] {
   if (entry.type !== 'message' || !isRecord(entry.raw.message)) return [];
   const m = entry.raw.message;
@@ -142,24 +130,32 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   return [];
 }
 
-async function list(): Promise<SourceListResult> {
+async function list(ctx: ScanContext): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let unreadableCount = 0;
-  const cindyHome = path.resolve(cindyPiAgentHome());
-  for (const root of piSessionRoots()) {
-    if (path.resolve(root).startsWith(cindyHome)) continue;
+  const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
+  for (const root of piSessionRoots(ctx.homeDir)) {
+    if (cindyHome && path.resolve(root).startsWith(cindyHome)) continue;
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
+      let ranByCindy = false;
       for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
         const obj = parseJsonLine(line);
-        if (obj?.type === 'session_info' && str(obj.name)) { title = str(obj.name); break; }
-        if (!title && obj?.type === 'message' && isRecord(obj.message) && obj.message.role === 'user') {
-          const t = piText(obj.message.content).trim();
-          if (t) title = makeTitle(t, '');
+        if (obj?.type === 'session_info' && str(obj.name)) {
+          title = str(obj.name);
+        } else if (obj?.type === 'message' && isRecord(obj.message)) {
+          if (obj.message.role === 'user') {
+            const raw = piText(obj.message.content);
+            if (!ranByCindy && hasCindyInjection(raw)) ranByCindy = true;
+            if (!title && raw.trim()) title = makeTitle(raw.trim(), '');
+          } else if (obj.message.role === 'assistant' && !ranByCindy && hasCindyToolCall(obj.message.content)) {
+            ranByCindy = true;
+          }
         }
+        if (title && ranByCindy) break;
       }
       const version = Number(header.version ?? 1);
       sessions.push({
@@ -173,6 +169,7 @@ async function list(): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
+        ...(ranByCindy ? { ranByCindy: true } : {}),
       });
     }
   }
@@ -185,7 +182,6 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   for (const entry of branch.path) yield* parsePiEntry(entry, session.sourceSessionId);
 }
 
-/** 副本编号按账号 + 目标任务 + 原编号生成（见 Claude Code 的同名说明）。 */
 function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: string; target: string } {
   const newId = migrationNativeContext(
     `session-import:pi:${ctx.ownerId ?? ''}:${ctx.cindySessionId}:${sourceSessionId}`,
@@ -197,7 +193,7 @@ function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: str
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const { file } = JSON.parse(session.locator) as PiLocator;
   const { newId, target } = importedPiFile(session.sourceSessionId, ctx);
-  await writeMigratedTranscript(createReadStream(file), target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() });
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent);
   return { sdkSessionId: target };
 }
 

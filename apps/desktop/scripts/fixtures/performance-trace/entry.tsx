@@ -36,7 +36,6 @@ function Entry() {
     if (ctx.case === 'recording' || ctx.case.endsWith('-menu')) return;
     if (ctx.case === 'default' || ctx.case.startsWith('reopened')) openPerformanceTrace();
     else {
-      // A completed capture pushes ready; merely reading a previous result does not.
       for (const listener of listeners) listener(state);
     }
   }, []);

@@ -9,8 +9,6 @@ import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
-// Tier 1: two chats in a real bridge snapshot share a search term. The live REST
-// scope tests do not cover this SQLite join or the archive's digest-based cache.
 it('searches only the bound chat and returns its cached original from a read-only snapshot', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-im-archive-'));
   try {

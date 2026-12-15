@@ -24,7 +24,6 @@ const CACHE_MS = 1_000;
 const measured = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 
-/** Shared sampling is bounded to one snapshot; plugin totals are never cached across callers. */
 export function createGhostResourceUsageReader(ports: Ports) {
   function readMetrics(): ReturnType<typeof app.getAppMetrics> | null {
     try {
@@ -34,8 +33,6 @@ export function createGhostResourceUsageReader(ports: Ports) {
     }
   }
   async function sample() {
-    // Electron's first CPU read is always zero. Prime it before localStatus's existing
-    // 200ms CPU interval, so the final read is recent without adding another timer.
     const primedProcesses = new Map<number, number>();
     for (const metric of readMetrics() ?? []) {
       if (
@@ -133,7 +130,6 @@ export function createGhostResourceUsageReader(ports: Ports) {
       data.pagesComplete &&
       ownPages.some((page) => page.logicId === id) &&
       [...pids].every((pid) => Number.isSafeInteger(pid) && pid > 0) &&
-      // A shared renderer cannot be apportioned exactly; never return another instance's usage.
       !data.pages.some((page) => pids.has(page.pid) && !ownPageSet.has(page));
     const pluginMetrics = [...pids].map((pid) =>
       data.metrics?.find((metric) => metric.pid === pid),
@@ -147,7 +143,6 @@ export function createGhostResourceUsageReader(ports: Ports) {
       return kb === null ? null : measured(kb * 1024);
     };
     const cpuPercent = (metric: NonNullable<typeof data.metrics>[number] | undefined) => {
-      // A new/reused PID was not primed; its sentinel zero is not a measured idle value.
       if (
         !metric ||
         !data.primedProcesses.has(metric.pid) ||

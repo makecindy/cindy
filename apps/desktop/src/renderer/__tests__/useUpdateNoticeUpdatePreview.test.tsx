@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useUpdateNotice().onOpenVersion —— UpdateBanner 的「装前预览」入口。
- *
- * 契约:聚合 `(已装版本, 待装版本]` 这个区间 —— 跨了几版就显示几块,普通单版本升级就一块;
- * 不带已装版本本身,也不带它之前的历史(那是火焰按钮的活)。复用 auto 的布局契约(整段预加载、
- * 无懒加载历史、无版本跳转器),但 dismiss 不推进 lastReadVersion —— 否则重启装完后真正的
- * 自动公告就再也不弹了。
- *
- * 同时钉住:火焰按钮的完整历史路径不受本次改动影响。
- */
-
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -60,7 +49,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-/** 设定「已装版本」,并让自动弹窗路径静默(lastRead === appVersion 时 effect 直接 return)。 */
 function setInstalled(version: string) {
   (window as unknown as { electronAPI: unknown }).electronAPI = { appVersion: version };
   localStorage.setItem(STORAGE_KEY, version);
@@ -93,7 +81,6 @@ describe('useUpdateNotice onOpenVersion — pre-install preview', () => {
     await waitFor(() => expect(result.current.open).toBe(true));
     expect(result.current.mode).toBe('auto');
     expect(result.current.releaseNotes?.map((n) => n.version)).toEqual(['1.4.2']);
-    // auto 布局契约:没有懒加载历史列表,也就没有版本跳转器。
     expect(result.current.allVersions).toBeNull();
   });
 
@@ -187,7 +174,6 @@ describe('useUpdateNotice onOpenVersion — pre-install preview', () => {
   it('dedupes a double click before the dialog has opened', async () => {
     const { result } = renderHook(() => useUpdateNotice());
 
-    // 同一 tick 两次点击:`open` 还是 false,只有同步 ref 拦得住第二次。
     act(() => {
       result.current.onOpenVersion('1.4.2');
       result.current.onOpenVersion('1.4.2');
@@ -200,7 +186,6 @@ describe('useUpdateNotice onOpenVersion — pre-install preview', () => {
 
   it('opens with the pending version alone when the index hangs past its budget', async () => {
     setInstalled('1.3.9');
-    // index 永不 resolve —— 模拟 CDN 挂住(真实链路要等满 15s 超时)。
     mocks.fetchReleaseNotesIndex.mockReturnValue(new Promise(() => {}));
     vi.useFakeTimers();
     try {
@@ -208,7 +193,6 @@ describe('useUpdateNotice onOpenVersion — pre-install preview', () => {
 
       act(() => { result.current.onOpenVersion('1.4.2'); });
 
-      // 预算到点前不该开:in-between 版本还有希望赶上。
       await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
       expect(result.current.open).toBe(false);
 
@@ -225,8 +209,6 @@ describe('useUpdateNotice onOpenVersion — pre-install preview', () => {
 
     act(() => { result.current.onOpenVersion('1.4.2'); });
     await waitFor(() => expect(result.current.open).toBe(true));
-    // CI 41177892495: complete the real hook's delayed exit cleanup before
-    // jsdom teardown; prior dismiss assertions left a live 200ms callback.
     vi.useFakeTimers();
     act(() => { result.current.dismiss(); });
 
@@ -401,8 +383,6 @@ describe('useUpdateNotice automatic popup', () => {
     await waitFor(() => expect(result.current.open).toBe(true));
     localeState.current = 'ja';
     rerender();
-    // Keep the locale-response assertions before the exit animation completes,
-    // then drain that callback using virtual time instead of leaking it to CI.
     vi.useFakeTimers();
     act(() => { result.current.dismiss(); });
     expect(result.current.open).toBe(false);

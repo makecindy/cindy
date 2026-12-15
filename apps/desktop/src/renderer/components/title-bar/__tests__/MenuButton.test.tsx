@@ -39,8 +39,6 @@ afterEach(() => {
 });
 
 describe('MenuButton tooltip and dropdown interaction', () => {
-  // Review: secondary windows mount the shared menu but no PerformanceTrace host.
-  // Unit: the real startup URL flag must hide this dead action, retaining other menu entries.
   it('does not offer performance tracing in a secondary window', async () => {
     window.history.replaceState(null, '', '/?secondaryWindow=1');
     const user = userEvent.setup();
@@ -49,10 +47,6 @@ describe('MenuButton tooltip and dropdown interaction', () => {
     expect(screen.queryByRole('menuitem', { name: 'performanceTrace.title' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'titleBar.menuItems.resourceUsage' })).toBeTruthy();
   });
-  // Unit: real menu/dialog lifecycle; reopening a completed capture must offer a new recording,
-  // not imply the previous report was just created. The former start-only case missed this.
-  // Minimal regression: stop, enter a note, close, reopen from the menu.
-  // Standalone Vitest: 3.36s on Windows (2026-10-29), test execution 1.82s.
   it('starts a new recording on menu reentry while keeping the previous report accessible', async () => {
     let state: PerformanceTraceState = {
       phase: 'idle',
@@ -128,5 +122,31 @@ describe('MenuButton tooltip and dropdown interaction', () => {
 
     expect(screen.getByRole('menu')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+  });
+
+  it('exposes command palette and shortcut cheatsheet entries with dynamic shortcuts', async () => {
+    const { subscribeDesktopShortcutCommand } = await import('@/lib/desktopShortcutCommands');
+    const dispatched: string[] = [];
+    const unsub = subscribeDesktopShortcutCommand((cmd) => {
+      dispatched.push(cmd.type);
+      return true;
+    });
+    try {
+      const user = userEvent.setup();
+      render(<MenuButton />);
+      await user.click(screen.getByRole('button', { name: 'titleBar.menu' }));
+      const paletteItem = screen.getByRole('menuitem', {
+        name: 'settings.shortcuts.items.command-palette.label',
+      });
+      const cheatItem = screen.getByRole('menuitem', {
+        name: 'settings.shortcuts.items.shortcut-cheatsheet.label',
+      });
+      expect(paletteItem.textContent).toMatch(/K$/);
+      expect(cheatItem.textContent).toMatch(/\/$/);
+      await user.click(paletteItem);
+      expect(dispatched).toEqual(['open-command-palette']);
+    } finally {
+      unsub();
+    }
   });
 });

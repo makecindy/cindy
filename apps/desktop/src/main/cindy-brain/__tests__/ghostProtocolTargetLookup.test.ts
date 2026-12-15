@@ -1,17 +1,13 @@
-/**
- * cindy-ghost:// 请求的目标复核（#5983）：每个面板资源请求前后各复核一次目标，
- * /wake 也要查一次。用生产里接到协议 handler 的回调 + 真实 GhostManager，
- * 装多个插件，断言稳定注册后的目标请求只读目标实例，不因其他插件做全量扫描；
- * 同时守住实例隔离和失效语义。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
 
 import { ghostPartition, ghostWebviewEntryPaths, type InstalledGhost } from '../../../shared/ghost.js';
 import { installedGhostMutationTargetToken } from '../../../shared/pluginIdentity.js';
 import { GhostManager, type GhostManagerOptions } from '../GhostManager.js';
+import { isGhostAvailableForSessionIn } from '../ghostAvailability.js';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from '../ghostWebviewPartition.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
@@ -31,7 +27,6 @@ const mutateSnapshot: NonNullable<GhostManagerOptions['mutateSnapshot']> = async
   await runGhostSnapshotWorkerRequest(request, parentDir);
 };
 
-/** Each setup owns its async continuation and drains it before deleting its files (#8991). */
 function createProtocolFixture() {
   const workDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-protocol-target-')));
   const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts'), mutateSnapshot });
@@ -66,8 +61,6 @@ function createProtocolFixture() {
     await installTarget();
     manager.list();
   })();
-  // A timed-out beforeEach is still running. Teardown owns this promise even
-  // if Vitest has already moved on; a failed setup must still release its files.
   async function cleanup(): Promise<void> {
     await ready.catch(() => {});
     await fs.promises.rm(workDir, { recursive: true, force: true });
@@ -133,8 +126,6 @@ describe('cindy-ghost:// target lookup', () => {
     expect(expected).not.toBeNull();
     const list = vi.spyOn(manager, 'list');
     const readdir = vi.spyOn(fs, 'readdirSync');
-    // A panel open loads dozens of static files; each request checks its
-    // target before it runs and again before it answers.
     for (let request = 0; request < 40; request += 1) {
       expect(store.isTargetCurrent(TARGET, expected)).toBe(true);
       expect(store.isTargetCurrent(TARGET, expected)).toBe(true);
@@ -178,7 +169,6 @@ describe('cindy-ghost:// target lookup', () => {
     expect(root).not.toBe(organization);
     expect(store.isTargetCurrent(rootKey!, organization)).toBe(false);
     expect(store.isTargetCurrent(TARGET, root)).toBe(false);
-    // The bare plugin id names two installs, so it opens neither.
     expect(store.captureTarget('canvas')).toBeNull();
   });
 
@@ -213,10 +203,169 @@ describe('cindy-ghost:// target lookup', () => {
     expect(store.captureTarget('other-0')).not.toBeNull();
     expect(list).toHaveBeenCalled();
   });
+
+  it('checks target, oauth connect target, kv guard, and logged-out availability without projecting sources or seed roots', async (context) => {
+    const fixture = fixtures.get(context)!;
+    let sourceCalls = 0;
+    let seedChecks = 0;
+    let sessionAvailable = true;
+    const instrumentedManager = new GhostManager({
+      getRootDir: () => path.join(fixture.workDir, 'ghosts'),
+      mutateSnapshot,
+      sourcesForInstance: () => {
+        sourceCalls += 1;
+        return {};
+      },
+      isTrustedBundledId: () => {
+        seedChecks += 1;
+        return false;
+      },
+    });
+    try {
+      const oauthDecl = {
+        authorizeUrl: 'https://accounts.example.test/authorize',
+        tokenUrl: 'https://accounts.example.test/token',
+        clientId: 'client-1',
+        scopes: ['email'],
+        redirectPort: 14567,
+      };
+      const oauthPkg = await writeTestCindyPackage(path.join(fixture.workDir, 'oauth-account-plugin.cindy'), {
+        schemaVersion: 3,
+        minCindyVersion: '0.1.0',
+        id: 'oauth-account',
+        name: 'OAuth Account Plugin',
+        version: '1.0.0',
+        kind: 'chip',
+        entry: 'main.js',
+        settingsHtml: 'settings.html',
+        tools: [{ name: 'ping', description: 'ping' }],
+        cindy: { image: ['generate'] },
+        network: {
+          hosts: ['accounts.example.test'],
+          secrets: [{
+            key: 'account',
+            label: 'Account',
+            source: 'oauth',
+            inject: { header: 'Authorization', format: 'Bearer {value}' },
+            oauth: oauthDecl,
+          }],
+        },
+      }, { 'main.js': '// ok\n', 'settings.html': '<!doctype html>' });
+      const installedOauth = await instrumentedManager.install(oauthPkg);
+      expect(installedOauth).toMatchObject({ ghost: { instanceKey: expect.any(String) } });
+      if (!('ghost' in installedOauth)) throw new Error('expected oauth install');
+      const oauthKey = installedOauth.ghost.instanceKey!;
+
+      instrumentedManager.list();
+      const kvRead = vi.fn(() => ({ theme: 'dark' }));
+      let capturedOauthOpts: {
+        isConnectTargetCurrent: (ghostId: string, secretKey: string, decl: unknown, expected?: string | null) => boolean;
+      } | null = null;
+      const callbacks = createGhostProductionCallbacks<{
+        store: TargetStore & { read(ghostId: string): Record<string, unknown> };
+        getGhostOauthAccountManager: () => unknown;
+      }>({
+        functions: ['availableGhosts', 'findGhostForInstanceId', 'ghostInstallMutationTargetFor', 'getGhostOauthAccountManager'],
+        variables: ['ghostInstalled'],
+        initialize: 'let ghostOauthManagerSingleton = null;',
+        callbacks: { store: ['setGhostKvStore'] },
+      })({
+        getGhostManager: () => instrumentedManager,
+        isAppSessionBoundaryPending: () => false,
+        getAppCapabilities: () => ({ canUseCindyAccountServices: true }),
+        isGhostAvailableForActiveSession: () => sessionAvailable,
+        activeOwnerScopeKey: () => fixture.owner,
+        installedGhostMutationTargetToken,
+        isDeepStrictEqual,
+        ghostKv: { read: kvRead, write: vi.fn() },
+        getGhostSetupChangeBus: () => ({ emit: vi.fn() }),
+        GhostOauthAccountManager: class {
+          constructor(opts: typeof capturedOauthOpts) { capturedOauthOpts = opts; }
+        },
+        ghostReusableConnectionSources: () => [],
+        ghostReusableConnectionSource: () => null,
+        ownerScopedUserDataPath: (...parts: string[]) => path.join(fixture.workDir, ...parts),
+        readGhostSecret: () => null,
+        readGhostSecretStrict: () => null,
+        storeGhostSecret: () => true,
+        removeGhostSecret: () => {},
+        createGhostOauthBrokerClient: () => ({}),
+        hasLoginToken: () => false,
+        serverApiFetch: async () => ({}),
+        getClientEndpoint: () => 'https://api.example.test',
+        shell: { openExternal: async () => {} },
+        guardedOutboundFetch: async () => new Response(),
+        withActiveOwnerGhostOauthMutationLock: async (_id: string, fn: () => unknown) => fn(),
+        isGhostTokenBrokerAuthorized: () => false,
+        broadcastGhostsChanged: () => {},
+        broadcastGhostHostNotice: () => {},
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      });
+      callbacks.getGhostOauthAccountManager();
+      expect(capturedOauthOpts).not.toBeNull();
+
+      const rootKey = instrumentedManager.list().find((ghost) => ghost.manifest.id === 'canvas' && ghost.instanceKey !== TARGET)?.instanceKey;
+      expect(rootKey).toBeDefined();
+      const fullToken = installedGhostMutationTargetToken(
+        instrumentedManager.findInstalledInstance(TARGET)!,
+        fixture.owner,
+      );
+      sourceCalls = 0;
+      seedChecks = 0;
+
+      const captured = callbacks.store.captureTarget(TARGET);
+      expect(captured).toBe(fullToken);
+      for (let index = 0; index < 10; index += 1) {
+        expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(true);
+        expect(callbacks.store.read(TARGET)).toEqual({ theme: 'dark' });
+      }
+      expect(callbacks.store.captureTarget(rootKey!)).not.toBe(captured);
+
+      const oauthToken = callbacks.store.captureTarget(oauthKey);
+      expect(oauthToken).not.toBeNull();
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, oauthToken)).toBe(true);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, undefined)).toBe(true);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', { ...oauthDecl, clientId: 'other' }, oauthToken)).toBe(false);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, 'stale-token')).toBe(false);
+
+      const findSpy = vi.spyOn(instrumentedManager, 'findInstalledInstance');
+      try {
+        expect(isGhostAvailableForSessionIn(instrumentedManager, oauthKey)).toBe(false);
+        expect(isGhostAvailableForSessionIn(instrumentedManager, TARGET)).toBe(true);
+        expect(findSpy).not.toHaveBeenCalled();
+      } finally {
+        findSpy.mockRestore();
+      }
+
+      expect(sourceCalls).toBe(0);
+      expect(seedChecks).toBe(0);
+
+      sessionAvailable = false;
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, oauthToken)).toBe(false);
+      expect(callbacks.store.read(TARGET)).toEqual({});
+      sessionAvailable = true;
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(true);
+
+      const receiptPath = path.join(fixture.workDir, 'ghosts-install-state', '_ns', 'acme', 'canvas.json');
+      const rawReceipt = fs.readFileSync(receiptPath, 'utf8');
+      const parsed = JSON.parse(rawReceipt) as { revision: string };
+      const flipped = `${parsed.revision.slice(0, -1)}${parsed.revision.endsWith('a') ? 'b' : 'a'}`;
+      const tampered = rawReceipt.replace(parsed.revision, flipped);
+      expect(tampered.length).toBe(rawReceipt.length);
+      fs.writeFileSync(receiptPath, tampered, 'utf8');
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
+
+      fs.rmSync(receiptPath, { force: true });
+      expect(callbacks.store.captureTarget(TARGET)).toBeNull();
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
+      expect(callbacks.store.read(TARGET)).toEqual({ theme: 'dark' });
+    } finally {
+      instrumentedManager.disposeNotificationIndex();
+    }
+  });
 });
 
-// #8991: the original six cases only exercise sequential hooks. This unit
-// regression uses real GhostManager installs and controls just one completion.
 describe('protocol fixture lifecycle regression (#8991)', () => {
   it('drains an abandoned setup without writing into the next fixture', async () => {
     const install = GhostManager.prototype.install;
@@ -235,13 +384,10 @@ describe('protocol fixture lifecycle regression (#8991)', () => {
       return result;
     });
     const abandoned = createProtocolFixture();
-    // Observe a rejection immediately, including when an assertion below fails.
     const abandonedResult = abandoned.ready.then(() => null, (error: unknown) => error);
     let next: ReturnType<typeof createProtocolFixture> | undefined;
     let cleanup: Promise<void> | undefined;
     try {
-      // Packaging or the first install can reject before the held completion
-      // signal. Propagate that setup error instead of waiting until timeout.
       await Promise.race([pending, abandoned.ready]);
       const abandonedDirectory = abandoned.workDir;
       cleanup = abandoned.cleanup();
@@ -264,8 +410,6 @@ describe('protocol fixture lifecycle regression (#8991)', () => {
       release();
       try {
         await abandonedResult;
-        // Observe an already-started cleanup without awaiting its rejection
-        // before attempting the next fixture. Retain every deletion error.
         const results = await Promise.allSettled([
           cleanup ?? abandoned.cleanup(),
           next?.cleanup(),

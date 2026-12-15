@@ -8,10 +8,39 @@ export default {
   },
   real: 'Production MessageStream and subagent ConversationStream, Markdown, native wheel scrolling',
   notCovered: 'Host transcript transport, model execution, mobile',
-  cases: { default: { about: '300 historical main-thread messages' }, subagent: { about: '300 historical subagent replies' }, tools: { about: 'Expanded 300-step work group' }, header: { about: 'Reading position after the preceding thread header shrinks' } },
+  cases: {
+    default: { about: '300 historical main-thread messages' },
+    subagent: { about: '300 historical subagent replies' },
+    tools: { about: 'Expanded 300-step work group' },
+    header: { about: 'Reading position after the preceding thread header shrinks' },
+    'companion-navigation': {
+      about: 'Preview a question in companion chat, jump to its message and disable navigation',
+      viewport: { width: 1280, height: 800 },
+    },
+  },
   async check(page, ui) {
     const scroll = page.locator('[data-scroll-container]').first();
     await scroll.waitFor();
+    if (ui.case === 'companion-navigation') {
+      const ticks = page.locator('[data-message-nav-index]');
+      const tick = ticks.nth(1);
+      await page.waitForFunction(() => document.querySelector('[data-message-client-id="reply-22"]'));
+      await ui.capture('conversation');
+      assert.equal(await ticks.count(), 12);
+      await tick.hover();
+      await page.locator('[data-radix-popper-content-wrapper]').getByText(/检查记录 2(?:\s|$)/).first().waitFor();
+      await ui.capture('preview');
+      await tick.click();
+      await page.waitForFunction(() => {
+        const row = document.querySelector('[data-message-client-id="reply-2"]');
+        const root = document.querySelector('[data-scroll-container]');
+        return row && root && Math.abs(row.getBoundingClientRect().top - root.getBoundingClientRect().top) < 40;
+      });
+      await page.getByRole('switch').click();
+      await tick.waitFor({ state: 'detached' });
+      assert.equal(await ticks.count(), 0);
+      return;
+    }
     if (ui.case === 'header') {
       await scroll.hover();
       await page.mouse.wheel(0, -1440);

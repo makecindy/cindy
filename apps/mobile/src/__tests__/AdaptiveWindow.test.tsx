@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Component: Android fold bridge -> shared geometry. Existing pure geometry
-// tests cannot detect lost native events, stale bounds after rotation/IME resize,
-// or safe-area updates being overwritten by an Android snapshot.
 import { act, createElement, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,7 +14,8 @@ const fixture = vi.hoisted(() => ({
   emit: null as null | ((event: { nativeEvent: Partial<WindowGeometry> }) => void),
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'android' },
+  Platform: { OS: 'android', isPad: false, Version: '26.0' },
+  Dimensions: { get: () => ({ width: 1180, height: 820 }) },
   View: ({ children }: any) => createElement('div', {}, children),
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
   useWindowDimensions: () => fixture.size,
@@ -37,7 +35,7 @@ function emit(snapshot: Partial<WindowGeometry>) { act(() => fixture.emit!({ nat
 const fold = { kind: 'division' as const, x: 0, y: 450, width: 700, height: 0 };
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (Platform as any).OS = 'android';
+  Object.assign(Platform, { OS: 'android', isPad: false });
   fixture.size = { width: 700, height: 900 };
   fixture.insets = { top: 24, bottom: 24, left: 0, right: 0 };
   host = document.createElement('div');
@@ -68,9 +66,6 @@ it('drops stale bounds during window resize and accepts the next local-dp snapsh
   expect(latest.regions).toEqual([rotated]);
 });
 
-// Unit regression: Duo rotation used a 320pt fallback column before the real
-// 455.5pt fold arrived. Android-only stale-bounds coverage cannot catch this.
-// Drive the real provider with both orders of the two independent native events.
 it.each(['dimensions-first', 'geometry-first'])('keeps the iOS layout snapshot coherent (%s)', (order) => {
   (Platform as any).OS = 'ios';
   render();
@@ -95,10 +90,24 @@ it.each(['dimensions-first', 'geometry-first'])('keeps the iOS layout snapshot c
   }
   expect(latest).toEqual(landscape);
   expect(sessionPaneLayout(latest).sidebarWidth).toBe(455.5);
-  // Insets arriving separately must not roll back the native chrome/regions.
   fixture.insets = { top: 44, bottom: 34, left: 0, right: 0 };
   render();
   expect(latest).toEqual(landscape);
   emit(portrait);
   expect(latest).toEqual(portrait);
+});
+
+it('adds window controls only on a resized iPad and clears them on return to full screen', () => {
+  Object.assign(Platform, { OS: 'ios', isPad: true });
+  render();
+  expect(latest.windowControls).toBeDefined();
+  const full = { ...latest, windowControls: undefined, width: 1180, height: 820 };
+  emit(full);
+  expect(latest.windowControls).toBeUndefined();
+  emit({ ...full, width: 1180, height: 500 });
+  expect(latest.windowControls?.height).toBe(56);
+  emit({ ...full, width: 540 });
+  expect(latest.windowControls?.width).toBe(72);
+  emit(full);
+  expect(latest.windowControls).toBeUndefined();
 });

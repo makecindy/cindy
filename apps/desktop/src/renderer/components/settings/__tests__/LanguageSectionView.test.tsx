@@ -59,6 +59,7 @@ it('keeps every language and the classical entry without a limit', () => {
     'de',
     'pt-PT',
     'pt-BR',
+    'id',
     'classical',
   ]);
 });

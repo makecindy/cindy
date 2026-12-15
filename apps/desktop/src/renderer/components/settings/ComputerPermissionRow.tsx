@@ -16,7 +16,6 @@ export function ComputerPermissionRow({
 }: {
   compact?: boolean;
   label: string;
-  /** System Settings artwork; `icon` is used when the pane has no extracted artwork. */
   iconSrc?: string;
   icon?: ReactNode;
   granted: boolean;

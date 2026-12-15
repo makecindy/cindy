@@ -19,10 +19,9 @@ describe('session-list owner token retry backoff', () => {
     vi.useFakeTimers();
     const refresh = vi.fn(async () => undefined);
     const stop = startSessionListTokenRefresh(refresh, () => false);
-    await vi.advanceTimersByTimeAsync(0); // 首次立即补读
+    await vi.advanceTimersByTimeAsync(0);
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    // 实际循环的间隔序列:2s → 4s → 8s → 16s → 30s → 30s,封顶后不停止。
     for (const [index, delay] of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(refresh).toHaveBeenCalledTimes(index + 1);
@@ -32,9 +31,8 @@ describe('session-list owner token retry backoff', () => {
 
     stop();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(refresh).toHaveBeenCalledTimes(7); // 旧账号 timer 已取消
+    expect(refresh).toHaveBeenCalledTimes(7);
 
-    // effect 在新账号边界重建启动器:立即补读一次,首次重试重新回到 2s(不是继承 30s)。
     const stopNextOwner = startSessionListTokenRefresh(refresh, () => false);
     await vi.advanceTimersByTimeAsync(0);
     expect(refresh).toHaveBeenCalledTimes(8);
@@ -232,9 +230,6 @@ describe('startRemoteSessionsReconciler', () => {
     expect(refresh).toHaveBeenCalledTimes(3);
   });
 
-  // 测试价值:startRemoteSessionsReconciler 的 cadence 把有 push 的设备全量对账从每拍放宽到
-  // 间隔一次(实测 3 台 peer 每 10s 三连 sessions:list + 自动化读取),但 sessions 订阅缺口
-  // 的设备没有 push 兜底,必须仍每拍补订;wake 不受间隔约束。unit,fake timers。
   it('reconciles subscribed peers once per interval but subscription gaps every tick', async () => {
     vi.useFakeTimers();
     const gaps = new Set(['gap']);
@@ -248,7 +243,6 @@ describe('startRemoteSessionsReconciler', () => {
       { tickMs: 10_000, needsEveryTick: (id) => gaps.has(id) },
     );
     const callsFor = (id: string) => refresh.mock.calls.filter(([device]) => device === id).length;
-    // The first sighting follows bootstrap, so the interval starts there (10s tick).
     await vi.advanceTimersByTimeAsync(60_000);
     expect(callsFor('healthy')).toBe(0);
     expect(callsFor('gap')).toBe(6);
@@ -300,7 +294,6 @@ describe('startRemoteSessionsReconciler', () => {
     ]);
     let badResult: string = 'gave-up';
     const refresh = vi.fn(async (deviceId: string) => (deviceId === 'dev-bad' ? badResult : 'ok'));
-    // 无抖动 + 假时钟,退避序列确定:失败 1 次后推迟 1s(=base),2 次后 2s,3 次后 4s…
     const backoff = createReconcileBackoff({
       baseMs: 1_000,
       maxMs: 8_000,
@@ -312,25 +305,21 @@ describe('startRemoteSessionsReconciler', () => {
     const badCalls = () => refresh.mock.calls.filter(([id]) => id === 'dev-bad').length;
     const goodCalls = () => refresh.mock.calls.filter(([id]) => id === 'dev-good').length;
 
-    // tick1: bad 尝试并失败(退避 1s) → tick2(t=2s)已过退避,再试(失败,退避 2s)
-    // → tick3(t=3s)在退避中跳过,tick4(t=4s)再试(失败,退避 4s)→ t=5s/6s/7s 跳过,t=8s 再试
     await vi.advanceTimersByTimeAsync(1_000);
     expect(badCalls()).toBe(1);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(badCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(badCalls()).toBe(2); // 退避中
+    expect(badCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(badCalls()).toBe(3);
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(badCalls()).toBe(3); // 退避 4s 中
+    expect(badCalls()).toBe(3);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(badCalls()).toBe(4);
 
-    // good 设备每个 tick 照常对账,不被 bad 的退避拖累
     expect(goodCalls()).toBe(8);
 
-    // bad 恢复:下一次尝试成功后退避复位,恢复逐 tick 对账
     badResult = 'ok';
     await vi.advanceTimersByTimeAsync(8_000);
     const afterRecovery = badCalls();
@@ -359,12 +348,10 @@ describe('startRemoteSessionsReconciler', () => {
     };
     const { stop } = startRemoteSessionsReconciler(() => eligible, refresh, 1_000, backoff);
 
-    // 三个 tick 过去,刷新仍在途:不再重复发起,也没有任何记账
     await vi.advanceTimersByTimeAsync(3_000);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(failures).toEqual([]);
 
-    // 在途请求最终 gave-up:恰好记一次失败
     settle!('gave-up');
     await vi.advanceTimersByTimeAsync(0);
     expect(failures).toEqual(['dev-slow']);
@@ -376,13 +363,12 @@ describe('startRemoteSessionsReconciler', () => {
     const backoff = createReconcileBackoff({
       baseMs: 1_000,
       maxMs: 8_000,
-      jitter: (d) => d * 1.15, // 模拟上向抖动
+      jitter: (d) => d * 1.15,
       now: () => at,
     });
     for (let i = 0; i < 10; i++) backoff.report('dev-a', 'failure');
-    at = 8_000; // 恰到封顶值:若 jitter 越过 maxMs,这里仍会是退避中
+    at = 8_000;
     expect(backoff.shouldAttempt('dev-a')).toBe(true);
-    // 负值抖动防御:不会把 nextEligibleAt 推到过去之前(行为上等价于立即可试)
     const negBackoff = createReconcileBackoff({
       baseMs: 1_000,
       maxMs: 8_000,
@@ -406,10 +392,8 @@ describe('startRemoteSessionsReconciler', () => {
     expect(backoff.shouldAttempt('dev-a')).toBe(false);
     backoff.retainOnly(new Set(['dev-b']));
     expect(backoff.shouldAttempt('dev-a')).toBe(true);
-    // neutral 不改变账本
     backoff.report('dev-b', 'neutral');
     expect(backoff.shouldAttempt('dev-b')).toBe(true);
-    // 封顶:多次失败后延迟不超过 maxMs
     for (let i = 0; i < 10; i++) backoff.report('dev-b', 'failure');
     at = 7_999;
     expect(backoff.shouldAttempt('dev-b')).toBe(false);
@@ -419,8 +403,6 @@ describe('startRemoteSessionsReconciler', () => {
 });
 
 describe('resolveIneligibleRemoteProjectAction', () => {
-  // App routing, unit: late metadata removes a misclassified computer shard;
-  // the old offline branch retained it indefinitely as a disconnected computer.
   it('removes cached non-Cindy App shards even while the node is offline', () => {
     expect(resolveIneligibleRemoteProjectAction({ wasEligible: true, hasCachedShard: true, isSelf: false,
       online: false, remoteControlEnabled: false, disabledControl: false, app: 'cindy-friend' })).toBe('remove');

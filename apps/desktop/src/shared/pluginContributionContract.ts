@@ -1,4 +1,3 @@
-/** Personal contribution wire contract. Keep equivalent to docs/plugin-community-contribution-contract.md. */
 import { z } from 'zod';
 
 const id = z.string().min(1).max(256);
@@ -180,8 +179,23 @@ export const authorHistoryEvent = z.object({
   reason: z.string().nullable(),
 });
 const envelope = z.object({ subject: contributionSubject, queriedAt: date });
-export const contributionChanges = envelope.extend({ changedAt: date.nullable(), eventCount: z.number().int().nonnegative() });
+export const contributionChanges = envelope.extend({
+  changedAt: date.nullable(),
+  eventCount: z.number().int().nonnegative(),
+  readUpdatedAt: date.nullable().optional(),
+});
 export type ContributionChanges = z.infer<typeof contributionChanges>;
+export const contributionReviewReadInput = z.object({
+  pluginId: id,
+  key: z.string().min(1).max(512),
+  decidedAt: date.nullable().optional(),
+}).strict();
+export const contributionReviewReads = envelope.extend({
+  readUpdatedAt: date.nullable(),
+  reads: z.record(z.string(), z.string()),
+});
+export type ContributionReviewReadInput = z.infer<typeof contributionReviewReadInput>;
+export type ContributionReviewReads = z.infer<typeof contributionReviewReads>;
 export const contributionPreflight = envelope.extend({
   policyVersion: z.literal(2),
   target: z.object({

@@ -8,10 +8,6 @@ const ICON_REFRESH_RETRY_DELAY_MS = 30_000;
 
 type ExpiringPluginIcon = Pick<PluginIconMetadata, 'expiresAt'> | null | undefined;
 
-/**
- * Finds the first time at which any visible signed icon should be renewed.
- * Invalid timestamps are ignored defensively; protocol parsing normally rejects them earlier.
- */
 export function earliestPluginIconRefreshAtMs(icons: readonly ExpiringPluginIcon[]): number | null {
   let earliestRefreshAt = Number.POSITIVE_INFINITY;
   for (const icon of icons) {
@@ -23,11 +19,6 @@ export function earliestPluginIconRefreshAtMs(icons: readonly ExpiringPluginIcon
   return Number.isFinite(earliestRefreshAt) ? earliestRefreshAt : null;
 }
 
-/**
- * Keeps short-lived market icon URLs renewed with one page-level timer.
- * The returned error handler shares the same in-flight request and applies a cooldown so a
- * missing OSS object cannot create a refresh loop when each response has a new signature.
- */
 export function usePluginIconRefresh(
   icons: readonly ExpiringPluginIcon[],
   refresh: () => void | Promise<void>,

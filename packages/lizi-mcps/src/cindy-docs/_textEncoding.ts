@@ -13,7 +13,6 @@ function encodingError(kind: string, encoding: string, hint?: string): DocsPathE
   );
 }
 
-/** Decode UTF-8 or BOM-marked UTF-16 without silently replacing malformed input. */
 export function decodeUnicodeText(bytes: Buffer, kind: UnicodeTextKind): string {
   let encoding: 'utf-8' | 'utf-16le' | 'utf-16be' = 'utf-8';
   let offset = 0;
@@ -34,7 +33,6 @@ export function decodeUnicodeText(bytes: Buffer, kind: UnicodeTextKind): string 
   }
 }
 
-/** Decode a local stylesheet before rewriting it as UTF-8 and drop stale @charset metadata. */
 export function decodeCssText(bytes: Buffer): string {
   const hasUnicodeBom =
     (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) ||

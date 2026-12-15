@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-// Unit regression for PB97-BBH8 follow-up: one title change invalidated unrelated
-// sidebar readers and fed back into the registrar, adding work before paint.
-// Exercise the real provider/hooks with one title change, sidebar control change,
-// or route unmount. Existing shell tests only mount this module; none cover these
-// notifications or retained input state. Keep these three cases together here
-// because the provider previously had no dedicated behavioral test file.
-// Standalone run: 1.37 s (2.71 s including pnpm), below the 5 s unit budget.
 import { memo, useMemo, useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';

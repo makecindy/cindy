@@ -13,6 +13,7 @@ import type {
 import type { PluginMarketDetail } from '../../../../shared/pluginMarket';
 import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { MyPluginsPage, type MyPluginsPageCache, type PluginSubmitOptions } from '../MyPluginsPage';
+import type { TeamPublishingOption } from '../PluginPublishDialog';
 
 vi.mock('react-i18next', () => ({
   Trans: ({ i18nKey, components }: { i18nKey: string; components: { reasonText: ReactNode } }) => (
@@ -41,8 +42,10 @@ vi.mock('@/components/sidebar/AccountSwitcherDialog', () => ({
 vi.mock('@/hooks/useSignInToCindy', () => ({ useSignInToCindy: () => vi.fn() }));
 vi.mock('@/hooks/useMacFullscreen', () => ({ useMacFullscreen: () => ({ isMac: false }) }));
 
-const reviews = vi.hoisted(() => ({ updates: [] as PluginReviewUpdate[], refresh: vi.fn(), markRead: vi.fn() }));
+const reviews = vi.hoisted(() => ({ updates: [] as PluginReviewUpdate[], teamChangeToken: null as string | null, refresh: vi.fn(), markRead: vi.fn() }));
 vi.mock('@/contexts/PluginReviewUpdatesContext', () => ({ usePluginReviewUpdates: () => reviews }));
+const publishing = vi.hoisted(() => ({ entries: [], publishedSignal: 0, track: vi.fn(), dismiss: vi.fn() }));
+vi.mock('@/contexts/TeamPublishProgressContext', () => ({ useTeamPublishProgress: () => publishing }));
 const prefix = 'settings.ghosts.contribution';
 const at = '2026-10-15T00:00:00.000Z';
 const detail: MyPluginDetailView = {
@@ -122,6 +125,7 @@ function view(
   localPlugins: GhostPluginListItem[] = [{ id: 'exact-instance', name: 'Local Plugin', version: '1.2.0' } as GhostPluginListItem],
   onSubmitUpdate = vi.fn().mockResolvedValue(false),
   installedPluginCount = localPlugins.length,
+  teamPublishing?: TeamPublishingOption,
 ) {
   return render(
     <StrictMode>
@@ -130,6 +134,7 @@ function view(
       >
         <MyPluginsPage
           localPlugins={localPlugins}
+          teamPublishing={teamPublishing}
           installedPluginCount={installedPluginCount}
           reader={api}
           cache={cache}
@@ -166,7 +171,6 @@ async function selectPublishingPlugin(label: string) {
   fireEvent.click(option);
 }
 beforeEach(() => {
-  // Radix scrolls keyboard-focused options; jsdom has no layout implementation.
   Element.prototype.scrollIntoView = vi.fn();
   reviews.updates = []; reviews.refresh.mockReset(); reviews.markRead.mockReset();
   auth.owner = 'A';
@@ -276,9 +280,6 @@ describe('My Plugins facts', () => {
     expect(await screen.findByRole('button', { name: /My Plugin/ })).toBeTruthy();
   });
 
-  // Unit: the publishing list uses the summary's description and decision date.
-  // A current approved release and an older summary without a submission cover
-  // repeated market status and missing optional fields without opening detail.
   it('shows the published summary and date once, and keeps older list rows readable', async () => {
     const api = reader();
     const approvedAt = '2026-10-22T00:00:00.000Z';
@@ -403,11 +404,333 @@ describe('My Plugins facts', () => {
     expect(screen.getByRole('dialog')).toBe(picker);
   });
 
-  // Unit: closing used to clear the real picker while Radix kept it mounted for
-  // its exit animation, flashing Loading. Existing close/reopen cases unmounted
-  // immediately in jsdom and missed this interval. One loaded choice is enough.
+  it('lets an organization member publish a local plugin to team sharing first', async () => {
+    const api = reader();
+    const onStart = vi.fn(async () => true);
+    const team = {
+      orgName: 'Acme',
+      plugins: [{ id: 'team-instance', ghostId: 'acme.team-plugin', name: 'Team Plugin', version: '0.3.0', description: 'Routes tickets.' } as GhostPluginListItem],
+      onStart,
+    };
+    view(api, false, {}, undefined, undefined, undefined, team);
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+    const picker = screen.getByRole('dialog');
+    expect(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.team`) }).getAttribute('aria-checked')).toBe('true');
+    expect(within(picker).getByText(`${prefix}.target.publicHint`)).toBeTruthy();
+    expect(within(picker).queryByRole('button', { name: 'Local Plugin · 1.2.0 · exact-instance' })).toBeNull();
+    const next = within(picker).getByRole('button', { name: `${prefix}.next` });
+    expect(next).toHaveProperty('disabled', true);
+    fireEvent.click(within(picker).getByRole('button', { name: 'Team Plugin · 0.3.0 · team-instance' }));
+    expect(within(picker).getByRole('region', { name: `${prefix}.publishingVersion 0.3.0` }).textContent).toContain('Team Plugin · 0.3.0');
+    expect(within(picker).getByText('Routes tickets.')).toBeTruthy();
+    fireEvent.click(next);
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith('team-instance'));
+    expect(api.prepare).not.toHaveBeenCalled();
+    expect(api.submit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+    const again = await screen.findByRole('dialog');
+    fireEvent.click(within(again).getByRole('radio', { name: new RegExp(`${prefix}.target.public`) }));
+    await selectPublishingPlugin('Local Plugin · 1.2.0 · exact-instance');
+    await waitFor(() => expect(api.prepare).toHaveBeenCalled());
+  });
+
+  it('marks team plugins with a version under review or already submitted from the list the page already read', async () => {
+    const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [
+      { id: 'team-1', ghostId: 'acme.expense', name: 'Expense Check', myRole: 'creator', status: 'disabled',
+        currentRelease: null, latestRelease: { id: 'r1', version: '0.3.0', reviewStatus: 'pending' },
+        pendingRelease: { id: 'r1', version: '0.3.0', reviewStatus: 'pending' } },
+      { id: 'team-2', ghostId: 'acme.router', name: 'Ticket Router', myRole: 'maintainer', status: 'active',
+        currentRelease: { id: 'r2', version: '1.0.0', reviewStatus: 'approved' },
+        latestRelease: { id: 'r3', version: '1.1.0', reviewStatus: 'pending' }, pendingRelease: null },
+      { id: 'team-3', ghostId: 'acme.weekly', name: 'Weekly Report', myRole: 'creator', status: 'active',
+        currentRelease: { id: 'r4', version: '1.2.0', reviewStatus: 'approved' },
+        latestRelease: { id: 'r5', version: '1.3.0', reviewStatus: 'rejected' }, pendingRelease: null },
+      { id: 'team-4', ghostId: 'acme.crm', name: 'CRM Sync', myRole: 'creator', status: 'disabled',
+        currentRelease: null, latestRelease: { id: 'r6', version: '0.2.1', reviewStatus: 'rejected' }, pendingRelease: null },
+    ] }));
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin: vi.fn(), maintainers: vi.fn(async () => []),
+      releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    const onStart = vi.fn(async () => true);
+    const team = {
+      orgName: 'Acme',
+      plugins: [
+        { id: 'expense-instance', ghostId: 'acme.expense', name: 'Expense Check', version: '0.3.0' },
+        { id: 'router-instance', ghostId: 'acme.router', name: 'Ticket Router', version: '1.2.0' },
+        { id: 'weekly-instance', ghostId: 'acme.weekly', name: 'Weekly Report', version: '1.4.0' },
+        { id: 'crm-instance', ghostId: 'acme.crm', name: 'CRM Sync', version: '0.2.1' },
+      ] as GhostPluginListItem[],
+      onStart,
+    };
+    try {
+      auth.membershipKind = 'org';
+      view(reader(), false, {}, undefined, undefined, undefined, team);
+      await screen.findByText('Weekly Report');
+      const reads = listPlugins.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+      const picker = screen.getByRole('dialog');
+      const expense = within(picker).getByRole('button', { name: 'Expense Check · 0.3.0 · expense-instance' });
+      expect(expense).toHaveProperty('disabled', true);
+      expect(within(expense).getByText(`${prefix}.unavailable.teamReviewing 0.3.0`)).toBeTruthy();
+      expect(within(expense).queryByText('acme.expense')).toBeNull();
+      const router = within(picker).getByRole('button', { name: 'Ticket Router · 1.2.0 · router-instance' });
+      expect(router).toHaveProperty('disabled', true);
+      expect(within(router).getByText(`${prefix}.unavailable.teamOtherReviewing 1.1.0`)).toBeTruthy();
+      const weekly = within(picker).getByRole('button', { name: 'Weekly Report · 1.4.0 · weekly-instance' });
+      expect(weekly).toHaveProperty('disabled', false);
+      const crm = within(picker).getByRole('button', { name: 'CRM Sync · 0.2.1 · crm-instance' });
+      expect(crm).toHaveProperty('disabled', true);
+      expect(within(crm).getByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED 0.2.1`)).toBeTruthy();
+      fireEvent.click(expense);
+      expect(within(picker).getByRole('button', { name: `${prefix}.next` })).toHaveProperty('disabled', true);
+      fireEvent.click(weekly);
+      fireEvent.click(within(picker).getByRole('button', { name: `${prefix}.next` }));
+      await waitFor(() => expect(onStart).toHaveBeenCalledWith('weekly-instance'));
+      expect(listPlugins.mock.calls.length).toBe(reads);
+
+      cleanup();
+      listPlugins.mockRejectedValue(new Error('[INTERNAL] offline'));
+      view(reader(), false, {}, undefined, undefined, undefined, team);
+      await waitFor(() => expect(listPlugins.mock.calls.length).toBeGreaterThan(reads));
+      fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+      const unread = screen.getByRole('dialog');
+      expect(within(unread).getByRole('button', { name: 'Expense Check · 0.3.0 · expense-instance' })).toHaveProperty('disabled', false);
+      expect(within(unread).queryByText(new RegExp(`${prefix}.unavailable.team`))).toBeNull();
+    } finally {
+      auth.membershipKind = 'personal';
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('reloads the public list for public review results only', async () => {
+    const api = reader();
+    const { rerender } = view(api, false);
+    await waitFor(() => expect(api.list).toHaveBeenCalled());
+    const before = vi.mocked(api.list).mock.calls.length;
+    reviews.updates = [{ pluginId: 'org:team-1', key: 'team-key', status: 'rejected', unread: true } as PluginReviewUpdate];
+    rerender(<StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(vi.mocked(api.list).mock.calls.length).toBe(before);
+  });
+
+  it('groups public market and team shared plugins for an organization member', async () => {
+    const third = { id: 'team-3', ghostId: 'expense-check', name: 'Expense Check', myRole: 'creator', status: 'active',
+      currentRelease: { id: 'r7', version: '2.0.0', reviewStatus: 'approved' },
+      latestRelease: { id: 'r7', version: '2.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+    const listPlugins = vi.fn(async (cursor?: string) => cursor ? { nextCursor: null, plugins: [third] } : { nextCursor: 'c2', plugins: [
+      { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'maintainer', status: 'active',
+        currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: 'https://cdn.example.test/icon.png' } },
+        latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null },
+      { id: 'team-2', ghostId: 'ticket-router', name: 'Ticket Router', myRole: 'creator', status: 'disabled',
+        currentRelease: null, latestRelease: { id: 'r9', version: '0.1.0', reviewStatus: 'pending' },
+        pendingRelease: { id: 'r9', version: '0.1.0', reviewStatus: 'pending' } },
+    ] });
+    const plugin = vi.fn(async () => new Promise(() => undefined));
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin, maintainers: vi.fn(async () => []), releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    try {
+      auth.membershipKind = 'org';
+      reviews.updates = [{ pluginId: 'org:team-2', key: 'k', status: 'rejected', unread: true } as PluginReviewUpdate];
+      const api = reader();
+      view(api, false);
+      const teamGroup = await screen.findByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+      expect(within(teamGroup).getByText('Meeting Notes')).toBeTruthy();
+      expect(within(teamGroup).getByText('Ticket Router')).toBeTruthy();
+      expect(teamGroup.querySelector('img[src="https://cdn.example.test/icon.png"]')).not.toBeNull();
+      const ticketRow = within(teamGroup).getByText('Ticket Router').closest('button')!;
+      expect(within(ticketRow).getByRole('img', { name: `${prefix}.unreadReview` })).toBeTruthy();
+      expect(within(within(teamGroup).getByText('Meeting Notes').closest('button')!).queryByRole('img', { name: `${prefix}.unreadReview` })).toBeNull();
+      expect(within(teamGroup).getByRole('heading', { level: 2 }).textContent).toBe('settings.ghosts.page.origin.organization2+');
+      listPlugins.mockRejectedValueOnce(new Error('[INTERNAL] offline'));
+      fireEvent.click(within(teamGroup).getByRole('button', { name: `${prefix}.loadMore` }));
+      expect(await within(teamGroup).findByRole('alert')).toBeTruthy();
+      fireEvent.click(within(teamGroup).getByRole('button', { name: `${prefix}.loadMore` }));
+      expect(await within(teamGroup).findByText('Expense Check')).toBeTruthy();
+      expect(listPlugins.mock.calls.slice(-2)).toEqual([['c2'], ['c2']]);
+      const headings = screen.getAllByRole('heading', { level: 2 }).map(item => item.textContent);
+      expect(headings.indexOf(`${prefix}.target.public1`)).toBeLessThan(headings.indexOf('settings.ghosts.page.origin.organization3'));
+
+      fireEvent.click(screen.getByRole('combobox', { name: `${prefix}.filterLabel` }));
+      fireEvent.click(await screen.findByRole('option', { name: `${prefix}.filter.pending` }));
+      await waitFor(() => expect(within(teamGroup).queryByText('Meeting Notes')).toBeNull());
+      expect(within(teamGroup).getByText('Ticket Router')).toBeTruthy();
+      fireEvent.click(within(teamGroup).getByText('Ticket Router'));
+      await waitFor(() => expect(plugin).toHaveBeenCalledWith('team-2'));
+
+      cleanup();
+      listPlugins.mockClear();
+      auth.membershipKind = 'personal';
+      view(reader(), false);
+      await screen.findByRole('heading', { level: 1, name: `${prefix}.myPlugins` });
+      await waitFor(() => expect(api.list).toHaveBeenCalled());
+      expect(screen.queryByRole('region', { name: 'settings.ghosts.page.origin.organization' })).toBeNull();
+      expect(listPlugins).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('reads the team list again when the change signal moves or a team publish succeeds, not the public list', async () => {
+    const fresh = { id: 'team-9', ghostId: 'new-plugin', name: 'New Plugin', myRole: 'creator', status: 'active',
+      currentRelease: null, latestRelease: { id: 'r1', version: '0.1.0', reviewStatus: 'pending' },
+      pendingRelease: { id: 'r1', version: '0.1.0', reviewStatus: 'pending' } };
+    const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [] as unknown[] }));
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin: vi.fn(), maintainers: vi.fn(async () => []), releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    const page = (api: ReturnType<typeof reader>) => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    try {
+      auth.membershipKind = 'org';
+      reviews.teamChangeToken = '["t",1]';
+      const api = reader();
+      const { rerender } = view(api, false);
+      await waitFor(() => expect(listPlugins).toHaveBeenCalled());
+      await waitFor(() => expect(api.list).toHaveBeenCalled());
+      const publicReads = vi.mocked(api.list).mock.calls.length;
+      const teamReads = listPlugins.mock.calls.length;
+      listPlugins.mockResolvedValue({ nextCursor: null, plugins: [fresh] });
+      reviews.teamChangeToken = '["t",2]';
+      rerender(page(api));
+      const teamGroup = await screen.findByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+      expect(await within(teamGroup).findByText('New Plugin')).toBeTruthy();
+      expect(listPlugins.mock.calls.length).toBeGreaterThan(teamReads);
+      const afterSignal = listPlugins.mock.calls.length;
+      publishing.publishedSignal = 1;
+      rerender(page(api));
+      await waitFor(() => expect(listPlugins.mock.calls.length).toBeGreaterThan(afterSignal));
+      expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    } finally {
+      reviews.teamChangeToken = null;
+      publishing.publishedSignal = 0;
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('reads the open team detail again after a team publish or a change signal', async () => {
+    const base = { id: 'team-1', ghostId: 'meeting-notes', namespace: 'acme', name: 'Meeting Notes', description: '',
+      myRole: 'creator', status: 'active', disabledByAdmin: false, latestReviewEvent: null,
+      visibilityAudience: { type: 'all' }, visibilityAudienceMembers: [],
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' } };
+    const idle = { ...base, latestRelease: base.currentRelease, pendingRelease: null };
+    const submitted = { ...base, latestRelease: { id: 'r2', version: '1.2.0', reviewStatus: 'pending' },
+      pendingRelease: { id: 'r2', version: '1.2.0', reviewStatus: 'pending', publishedAt: '2026-11-24T00:00:00.000Z' } };
+    const plugin = vi.fn(async (): Promise<unknown> => idle);
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins: vi.fn(), plugin, maintainers: vi.fn(async () => []), releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    const local = [{ id: 'local-1', ghostId: 'meeting-notes', name: 'Meeting Notes', version: '1.2.0' } as GhostPluginListItem];
+    const team = { orgName: 'Acme', plugins: local, onStart: vi.fn(async () => true) };
+    const page = (api: ReturnType<typeof reader>) => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1&teamPlugin=team-1']}>
+      <MyPluginsPage localPlugins={local} installedPluginCount={1} reader={api} cache={{}} onSubmitUpdate={vi.fn()}
+        onViewLocal={vi.fn()} teamPublishing={team} />
+    </MemoryRouter></StrictMode>;
+    const detailCopy = 'settings.ghosts.contribution';
+    try {
+      auth.membershipKind = 'org';
+      const api = reader();
+      const { rerender } = render(page(api));
+      expect(await screen.findByRole('button', { name: `${detailCopy}.submitVersion 1.2.0` })).toBeTruthy();
+      const topBar = screen.getByTestId('plugin-detail-top-bar');
+      expect(within(topBar).getByText(`${detailCopy}.backToPublish`)).toBeTruthy();
+      expect(within(topBar).getByRole('button', { name: `${detailCopy}.refreshDetail` })).toBeTruthy();
+      expect(document.querySelector('[data-v5-detail-header]')?.textContent).toContain('Meeting Notes');
+      const reads = plugin.mock.calls.length;
+      plugin.mockResolvedValue(submitted);
+      publishing.publishedSignal = 1;
+      rerender(page(api));
+      expect(await screen.findByText(`${detailCopy}.review.pending`)).toBeTruthy();
+      expect(plugin.mock.calls.length).toBeGreaterThan(reads);
+      expect(screen.queryByRole('button', { name: `${detailCopy}.submitVersion 1.2.0` })).toBeNull();
+      const afterPublish = plugin.mock.calls.length;
+      reviews.teamChangeToken = '["t",3]';
+      rerender(page(api));
+      await waitFor(() => expect(plugin.mock.calls.length).toBeGreaterThan(afterPublish));
+    } finally {
+      reviews.teamChangeToken = null;
+      publishing.publishedSignal = 0;
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('does not read team data while the window is hidden and reads once when it is shown again', async () => {
+    let hidden: ((value: boolean) => void) | null = null;
+    const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [] as unknown[] }));
+    const detail = { id: 'team-1', ghostId: 'meeting-notes', namespace: 'acme', name: 'Meeting Notes', description: '',
+      myRole: 'creator', status: 'active', disabledByAdmin: false, latestReviewEvent: null, visibilityAudience: { type: 'all' },
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, latestRelease: null, pendingRelease: null };
+    const plugin = vi.fn(async (): Promise<unknown> => detail);
+    Object.assign(window, { electronAPI: {
+      pluginAuthor: { listPlugins, plugin, maintainers: vi.fn(async () => []), releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) },
+      onWindowHiddenChange: (callback: (value: boolean) => void) => { hidden = callback; return () => { hidden = null; }; },
+    } });
+    const page = (api: ReturnType<typeof reader>, entry: string) => <StrictMode><MemoryRouter initialEntries={[entry]}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    try {
+      auth.membershipKind = 'org';
+      for (const [entry, read] of [['/plugins?myPlugins=1', listPlugins], ['/plugins?myPlugins=1&teamPlugin=team-1', plugin]] as const) {
+        cleanup();
+        reviews.teamChangeToken = '["t",1]';
+        publishing.publishedSignal = 0;
+        const api = reader();
+        const { rerender } = render(page(api, entry));
+        await waitFor(() => expect(read).toHaveBeenCalled());
+        await settle();
+        const reads = read.mock.calls.length;
+        act(() => hidden?.(true));
+        publishing.publishedSignal = 1;
+        rerender(page(api, entry));
+        reviews.teamChangeToken = '["t",2]';
+        rerender(page(api, entry));
+        await settle();
+        expect(read.mock.calls.length).toBe(reads);
+        act(() => hidden?.(false));
+        await waitFor(() => expect(read.mock.calls.length).toBe(reads + 1));
+        await settle();
+        expect(read.mock.calls.length).toBe(reads + 1);
+      }
+    } finally {
+      reviews.teamChangeToken = null;
+      publishing.publishedSignal = 0;
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('shows team rows in the redesigned row with the role and a delisted latest version as delisted', async () => {
+    const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [
+      { id: 'team-room', ghostId: 'room', name: 'Room Booking', description: 'Books rooms.', myRole: 'creator', status: 'disabled', disabledByAdmin: true,
+        currentRelease: { id: 'r8', version: '0.8.0', reviewStatus: 'approved' },
+        latestRelease: { id: 'r8', version: '0.8.0', reviewStatus: 'approved' }, pendingRelease: null },
+      { id: 'team-weekly', ghostId: 'weekly', name: 'Weekly Report', myRole: 'maintainer', status: 'active',
+        currentRelease: { id: 'r12', version: '1.2.0', reviewStatus: 'approved' },
+        latestRelease: { id: 'r13', version: '1.3.0', reviewStatus: 'rejected', publishedAt: '2026-11-19T06:00:00.000Z' }, pendingRelease: null },
+    ] }));
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin: vi.fn(), maintainers: vi.fn(async () => []) } } });
+    try {
+      auth.membershipKind = 'org';
+      const local = [{ id: 'weekly-instance', ghostId: 'weekly', name: 'Weekly Report', version: '1.3.0' } as GhostPluginListItem];
+      const { container } = view(reader(), false, {}, local, undefined, undefined,
+        { orgName: 'Acme', plugins: local, onStart: vi.fn(async () => true) });
+      const teamGroup = await screen.findByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+      const room = (await within(teamGroup).findByText('Room Booking')).closest('button')!;
+      expect(within(room).getByText('Books rooms.')).toBeTruthy();
+      expect(within(room).getByText(`${prefix}.market.disabled`)).toBeTruthy();
+      expect(room.querySelector('.plugin-publish-list-revision-meta')?.textContent).toBe('0.8.0');
+      expect(within(room).getByText(`${prefix}.localState.missing · ${prefix}.team.role.creator`)).toBeTruthy();
+      const weekly = within(teamGroup).getByText('Weekly Report').closest('button')!;
+      expect(within(weekly).getByText(`${prefix}.review.rejected`)).toBeTruthy();
+      expect(within(weekly).getByText(`${prefix}.marketVersion 1.2.0 · ${prefix}.localState.installed 1.3.0 · ${prefix}.team.role.maintainer`)).toBeTruthy();
+      expect(weekly.querySelector('.plugin-publish-list-revision-meta time')?.getAttribute('dateTime')).toBe('2026-11-19T06:00:00.000Z');
+      expect(container.querySelector('.my-plugins-columns')).toBeNull();
+      for (const heading of screen.getAllByRole('heading', { level: 2 }).filter(item => item.closest('section, main')?.querySelector('.plugin-publish-list-row'))) {
+        if (heading.textContent?.startsWith('settings.ghosts.page.origin') || heading.textContent?.startsWith(`${prefix}.target`)) expect(heading.querySelector('svg')).not.toBeNull();
+      }
+    } finally {
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
   it('retains the publishing choices and preview throughout the close animation', async () => {
-    // jsdom lacks CSS.escape; the simulated animation names are plain identifiers.
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     const computedStyle = window.getComputedStyle.bind(window);
     vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
@@ -535,8 +858,33 @@ describe('My Plugins facts', () => {
     expect(api.submit).not.toHaveBeenCalled();
   });
 
-  // Unit: the old picker navigated on selection. These cases exercise the real
-  // dialog lifecycle; ordinary page-entry tests did not cover close/reopen ABA.
+  it('explains a reserved community plugin ID and checks again without submitting', async () => {
+    const api = reader();
+    vi.mocked(api.list).mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: at });
+    const local = {
+      id: 'exact-instance',
+      ghostId: 'cindy-test',
+      name: 'Local Plugin',
+      version: '1.0.0',
+    } as GhostPluginListItem;
+    const prepared = packagePreview(local.id, local.version);
+    prepared.preflight!.actions.canSubmit = false;
+    prepared.preflight!.blockers = [{ code: 'PLUGIN_GHOST_ID_RESERVED', message: 'Reserved' }];
+    vi.mocked(api.prepare).mockResolvedValue(prepared);
+    view(api, false, {}, [local]);
+
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+    const picker = screen.getByRole('dialog');
+    await selectPublishingPlugin('Local Plugin · 1.0.0 · cindy-test');
+    expect(await within(picker).findByText(`${prefix}.errors.PLUGIN_GHOST_ID_RESERVED`)).toBeTruthy();
+    expect(within(picker).queryByText(`${prefix}.confirmPublic`)).toBeNull();
+    expect(within(picker).queryByRole('button', { name: `${prefix}.submitVersion 1.0.0` })).toBeNull();
+
+    fireEvent.click(within(picker).getByRole('button', { name: `${prefix}.refreshSummary` }));
+    await waitFor(() => expect(api.prepare).toHaveBeenCalledTimes(2));
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
   it('discards a snapshot that arrives after closing and reopening the same selection', async () => {
     const api = reader();
     vi.mocked(api.list).mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: at });
@@ -598,7 +946,7 @@ describe('My Plugins facts', () => {
       const picker = screen.getByRole('dialog');
       expect(within(picker).getByText(`${prefix}.${expected}`)).toBeTruthy();
       expect(within(picker).queryByText(`${prefix}.${absent}`)).toBeNull();
-      expect(within(picker).getAllByRole('button')).toHaveLength(1); // Close only.
+      expect(within(picker).getAllByRole('button')).toHaveLength(1);
       expect(open).not.toHaveBeenCalled();
       expect(api.prepare).not.toHaveBeenCalled();
       expect(api.submit).not.toHaveBeenCalled();
@@ -656,7 +1004,6 @@ describe('My Plugins facts', () => {
     expect(within(rail).getByRole('button', { name: /^2\.0\.0/ }).getAttribute('aria-current')).toBe('true');
     const older = await selectVersion('1.0.0', `${prefix}.event.disabled`);
     const technical = openVersionRecord(older, `${prefix}.technicalDetails`);
-    // All three events share a revision, but each remains visible in this version.
     for (const event of ['submitted', 'approved', 'disabled']) {
       expect(within(technical).getByText(`${prefix}.event.${event}`)).toBeTruthy();
     }
@@ -1041,6 +1388,244 @@ describe('My Plugins facts', () => {
 });
 
 
+describe('lists hidden behind a detail', () => {
+  const team1 = { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'creator', status: 'active',
+    currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' },
+    latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+  const teamDetail = { ...team1, namespace: 'acme', description: '', disabledByAdmin: false, latestReviewEvent: null,
+    visibilityAudience: { type: 'all' }, visibilityAudienceMembers: [] };
+  let listPlugins: ReturnType<typeof vi.fn>;
+  let plugin: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [team1] }));
+    plugin = vi.fn(async () => teamDetail);
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin, maintainers: vi.fn(async () => []),
+      releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    auth.membershipKind = 'org';
+  });
+  afterEach(() => {
+    auth.membershipKind = 'personal';
+    reviews.updates = [];
+    reviews.teamChangeToken = null;
+    publishing.publishedSignal = 0;
+    Object.assign(window, { electronAPI: undefined });
+  });
+  const page = (api: PluginContributionsApi, entry: string) => <StrictMode><MemoryRouter initialEntries={[entry]}>
+    <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+  </MemoryRouter></StrictMode>;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const publicResult = (key: string) => {
+    reviews.updates = [{ pluginId: 'plugin-1', key, status: 'approved', unread: true } as PluginReviewUpdate];
+  };
+  const back = () => fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+
+  it('does not read the public list behind a team detail opened directly and reads it once on return', async () => {
+    const api = reader();
+    const { rerender } = render(page(api, '/plugins?myPlugins=1&teamPlugin=team-1'));
+    await waitFor(() => expect(plugin).toHaveBeenCalled());
+    await settle();
+    expect(api.list).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    publicResult('k1');
+    rerender(page(api, '/plugins?myPlugins=1&teamPlugin=team-1'));
+    await settle();
+    expect(api.list).not.toHaveBeenCalled();
+    expect(listPlugins).not.toHaveBeenCalled();
+    back();
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(1);
+    expect(listPlugins).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a list hidden behind a detail on return only when something moved meanwhile', async () => {
+    const api = reader();
+    const entry = '/plugins?myPlugins=1';
+    const { rerender } = render(page(api, entry));
+    await waitFor(() => expect(api.list).toHaveBeenCalled());
+    await waitFor(() => expect(listPlugins).toHaveBeenCalled());
+    await settle();
+    const teamGroup = () => screen.getByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+    let publicReads = vi.mocked(api.list).mock.calls.length;
+    let teamReads = listPlugins.mock.calls.length;
+
+    fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
+    await waitFor(() => expect(plugin).toHaveBeenCalled());
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    expect(listPlugins.mock.calls.length).toBe(teamReads);
+    back();
+    await waitFor(() => expect(listPlugins.mock.calls.length).toBe(teamReads + 1));
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    expect(listPlugins.mock.calls.length).toBe(teamReads + 1);
+
+    fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
+    await waitFor(() => expect(screen.getByRole('button', { name: `${prefix}.backToPublish` })).toBeTruthy());
+    publicResult('k2');
+    rerender(page(api, entry));
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    back();
+    await waitFor(() => expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads + 1));
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads + 1);
+
+    teamReads = listPlugins.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: /My Plugin/ }));
+    await waitFor(() => expect(api.detail).toHaveBeenCalled());
+    await settle();
+    back();
+    await waitFor(() => expect(teamGroup()).toBeTruthy());
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(teamReads);
+
+    fireEvent.click(screen.getByRole('button', { name: /My Plugin/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: `${prefix}.backToPublish` })).toBeTruthy());
+    publishing.publishedSignal = 1;
+    rerender(page(api, entry));
+    reviews.teamChangeToken = '["t",2]';
+    rerender(page(api, entry));
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(teamReads);
+    publicReads = vi.mocked(api.list).mock.calls.length;
+    back();
+    await waitFor(() => expect(listPlugins.mock.calls.length).toBe(teamReads + 1));
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(teamReads + 1);
+  });
+});
+
+describe('team list reads, recovery and scrolling', () => {
+  const team1 = { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'creator', status: 'active',
+    currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' },
+    latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+  const team2 = { ...team1, id: 'team-2', ghostId: 'ticket-router', name: 'Ticket Router' };
+  const teamDetail = { ...team1, namespace: 'acme', description: '', disabledByAdmin: false, latestReviewEvent: null,
+    visibilityAudience: { type: 'all' }, visibilityAudienceMembers: [] };
+  const local = [{ id: 'local-1', ghostId: 'meeting-notes', name: 'Meeting Notes', version: '1.0.0' } as GhostPluginListItem];
+  const teamPublishing = { orgName: 'Acme', plugins: local, onStart: vi.fn(async () => true) };
+  let listPlugins: ReturnType<typeof vi.fn>;
+  let hidden: ((value: boolean) => void) | null;
+  beforeEach(() => {
+    hidden = null;
+    listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [team1] }));
+    Object.assign(window, { electronAPI: {
+      pluginAuthor: { listPlugins, plugin: vi.fn(async () => teamDetail), maintainers: vi.fn(async () => []),
+        releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) },
+      onWindowHiddenChange: (callback: (value: boolean) => void) => { hidden = callback; return () => { hidden = null; }; },
+    } });
+    auth.membershipKind = 'org';
+  });
+  afterEach(() => {
+    auth.membershipKind = 'personal';
+    auth.owner = 'A';
+    Object.assign(window, { electronAPI: undefined });
+  });
+  const page = (api: PluginContributionsApi) => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+    <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()}
+      onViewLocal={vi.fn()} teamPublishing={teamPublishing} />
+  </MemoryRouter></StrictMode>;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const teamGroup = () => screen.getByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+  const deferred = () => {
+    let settleWith!: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+    const promise = new Promise((resolve, reject) => { settleWith = { resolve, reject }; });
+    return { promise, ...settleWith };
+  };
+
+  it('keeps the team list while re-reading, replaces it once read and keeps it when the read fails', async () => {
+    render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    const before = listPlugins.mock.calls.length;
+    const next = deferred();
+    listPlugins.mockImplementationOnce(() => next.promise);
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(before + 1));
+    expect(within(teamGroup()).getByText('Meeting Notes')).toBeTruthy();
+    expect(within(teamGroup()).queryByText(`${prefix}.loading`)).toBeNull();
+    await act(async () => next.resolve({ nextCursor: null, plugins: [team1, team2] }));
+    expect(await within(teamGroup()).findByText('Ticket Router')).toBeTruthy();
+    expect(within(teamGroup()).getAllByText('Meeting Notes')).toHaveLength(1);
+    listPlugins.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'));
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+    expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
+    expect(within(teamGroup()).getByText('Meeting Notes')).toBeTruthy();
+    expect(within(teamGroup()).getByText('Ticket Router')).toBeTruthy();
+  });
+
+  it('keeps the publish dialog marks while the team list is re-read', async () => {
+    render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    const before = listPlugins.mock.calls.length;
+    listPlugins.mockImplementationOnce(() => new Promise(() => undefined));
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(before + 1));
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+    const option = within(screen.getByRole('dialog')).getByRole('button', { name: 'Meeting Notes · 1.0.0 · local-1' });
+    expect(option).toHaveProperty('disabled', true);
+  });
+
+  it('does not show the previous account team list after switching accounts', async () => {
+    const view = render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    listPlugins.mockImplementation(() => new Promise(() => undefined));
+    auth.owner = 'B';
+    view.rerender(page(reader()));
+    await settle();
+    expect(screen.queryByText('Meeting Notes')).toBeNull();
+  });
+
+  it('reads a failed team list again once when the page recovers, and not while the window is hidden', async () => {
+    listPlugins.mockRejectedValue(new Error('[NETWORK_UNREACHABLE] offline'));
+    render(page(reader()));
+    expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
+    await settle();
+    const failedReads = listPlugins.mock.calls.length;
+    act(() => hidden?.(true));
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads);
+    act(() => hidden?.(false));
+    await waitFor(() => expect(listPlugins.mock.calls.length).toBe(failedReads + 1));
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads + 1);
+    expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
+    listPlugins.mockResolvedValue({ nextCursor: null, plugins: [team1] });
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads + 2);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads + 2);
+  });
+
+  it('opens the team detail at the top and returns the list to where it was', async () => {
+    render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    const list = screen.getByRole('main');
+    fireEvent.scroll(list, { target: { scrollTop: 640 } });
+    const before = listPlugins.mock.calls.length;
+    listPlugins.mockImplementationOnce(() => new Promise(() => undefined));
+    fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
+    const detail = await screen.findByTestId('team-detail-scroll');
+    expect(detail.scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(before + 1));
+    expect(within(teamGroup()).getByText('Meeting Notes')).toBeTruthy();
+    expect(screen.getByRole('main').scrollTop).toBe(640);
+  });
+});
+
 describe('cancelling a version review', () => {
   it.each(['cancelled', 'approved'] as const)('shows the actual %s outcome and sends the displayed revision only', async status => {
     const api = reader();
@@ -1105,10 +1690,6 @@ describe('review result indicators in My Plugins', () => {
 });
 
 
-// Value: Main's installation projection distinguishes missing from unreadable,
-// while published content must match the actual market release. Minimal inputs
-// are an absent projection or mismatched release. Shared counters use the existing
-// cumulative totals and hide missing metrics and unlisted plugins. Tier: unit; real component entry.
 describe('installation state and published content', () => {
   const publicDetail = (releaseId = 'old-release'): PluginMarketDetail => ({
     pluginId: 'plugin-1', ghostId: 'plugin', name: 'Public name', description: 'Published purpose',

@@ -49,7 +49,6 @@ describe('createDynamicMaker', () => {
       ownerEpoch: () => owner,
       read: async (sessionId) => {
         const meta = await facade.getSessionMeta(sessionId);
-        // Bot routes are built-in only; the fixtures below never return a plugin engine.
         if (!meta || meta.agentKind === 'acp') return null;
         return {
           chain,
@@ -59,7 +58,6 @@ describe('createDynamicMaker', () => {
       },
       apply,
     });
-    // IPC installs this callback once; subsequent calls use the replacement Maker.
     const resolve = async () => (await reconciler.preview('canonical'))?.agentKind ?? null;
     await reconciler('canonical');
     expect(await resolve()).toBe('claude-code');
@@ -77,8 +75,6 @@ describe('createDynamicMaker', () => {
 
     current = second;
     boundaryPending = false;
-    // A reused ID with another owner's fallback must not inherit the first
-    // owner's configured-chain history and override that fallback with Codex.
     expect(await resolve()).toBe('pi');
     await reconciler('canonical');
     expect(await resolve()).toBe('pi');

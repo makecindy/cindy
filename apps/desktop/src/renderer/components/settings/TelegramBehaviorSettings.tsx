@@ -1,15 +1,9 @@
 import { Button } from '@/components/ui/button';
-/**
- * Telegram 个人 bot「回应与引用」设置节(设计 v3 §五点四/五点五)。
- *
- * 三组分段选择: emoji 回应等级 / 群回复引用 / DM 回复引用。
- * 改动即写 main 侧 store(transport 每次使用现读), 无需重启 bot。
- */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 import { useSettingsTarget, type SettingsTargetApi } from './settingsTarget';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -42,7 +36,6 @@ function SegmentedRow<T extends string>(props: {
   optionLabel: (option: T) => string;
   onChange: (option: T) => void;
 }) {
-  // Personal rows belong to the personal Telegram card; official rows to the Cindy Telegram card.
   const setting = props.source === 'official' ? imBotSettings.cindyTelegram : imBotSettings.telegram;
   return (
     <div className="flex flex-col gap-1.5">
@@ -88,7 +81,6 @@ export function TelegramBehaviorSettings({
 }: {
   source?: SettingsSource;
   bindingId?: string;
-  /** 单独成页时页标题已经说了这是什么。 */
   hideTitle?: boolean;
 }) {
   const { t } = useTranslation();
@@ -225,7 +217,6 @@ export function TelegramBehaviorSettings({
                 : await api.telegramBot.getBehavior();
             confirmedRef.current = authoritative;
           } catch {
-            // Keep the last confirmed snapshot; the inline retry remains available.
           }
           if (
             mounted.current &&
@@ -316,8 +307,6 @@ export function TelegramBehaviorSettingsView({
   );
 }
 
-/** 「人格」节: bot 名字 + soul 文本(soul.md 语义), 可一键同步名字到 Telegram 资料页。 */
-/** Keep debounced and close-time saves on the same failure path. */
 async function persistTelegramPersona(
   api: SettingsTargetApi,
   next: { botName: string; soul: string },
@@ -335,23 +324,29 @@ async function persistTelegramPersona(
 export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boolean } = {}) {
   const { t } = useTranslation();
   const { api } = useSettingsTarget();
-  // The close-time save runs in an unmount cleanup; read the current translator there.
   const translate = useRef(t);
   translate.current = t;
   const [persona, setPersona] = useState<{ botName: string; soul: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'failed'>('idle');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 去抖窗口内未落盘的最新编辑 — 卸载时 flush, 600ms 内关面板不丢内容。
   const pendingSave = useRef<{ botName: string; soul: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setPersona(null);
+    setLoadError(null);
     void api.telegramBot
       .getPersona()
       .then((value) => {
         if (!cancelled) setPersona(value);
       })
-      .catch(() => {});
+      .catch(error => {
+        if (cancelled) return;
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+          setLoadError('logic.errors.remoteCapabilityUnavailable');
+        }
+      });
     return () => {
       cancelled = true;
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -363,13 +358,14 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
     };
   }, [api]);
 
-  if (!persona) return null;
+  if (!persona) return loadError
+    ? <p role="status" className="text-12 text-[var(--settings-section-desc)]">{t(loadError)}</p>
+    : null;
 
   const save = (next: { botName: string; soul: string }) => {
     setPersona(next);
     pendingSave.current = { botName: next.botName, soul: next.soul };
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    // 600ms 去抖自动保存 — 无显式保存按钮(设置卡即改即存的通用手感)。
     saveTimer.current = setTimeout(() => {
       pendingSave.current = null;
       void persistTelegramPersona(api, next, t).then(async saved => {
@@ -377,14 +373,13 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
         try {
           const stored = await api.telegramBot.getPersona();
           setPersona(current => current === next ? stored : current);
-        } catch { /* The save error was shown and newer edits stay in the editor. */ }
+        } catch { }
       });
     }, 600);
   };
 
   const syncProfile = async () => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    // 本次调用带的就是最新值, 去抖窗口的待存内容随之落盘。
     pendingSave.current = null;
     setSyncState('syncing');
     const synced = await api.telegramBot
@@ -465,7 +460,6 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
   );
 }
 
-/** 「群聊」节: bot 进过的群逐行切换参与模式(仅@ / 全响应·自主判断)。 */
 export function TelegramGroupActivationSettings({
   hideTitle = false,
 }: {
@@ -564,7 +558,6 @@ export function TelegramGroupActivationSettings({
             if (activeApi.current !== api) return;
             confirmedRef.current = authoritative;
           } catch {
-            // Keep the last confirmed snapshot; the inline retry remains available.
           }
           if (
             mounted.current &&

@@ -39,7 +39,6 @@ function extractEntryMeta(line: string): {
         planEnabled: typeof data?.enabled === 'boolean' ? data.enabled : undefined,
       };
     } catch {
-      /* fall through to prefix scan for truncated / huge lines */
     }
   }
   return {
@@ -62,10 +61,6 @@ function applyEntry(scan: PiSessionJsonlScan, line: string): void {
   }
 }
 
-/**
- * 只扫 session JSONL 的元数据:user entry id 与最后一条 plan-mode。
- * 不经过 Pi RPC,也不把整段带图历史装进 16 Mi 字符的 JSONL 响应帧。
- */
 export async function scanPiSessionJsonl(sessionFile: string): Promise<PiSessionJsonlScan | null> {
   return new Promise((resolve) => {
     const scan: PiSessionJsonlScan = {

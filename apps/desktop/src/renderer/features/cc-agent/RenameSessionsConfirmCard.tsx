@@ -1,30 +1,29 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
-/**
- * RenameSessionsConfirmCard
- * ---------------------------------------------------------------------------
- * rename_sessions 工具的写入前确认卡片(kind='rename_sessions_confirm')。
- * agent 只能发起待改清单;用户在卡片上确认后 main 才继续写库。
- */
 
 import { useCallback, useEffect } from 'react';
 import { Check, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { useSplitPaneFocus } from './splitPaneFocus';
 import type { PendingRenameSessionsConfirm } from '@/lib/makerChatStore';
 
 interface RenameSessionsConfirmCardProps {
+  keyboardShortcutsEnabled?: boolean;
   pending: PendingRenameSessionsConfirm;
   onRespond: (result: { confirmed: true } | { confirmed: false }) => void;
 }
 
 export function RenameSessionsConfirmCard({
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   pending,
   onRespond,
 }: RenameSessionsConfirmCardProps) {
   const { t } = useTranslation();
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
 
   const handleSubmit = useCallback(() => {
     onRespond({ confirmed: true });
@@ -35,6 +34,7 @@ export function RenameSessionsConfirmCard({
   }, [onRespond]);
 
   useEffect(() => {
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -46,7 +46,7 @@ export function RenameSessionsConfirmCard({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleSubmit, handleCancel]);
+  }, [keyboardShortcutsEnabled, handleSubmit, handleCancel]);
 
   return (
     <div

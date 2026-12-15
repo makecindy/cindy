@@ -1,29 +1,25 @@
-import { forwardRef, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUp, AudioLines, Check, Clock } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
+import { WinterSendArt, warmWinterSendArt, winterGlyphs, type WinterGlyph } from '../xmas/WinterSendArt';
+import { finishGiftIfComposerReplaced } from '../xmas/playWinterGift';
+import { claimStarGiftSlot, rememberStarGiftSlot, type StarGiftInput } from '../xmas/playWinterStarGift';
+import { COOKIE_SNAP_MS, finishCookieSnapIfComposerReplaced } from '../xmas/playWinterCookieSnap';
+import { playWinterWreathRibbons, WREATH_FALL_MS, WREATH_REST_MS } from '../xmas/playWinterWreathRibbons';
 
 interface SendButtonProps {
   disabled: boolean;
-  /** The event lets callers read modifier keys (modifier+click sends the other way). */
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** When true, renders the streaming Stop variant. */
   isStreaming?: boolean;
-  /** Highlighted while voice long-press is hovering over this button as a release target. */
   highlighted?: boolean;
-  /** Override for the accessible action name when Send visually means Queue. */
   ariaLabel?: string;
-  /** Save reuses the send button shell while queue content is edited in the composer. */
+  label?: string;
   action?: 'send' | 'save' | 'voice';
-  /** Companion call/send share one stationary 30px target; other composers stay unchanged. */
   companionVoice?: boolean;
-  /** CREATE AGENT 首页按 Figma 185:2724 使用独立私有 token。 */
   visualVariant?: 'default' | 'create-agent';
-  /**
-   * 发送键上的投递提示（SendDeliveryTip）指向「另一种方式」时，纸飞机换成那种方式的图标：
-   * steer 用 ↑（与排队消息上的「插话」同一个图标），queue 用时钟。
-   */
   alternateGlyph?: 'steer' | 'queue' | null;
 }
 
@@ -35,21 +31,15 @@ export function CreateAgentSendIcon() {
   );
 }
 
-/**
- * Covers the settle choreography in globals.css (`.composer-send[data-settling]`): the stop
- * square leaves, the plane glides back after --motion-instant, the button dims after
- * --motion-enter, and the working glow keeps turning while it fades out.
- */
 const SETTLE_MS = 700;
+const WINTER_FADE_MS = 180;
+const WINTER_TOUCH_HOLD_MS: Record<WinterGlyph, number> = {
+  cookie: COOKIE_SNAP_MS,
+  wreath: WREATH_FALL_MS + WREATH_REST_MS,
+  gift: 1660,
+  'star-gift': 1500,
+};
 
-/**
- * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
- *
- * Send: filled paper plane on the neutral-inverse fill; nothing to send keeps 40% opacity.
- * Stop (streaming): the plane flies out, a 10×10 square lands, and the registered working
- * glow (`.composer-send-beam`) turns around the edge. When work ends the button settles back.
- * Motion lives in globals.css so durations stay on the motion tokens.
- */
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
     disabled,
@@ -57,6 +47,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
     isStreaming = false,
     highlighted = false,
     ariaLabel,
+    label,
     action = 'send',
     companionVoice = false,
     alternateGlyph = null,
@@ -64,15 +55,110 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   ref,
 ) {
   const { t } = useTranslation();
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
+  const [winterGlyph, setWinterGlyph] = useState<WinterGlyph>(winterGlyphs[0]);
+  const nextGlyph = useRef(0);
+  const [winterOpen, setWinterOpen] = useState(false);
+  const winterInput = useRef<StarGiftInput>('hover');
+  const winterOpenedAt = useRef(0);
+  const [starPose, setStarPose] = useState<'closed' | 'opening' | 'spraying' | 'away' | 'restored'>('closed');
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const startStarGift = useCallback((input: StarGiftInput) => {
+    winterInput.current = input;
+    winterOpenedAt.current = performance.now();
+    setStarPose(input === 'hover' ? 'spraying' : 'opening');
+  }, []);
+  const setButtonNode = useCallback((node: HTMLButtonElement | null) => {
+    buttonRef.current = node;
+    const input = christmasActive && node ? claimStarGiftSlot(node) : null;
+    if (input) startStarGift(input);
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  }, [christmasActive, ref, startStarGift]);
+  useEffect(() => {
+    if (christmasActive) warmWinterSendArt();
+  }, [christmasActive]);
+  const plainSend = christmasActive && action === 'send' && !label && !isStreaming && !alternateGlyph && !highlighted;
+  const finishing = (winterOpen || starPose !== 'closed') && !plainSend;
+  useEffect(() => {
+    if (!winterOpen) return;
+    const close = () => setWinterOpen(false);
+    const rect = buttonRef.current?.getBoundingClientRect();
+    const timer = winterInput.current === 'touch' ? window.setTimeout(close, WINTER_TOUCH_HOLD_MS[winterGlyph]) : undefined;
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      if (!rect || event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom) close();
+    };
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, { capture: true, passive: true });
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.documentElement.addEventListener('pointerleave', close);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', close, true);
+      document.removeEventListener('pointermove', onPointerMove);
+      document.documentElement.removeEventListener('pointerleave', close);
+    };
+  }, [winterOpen, winterGlyph]);
+  useEffect(() => {
+    const button = buttonRef.current;
+    if (!finishing || !button) return;
+    const hold = WINTER_TOUCH_HOLD_MS[starPose !== 'closed' ? 'star-gift' : winterGlyph];
+    const remaining = Math.max(0, winterOpenedAt.current + hold - performance.now());
+    button.style.setProperty('--winter-finish-in', `${Math.max(0, remaining - WINTER_FADE_MS)}ms`);
+    button.dataset.winterFinishing = '';
+    const timer = window.setTimeout(() => {
+      setWinterOpen(false);
+      setStarPose('closed');
+    }, remaining);
+    return () => {
+      window.clearTimeout(timer);
+      button.style.removeProperty('--winter-finish-in');
+      delete button.dataset.winterFinishing;
+    };
+  }, [finishing]);
+  const eligible = plainSend && !disabled;
+  const [wasEligible, setWasEligible] = useState(eligible);
+  if (wasEligible !== eligible) setWasEligible(eligible);
+  if (starPose !== 'closed' && (!christmasActive || (starPose === 'away' && !plainSend) || (!wasEligible && eligible))) setStarPose('closed');
+  if (!christmasActive && winterOpen) setWinterOpen(false);
+  function closeWinter() {
+    setWinterOpen(false);
+    setStarPose(pose => pose === 'closed' || !plainSend ? 'closed' : 'away');
+  }
+  function chooseWinterGlyph() {
+    if (!christmasActive) return;
+    if (starPose !== 'closed') {
+      if (starPose === 'away') setStarPose('restored');
+      return;
+    }
+    if (!eligible || settling || winterOpen) return;
+    setWinterGlyph(winterGlyphs[nextGlyph.current]!);
+    nextGlyph.current = (nextGlyph.current + 1) % winterGlyphs.length;
+  }
+  function openWinter(button: HTMLButtonElement, keyboard: boolean) {
+    if (keyboard) winterInput.current = 'keyboard';
+    const fromHover = winterInput.current === 'hover';
+    if (winterGlyph === 'star-gift') {
+      rememberStarGiftSlot(button, winterInput.current);
+      startStarGift(winterInput.current);
+      return;
+    }
+    if (winterGlyph === 'cookie') finishCookieSnapIfComposerReplaced(button);
+    else if (winterGlyph === 'gift') finishGiftIfComposerReplaced(button, fromHover);
+    else if (!playWinterWreathRibbons(button)) return;
+    winterOpenedAt.current = performance.now();
+    setWinterOpen(true);
+  }
   const isVoice = action === 'voice' && !isStreaming;
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
   const showAlternate = Boolean(alternateGlyph) && action === 'send' && !isStreaming;
-  // Keep the last glyph while its layer fades out, so it does not flip mid-transition.
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
-  // Derived during render so data-settling lands in the same commit that clears
-  // streaming: the glow's animation must not detach for a frame and jump.
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
   const [settling, setSettling] = useState(false);
   if (prevStreaming !== isStreaming) {
@@ -89,18 +175,22 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const hiddenIcon = 'scale-[0.55] opacity-0';
   return (
     <button
-      ref={ref}
+      ref={setButtonNode}
       type="button"
       disabled={disabled}
       data-send-action={currentAction}
+      data-gift-open={(winterOpen && winterGlyph === 'gift') || undefined}
+      data-cookie-broken={(winterOpen && winterGlyph === 'cookie') || undefined}
+      data-wreath-held={(winterOpen && winterGlyph === 'wreath') || undefined}
+      onPointerEnter={chooseWinterGlyph}
+      onPointerLeave={event => { if (event.pointerType !== 'touch') closeWinter(); }}
+      onFocus={event => { if (event.currentTarget.matches(':focus-visible') && !event.currentTarget.matches(':hover')) chooseWinterGlyph(); }}
       data-companion={companionVoice ? 'true' : undefined}
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
-      // A draft can change between press and release (ASR, attachments, keyboard or
-      // the turn ending). Never turn that press into a different action, such as
-      // Stop -> Send or Send -> Start call.
-      onPointerDown={() => {
+      onPointerDown={(event) => {
+        winterInput.current = event.pointerType === 'touch' ? 'touch' : 'hover';
         pressedAction.current = currentAction;
       }}
       onPointerCancel={() => {
@@ -108,9 +198,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       }}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
-          // Holding Enter across a successful send must not fire the action the shared button
-          // turns into (start a call, or Stop a turn the press just started or queued) when
-          // the composer state changes the focused button's action under the key.
           if (event.repeat) {
             event.preventDefault();
             return;
@@ -119,23 +206,26 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         }
       }}
       onBlur={() => {
+        if (winterInput.current === 'keyboard') closeWinter();
         pressedAction.current = null;
       }}
       onClick={(event) => {
         const initialAction = pressedAction.current;
         pressedAction.current = null;
         if (initialAction !== null && initialAction !== currentAction) return;
+        if (eligible && !settling && !winterOpen && starPose === 'closed') openWinter(event.currentTarget, event.detail === 0);
         onClick(event);
       }}
       className={cn(
         'composer-send relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--chat-input-bg)]',
+        label && 'w-auto whitespace-nowrap px-3 text-12',
         companionVoice && 'group/composer-action',
         disabled && 'cursor-not-allowed',
         disabled && !isStreaming && 'opacity-40',
       )}
       aria-label={
-        ariaLabel ??
+        ariaLabel ?? label ??
         (isStreaming
           ? t('newChat.sendButton.stop')
           : isVoice
@@ -166,21 +256,17 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           />
         </>
       ) : (
-        // Press retracts only this fill by 1px; icon and hit region stay (§4 Button feedback).
         <span aria-hidden className="composer-send-face" />
       )}
       <span aria-hidden className="composer-send-beam" data-active={isStreaming ? 'true' : undefined}>
-        <span className="composer-send-beam-glow">
-          <span className="composer-send-beam-counter" />
-        </span>
-        <span className="composer-send-beam-rim">
-          <span className="composer-send-beam-counter" />
-          <span className="composer-send-beam-highlight" />
-        </span>
-        <span className="composer-send-beam-bloom" />
+        <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
-      <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
+      {(plainSend || winterOpen || starPose !== 'closed') && (starPose !== 'closed' ? (
+        starPose !== 'away' && <i className="ws-star-click" data-spray={starPose === 'spraying' || undefined} data-restored={starPose === 'restored' || undefined} aria-hidden="true" />
+      ) : (winterOpen || (!settling && !disabled)) && <WinterSendArt glyph={winterGlyph} />)}
+      {label && <span className="relative text-[var(--send-btn-icon)]">{label}</span>}
+      <span className={cn('relative grid h-4 w-4 place-items-center', label && 'hidden')} aria-hidden>
         {companionVoice && (
           <span
             className={cn(

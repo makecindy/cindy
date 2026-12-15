@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TAB_IDS } from '../../renderer/lib/tabLabels.js';
 import { APP_SHORTCUT_DEFINITIONS } from '../appShortcuts.js';
+import { additionalSettingsSchemas } from '../settingsEditableCatalog.js';
 import { IM_DEFAULT_SETTINGS_CHANNELS, IM_DEFAULT_SETTINGS } from '../imDefaultSettings.js';
 import { SUBAGENT_MODEL_CARD_KEYS } from '../subagentModelSettings.js';
 import { WORKLOUDER_MODELS, WORKLOUDER_CODEX_DEFAULT_SETTINGS, WORKLOUDER_CODEX_COMMAND_SLOTS, WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS,
@@ -27,11 +28,10 @@ describe('settings read catalog independent coverage anchors', () => {
     const represented = new Set([...Object.values(SETTINGS_READ_CATALOG).map(field => field.tab), ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.tab)]);
     expect([...represented].sort()).toEqual([...TAB_IDS].sort());
     const actualSections = [...text('renderer/components/settings/SettingsView.tsx').matchAll(/<([A-Z][A-Za-z]*(?:Section|Cell|Card|Panel))\b/g)].map(match => match[1]);
-    // Pages wrap their content in the shared settings-rows layout primitives; they hold no setting.
     const layoutPrimitives = ['SettingsSection', 'SettingsCard'];
     for (const primitive of layoutPrimitives) expect(text('renderer/components/ui/settings-rows.tsx'), primitive).toMatch(new RegExp(`export function ${primitive}\\b`));
     const classified = new Set([...Object.values(SETTINGS_READ_CATALOG).flatMap(field => [field.control, ...field.controlAncestors]), ...Object.values(SETTINGS_READ_COLLECTION_CATALOG).map(item => item.control),
-      ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.control), 'HelpAssistantPanel', ...layoutPrimitives]);
+      ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.control), 'HelpAssistantPanel', 'MemoryEntriesPanel', ...layoutPrimitives]);
     expect([...new Set(actualSections)].filter(control => !classified.has(control))).toEqual([]);
   });
   it('has every IM global and native-channel 12-leaf default, and every subagent card key', () => {
@@ -43,11 +43,15 @@ describe('settings read catalog independent coverage anchors', () => {
     }
     expectIds(SUBAGENT_MODEL_CARD_KEYS.map(key => `subagentModel.${key}`));
   });
-  it('classifies all 31 shortcuts including hidden and platform-only definitions', () => {
-    expect([...SETTINGS_READ_SHORTCUT_IDS].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
-    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(31);
-    for (const shortcut of APP_SHORTCUT_DEFINITIONS) {
-      const field = SETTINGS_READ_CATALOG[`shortcuts.${shortcut.id}`];
+  it('classifies 60 published shortcuts and the native-only away shortcut without extending v2', () => {
+    expect(SETTINGS_READ_SHORTCUT_IDS).toHaveLength(60);
+    expect([...SETTINGS_READ_SHORTCUT_IDS, 'away-guard'].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
+    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(61);
+    expect(SETTINGS_READ_FIELD_IDS).not.toContain('shortcuts.away-guard');
+    expect(additionalSettingsSchemas.shortcuts.safeParse({ entries: [{ id: 'away-guard', code: 'KeyL', ctrl: true, shift: true, meta: false, alt: false }] }).success).toBe(false);
+    for (const id of SETTINGS_READ_SHORTCUT_IDS) {
+      const shortcut = APP_SHORTCUT_DEFINITIONS.find(def => def.id === id)!;
+      const field = SETTINGS_READ_CATALOG[`shortcuts.${id}`];
       expect(field.platforms).toEqual(shortcut.platforms ?? ['darwin', 'win32', 'linux']);
       expect(field.sourcePath).toBe(`shared/appShortcuts.ts#${shortcut.id}`);
     }
@@ -83,11 +87,9 @@ describe('settings read catalog independent coverage anchors', () => {
     expectIds(['desktop.agentIslandSoundSettings.enabled', ...SETTINGS_READ_ISLAND_EVENTS.map(event => `desktop.agentIslandSoundSettings.sounds.${event}`)]);
     expect(SETTINGS_READ_FIELD_IDS.filter(id => id.startsWith('desktop.'))).toHaveLength(25);
   });
-  // The cloud snapshot publishes a frozen subset of these interfaces: every published field must
-  // still exist here, while a new local option can ship without a cloud field.
   it('keeps every published field of the core native interfaces backed by the interface', () => {
     const interfaces = [
-      ['collaboration', 'main/maker-host/collaboration-settings-store.ts', 'CollaborationSettings'],
+      ['collaboration', '../../../packages/maker-shared/src/orcaTeam.ts', 'OrcaCollaborationSettings'],
       ['agentResource', 'main/maker-host/agent-resource-settings-store.ts', 'AgentResourceSettings'],
       ['gitSafety', 'main/maker-host/git-safety-settings-store.ts', 'GitSafetySettings'],
       ['memory', 'main/maker-host/memory-settings-store.ts', 'MemorySettings'],
@@ -102,7 +104,6 @@ describe('settings read catalog independent coverage anchors', () => {
       expect(published.length, name).toBeGreaterThan(0);
       for (const id of published) expect(keys, id).toContain(id.slice(prefix.length + 1));
     }
-    // Retired Smart Contacts keeps only its frozen snapshot fields.
     expectIds(['contacts.enabled', 'contacts.deviceSyncEnabled']);
     const voice = text('shared/voiceInputData.ts').match(/export interface VoiceInputSettings \{([\s\S]*?)\n\}/)![1]!;
     const voiceKeys = [...voice.matchAll(/^ {2}([A-Za-z]+)(?:\?)?:/gm)].map(match => match[1]!);
@@ -117,8 +118,6 @@ describe('settings read catalog independent coverage anchors', () => {
         expect(SETTINGS_READ_EXTERNAL_CATALOG.some(item => item.id === 'voice.conversation')).toBe(true);
         expect(SETTINGS_READ_FIELD_IDS).not.toContain(`voice.${key}`);
       }
-      // Any other voice setting needs no cloud field, as for the core interfaces: the frozen
-      // snapshot publishes a subset, and the coverage test checks each published field is produced.
     }
   });
   it('anchors ASR sources, builtin tools and plugin capabilities in their actual registries', () => {
@@ -126,7 +125,6 @@ describe('settings read catalog independent coverage anchors', () => {
     expect(SETTINGS_READ_ASR_PROVIDERS).toEqual([...asr.matchAll(/^ {2}'([^']+)': \{/gm)].map(match => match[1]));
     const tools = text('main/maker-host/plugins/builtin-plugins.ts');
     expect(SETTINGS_READ_BUILTIN_TOOL_IDS).toEqual([...tools.matchAll(/\{ id: '([^']+)',\s+name:/g)].map(match => match[1]));
-    // Old snapshot enum values stay wire-compatible; active overrides only migrate oneshot.
     expect(SETTINGS_READ_CAPABILITIES).toEqual(['image.generate', 'image.edit', 'video.generate', 'video.edit', 'text.oneshot', 'embed.text']);
     expect(text('main/cindy-brain/pluginTaskPrefsStore.ts')).toContain('migrateLegacyOneshotPins');
     for (const kind of BROWSER_BACKEND_KINDS) {

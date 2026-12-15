@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：readGhostReadmeFromDir(详情页 IPC、自定义市场与手机详情共用)返回的正文与图片表。
- * - 规则依据：plugin-security-and-authoring §4(包内文件逐段拒链接、限量读);产品决定「只显示包内图片」。
- * - 现有覆盖缺口：新模块；图标与语言资源的读取测试不覆盖介绍正文引用的图片。
- * - 最小失败输入：图片是指向包外文件的符号链接 / 正文引用外部地址 / 缺少当前语言。
- * - tier：unit(真实临时目录，无网络)。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,7 +23,6 @@ async function write(rel: string, content: string | Buffer) {
   await fs.promises.writeFile(abs, content);
 }
 
-// 能力探测而不是按平台跳过(engineering-conventions §3.2「平台能力差异」):能建符号链接的平台都实跑。
 const canSymlink = (() => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-readme-symlink-probe-'));
   try {

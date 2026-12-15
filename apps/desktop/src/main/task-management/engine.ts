@@ -34,10 +34,7 @@ interface ArchivePorts {
   yieldToUser?(): Promise<void>;
 }
 
-/** One host-owned scan at a time. Status writes always use the ordinary lifecycle. */
 export function createTaskArchiveEngine(ports: ArchivePorts) {
-  // A real timer leaves a gap in both the main event loop and the shared DB queue.
-  // Awaiting an already-resolved promise alone would only yield to microtasks.
   const yieldToUser = ports.yieldToUser ?? (() => delay(25));
   let revision = 0;
   let flight: Promise<void> | null = null;
@@ -61,12 +58,20 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
     if (ports.scope() !== scope || version !== revision)
       throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
   };
-  const reason = (row: ArchiveCandidateRow, days: number, restoredAt: Record<string, number>) =>
+  const protectionReady = (protection: ArchiveProtection) =>
+    protection.ready && !protection.remoteUnknown;
+  const reason = (
+    row: ArchiveCandidateRow,
+    days: number,
+    restoredAt: Record<string, number>,
+    protection = ports.protection(),
+    now = ports.now(),
+  ) =>
     taskArchiveKeepReason(row, {
-      now: ports.now(),
+      now,
       days,
       restoredAt: restoredAt[row.id],
-      protection: ports.protection(),
+      protection,
       busy: ports.busy(row.id),
       waiting: ports.waiting?.(row.id),
     });
@@ -76,8 +81,7 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
     days: number,
     enabled: boolean,
   ): Promise<TaskArchivePreview> {
-    const initialProtection = ports.protection();
-    if (!enabled || !initialProtection.ready || initialProtection.remoteUnknown) {
+    const keptPreview = async (): Promise<TaskArchivePreview> => {
       const keptCount = await ports.countActive();
       assertScope(scope, version);
       return {
@@ -85,7 +89,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
         keptCount,
         lastCheckAt: lastCheck?.scope === scope ? lastCheck.at : null,
       };
-    }
+    };
+    if (!enabled || !protectionReady(ports.protection())) return keptPreview();
     const restored = ports.restoredAt();
     const result: TaskArchivePreview = {
       candidateCount: 0,
@@ -96,21 +101,12 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
     while (true) {
       const rows = await ports.list(afterId);
       assertScope(scope, version);
-      if (!rows.length) break;
       const protection = ports.protection();
+      if (!protectionReady(protection)) return keptPreview();
+      if (!rows.length) break;
       const now = ports.now();
       for (const row of rows) {
-        const keep =
-          !enabled ||
-          taskArchiveKeepReason(row, {
-            now,
-            days,
-            restoredAt: restored[row.id],
-            protection,
-            busy: ports.busy(row.id),
-            waiting: ports.waiting?.(row.id),
-          });
-        if (keep) result.keptCount++;
+        if (reason(row, days, restored, protection, now)) result.keptCount++;
         else result.candidateCount++;
       }
       afterId = rows[rows.length - 1].id;
@@ -130,8 +126,6 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
       previewFlight.enabled === enabled
     )
       return previewFlight.promise;
-    // Multiple windows share one in-flight count for the same owner and rule.
-    // Do not retain a completed count: activity and draft state may have changed.
     const promise = countPreview(scope, version, days, enabled).finally(() => {
       if (previewFlight?.promise === promise) previewFlight = null;
     });
@@ -142,7 +136,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
     const scope = ports.scope();
     const version = revision;
     const settings = ports.settings();
-    if (!settings.enabled || ports.canRun?.() === false || !ports.protection().ready) return;
+    if (!settings.enabled || ports.canRun?.() === false || !protectionReady(ports.protection()))
+      return;
     if (!force && lastCheck?.scope === scope && ports.now() - lastCheck.at < TASK_ARCHIVE_DAY_MS)
       return;
     const restored = ports.restoredAt();
@@ -160,10 +155,12 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
       while (true) {
         const rows = await ports.list(afterId);
         assertScope(scope, version);
+        let protection = ports.protection();
+        if (!protectionReady(protection)) return;
         if (!rows.length) break;
         for (const candidate of rows) {
           assertScope(scope, version);
-          if (reason(candidate, settings.days, restored)) continue;
+          if (reason(candidate, settings.days, restored, protection)) continue;
           try {
             await ports.withLock(candidate.id, async () => {
               assertScope(scope, version);
@@ -194,20 +191,19 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
             assertScope(scope, version);
             ports.warn(error);
           }
-          // Release the route lock before yielding; new input must not wait for
-          // the rest of the batch. Slow individual archives also yield promptly.
           if (++writesSinceYield >= 8 || ports.now() - chunkStarted >= 16) await pause();
+          protection = ports.protection();
+          if (!protectionReady(protection)) return;
         }
         afterId = rows[rows.length - 1].id;
         await pause();
+        if (!protectionReady(ports.protection())) return;
       }
       lastCheck = { scope, at: ports.now() };
     } finally {
       if (entries.size && ports.scope() === scope) {
         pruneBatches(scope);
         const batchId = randomUUID();
-        // Keep separate receipts for overlapping eight-second toasts. The extra
-        // time allows delivery to a busy renderer without extending UI lifetime.
         batches.set(batchId, { scope, expiresAt: ports.now() + 60_000, entries });
         ports.notice({ ownerId: ports.ownerId(), batchId, count: entries.size });
       }
@@ -228,7 +224,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
         });
       return flight;
     },
-    async undo(batchId: string) {
+    async undo(batchId: string, assertOperation?: () => void) {
+      assertOperation?.();
       const scope = ports.scope();
       pruneBatches(scope);
       const target = batches.get(batchId);
@@ -240,6 +237,7 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
           const row = await ports.read(id);
           if (!row || row.status !== 'archived' || row.updatedAt !== stamp) return;
           await ports.restore(id, () => {
+            assertOperation?.();
             if (ports.scope() !== scope) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
           });
           target.entries.delete(id);

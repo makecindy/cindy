@@ -14,17 +14,17 @@ vi.mock('react-native', () => ({
   Switch: ({ accessibilityLabel, value, onValueChange, disabled }: any) => <input type="checkbox" aria-label={accessibilityLabel} checked={value} disabled={disabled} onChange={e => onValueChange(e.currentTarget.checked)} />,
   ActivityIndicator: ({ accessibilityLabel }: any) => <span role="progressbar" aria-label={accessibilityLabel} />,
 }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('@/platform/chrome', () => ({ NativeSwitch: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Brain', 'Camera', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Settings2', 'Sparkles']
+vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles']
   .map(name => [name, Object.assign(() => null, { displayName: name })])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Remote reason' }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/device-link/remoteResources', async original => ({ ...await original<object>(), invokeRemoteResourceAction: (...args: unknown[]) => h.invoke(...args) }));
 vi.mock('@/components/AppText', () => ({
-  // testID 要透传：新建伙伴表单的说明行靠它定位（#10448）。
   Text: ({ children, testID }: any) => <span data-testid={testID}>{children}</span>,
   TextInput: (p: any) => <input aria-label={p.accessibilityLabel} value={p.value} maxLength={p.maxLength} disabled={p.editable === false} onInput={e => p.onChangeText(e.currentTarget.value)} onChange={() => {}} />,
 }));
@@ -41,6 +41,7 @@ vi.mock('@/session/useCompanionMemory', () => ({ useCompanionMemory: () => ({ bu
 vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeView: () => { throw new Error('iOS view on Android'); } }));
 vi.mock('@/session/CompanionCreateNativeView', () => ({ CompanionCreateNativeView: () => { throw new Error('iOS view on Android'); } }));
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: string) => JSON.parse(v || '[]'), CompanionModelChain: (p: any) => { h.model = p; return null; }, CompanionModelPicker: () => null }));
+vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
 import { CompanionCreateSheet, CompanionProfileSheet } from '@/session/CompanionProfileSheet';
@@ -56,7 +57,6 @@ const home = () => ({ resource, panels: [
   { id: 'avatar', values: {}, entries: [{ id: 'avatar', title: 'Avatar', resourceId: 'settings:bot/avatar' }] },
   { ...form('skills', [{ id: 'skillNote', label: 'Skill note', kind: 'text' }]), text: '' },
   { id: 'connections', values: {}, entries: [{ id: 'refs', title: 'Referenced', resourceId: 'settings:bot/connections' }] },
-  // Host order is authoritative: delete before restart here.
   managed('delete', 'Delete teammate'), managed('restart', 'Restart'),
 ] });
 let root: Root; let container: HTMLDivElement;
@@ -85,14 +85,12 @@ it('lays out the iOS identity, entry groups, icons and host-ordered management a
   await render();
   const avatar = container.querySelector('[data-testid="avatar"]')!;
   expect(avatar.getAttribute('data-size')).toBe('48');
-  // Identity only: no navigation target and no subtitle line.
   expect(avatar.closest('button')).toBeNull();
   expect(container.textContent).toContain('Cindy'); expect(container.textContent).not.toContain('Teammate on Mac');
   const rows = buttons().map(node => node.dataset.testid ?? '').filter(id => /^companionProfile\.[a-z]+$/.test(id));
-  expect(rows).toEqual(['profile', 'memory', 'models', 'skills', 'channels', 'artifacts', 'search', 'permissions'].map(id => `companionProfile.${id}`));
+  expect(rows).toEqual(['profile', 'memory', 'models', 'voice', 'skills', 'channels', 'artifacts', 'search', 'permissions'].map(id => `companionProfile.${id}`));
   const icons = Object.fromEntries(rows.map(id => [id.split('.')[1], byTest(id)!.dataset.icon]));
-  // 图标与桌面 BotsHomeView 同一动作同一 lucide 图标(mobile-design-guide §6)。
-  expect(icons).toMatchObject({ profile: 'Info', memory: 'Brain', models: 'Sparkles', skills: 'Settings2', artifacts: 'FileText', search: 'History', permissions: 'Hand' });
+  expect(icons).toMatchObject({ profile: 'Info', memory: 'Brain', models: 'Sparkles', voice: 'AudioLines', skills: 'Settings2', artifacts: 'FileText', search: 'History', permissions: 'Hand' });
   expect(new Set(Object.values(icons)).size).toBe(rows.length);
   const actions = buttons().filter(node => node.dataset.testid?.startsWith('companionProfile.action.'));
   expect(actions.map(node => [node.dataset.testid, node.dataset.destructive])).toEqual([['companionProfile.action.delete', 'true'], ['companionProfile.action.restart', 'false']]);
@@ -127,7 +125,6 @@ it('keeps Settings to Permissions and opens selects through the system menu with
   await act(async () => choice.onChange(''));
   expect(h.sheet.preventDismiss).toBe(true);
   await act(async () => h.sheet.onBack()); await settle();
-  // Back saves the draft first, exactly like the iOS page Back, then lands on Settings.
   expect(h.invoke.mock.calls[0][2]).toMatchObject({ actionId: 'models-grant', input: { route0: '' } });
   const rows = buttons().map(node => node.dataset.testid).filter(Boolean);
   expect(rows).toEqual(['companionProfile.permissions']); expect(byTest('companionProfile.permissions')!.dataset.icon).toBe('Hand');
@@ -147,14 +144,13 @@ it('edits a skill with the host body limit and removes it through a destructive 
     ? { resource: { ...resource, ref: { ...ref, id: 'settings:bot/skills/learned' }, display: { title: 'Learned' } }, panels: [skill, remove] } : home());
   await render(); await press(byTest('companionProfile.skills')); await press(byTest('companionProfile.connections'));
   expect(container.querySelector<HTMLInputElement>('input[aria-label="Content"]')!.maxLength).toBe(55000);
+  expect(h.sheet.trailingAction).toBeUndefined();
+  expect(byText('devices.companionProfile.save')).toBeDefined();
   const row = byTest('companionProfile.action.remove')!;
   expect(row.dataset.destructive).toBe('true');
   await press(row); expect(h.sheet.title).toBe('Remove?');
 });
 
-// Skill layers (cindy-bots-runtime.md §6「伙伴技能分层」): the host titles the learned list and marks a
-// turned-off Skill with a subtitle. Before, every entry fell into one untitled group without state.
-// Minimal input: the host's skills page (an untitled core list, a titled list); unit, parsed by the real reader.
 it('groups a host editor list under its block titles and shows entry subtitles, as iOS does', async () => {
   const id = 'settings:bot/skills';
   const raw = { ref: { ...ref, id }, revision: 'r1', display: { title: 'Skills' }, links: [], blocks: [
@@ -233,7 +229,6 @@ it('gates Create like iOS, says why it is disabled, and offers an explicit Cance
   await renderCreate();
   const create = () => byText('devices.companionProfile.create')!;
   expect(create().disabled).toBe(true);
-  // #10448: a grey button with no reason reads as a broken feature, so the sheet names the gap.
   expect(byTest('companionCreate.hint')?.textContent).toBe('devices.companionProfile.createNeedsDetails');
   await type('Name', 'Nova'); expect(create().disabled).toBe(false);
   expect(byTest('companionCreate.hint')).toBeNull();
@@ -250,7 +245,6 @@ it('keeps Create disabled for a disabled host action, says the computer cannot c
   h.read.mockResolvedValue(createPanel(true));
   await renderCreate(); await type('Name', 'Nova');
   expect(byText('devices.companionProfile.create')!.disabled).toBe(true);
-  // The host refuses creation; without this line the grey button explains nothing (#10448).
   expect(byTest('companionCreate.hint')?.textContent).toBe('devices.companionProfile.createHostUnsupported');
   await type('Name', '');
   await press(byText('devices.common.cancel'));
@@ -288,11 +282,11 @@ it.each([true, false])('handles Android unchanged primary selection with host su
   expect(h.sheet.trailingAction.disabled).toBe(true);
 });
 
-// Model-page Save placement and controller guards were not covered together on Android.
 it('keeps Android model Save in the header and submits the same draft action', async () => {
   await renderModels();
   expect(h.sheet.onBack).toBeTypeOf('function');
   expect(h.sheet.trailingAction).toMatchObject({ label: 'devices.common.save', disabled: true });
+  expect(h.sheet.balanceTitleForTrailingAction).toBe(false);
   expect(container.querySelectorAll('[data-testid="companionProfile.models.save"]')).toHaveLength(1);
   expect([...container.querySelectorAll('button')].filter(button => button.textContent === 'devices.companionProfile.save')).toHaveLength(0);
   await act(async () => h.model.onChange({ ...h.model.values, followsDefault: true }));
@@ -303,9 +297,55 @@ it('keeps Android model Save in the header and submits the same draft action', a
   expect(h.sheet.trailingAction.disabled).toBe(true);
   await act(async () => h.sheet.onBack());
   expect(h.sheet.trailingAction).toBeUndefined();
-  await press(byTest('companionProfile.profile'));
-  expect(h.sheet.trailingAction).toBeUndefined();
-  expect([...container.querySelectorAll('button')].filter(button => button.textContent === 'devices.companionProfile.save')).toHaveLength(1);
+});
+
+it.each(['profile', 'memory', 'permissions', 'avatar'])('moves Android %s Save to the header and keeps its submit flow', async id => {
+  const avatarId = 'settings:bot/avatar';
+  const memory = form('memory', [{ id: 'userContext', label: 'Memory', kind: 'multiline' }], { userContext: 'Before' });
+  const permission = managed('permissions', 'Confirm permissions', {
+    confirmation: { title: 'Confirm permissions', body: 'Permission warning', confirmLabel: 'Save Changes' },
+    fields: [{ id: 'permissions', label: 'Permissions', kind: 'select', options: [{ value: 'ask', label: 'Ask' }, { value: 'auto', label: 'Auto' }] }],
+  });
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => target.id === avatarId
+    ? { resource: { ...resource, ref: { ...ref, id: avatarId }, display: { title: 'Avatar' } },
+      panels: [form('avatar', [{ id: 'avatarImageBase64', label: 'Avatar', kind: 'text' }], { avatarImageBase64: '' })] }
+    : { ...home(), panels: [...home().panels, memory, { ...permission, values: { permissions: 'ask' } }] });
+  await render();
+  await press(byTest(`companionProfile.${id === 'avatar' ? 'profile' : id}`));
+  if (id === 'avatar') await press(byTest('companionProfile.avatar'));
+  const saveId = `companionProfile.${id}.save`;
+  expect(byTest(saveId)?.closest('header')).toBe(container.querySelector('header'));
+  expect(h.sheet.balanceTitleForTrailingAction).toBe(true);
+  expect(byTest(saveId)?.textContent).toBe('devices.common.save');
+  expect(byTest(saveId)?.disabled).toBe(true);
+  expect(byText('devices.companionProfile.save')).toBeUndefined();
+
+  let input: Record<string, string>;
+  if (id === 'avatar') {
+    await act(async () => h.portrait.onChange('cG9ydHJhaXQ='));
+    input = { avatarImageBase64: 'cG9ydHJhaXQ=' };
+  } else if (id === 'permissions') {
+    await act(async () => h.choices.at(-1).onChange('auto'));
+    input = { permissions: 'auto' };
+  } else if (id === 'memory') {
+    await type('Memory', 'After');
+    input = { userContext: 'After' };
+  } else {
+    await type('Name', 'After');
+    input = { name: 'After' };
+  }
+  expect(byTest(saveId)?.disabled).toBe(false);
+  await press(byTest(saveId));
+  if (id === 'permissions') {
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(byTest(saveId)).toBeNull();
+    expect(h.sheet.balanceTitleForTrailingAction).toBe(false);
+    await press(byText('Save Changes'));
+  }
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls[0][2]).toMatchObject({
+    actionId: `${id}-grant`, input, resourceRef: { id: id === 'avatar' ? avatarId : 'bot' },
+  });
 });
 
 it('keeps Android header Save disabled offline and while a save is in flight', async () => {
@@ -334,7 +374,6 @@ it('keeps the Android model draft on save failure and blocks a conflicting heade
   expect(h.sheet.trailingAction.disabled).toBe(false);
   const latest = await h.read();
   h.read.mockResolvedValue({ ...latest, resource: { ...resource, revision: 'v2' } });
-  // The real Retry action re-reads the host and preserves the local conflicting draft.
   const retry = byText('devices.resources.retry')!;
   await act(async () => retry.click());
   expect(h.model.values.followsDefault).toBe(true);

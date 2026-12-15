@@ -8,7 +8,6 @@ import {
   type GeneratedImageDeliveryPlatform,
 } from './generatedImageDelivery';
 
-/** The delivery with the desktop's storage, message writer and copy, read at call time. */
 export function createDesktopGeneratedImageDelivery(
   deps: Omit<GeneratedImageDeliveryDeps, keyof GeneratedImageDeliveryPlatform>,
 ) {

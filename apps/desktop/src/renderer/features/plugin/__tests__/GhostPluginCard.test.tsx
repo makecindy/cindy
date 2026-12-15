@@ -21,7 +21,6 @@ vi.mock('react-i18next', () => ({
         : options?.value !== undefined ? `${options.value} ${key}` : key,
     i18n: { language: 'en' },
   }),
-  // 页面经批量更新控制器引 @/i18n,其 init 链路需要这些导出。
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -34,22 +33,20 @@ import {
   GhostPluginCard,
   LegacyGhostRecoveryNotice,
   MarketPluginCard,
-  MyPublishesSectionVisibilityGate,
-  SHOW_MY_PUBLISHES_SECTION,
   shouldOpenInstalledDetailAfterMarketSuccess,
 } from '../GhostPluginPage';
 import {
   __ingestGhostBadgeForTest,
   __resetGhostUnreadForTest,
 } from '@/cindy-brain/ghostUnreadStore';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { toGhostPluginListItem, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import {
   __resetPluginInstallProgressForTest,
   beginPluginInstallProgress,
   failPluginInstallProgress,
 } from '../lib/pluginInstallProgress';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
-import { PluginPublisherBadge } from '../PluginPublisherBadge';
+import { PluginPublisherBadge, PluginPublisherDescription } from '../PluginPublisherBadge';
 
 const {
   InstalledPluginDisclosure,
@@ -58,106 +55,6 @@ const {
   MAX_VISIBLE_INSTALLED_PLUGINS,
   visibleInstalledPluginItems,
 } = __installedPluginLayoutForTests;
-
-describe('MyPublishesSectionVisibilityGate', () => {
-  const labels = {
-    overviewLabel: 'Overview',
-    publishesLabel: 'My publishes',
-    tabsAriaLabel: 'Plugin page sections',
-  };
-
-  it('shows both secondary tabs and switches their selected panel when enabled', () => {
-    render(
-      <MyPublishesSectionVisibilityGate
-        visible
-        {...labels}
-        publishes={<div data-testid="publishes-content" />}
-      >
-        <div data-testid="overview-content" />
-      </MyPublishesSectionVisibilityGate>,
-    );
-
-    const overviewTab = screen.getByRole('tab', { name: 'Overview' });
-    const publishesTab = screen.getByRole('tab', { name: 'My publishes' });
-    const overviewPanel = document.getElementById(overviewTab.getAttribute('aria-controls') ?? '');
-    const publishesPanel = document.getElementById(
-      publishesTab.getAttribute('aria-controls') ?? '',
-    );
-
-    expect(screen.getAllByRole('tab')).toHaveLength(2);
-    expect(overviewTab.getAttribute('aria-selected')).toBe('true');
-    expect(publishesTab.getAttribute('aria-selected')).toBe('false');
-    expect(overviewPanel?.hidden).toBe(false);
-    expect(publishesPanel?.hidden).toBe(true);
-
-    fireEvent.click(publishesTab);
-
-    // This excludes a decorative tab row that never switches the visible content.
-    expect(overviewTab.getAttribute('aria-selected')).toBe('false');
-    expect(publishesTab.getAttribute('aria-selected')).toBe('true');
-    expect(overviewPanel?.hidden).toBe(true);
-    expect(publishesPanel?.hidden).toBe(false);
-  });
-
-  it('removes the whole secondary tab row and publishing effects when disabled', () => {
-    const publishesRender = vi.fn();
-    function PublishesProbe() {
-      publishesRender();
-      return <div data-testid="publishes-content-disabled" />;
-    }
-
-    const { container } = render(
-      <MyPublishesSectionVisibilityGate
-        visible={SHOW_MY_PUBLISHES_SECTION}
-        {...labels}
-        publishes={<PublishesProbe />}
-      >
-        <section className="mt-6" data-testid="installed-content-disabled" />
-        <section className="mt-10" data-testid="recommended-content-disabled" />
-      </MyPublishesSectionVisibilityGate>,
-    );
-
-    // This excludes hiding only the publishing panel while leaving a one-tab row or wrapper noise.
-    expect(SHOW_MY_PUBLISHES_SECTION).toBe(false);
-    expect(screen.queryByRole('tablist')).toBeNull();
-    expect(screen.queryByRole('tab')).toBeNull();
-    const installed = screen.getByTestId('installed-content-disabled');
-    const recommended = screen.getByTestId('recommended-content-disabled');
-    expect(Array.from(container.children)).toEqual([installed, recommended]);
-    expect(installed.className).toBe('mt-6');
-    expect(recommended.className).toBe('mt-10');
-    expect(publishesRender).not.toHaveBeenCalled();
-  });
-
-  it('keeps overview content mounted and in place while viewing publishes', () => {
-    render(
-      <MyPublishesSectionVisibilityGate
-        visible
-        {...labels}
-        publishes={<div data-testid="publishes-content-persistent" />}
-      >
-        <div data-testid="overview-content-persistent" />
-      </MyPublishesSectionVisibilityGate>,
-    );
-
-    const overviewNode = screen.getByTestId('overview-content-persistent');
-    const publishesNode = screen.getByTestId('publishes-content-persistent');
-    const overviewPanel = overviewNode.parentElement;
-    const publishesPanel = publishesNode.parentElement;
-
-    expect(overviewPanel?.nextElementSibling).toBe(publishesPanel);
-    fireEvent.click(screen.getByRole('tab', { name: 'My publishes' }));
-
-    // The same DOM node and panel order exclude conditional unmounting or reordering the catalog.
-    expect(screen.getByTestId('overview-content-persistent')).toBe(overviewNode);
-    expect(overviewPanel?.nextElementSibling).toBe(publishesPanel);
-    expect(overviewPanel?.hidden).toBe(true);
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
-    expect(screen.getByTestId('overview-content-persistent')).toBe(overviewNode);
-    expect(overviewPanel?.hidden).toBe(false);
-  });
-});
 
 describe('shouldOpenInstalledDetailAfterMarketSuccess', () => {
   it('opens the installed detail after a first-time market install', () => {
@@ -222,7 +119,6 @@ const mainViewPlugin: GhostPluginListItem = {
   mainViewTitle: 'Workspace',
 };
 
-/** 未读角标点:AttentionDot 渲染的 aria-hidden 圆点,颜色走 `--card-status-*` token。 */
 const unreadDot = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('span[aria-hidden][class*="--card-status-"]');
 
@@ -247,8 +143,29 @@ const marketPlugin: PluginMarketItem = {
 };
 
 describe('GhostPluginCard', () => {
-  // 未读是模块级 store,用例间必须互不串味。
   afterEach(() => __resetGhostUnreadForTest());
+
+  it('distinguishes managed engine-only plugins from team plugins with model tools', () => {
+    const manifest = {
+      schemaVersion: 3 as const, id: 'fixture-engine', name: 'BYOK engine', version: '1.0.2', entry: 'main.js',
+      kind: 'chip' as const, harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp' as const, entry: 'engine.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' as const } }],
+    };
+    const ghost = { manifest, dir: 'fixture-engine', namespace: 'acme', namespaceState: 'confirmed' as const,
+      enabled: true, approval: { state: 'approved' as const, revision: 'fixture' } };
+    const card = (item: GhostPluginListItem) => <GhostPluginCard item={item} onPrimary={vi.fn()} onManage={vi.fn()} />;
+    const view = render(card(toGhostPluginListItem({ ...ghost, byokManagedBy: [] })));
+    expect(screen.getByText('newChat.pluginEngines.byokEnterpriseManaged').closest('.sr-only')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
+
+    view.rerender(card(toGhostPluginListItem({ ...ghost, manifest: { ...manifest,
+      tools: [{ name: 'lookup', description: 'Look up a record.' }],
+    } })));
+    expect(screen.queryByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeNull();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+  });
 
   it('opens plugin details from the whole card for a command plugin', () => {
     const onPrimary = vi.fn();
@@ -258,7 +175,6 @@ describe('GhostPluginCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filo Google' }));
     expect(onManage).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
-    // 指令型主按钮仍是「对话」,不随整卡改成详情。
     expect(screen.getByRole('button', { name: 'settings.ghosts.page.chatAria' })).toBeTruthy();
   });
 
@@ -373,7 +289,6 @@ describe('GhostPluginCard', () => {
     expect(onUpdate).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
     expect(onManage).not.toHaveBeenCalled();
-    // 有更新时不显示「已是最新」。
     expect(screen.queryByText(/upToDate/)).toBeNull();
   });
 
@@ -503,8 +418,6 @@ describe('GhostPluginCard', () => {
     expect((update as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // 更新进行中：圆环原位替换「更新到」按钮（按钮隐形占位，右列宽度不变）；失败后按钮变「重试」，
-  // 圆环停在原处写失败原因。依据 verified-downloads.md「下载进度与界面」插件更新进度。
   it('swaps the update pill for the progress ring while updating and offers a retry after failure', () => {
     __resetPluginInstallProgressForTest();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -527,12 +440,10 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.updateAria' })).toBeNull();
 
     act(() => failPluginInstallProgress(marketPlugin.pluginId, 'Download timed out'));
-    // The card keeps the short word; the reason stays on hover and for screen readers.
     const ring = screen.getByRole('progressbar');
     expect(ring.textContent).toBe('settings.ghosts.updateAll.statusFailed');
     expect(ring.querySelector('[title]')?.getAttribute('title')).toBe('Download timed out');
     expect(ring.getAttribute('aria-valuetext')).toContain('Download timed out');
-    // Retry is a square icon button (tooltip "Retry") so the failed state is no wider than the pill.
     const retry = screen.getByRole('button', { name: 'settings.ghosts.page.updateAria' });
     expect(retry.textContent).toBe('');
     fireEvent.click(retry);
@@ -584,7 +495,6 @@ describe('GhostPluginCard', () => {
       />,
     );
 
-    // 启用开关收进详情页(设计定稿):卡片上不再有 switch。
     expect(screen.queryByRole('switch')).toBeNull();
     const row = screen.getByRole('button', { name: 'Filo Google' });
     expect(row.classList.contains('opacity-60')).toBe(false);
@@ -642,7 +552,6 @@ describe('GhostPluginCard', () => {
     expect(fallbackIcon?.parentElement?.className).toContain('var(--surface-elevated)');
   });
 
-  // ── 未读角标(badge 槽)────────────────────────────────────────────
   it('无未读时不画点,描述位仍是静态描述', () => {
     const { container } = render(
       <GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />,
@@ -656,11 +565,9 @@ describe('GhostPluginCard', () => {
     const { container } = render(
       <GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />,
     );
-    // 静态绿点(2026-11-11 D-06:不再呼吸),绿色走 done token。
     const dot = unreadDot(container);
     expect(dot).toBeTruthy();
     expect(dot?.className).toContain('var(--card-status-done)');
-    // 摘要顶替静态描述:静态描述用户早读过了,"新内容是什么"才是这一刻的信息。
     expect(screen.getByText('2 封新邮件')).toBeTruthy();
     expect(screen.queryByText('Google services')).toBeNull();
   });
@@ -695,6 +602,37 @@ describe('GhostPluginCard', () => {
 });
 
 describe('MarketPluginCard', () => {
+  it('loads a recommendation thumbnail when its face becomes visible', () => {
+    const notify = new Map<Element, () => void>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) {
+        notify.set(target, () => this.callback([{ isIntersecting: !target.closest('[hidden]') }]));
+      }
+      disconnect() {}
+    });
+    try {
+      const items = ['first', 'second'].map((id, index) => ({
+        ...marketPlugin, ghostId: id, pluginId: id,
+        icon: { mimeType: 'image/png', sizeBytes: 100, sha256: String(index).repeat(64),
+          url: `https://example.test/${id}.png`, thumbnailUrl: `https://example.test/${id}-small.png`,
+          expiresAt: '2099-01-01T00:00:00Z' },
+      }));
+      const card = (item: PluginMarketItem) => <MarketPluginCard compact item={item} recommendationDeck={{ items }}
+        busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />;
+      const { container, rerender } = render(card(items[0]!));
+      const visibleImage = () => container.querySelector<HTMLImageElement>('[data-recommendation-layer="current"] img');
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[0]!.icon.thumbnailUrl);
+      expect(container.querySelector('[hidden] img')).toBeNull();
+      rerender(card(items[1]!));
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[1]!.icon.thumbnailUrl);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ['public', 'official', 'settings.ghosts.market.publisherKind.official'],
     ['public', 'personal', 'settings.ghosts.market.publisherKind.community'],
@@ -715,8 +653,6 @@ describe('MarketPluginCard', () => {
     }
   });
 
-  // Unit: tooltips receive pointer events above the compact card's sibling hit
-  // target. A click must still open detail exactly once, without installing.
   it.each([false, true])('opens detail from downloads with compact=%s and keeps installation separate', compact => {
     const onSelect = vi.fn();
     const onInstall = vi.fn();
@@ -739,8 +675,6 @@ describe('MarketPluginCard', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  // 用户确认：推荐也展示可信身份和已有下载统计；公开社区保持匿名。
-  // unit：现有真实卡片入口缺少 compact 分支的身份、统计和匿名保护覆盖。
   it('shows identity and exact download counts on recommendations without publishing community names', () => {
     const { rerender } = render(<MarketPluginCard compact
       item={{ ...marketPlugin, downloadStatistics: { requestCount: '9007199254740993' } }}
@@ -763,6 +697,36 @@ describe('MarketPluginCard', () => {
       onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
     expect(screen.getAllByText(label).length).toBeGreaterThan(1);
     expect(screen.queryByText('settings.ghosts.market.publisherKind.official')).toBeNull();
+  });
+
+  it('shows a marketplace plugin added by the organization as team shared next to its publisher', () => {
+    const { rerender } = render(<MarketPluginCard item={{ ...marketPlugin, organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<MarketPluginCard item={marketPlugin} busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<MarketPluginCard item={{ ...marketPlugin, sourceType: 'git-market', organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+  });
+
+  it('keeps the team shared mark on an installed marketplace plugin and explains it in the details', () => {
+    const installed = { ...commandPlugin, origin: 'public' as const, publisherKind: 'official' as const };
+    const { rerender } = render(<GhostPluginCard item={{ ...installed, organizationAdopted: true }} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<GhostPluginCard item={installed} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<PluginPublisherDescription origin="public" kind="official" organizationAdopted />);
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="public" kind="personal" hidePublisher organizationAdopted />);
+    expect(screen.queryByText('settings.ghosts.market.publisherDescription.community')).toBeNull();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="organization" organizationAdopted />);
+    expect(screen.getAllByText('settings.ghosts.market.publisherDescription.team')).toHaveLength(1);
   });
 
   it('does not guess a public identity from author text when provenance is missing', () => {
@@ -895,7 +859,6 @@ describe('MarketPluginCard', () => {
     expect(container.querySelector('button button')).toBeNull();
   });
 
-  // Unit: a sorted row uses the supplied display value even when legacy statistics exist.
   it('uses server metric labels for sorted rows and hides missing or invalid values', async () => {
     const item = { ...marketPlugin, downloadStatistics: { requestCount: '12480' }, sortValue: 286849 };
     const props = { busy: false, onSelect: vi.fn(), onIconLoadError: vi.fn() };

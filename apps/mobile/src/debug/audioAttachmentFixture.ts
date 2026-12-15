@@ -45,10 +45,9 @@ function toneWav(rate = 40_000, seconds = 0.4, channels = 2) {
 export async function audioAttachmentFixture(request: { url?: string; skipCache?: boolean }) {
   const index = audioFixtureTracks.findIndex(track => track.xdt_audio_url === request.url);
   if (index === -1) return undefined;
-  // Long enough to observe the loading state when exercising the complete card.
   await new Promise(resolve => setTimeout(resolve, 700));
   if (index === 1 && !request.skipCache) throw new Error('Synthetic audio read failed');
   if (index === 2) return { ossKey: '', mimeType: 'audio/wav', size: 9, inlineBase64: btoa('bad audio') };
-  if (index === 3) return toneWav(8_000, 3.75, 1); // Longer seek sample, still below the 64 KiB limit.
+  if (index === 3) return toneWav(8_000, 3.75, 1);
   return toneWav();
 }

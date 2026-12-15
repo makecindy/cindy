@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       version: ${{ steps.mirror.outputs.version }}
+      promote: ${{ steps.mirror.outputs.promote }}
     environment: release-dependencies
     permissions:
       id-token: write
@@ -52,6 +53,9 @@ jobs:
           GLOBAL_REGION: ${{ vars.GLOBAL_OSS_REGION }}
           GLOBAL_BUCKET: ${{ vars.GLOBAL_OSS_BUCKET }}
           CUA_SOURCE_REPOSITORY: ${{ vars.CUA_SOURCE_REPOSITORY }}
+          # Any non-empty value freezes background updates at the current version.
+          AUTO_UPDATE_HOLD: ${{ vars.CUA_AUTO_UPDATE_HOLD }}
+          GH_TOKEN: ${{ github.token }}
         run: '"$RUNNER_TEMP/oss/bin/python" scripts/cua-mirror/sync.py'
 
   install:
@@ -90,3 +94,44 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $actual -ne "cua-driver $env:EXPECTED") {
               throw "Unexpected installed version: $actual"
           }
+
+  # Background updates in Cindy follow auto-update-version, which moves only
+  # after every install above passed for a release public for the soak period.
+  promote:
+    needs: [publish, install]
+    if: needs.publish.outputs.promote == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-dependencies
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install OSS client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oss"
+          "$RUNNER_TEMP/oss/bin/pip" install --disable-pip-version-check oss2==2.19.1
+      - name: Obtain short-lived upload credentials
+        id: auth
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6
+        with:
+          role-to-assume: ${{ vars.ROLE_ARN }}
+          oidc-provider-arn: ${{ vars.OIDC_PROVIDER_ARN }}
+          audience: ${{ vars.OIDC_AUDIENCE }}
+      - name: Point background updates at the tested release
+        env:
+          KEY_ID: ${{ steps.auth.outputs.aliyun-access-key-id }}
+          KEY_SECRET: ${{ steps.auth.outputs.aliyun-access-key-secret }}
+          TOKEN: ${{ steps.auth.outputs.aliyun-security-token }}
+          CN_REGION: ${{ vars.CN_OSS_REGION }}
+          CN_BUCKET: ${{ vars.CN_OSS_BUCKET }}
+          GLOBAL_REGION: ${{ vars.GLOBAL_OSS_REGION }}
+          GLOBAL_BUCKET: ${{ vars.GLOBAL_OSS_BUCKET }}
+          CUA_SOURCE_REPOSITORY: ${{ vars.CUA_SOURCE_REPOSITORY }}
+          AUTO_UPDATE_HOLD: ${{ vars.CUA_AUTO_UPDATE_HOLD }}
+          GH_TOKEN: ${{ github.token }}
+          TESTED_VERSION: ${{ needs.publish.outputs.version }}
+        run: '"$RUNNER_TEMP/oss/bin/python" scripts/cua-mirror/sync.py --promote "$TESTED_VERSION"'

@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./orca-remote-worker": "./src/orcaRemoteWorker.ts",
     "./node-compression": "./src/nodeCompression.ts",
     "./node-relay-crypto": "./src/nodeRelayCrypto.ts",
     "./relay-auth": "./src/selfHostedRelayAuth.ts"
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@types/node": "*",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.4"
   }

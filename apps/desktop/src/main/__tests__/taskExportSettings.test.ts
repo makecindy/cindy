@@ -13,12 +13,6 @@ vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.
 
 import { createTaskExportDirectoryHandlers, readTaskExportDirectory } from '../task-export-settings.js';
 
-// Unit, #12461 review: the settings IPC and the Agent export read the file through an
-// async reader (no sync I/O on Main), while writes stay on the shared store. Production
-// entry: the real get/choose/reset handlers and readTaskExportDirectory on a temp
-// user-data folder. No existing test covered this module. Minimum inputs: no file, a
-// chosen folder, a corrupt file, and an account switch. One file covers the reader and
-// the store agreeing on every state.
 describe('task export folder setting', () => {
   let chosen: string | null = null;
   const settingsFile = () => path.join(h.dir, h.owner, 'task-export-settings.json');
@@ -60,8 +54,6 @@ describe('task export folder setting', () => {
     expect(await readTaskExportDirectory()).toEqual({ realPath: await fs.realpath(chosen) });
   });
 
-  // #12461 review: a picker opened under account A and cancelled after a switch to B must
-  // fail rather than answer A's request with B's saved path.
   it('fails a picker result that arrives after the account changed', async () => {
     await fs.mkdir(path.join(h.dir, 'owner-b'), { recursive: true });
     const bFolder = path.join(h.dir, 'b-exports');

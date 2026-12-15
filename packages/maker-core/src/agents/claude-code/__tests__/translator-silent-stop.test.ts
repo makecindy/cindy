@@ -9,14 +9,6 @@ import {
 } from '../translator.js';
 import type { AgentEvent } from '../../../types/events.js';
 
-// silent-stop 判定单测:上游偶发用一条空内容 assistant 消息收尾"干到一半"的
-// turn(空 thinking + end_turn,或 SSE 静默中断后 stop_reason 缺失;社区同型
-// anthropics/claude-code#50597 / #38905)。验证三件事:
-//  1) 命中形态时落 WARN 日志(dev 排查);
-//  2) 命中时 done.data 附加 silentStop 标记(host 自动续跑守卫的决策信号);
-//  3) 事件流其余零变更 —— status Done + done 照发、不发 error(与 empty-response
-//     终态收尾路径明确区分);不命中时 done.data 不带标记。
-
 function createTurnState(): TurnState {
   return {
     text: '',
@@ -67,7 +59,6 @@ function silentStopWarned(ctx: ReturnType<typeof createCtx>): boolean {
   );
 }
 
-/** 干活形态的前半段: 一条带 tool_use 的 assistant 消息(toolUses>0 且 substance=true)。 */
 function pushToolUseMessage(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>, ctx: ReturnType<typeof createCtx>): void {
   translateSdkMessage(
     { type: 'stream_event', event: { type: 'message_start', message: { model: 'claude-fable-5', usage: { input_tokens: 1000 } } } },
@@ -84,7 +75,6 @@ function pushToolUseMessage(queue: ReturnType<typeof createAsyncQueue<AgentEvent
   );
 }
 
-/** 事故形态的收尾: 最后一条 assistant 消息只有一个空 thinking 块(#50597 指纹)。 */
 function pushEmptyThinkingMessage(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>, ctx: ReturnType<typeof createCtx>): void {
   translateSdkMessage(
     { type: 'assistant', message: { content: [{ type: 'thinking', thinking: '', signature: 'sig' }] } },
@@ -97,7 +87,6 @@ const NON_EMPTY_USAGE = { input_tokens: 1000, output_tokens: 2 };
 
 describe('Claude Code translator silent-stop observation (log only)', () => {
   it('logs a silent-stop WARN when a mid-task turn ends with an empty assistant message (stop_reason missing)', async () => {
-    // #38905 形态: SSE 静默中断, result 无 stop_reason、无兜底文本。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -116,7 +105,6 @@ describe('Claude Code translator silent-stop observation (log only)', () => {
 
     const events = await drain(queue);
     expect(silentStopWarned(ctx), 'must log silent-stop WARN').toBe(true);
-    // done.data 附加 silentStop 标记给 host 守卫; 其余收尾照旧, 不发 error。
     expect(doneSilentStopFlag(events), 'done.data.silentStop must be true').toBe(true);
     expect(events.some((e) => e.type === 'done')).toBe(true);
     expect(events.some((e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done')).toBe(true);
@@ -328,12 +316,6 @@ describe('Claude Code translator silent-stop observation (log only)', () => {
     expect(doneSilentStopFlag(events)).toBeUndefined();
   });
 
-  /**
-   * #8240 regression / unit: exercise the production Claude translator. Existing visible-text
-   * coverage used a zero-tool turn, while the `toolUses > 0` exception still marked this shape
-   * silent. The minimal failure input is a tool call, visible assistant text, then only a
-   * redacted_thinking block before end_turn; already-delivered text must prevent auto-resume.
-   */
   it('does NOT mark a tool turn silent after visible text and trailing redacted thinking', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
@@ -406,12 +388,10 @@ describe('Claude Code translator silent-stop observation (log only)', () => {
 
     const events = await drain(queue);
     expect(silentStopWarned(ctx)).toBe(false);
-    // 尾部兜底把 result.result 补推成了正文, turn 对用户可见地"有产出"。
     expect(events.some((e) => e.type === 'text' && (e.data as { text?: string }).text === '最终回复')).toBe(true);
   });
 
   it('does NOT double-report an empty-response turn (that guard owns whole-turn-empty)', async () => {
-    // 整轮 0 产出 + usage 全 0 走 isEmptyResponseTurn 的终态 error 收尾, silent-stop 不叠加。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -432,9 +412,6 @@ describe('Claude Code translator silent-stop observation (log only)', () => {
     expect(silentStopWarned(ctx)).toBe(false);
   });
 
-  // 测试价值：依据供应商安全拦截应保留决定、不自动续跑的契约；此前 Anthropic 返回 stop_reason='refusal' 且正文为空时，
-  // 用量非零会标成 silentStop:true 触发自动发「继续」，用量为零会标成 empty-response 触发自动重发；
-  // 生产入口 translateSdkMessage；最小失败输入为 stop_reason:'refusal' 的零用量与非零用量 result；tier: unit。
   it.each([
     ['non-zero usage refusal', NON_EMPTY_USAGE],
     ['zero-usage refusal', { input_tokens: 0, output_tokens: 0 }],

@@ -1,5 +1,4 @@
 const prefix = "__cindy_plugin_query/";
-/** Existing native snapshots strip query strings. Encode GET query targets as opaque resource paths. */
 export function pluginPreviewQueryTarget(
   path: string,
   origin: string,

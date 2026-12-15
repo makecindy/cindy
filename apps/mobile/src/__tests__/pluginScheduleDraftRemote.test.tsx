@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import scheduleUnsupportedReceipts from "../../../host/src/test-support/schedule-unsupported-receipts.json";
+import zhCnPlugins from "@/i18n/locales/zh-CN/plugins.json";
 
 const h = vi.hoisted(() => ({
   providers: [] as any[],
@@ -15,6 +17,7 @@ const h = vi.hoisted(() => ({
   sheet: null as any,
   capabilities: { supportsScheduleAgentDeviceSelection: true } as any,
   ownerCurrent: true,
+  translate: (key: string): string => key,
 }));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
@@ -31,7 +34,7 @@ vi.mock("react-native", () => ({
     createElement("button", { onClick: onPress, disabled }, children),
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: h.translate }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 62, bottom: 34, left: 0, right: 0 }),
@@ -129,6 +132,7 @@ beforeEach(() => {
   h.remotePluginEngines = [];
   h.capabilities = { supportsScheduleAgentDeviceSelection: true };
   h.ownerCurrent = true;
+  h.translate = (key) => key;
   h.catalogs = [
     {
       deviceId: "studio",
@@ -175,9 +179,6 @@ it("lists remote catalogs and creates the schedule with the selected location", 
   });
 });
 
-// #13806, component unit: the native plugin draft had no notification switch
-// but always sent desktop=true. Exercise the Save action with a cloud peer
-// and ensure an expired owner scope cannot expose the peer's refusal.
 it.each([true, false])("uses the cloud notification default and fences a refused save (same owner: %s)", async sameOwner => {
   h.capabilities = { supportsScheduleDesktopNotification: false };
   h.invoke.mockImplementationOnce(async () => {
@@ -195,8 +196,24 @@ it.each([true, false])("uses the cloud notification default and fences a refused
   expect(host.textContent).not.toContain(sameOwner ? unconfirmed : refusal);
 });
 
-// The Save action receives uncontrolled peer errors. Empty or unrelated codes
-// must keep the draft in its unknown-result state instead of inventing a refusal.
+it.each([
+  ['desktop-notifications', 'automationDesktopNotificationUnsupported'],
+  ['agent-location', 'automationRemoteAgentLocationUnsupported'],
+  ['bound-model-selection', 'automationBoundModelSelectionUnsupported'],
+] as const)('renders a definite Host %s refusal in the controller language', async (reason, translationKey) => {
+  h.capabilities = { supportsScheduleDesktopNotification: false };
+  const expected = zhCnPlugins[translationKey];
+  h.translate = (key) => key === 'plugins.' + translationKey ? expected : key;
+  h.invoke.mockRejectedValueOnce(new Error(scheduleUnsupportedReceipts[reason]));
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton('plugins.saveConfiguration');
+  expect(host.textContent).toContain(expected);
+  expect(host.textContent).not.toContain('plugins.automationUnconfirmed');
+  await clickButton('plugins.saveConfiguration');
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   ["empty reason", "[INVALID_PARAMS]  "],
   ["other prefix", "[OTHER] The chosen folder does not exist"],
@@ -288,8 +305,6 @@ it("selects local and remote plugin engines and submits acp schedule inputs", as
     deviceId: "studio",
     deviceName: "Studio",
   }];
-  // Exercise the combined paths: the native picker must dismiss before the
-  // draft reopens, and engine selection must preserve the draft's pre-run check.
   const draftIntent = { ...intent, preRunPlugin: { pluginId: "p1", onFailure: "allow" } } as const;
   await renderDraft(draftIntent);
   expect(h.picker.unified.pluginEngines.engines).toHaveLength(2);

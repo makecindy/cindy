@@ -27,7 +27,7 @@ describe('Claude subscription model-window confirmation', () => {
       handler.indexOf('sessionService.update(sessionId'),
     );
     expect(handler.indexOf('sessionService.update(sessionId')).toBeLessThan(
-      handler.indexOf('retryLastError()'),
+      handler.indexOf('retryLastError('),
     );
   });
 

@@ -6,17 +6,11 @@ import { CompanionImportError, object, string, type ImportItem, type ImportSourc
 import { orderedSkillDirectories } from './skillDirectories.js';
 import { readImportSkillInterpreters, readImportSkillManifest } from './skillFileStreams.js';
 
-/** Discovery roots are derived on the host from the selected source, never from IPC paths. */
-// `any` preserves native Hermes personal/external and OpenClaw managed/personal
-// directory-link semantics. Selecting that source trusts its Skill catalog; it
-// is not an arbitrary IPC folder grant. Once a Skill is found, resource capture
-// is confined to its canonical directory by readImportSkillTree/readImportTree.
 interface SkillRoot { directory: string; links: 'any' | string[]; bundled?: boolean }
 const ignored = new Set(['.git', '.github', '.hub', '.archive', '_archive', '.venv', 'venv', 'node_modules', 'site-packages', '__pycache__', '.tox', '.nox', '.pytest_cache', '.mypy_cache', '.ruff_cache']);
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && !!v.trim()) : [];
 const disabledSkills = (config: Record<string, unknown>) => new Set([...strings(config.disabled), ...strings(object(config.platform_disabled).cli)]);
 
-/** Resolve only path configuration; never expand credentials into public names. */
 function sourcePath(value: string, base: string, home: string, env: NodeJS.ProcessEnv) {
   const expanded = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (match, a, b) => env[a ?? b] ?? match);
   return path.resolve(base, expanded === '~' ? home : expanded.startsWith('~/') ? path.join(home, expanded.slice(2)) : expanded);
@@ -24,15 +18,12 @@ function sourcePath(value: string, base: string, home: string, env: NodeJS.Proce
 
 async function readJson(file: string, budget: ImportReadBudget): Promise<Record<string, unknown>> {
   try {
-    // Native package managers may symlink the manifest itself. Preserve that
-    // discovery behavior while bounding the resolved file before allocation.
     const real = await fs.realpath(file);
     return object(JSON.parse((await readImportFile(path.dirname(real), real, budget)).bytes.toString('utf8')));
   }
   catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') || error instanceof SyntaxError) return {}; throw error; }
 }
 
-/** Locate the installed package through its executable; don't run source code during discovery. */
 async function openClawInstall(env: NodeJS.ProcessEnv, budget: ImportReadBudget): Promise<string | undefined> {
   const candidates = (env.PATH ?? '').split(path.delimiter).filter(Boolean).flatMap(dir => [path.join(dir, 'openclaw'), path.join(dir, 'node_modules', 'openclaw', 'package.json')]);
   for (const candidate of candidates) {
@@ -62,7 +53,6 @@ async function rootsFor(source: ImportSource, values: Record<string, unknown>, h
   const install = await openClawInstall(env, budget);
   if (install) roots.push({ directory: path.join(install, 'skills'), links: trusted, bundled: true });
   for (const directory of strings(load.extraDirs).map(resolve)) roots.push({ directory, links: trusted });
-  // A plugin's manifest declares its skill roots. Disabled plugins stay out of the catalog.
   const plugins = object(values.plugins);
   if (plugins.enabled !== false) {
     const locations = [...strings(object(plugins.load).paths).map(resolve),
@@ -85,16 +75,12 @@ async function rootsFor(source: ImportSource, values: Record<string, unknown>, h
   return roots;
 }
 
-/** A native venv declares its Python home. Preserve interpreter aliases and captured
- * executable bytes, without granting access to other files beside that interpreter. */
 export async function readImportSkillTree(root: string, include?: (name: string) => boolean, budget?: ImportReadBudget) {
   return captureImportReads(budget, scoped => captureImportSkillTree(root, include, scoped));
 }
 
 async function captureImportSkillTree(root: string, include?: (name: string) => boolean, budget?: ImportReadBudget) {
   const interpreters = await readImportSkillInterpreters(root, budget);
-  // Resource libraries and data are not configuration documents. Let them use
-  // the snapshot budget; keep the parser-facing entrypoint bound unchanged.
   const files = await readImportTree(root, include, budget, undefined, root, interpreters,
     name => name === 'SKILL.md' ? MAX_FILE_BYTES : MAX_SNAPSHOT_BYTES);
   for (const file of files) {
@@ -107,11 +93,10 @@ async function captureImportSkillTree(root: string, include?: (name: string) => 
   return files;
 }
 
-/** Discovery and repaired manifests must apply exactly the same native settings. */
 export function normalizeImportSkill(kind: ImportSource['kind'], alias: string, text: string, config: Record<string, unknown>, disabled = disabledSkills(config)): Pick<ImportItem, 'view' | 'sourceAlias' | 'env' | 'credential'> {
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   let info: Record<string, unknown> = {};
-  try { if (front) info = object(yaml.load(front[1]!)); } catch { /* Keep the original file for native loader diagnostics. */ }
+  try { if (front) info = object(yaml.load(front[1]!)); } catch { }
   const name = string(info.name) || alias;
   const metadata = object(object(info.metadata).openclaw ?? object(info.metadata).clawdbot ?? object(info.metadata).hermes);
   const settings = object(object(config.entries)[string(metadata.skillKey) || name]);
@@ -129,7 +114,6 @@ export function normalizeImportSkill(kind: ImportSource['kind'], alias: string, 
   return item;
 }
 
-/** Follow native precedence by declared name; grouped layouts stop at a skill entrypoint. */
 export async function discoverImportSkills(source: ImportSource, values: Record<string, unknown>, home: string, env: NodeJS.ProcessEnv, budget: ImportReadBudget): Promise<ImportItem[]> {
   const items: ImportItem[] = [];
   const names = new Set<string>();
@@ -163,7 +147,6 @@ export async function discoverImportSkills(source: ImportSource, values: Record<
         if (root.bundled && Array.isArray(config.allowBundled) && !strings(config.allowBundled).includes(name)) return;
         names.add(name);
         const item: ImportItem = { ...metadata, sourceDirectory: real, filesComplete: false };
-        // Charge retained catalog metadata, never the unretained Skill body.
         budget.reserve(Buffer.byteLength(JSON.stringify(item)));
         items.push(item); return;
       }

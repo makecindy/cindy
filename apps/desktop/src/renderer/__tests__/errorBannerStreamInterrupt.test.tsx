@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ErrorBanner — LiteLLM / Responses 流中断展示不变量：
- *   1. 命中 in-stream 空壳 → 人话文案，不显示 OpenAI 协议外壳。
- *   2. 有 retryText 时 Retry 仍在（不自动续跑，但用户可点重试）。
- *   3. 「查看原始错误」展开的是未改写的 `error` 原文。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -35,6 +28,7 @@ vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
 
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
 import { ErrorMessageCard } from '@/components/chat/ErrorMessageCard';
+import { classifyCodexError } from '../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 const STREAM_RAW =
@@ -49,8 +43,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// #7356 follow-up, component: live and persisted errors show the same cause,
-// while arbitrary diagnostics remain collapsed. No approval/retry is performed.
 describe('MCP fixed cause guidance', () => {
   it.each([
     ['User instructions changed; retry against the current request.', 'INSTRUCTIONS_CHANGED'],
@@ -112,6 +104,92 @@ describe('ErrorBanner — LiteLLM 流中断', () => {
 
     expect(screen.getByText('chat.errorBanner.streamInterruptedNoRetry')).toBeTruthy();
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+  });
+
+  it('Codex 提前闭流展示 streamInterrupted、保留重试与可读历史恢复，且不劫持 Reconnecting 进度', () => {
+    const streamClosed = 'stream disconnected before completion: stream closed before response.completed';
+    const onRetry = vi.fn();
+    const onForkStripEncrypted = vi.fn();
+
+    const view = render(
+      createElement(ErrorBanner, {
+        error: streamClosed,
+        retryText: 'retry-token',
+        onRetry,
+        onForkStripEncrypted,
+        agentKind: 'codex',
+      }),
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.readableHistoryRecoveryDescription')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' })).toBeTruthy();
+    expect(screen.getByTestId('notice-explain-trigger')).toBeTruthy();
+    view.unmount();
+
+    const card = render(createElement(ErrorMessageCard, { message: streamClosed, onRetry }));
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeTruthy();
+    card.unmount();
+
+    render(
+      createElement(ErrorBanner, {
+        error: `Reconnecting... 1/5 (${streamClosed})`,
+        isRecoverable: true,
+        onRetry,
+        agentKind: 'codex',
+      }),
+    );
+    expect(screen.getByText('chat.errorBanner.networkReconnecting')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.streamInterruptedNoRetry')).toBeNull();
+  });
+
+  it('Codex 流内终态失败展示 streamInterrupted 与重试，并保留原始错误详情', () => {
+    const inStreamFailed = 'The request failed during streaming.';
+    const onRetry = vi.fn();
+
+    const view = render(
+      createElement(ErrorBanner, {
+        error: inStreamFailed,
+        retryText: 'retry-token',
+        onRetry,
+        agentKind: 'codex',
+      }),
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.queryByText(inStreamFailed)).toBeNull();
+    expect(screen.getByTestId('notice-explain-trigger')).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(inStreamFailed)).toBeTruthy();
+    view.unmount();
+
+    const card = render(createElement(ErrorMessageCard, { message: inStreamFailed, onRetry }));
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeTruthy();
+    card.unmount();
+  });
+
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('renders the status-bearing Codex terminal error as a network failure: %s', rawMessage => {
+    const { message, errorStatus, reason } = classifyCodexError({
+      message: rawMessage,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
+    });
+    expect(errorStatus).toBe(502);
+    expect(reason).toBeUndefined();
+    expect(message).toBe(`${rawMessage} (HTTP 502)`);
+    render(createElement(ErrorBanner, {
+      error: message,
+      retryText: 'retry-token',
+      onRetry: vi.fn(),
+      agentKind: 'codex',
+    }));
+
+    expect(screen.getByText('chat.errorBanner.networkUnreachable')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.streamInterrupted')).toBeNull();
   });
 });
 

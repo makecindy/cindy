@@ -4,7 +4,7 @@ import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
 export type MoveSessionCallback = (params: {
-  callerSessionId: string;
+  callerSessionId?: string;
   sessionId: string;
   workingDir: string | null;
 }) => Promise<
@@ -36,7 +36,7 @@ export function registerMoveSessionTool(
     },
     handler: async ({ session_id, working_dir }) => {
       const context = deps.getSessionContext();
-      if (!context.sessionId)
+      if (!context.sessionId && context.hostCaller?.kind !== "plugin")
         return errorPayload(
           "NO_SESSION_CONTEXT",
           "No Cindy task is bound to this call.",
