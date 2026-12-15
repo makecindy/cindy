@@ -491,6 +491,25 @@ describe('createChannelModelGroupOverloadFallback', () => {
     );
   });
 
+  it('keeps an ACP inline media budget failure on the current companion and account', () => {
+    const message = 'ACP session/prompt failed (-32603): agent executor error: generating and executing: resolving message[204] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    const failure = { message, reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false };
+    for (const errorData of [failure, Object.assign(new Error(message), failure), message]) {
+      expect(decideChannelFallbackRecovery({
+        errorData,
+        errorReason: failure.reason,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        botFallback: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+      expect(extractChannelTurnErrorSignals(errorData).usageLimit).not.toBe(true);
+    }
+    expect(extractChannelTurnErrorSignals(failure)).toMatchObject({ message, sdkError: 'invalid_request' });
+  });
+
   it('switches sibling pool account on non-overload usage limit when Smart Routing auto-switch is off', () => {
     const thirdPartyQuota = {
       reason: 'acp-request-failed',

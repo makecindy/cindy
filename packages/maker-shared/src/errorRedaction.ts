@@ -485,7 +485,7 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
     /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
-      input,
+      input.replace(/\brequest inline media budget exceeded\b/gi, ' '),
     );
 
   const errorStatus = statusMatch
