@@ -378,7 +378,10 @@ const ProjectHeader = memo(function ProjectHeader({
               )}
             />
           ) : (
-            <span className={cn('min-w-0 max-w-full shrink truncate', indentSessions && 'font-semibold')}>
+            <span className={cn(
+              'min-w-0 max-w-full shrink truncate',
+              indentSessions && 'font-semibold text-[var(--text-secondary-mid)]',
+            )}>
               {project.displayName}
             </span>
           )}

@@ -1544,7 +1544,10 @@ export function SessionGroupNode({
           {groupIcon ?? <MessagesSquare size={15} strokeWidth={1.8} aria-hidden />}
         </span>
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className={cn('min-w-0 shrink truncate', indentSessions && 'font-semibold')}>
+          <span className={cn(
+            'min-w-0 shrink truncate',
+            indentSessions && 'font-semibold text-[var(--text-secondary-mid)]',
+          )}>
             {groupTitle ?? t('ccAgent.sidebar.dialogues')}
           </span>
           <Chevron
