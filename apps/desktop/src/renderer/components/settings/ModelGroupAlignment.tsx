@@ -173,19 +173,18 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
     }
   };
   const showEntry = !!details && (moveCount > 0 || hasPending || blocked);
+  const older = details?.older ? t(`${key}.older`, { count: details.older }) : null;
   const otherComputers = details?.otherComputers
     ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView, phase: 'proposed' | 'pending' | 'unchanged') => {
     const destination = task.destination;
-    const destinationDevice = destination?.agentDeviceId ?? null;
-    const destinationCatalog = destinationDevice ? index.remote.get(destinationDevice)?.providers ?? [] : index.local;
-    const { modelName, engine } = describeProviderTaskTarget(index, index.local, null, { ...task, providerId: task.providerId ?? null });
+    const { modelName, engine } = describeProviderTaskTarget(index, null, { ...task, providerId: task.providerId ?? null });
     const statusText = task.stayReason ? t(`${key}.stay.${task.stayReason}`)
       : phase === 'pending' ? t(`${key}.waiting`)
         : task.reasons?.length ? task.reasons.map(reason => t(`${key}.reason.${reason}`)).join(' · ') : undefined;
     return <ProviderTaskListRow key={task.sessionId} fallback={task} statusText={statusText} planned={phase === 'proposed'} onClose={close}
       row={{ status: task.running ? 'running' : 'idle', activityAt: new Date(task.activeAt).toISOString(), agentKind: task.agentKind, modelName, pluginEngine: engine,
-        ...(destination ? { nextTurn: { kind: 'pendingSwitch', modelName: describeProviderTaskTarget(index, destinationCatalog, destinationDevice, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName,
+        ...(destination ? { nextTurn: { kind: 'pendingSwitch', modelName: describeProviderTaskTarget(index, destination.agentDeviceId ?? null, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName,
           source: sourceLabels.get(destination.source) ?? destination.providerId ?? t(`${key}.sourceUnknown`) } } : {}) }} />;
   };
 
@@ -239,8 +238,8 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
           </Button>
           {expanded && details.unchanged.map(task => renderTask(task, 'unchanged'))}
         </section>}
-        {(details.older > 0 || otherComputers) && <p className="text-12 leading-[1.45] text-[var(--text-secondary)]">
-          {[details.older > 0 ? t(`${key}.older`, { count: details.older }) : null, otherComputers].filter(Boolean).join(' ')}
+        {(older || otherComputers) && <p className="text-12 leading-[1.45] text-[var(--text-secondary)]" data-alignment-scope-note>
+          {[older, otherComputers].filter(Boolean).join(older?.endsWith('。') ? '' : ' ')}
         </p>}
       </div>}
     </ProviderTaskListPanel>}

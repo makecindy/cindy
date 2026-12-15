@@ -122,8 +122,11 @@ export default {
       const planned = dialog.locator('[data-provider-task-planned-target]');
       assert.equal(await planned.count(), count);
       assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
-      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
+      assert.equal(await planned.filter({ hasText: /GPT-6\.2-Sol/ }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      const olderText = await ui.t('modelGroups.alignment.older', { count: 4 });
+      const otherText = await ui.t('modelGroups.alignment.otherComputers', { count: 2 });
+      assert.equal(await dialog.locator('[data-alignment-scope-note]').textContent(), olderText + (ui.locale?.startsWith('zh') || ui.locale === 'ja' ? '' : ' ') + otherText);
       if (manySources) {
         const changes = dialog.locator('[data-alignment-source-changes="list"]');
         const unchanged = dialog.locator('[data-alignment-unchanged-sources]');

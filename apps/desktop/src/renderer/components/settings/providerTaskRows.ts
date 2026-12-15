@@ -11,6 +11,7 @@ import { findModelGroupRoute, modelGroupSourceKey, type ModelGroupsConfig, type 
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { sourceRouteCatalogName } from '@/features/model-groups/sourceRouteProviders';
 
 export type ProviderTaskStatus = 'running' | 'awaiting' | 'error' | 'idle';
 type TaskProviderName = Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlias'>;
@@ -134,17 +135,21 @@ function hostRoutedTaskModelName(catalog: readonly ProviderView[], provider: Pro
 
 export function describeProviderTaskTarget(
   index: ProviderTaskRouteIndex,
-  catalog: readonly ProviderView[],
   deviceId: string | null,
   { providerId, model, agentKind }: { providerId: string | null; model: string; agentKind: string },
 ) {
+  const catalog = deviceId ? index.remote.get(deviceId)?.providers ?? [] : index.local;
   const engine = taskEngine(index, providerId, deviceId);
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
   const provider = catalog.find(item => item.id === (hostProviderId ?? providerId));
-  const modelName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, model))
+  const providerModel = findCatalogModel(provider, model, dbToMakerAgentKind(agentKind));
+  const catalogName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, model))
     ?? engine?.models.find(item => item.id === model)?.displayName
-    ?? findCatalogModel(provider, model, dbToMakerAgentKind(agentKind))?.name
-    ?? displayNameOfStoredModelId(model);
+    ?? providerModel?.name;
+  const fallbackName = deviceId && (!isPluginEngineKind(agentKind) || hostProviderId)
+    && (!catalogName || catalogName === model || catalogName === providerModel?.id)
+    ? sourceRouteCatalogName(model) : undefined;
+  const modelName = fallbackName ?? catalogName ?? displayNameOfStoredModelId(model);
   return { modelName, provider, engine };
 }
 
@@ -256,7 +261,7 @@ function taskRouteProvider(index: ProviderTaskRouteIndex, route: TaskRouteTarget
   const agent = dbToMakerAgentKind(route.agentKind);
   const prefix = catalog.find(provider => provider.id === providerId)?.routing?.[agent]?.modelIdRewrite?.stripPrefix;
   const modelKey = unifiedModelKeyId(prefix && route.model.startsWith(prefix) ? route.model.slice(prefix.length) : route.model);
-  return { catalog, share, providerId, modelKey };
+  return { share, providerId, modelKey };
 }
 
 function taskRouteChanges(
@@ -266,7 +271,7 @@ function taskRouteChanges(
   recordedAlignment: boolean,
 ): ProviderTaskNextTurn | undefined {
   if (!target.model.trim()) return undefined;
-  const { catalog, share, providerId, modelKey } = taskRouteProvider(index, target);
+  const { share, providerId, modelKey } = taskRouteProvider(index, target);
   if (!target.providerId && !share) return undefined;
   const currentProvider = taskRouteProvider(index, current);
   const sourceChanged = target.deviceId !== current.deviceId || providerId !== currentProvider.providerId
@@ -275,7 +280,7 @@ function taskRouteChanges(
   const agentKind = normalizeDbEngineKind(target.agentKind);
   const engineChanged = agentKind !== normalizeDbEngineKind(current.agentKind);
   if (!sourceChanged && !modelChanged && !engineChanged) return undefined;
-  const { modelName, provider, engine } = describeProviderTaskTarget(index, catalog, target.deviceId, { ...target, providerId });
+  const { modelName, provider, engine } = describeProviderTaskTarget(index, target.deviceId, { ...target, providerId });
   const sourceKey = providerId ? modelGroupSourceKey({
     providerId, agentDeviceId: target.deviceId ?? undefined, accountId: target.accountId,
   }) : undefined;
@@ -343,7 +348,7 @@ export function resolveProviderTaskNextTurn(
     const routing = taskRouteSelectionChange(currentTaskRouteSelection(session), binding.selection, index);
     if (routing) {
       const modelName = target?.model.trim()
-        ? describeProviderTaskTarget(index, taskRouteProvider(index, target).catalog, target.deviceId, target).modelName
+        ? describeProviderTaskTarget(index, target.deviceId, target).modelName
         : recordedRouteModel(config, providerTaskPendingLocalRouteSelection(session, index.selfDeviceId), index);
       return modelName ? { kind: 'pendingRoute', modelName, routing } : undefined;
     }

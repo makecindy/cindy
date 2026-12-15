@@ -5,7 +5,7 @@ import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 import { modelGroupSourceKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, describeProviderTaskTarget, providerTaskKey, localProviderTaskIndex, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
@@ -72,23 +72,32 @@ describe('provider tasks in use', () => {
     ['share:alex', 'Shared by Alex', 'Model on Alex’s source'],
   ])('shows the recorded alignment model and named source on %s even when the local model and provider IDs match', (agentDeviceId, source, modelName) => {
     const providerId = 'openai';
-    const model = 'gpt-5.5';
+    const model = 'chatgpt/gpt-6.2-sol';
+    const remoteCatalog = (name: string) => new Map([[agentDeviceId, { providers: [provider(providerId, { models: {
+      codex: [{ id: model, name, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+    } })] }]]);
     const index = {
       ...localProviderTaskIndex(providers, providerTaskKey(null, providerId), 'self'),
-      remote: new Map([[agentDeviceId, { providers: [provider(providerId, { models: {
-        codex: [{ id: model, name: modelName, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
-      } })] }]]),
+      remote: remoteCatalog(modelName),
       sourceLabels: new Map([[modelGroupSourceKey({ providerId, agentDeviceId }), source]]),
     };
-    const session = task('alignment', { modelGroupBinding: {
+    const session = task('alignment', { model, modelGroupBinding: {
       selection: { type: 'route', id: 'route' }, routeName: 'Route', autoSwitch: true,
       alignmentTarget: { agentKind: 'codex', providerId, model, agentDeviceId },
     } });
     expect(attributeProviderTask(session, index)?.key).toBe(providerTaskKey(null, providerId));
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, null))
       .toEqual({ kind: 'pendingSwitch', modelName, source });
-    expect(resolveProviderTaskNextTurn(session, { ...index, remote: new Map() }, { routes: [] }, null))
-      .toEqual({ kind: 'pendingSwitch', modelName: model, source });
+    const withoutRemoteCatalog = { ...index, remote: new Map() };
+    const canonicalName = 'GPT-6.2 Sol';
+    expect(resolveProviderTaskNextTurn(session, withoutRemoteCatalog, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName: canonicalName, source });
+    expect(resolveProviderTaskNextTurn(session, { ...index, remote: remoteCatalog(model) }, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName: canonicalName, source });
+    expect(describeProviderTaskTarget(withoutRemoteCatalog, agentDeviceId, { providerId, model, agentKind: 'codex' }).modelName)
+      .toBe(canonicalName);
+    expect(describeProviderTaskTarget(index, agentDeviceId, { providerId, model: 'custom/unknown-model', agentKind: 'codex' }).modelName)
+      .toBe('custom/unknown-model');
   });
 
   it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name for manual intent and settled rows via the %s catalogue', (agent) => {

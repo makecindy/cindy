@@ -356,7 +356,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
           config={config}
           options={options}
           localProvidersLoaded={localProvidersLoaded}
-          taskRouteIndex={coverage ? coverageIndex : alignmentDevices ? alignmentIndex : showTasks ? taskRouteIndex : undefined}
+          taskRouteIndex={coverage ? coverageIndex : alignmentDevices ? alignmentIndex : showTasks || manySources ? taskRouteIndex : undefined}
           save={async (change) => {
             if (creditsDemo && creditsPersistence) {
               const current = { ...config, sourceRoutes: [visibleRoute], autoSources: persisted?.autoSources };
@@ -567,8 +567,8 @@ void mountPage({
         } };
     };
     return {
-      ...(coverage || alignmentDevices || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
-        ? { localDb: { sessions: { list: async () => coverage ? coverageSessions : alignmentDevices ? alignmentTaskRows(applied)
+      ...(coverage || alignmentDevices || manySources || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
+        ? { localDb: { sessions: { list: async () => coverage ? coverageSessions : alignmentDevices ? alignmentTaskRows(applied) : manySources ? []
           : ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : disabledShare ? settledRows() : fixtureSessions } } }
         : {}),
       subscriptionAccounts: {
