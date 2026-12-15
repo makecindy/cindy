@@ -4602,8 +4602,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let stopped = false;
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
-      let interruptedDoneTimer: NodeJS.Timeout | undefined;
-      let ignorePairedInterruptedDone = false;
+      let interruptedTurn: { generation: number | undefined; timer: NodeJS.Timeout } | undefined;
       let pendingSettleUnsub: (() => void) | undefined;
       let pendingContinuationUnsub: (() => void) | undefined;
       let autoResumeFailureUnsub: (() => void) | undefined;
@@ -4614,17 +4613,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
       let settled = false;
       let quotaWaiting = false;
       let lastTerminalError: string | undefined;
-      const clearInterruptedDoneTimer = (): void => {
-        if (interruptedDoneTimer) {
-          clearTimeout(interruptedDoneTimer);
-          interruptedDoneTimer = undefined;
-        }
+      const clearInterruptedTurn = (): void => {
+        if (!interruptedTurn) return;
+        clearTimeout(interruptedTurn.timer);
+        interruptedTurn = undefined;
       };
       const isCurrentAutoResumePending = (): boolean =>
         this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId) === true;
       const isSharedReconnectPending = (): boolean =>
         this.deps.schedulerQueue?.isSharedReconnectPending?.(sessionId, options.origin.runId) === true;
       const clearSessionListeners = (): void => {
+        clearInterruptedTurn();
         pendingContinuationUnsub?.();
         pendingContinuationUnsub = undefined;
         off();
@@ -4639,7 +4638,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
           quotaWaiting = false;
           options.endQueueWait?.(false);
         }
-        clearInterruptedDoneTimer();
         pendingSettleUnsub?.();
         pendingSettleUnsub = undefined;
         autoResumeFailureUnsub?.();
@@ -4739,10 +4737,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (ev.type === 'done') {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          if (ignorePairedInterruptedDone) {
-            ignorePairedInterruptedDone = false;
-            clearInterruptedDoneTimer();
-            return;
+          if (interruptedTurn) {
+            const resumedTurn = interruptedTurn.generation !== undefined &&
+              ev.sessionTurnGeneration !== undefined && ev.sessionTurnGeneration > interruptedTurn.generation;
+            clearInterruptedTurn();
+            if (!resumedTurn) return;
           }
           if (isCurrentAutoResumePending()) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
@@ -4830,18 +4829,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           }
           lastTerminalError = error;
-          ignorePairedInterruptedDone = true;
-          clearInterruptedDoneTimer();
-          interruptedDoneTimer = setTimeout(() => {
-            ignorePairedInterruptedDone = false;
-            interruptedDoneTimer = undefined;
-          }, INTERRUPTED_ERROR_DONE_FALLBACK_MS);
-          interruptedDoneTimer.unref?.();
+          clearInterruptedTurn();
+          interruptedTurn = {
+            generation: ev.sessionTurnGeneration,
+            timer: setTimeout(clearInterruptedTurn, INTERRUPTED_ERROR_DONE_FALLBACK_MS),
+          };
+          interruptedTurn.timer.unref?.();
           queueMicrotask(() => {
             if (settled) return;
             if (owner === initialSession && isSharedReconnectPending()) {
-              ignorePairedInterruptedDone = false;
-              clearInterruptedDoneTimer();
+              clearInterruptedTurn();
               return;
             }
             if (!isCurrentAutoResumePending()) fail(new Error(error));

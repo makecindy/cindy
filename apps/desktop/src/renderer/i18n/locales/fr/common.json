@@ -14390,7 +14390,11 @@
         "removeTopicTitle": "Retirer le titre du sujet",
         "topicPostManagersOnly": "Seuls le propriétaire et les administrateurs peuvent lancer un nouveau sujet. Ouvrez un sujet existant pour participer.",
         "newTopic": "Nouveau sujet",
-        "closeNewTopic": "Fermer la zone de saisie"
+        "closeNewTopic": "Fermer la zone de saisie",
+        "slowmodeActive": "Mode lent : 1 message toutes les {{duration}}",
+        "slowmodeTopicActive": "Mode lent : 1 nouveau sujet toutes les {{duration}}",
+        "slowmodeCooldown": "Mode lent · {{duration}} avant de pouvoir envoyer",
+        "slowmodeTopicCooldown": "Mode lent · {{duration}} avant de créer un sujet"
       },
       "outbox": {
         "sending": "Envoi…",
@@ -14433,7 +14437,14 @@
         "deleteMessage": "Supprimer",
         "deleteMessageTitle": "Supprimer ce message ?",
         "deleteMessageHint": "Ce message sera retiré pour tous les membres du groupe.",
-        "deleteMessageFailed": "Impossible de supprimer le message."
+        "deleteMessageFailed": "Impossible de supprimer le message.",
+        "lockTopic": "Verrouiller le sujet",
+        "unlockTopic": "Déverrouiller le sujet",
+        "lockTopicFailed": "Impossible de mettre à jour le verrouillage du sujet.",
+        "chatModeSwitchedToTopic": "Le mode sujets commence ici",
+        "chatModeSwitchedToStandard": "La discussion standard reprend ici",
+        "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
+        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",
@@ -14567,7 +14578,10 @@
         "topicPostForbidden": "Seuls le propriétaire et les administrateurs peuvent créer de nouveaux sujets.",
         "threadShareForbidden": "En mode sujet, les réponses ne peuvent pas être partagées dans le fil principal.",
         "topicRootDeleted": "Ce sujet a été supprimé. Les nouvelles réponses sont désactivées.",
-        "messageDeleteForbidden": "Vous ne pouvez pas supprimer ce message."
+        "messageDeleteForbidden": "Vous ne pouvez pas supprimer ce message.",
+        "slowmodeLimited": "Le mode lent est actif. Patiente avant de renvoyer un message.",
+        "topicLocked": "Ce sujet est verrouillé et n’accepte plus de réponses.",
+        "topicLockForbidden": "Seuls le propriétaire ou les administrateurs peuvent verrouiller ou déverrouiller un sujet."
       },
       "organizer": "Organisateur",
       "plan": {
@@ -15067,7 +15081,17 @@
           "transferLeaveLabel": "Nouveau responsable",
           "transferLeaveConfirm": "Transférer et quitter",
           "transferLeaveRowHint": "Choisir un remplaçant et quitter en une étape",
-          "hideQuiet": "Masquer uniquement de ma liste"
+          "hideQuiet": "Masquer uniquement de ma liste",
+          "slowmodeOff": "Désactivé",
+          "slowmodeSeconds": "{{count}} s",
+          "slowmodeMinutes": "{{count}} min",
+          "slowmodeHours": "{{count}} h",
+          "messageSlowmode": "Mode lent des messages",
+          "messageSlowmodeHint": "Délai minimal entre deux messages pour les membres. Le propriétaire, les admins et les amis sont exemptés.",
+          "topicPostSlowmode": "Délai pour nouveaux sujets",
+          "topicPostSlowmodeHint": "Délai minimal entre deux nouveaux sujets pour les membres. Le propriétaire, les admins et les amis sont exemptés.",
+          "topicReplySlowmode": "Délai de réponse dans les sujets",
+          "topicReplySlowmodeHint": "Délai minimal entre deux réponses dans un sujet pour les membres. Le propriétaire, les admins et les amis sont exemptés."
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
@@ -15133,7 +15157,9 @@
       "topicCard": {
         "replyTopic": "Répondre au sujet",
         "expand": "Déplier",
-        "collapse": "Replier"
+        "collapse": "Replier",
+        "lockedBadge": "Verrouillé",
+        "viewTopic": "Voir le sujet"
       }
     },
     "joined": {
@@ -18978,6 +19004,7 @@
       "sharedTurnBusy": "Message non envoyé. L'ordinateur qui exécute l'Agent traite encore le message précédent. Réessayez dans un instant.",
       "sharedTurnStopped": "Message non envoyé. L'ordinateur qui exécute l'Agent l'a arrêté avant l'envoi.",
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+      "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
@@ -22019,6 +22046,12 @@
       "infoGit": "Supprime uniquement les worktrees inactifs fusionnés ou poussés sans modification locale. Les tâches actives restent protégées.",
       "infoMacOsNote": "Sous macOS APFS, les tailles sont des estimations maximales liées aux blocs partagés.",
       "loadingTip": "Analyse de l’espace worktree…",
+      "notChecked": "Non vérifié",
+      "nextBatch": "Lot suivant",
+      "cleanBatch": "Nettoyer ce lot",
+      "retryScanLater": "L’analyse n’a pas avancé. Réessayez plus tard.",
+      "measurementProgress": "Mesurés dans ce lot {{measured}}/{{total}}",
+      "notCounted": "Non mesuré",
       "notMeasured": "Non estimé",
       "lastMeasured": "Dernière estimation : {{time}}",
       "diskLowSummary": "Espace libre : {{free}} ({{percent}} %)",
@@ -28501,6 +28534,8 @@
     "useExistingFolder": "Utiliser le dossier existant",
     "createNamedFolder": "Créer {{name}}",
     "checkLocationFailed": "Impossible de vérifier cet emplacement. Réessayez.",
+    "chooseImportParent": "Choisir le dossier parent",
+    "thisImport": "Sélectionné pour cet import",
     "automaticMain": "Emplacement prévu. Si le dossier existe déjà, Cindy ajoute -2, -3, etc. à son nom.",
     "source_local": "Dossier local",
     "sourceShort_local": "Dossier local",

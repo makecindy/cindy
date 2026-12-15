@@ -1,19 +1,35 @@
-import { createAutoReviewIntentProjection, type AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
+import {
+  createAutoReviewIntentProjection,
+  type AutoReviewHistoryMessage,
+} from '@cindy/maker-shared/auto-review-intent';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 import type { AutoReviewUserIntent, SendOptions, UserMessage } from '@cindy/maker-core';
 import { joinChatQuoteTextSegments, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
 import { projectPersistedAgentFacingUserText, readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 
 export { AUTO_REVIEW_DELEGATED_CONTINUATION };
+export const AUTO_REVIEW_INTERRUPTED_CONTINUATION = Symbol('autoReviewInterruptedContinuation');
 
 export type { AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
 export type AutoReviewHistory =
   | readonly AutoReviewHistoryMessage[]
-  | { messages: readonly AutoReviewHistoryMessage[]; complete: boolean };
+  | {
+      messages: readonly AutoReviewHistoryMessage[];
+      complete: boolean;
+      latestTurnStart?: AutoReviewHistoryMessage;
+      activeTurnInterrupted?: boolean;
+    };
 const intentProjection = createAutoReviewIntentProjection();
 export async function restoreAutoReviewSteerIntent(
   content: string | ReadonlyArray<{ type: string; [key: string]: unknown }>,
-  options: SendOptions & { readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true },
+  options: SendOptions & {
+    readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
+    readonly sourcePlugin?: unknown;
+    readonly sharedTaskAuthor?: unknown;
+    readonly feishuGuestScope?: unknown;
+    readonly channelGuestInput?: true;
+  },
   readHistory: () => Promise<AutoReviewHistory>,
 ): Promise<AutoReviewUserIntent | undefined> {
   options.signal?.throwIfAborted();
@@ -23,17 +39,33 @@ export async function restoreAutoReviewSteerIntent(
   if (options[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
     const history = await readHistory();
     options.signal?.throwIfAborted();
+    if ('messages' in history && history.activeTurnInterrupted === true) {
+      return restoreInterruptedContinuationIntent(history);
+    }
     return restoreAutoReviewUserIntent(history);
   }
   const text = options[AUTO_REVIEW_SOURCE_CONTENT] ?? context?.rawChannelText;
   if (typeof text !== 'string') return undefined;
   const history = await readHistory().catch(() => []);
   options.signal?.throwIfAborted();
-  return restoreAutoReviewUserIntent(history, {
-    clientId: '', authoredText: text,
+  const current = {
+    clientId: '',
+    authoredText: text,
     content: typeof content === 'string' || content.every((block) => block.type === 'text')
       ? { text } : [],
-  });
+  };
+  if ('messages' in history && history.activeTurnInterrupted === true) {
+    if (
+      options.sourcePlugin ||
+      options.sharedTaskAuthor ||
+      options.feishuGuestScope ||
+      options.channelGuestInput
+    ) {
+      return restoreInterruptedContinuationIntent(history);
+    }
+    return restoreInterruptedContinuationIntent(history, current);
+  }
+  return restoreAutoReviewUserIntent(history, current);
 }
 
 export const readAutoReviewUserText = intentProjection.readText;
@@ -75,6 +107,68 @@ export function currentAutoReviewResourceIntent(
   if ((references.length > 0 || segments?.some(segment => segment.kind === 'quote')) &&
       authoredText.split(/\r?\n/).every(line => /^[ \t]*(?:[-+*•]|[1-9]\d*[.)、])?[ \t]*$/.test(line))) return '';
   return authoredText;
+}
+
+function resolveRoutineReviewIntentForTurn(
+  turnStart: AutoReviewHistoryMessage | undefined,
+): string | undefined {
+  if (!turnStart || turnStart.role !== 'user') return undefined;
+  const meta = turnStart.agentMeta;
+  const receipt = meta?.autoReviewUserText;
+  if (
+    !receipt || typeof receipt !== 'object' || Array.isArray(receipt)
+    || (receipt as Record<string, unknown>).kind !== 'scheduled-continuation'
+  ) {
+    return undefined;
+  }
+  const origin = meta?.origin;
+  if (
+    !origin || typeof origin !== 'object' || Array.isArray(origin)
+    || (origin as Record<string, unknown>).kind !== 'scheduler'
+    || typeof (origin as Record<string, unknown>).scheduleId !== 'string'
+  ) {
+    return undefined;
+  }
+  return teammateRoutineReviewIntent(
+    (origin as Record<string, unknown>).scheduleId as string,
+    readAutoReviewUserText(turnStart.content) ?? '',
+  );
+}
+
+export function restoreInterruptedContinuationScope(
+  history: AutoReviewHistory,
+  current?: Parameters<typeof intentProjection.restore>[1],
+): { intent: AutoReviewUserIntent; scoped: boolean } {
+  const messages = 'messages' in history ? history.messages : history;
+  const latestTurnStart =
+    ('messages' in history ? history.latestTurnStart : undefined)
+    ?? intentProjection.findLatestTurnStart(messages);
+  const routineIntent = resolveRoutineReviewIntentForTurn(latestTurnStart);
+  const hasThirdPartyTurn = messages.some(
+    (message) => message.role === 'user' && intentProjection.isThirdPartyMeta(message.agentMeta),
+  );
+  const scoped = Boolean(
+    hasThirdPartyTurn ||
+    (latestTurnStart && (routineIntent !== undefined || intentProjection.isScopedTurnStart(latestTurnStart))),
+  );
+  const restored = intentProjection.restore(messages, current, {
+    interruptedTurnContinuation: true,
+    latestTurnStart,
+    routineIntent,
+  });
+  const intent = !('messages' in history)
+    ? restored
+    : restored === ''
+      ? ''
+      : intentProjection.withOmission(restored, !history.complete);
+  return { intent, scoped };
+}
+
+export function restoreInterruptedContinuationIntent(
+  history: AutoReviewHistory,
+  current?: Parameters<typeof intentProjection.restore>[1],
+): AutoReviewUserIntent {
+  return restoreInterruptedContinuationScope(history, current).intent;
 }
 
 export function restoreAutoReviewUserIntent(

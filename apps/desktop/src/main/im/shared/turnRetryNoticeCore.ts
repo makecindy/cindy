@@ -7,6 +7,7 @@ import {
   isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isAcpSignInRequiredStartupError,
+  isAcpTransientExecutorStepErrorMessage,
   localizeUnavailableModelGroup,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
@@ -432,6 +433,9 @@ export function createTurnRetryNotices(
     }
     const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
     if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
+    if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
+      return imText('chat.errorBanner.acpExecutorStepInterrupted');
+    }
     if (data && typeof data === 'object' && 'reason' in data
       && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
       return imText('chat.errorBanner.acpImagePromptTooLarge');
