@@ -1,5 +1,5 @@
 import { useIsFocused } from 'expo-router';
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Animated, Platform, Pressable, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
@@ -27,7 +27,7 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
   const { t } = useTranslation();
   const { mode } = useTheme();
   const animating = useLoopingAnimation();
-  const anchor = useRef<View>(null);
+  const anchor = useRef<ComponentRef<typeof View>>(null);
   const [eyes, setEyes] = useState<Expression>('open');
   const [gaze, setGaze] = useState(center);
   const [motion] = useState(() => ({

@@ -29,7 +29,7 @@ type DrawingProps = {
 };
 
 function Layer({ children }: { children: ReactNode }) {
-  return <Svg {...winterCatSize} style={styles.layer} viewBox="0 0 93 90">{children}</Svg>;
+  return <Svg {...winterCatSize} style={layer} viewBox="0 0 93 90">{children}</Svg>;
 }
 
 export function ChatWinterCatArt({
@@ -42,28 +42,28 @@ export function ChatWinterCatArt({
   return (
     <Animated.View
       pointerEvents="none"
-      style={[styles.layer, { transform: [{ scaleY: stretch.interpolate({ inputRange: [0, 1], outputRange: [1, 1.12] }) }] }]}
+      style={[layer, { transform: [{ scaleY: stretch.interpolate({ inputRange: [0, 1], outputRange: [1, 1.12] }) }] }]}
     >
       <Layer>
         <G transform="translate(38 20) scale(.55 .58)"><Path d={tail} {...outline} /></G>
         <Path d={back} {...outline} />
       </Layer>
-      <Animated.View style={[styles.layer, { opacity: backSnow }]}>
+      <Animated.View style={[layer, { opacity: backSnow }]}>
         <Layer>
           <Path fill={snow} d="M54 52 Q54 48 59 48 C62 44 68 46 69 49 Q74 48 75 54 C80 56 79 62 76 62 C70 57 65 55 58 55 Q54 55 54 52Z" />
         </Layer>
       </Animated.View>
-      <Animated.View style={[styles.layer, {
+      <Animated.View style={[layer, {
         transform: [
           { translateY: doze.interpolate({ inputRange: [0, 1], outputRange: [0, 5] }) },
           { translateX: shake },
           { rotate: shake.interpolate({ inputRange: [-2, 2], outputRange: ['-6deg', '6deg'] }) },
         ],
       }]}>
-        <Animated.View style={[styles.layer, { transform: [{ translateX: leftEar }] }]}>
+        <Animated.View style={[layer, { transform: [{ translateX: leftEar }] }]}>
           <Layer><Path d={earLeft} {...outline} /></Layer>
         </Animated.View>
-        <Animated.View style={[styles.layer, { transform: [{ translateX: rightEar }] }]}>
+        <Animated.View style={[layer, { transform: [{ translateX: rightEar }] }]}>
           <Layer><Path d={earRight} {...outline} /></Layer>
         </Animated.View>
         <Layer>
@@ -91,17 +91,17 @@ export function ChatWinterCatArt({
             </G>
           ))}
         </Layer>
-        <Animated.View style={[styles.layer, { opacity: headSnow }]}>
+        <Animated.View style={[layer, { opacity: headSnow }]}>
           <Layer>
             <Path fill={snow} d="M22 22 C22 19 24 17 27 17 Q30 12 35 14 C39 10 45 12 46 16 Q52 16 52 21 C52 24 48 23 44 23 Q38 25 32 23 C27 23 22 25 22 22Z" />
           </Layer>
         </Animated.View>
       </Animated.View>
-      <Animated.View style={[styles.layer, { transform: [{ translateY: paw }] }]}>
+      <Animated.View style={[layer, { transform: [{ translateY: paw }] }]}>
         <Layer><Path d={leftPaw} {...outline} /></Layer>
       </Animated.View>
       <Layer><Path d={rightPaw} {...outline} /></Layer>
-      <Animated.View style={[styles.layer, {
+      <Animated.View style={[layer, {
         opacity: powder.interpolate({ inputRange: [0, 0.12, 0.6, 1], outputRange: [0, 1, 0.8, 0] }),
         transform: [
           { translateY: powder.interpolate({ inputRange: [0, 0.28, 1], outputRange: [0, -7, 9] }) },
@@ -121,4 +121,4 @@ export function ChatWinterCatArt({
   );
 }
 
-const styles = StyleSheet.create({ layer: StyleSheet.absoluteFillObject });
+const layer = StyleSheet.absoluteFill;
