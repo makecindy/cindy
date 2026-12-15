@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { webcrypto } from 'node:crypto';
+import type { Editor } from '@tiptap/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 const state = vi.hoisted(() => ({
@@ -82,6 +83,10 @@ import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyPluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
+import {
+  assertPluginUiComposerActionStarted, registerPluginUiComposerAction,
+  registerPluginUiDraftEditor, startPluginUiComposerAction,
+} from '@/cindy-brain/pluginUiContext';
 const allPluginUiRegions = {
   workspace: true, sidebar: true, header: true, messages: true,
   composer: true, tools: true, windowControls: true,
@@ -149,6 +154,64 @@ it('releases an inline composer action on a second handshake and keeps the edito
     expect(container.querySelector('iframe')).toBeNull();
     expect(state.controllers).toHaveLength(1);
   } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+it('releases a started composer action after navigation loss and opens the next queued action', async () => {
+  state.realController = true;
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const sessionId = 'composer-navigation';
+  const instanceId = 'plugin';
+  const editor = { isDestroyed: false, isEditable: true } as Editor;
+  const unregisterEditor = registerPluginUiDraftEditor(sessionId, editor, () => false);
+  const actions = ['first', 'next'].map(contributionId => ({
+    contributionId,
+    ...registerPluginUiComposerAction(sessionId, editor, { instanceId, contributionId }, vi.fn())!,
+  }));
+  const [first, next] = actions;
+  const invoke = vi.fn(async (_session: string, input: Record<string, unknown>) => {
+    if (input.op === 'open-resource') return { viewId: input.clientId, transport: 'sandbox', prefersBorder: true };
+    return {};
+  });
+  vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke } });
+  const onUnavailable = vi.fn();
+  function QueuedActions() {
+    const [action, setAction] = useState(first);
+    return <div aria-hidden="true" inert><McpAppCard key={action.id} title="Plugin" chrome="panel"
+      sessionId={sessionId} clientId={action.contributionId}
+      source={{ instanceId, viewId: action.contributionId, composerAction: { id: action.id, contributionId: action.contributionId } }}
+      onUnavailable={() => { onUnavailable(); action.release(); setAction(next); }} /></div>;
+  }
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<QueuedActions />));
+    const binding = { id: first.id, instanceId, contributionId: first.contributionId, openId: invoke.mock.calls[0][1].openId };
+    startPluginUiComposerAction(sessionId, binding);
+    expect(assertPluginUiComposerActionStarted(sessionId, binding)).toBe(editor);
+    const frame = container.querySelector('iframe')!;
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow, origin: 'cindy-mcp-app://first', data: {
+        jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed', params: { code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' },
+      },
+    })));
+    expect(invoke.mock.calls.map(([, input]) => [input.op, input.clientId ?? input.viewId])).toEqual([
+      ['open-resource', 'first'], ['teardown', 'first'], ['open-resource', 'next'],
+    ]);
+    expect(onUnavailable).toHaveBeenCalledOnce();
+    expect(() => assertPluginUiComposerActionStarted(sessionId, binding)).toThrow('MCP_APP_ACTION_UNAVAILABLE');
+    expect(() => startPluginUiComposerAction(sessionId, {
+      id: next.id, instanceId, contributionId: next.contributionId, openId: invoke.mock.calls[2][1].openId,
+    })).not.toThrow();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    for (const action of actions) action.release();
+    unregisterEditor();
+  }
 });
 
 it('paints the iframe backdrop from the nearest card background without recomputing on context updates', async () => {

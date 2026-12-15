@@ -463,7 +463,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         : closeRetainedWindow && input.op === 'teardown' ? { ...input, retentionRelease: true } : input);
     const post = (message: AppRpc) => frame?.contentWindow?.postMessage(message, '*');
     const fail = (error: unknown) => {
-      if (!disposed && error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') {
+      if (!disposed && !composerActionId && error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') {
         const now = performance.now();
         const previous = navigationRecovery.current;
         const available = previous?.key !== navigationRecoveryKey || now - previous.at >= 30_000;
