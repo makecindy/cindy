@@ -762,4 +762,84 @@ describe('cindy_helper session control tools', () => {
       },
     });
   });
+
+  it('validates and forwards harness="acp" plugin-engine runtime patches', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      expected_generation: 0,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'openai',
+      expected_generation: 0,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      fast: true,
+      expected_generation: 0,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 2,
+      effectiveProfile: {
+        agentKind: 'codex',
+        model: 'gpt-5',
+        providerId: 'openai',
+        effort: 'medium',
+        fastMode: false,
+      },
+      pendingMutation: {
+        generation: 2,
+        source: 'agent',
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: 'studio-mac',
+          model: 'default',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      provider_device_id: 'studio-mac',
+      effort: 'high',
+      expected_generation: 1,
+    }))).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      pending: {
+        profile: {
+          harness: 'acp',
+          provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          provider_device_id: 'studio-mac',
+          model: 'default',
+          effort: 'high',
+        },
+      },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith({
+      targetSessionId: 'target',
+      expectedGeneration: 1,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: 'studio-mac',
+        model: 'default',
+        effort: 'high',
+      },
+    });
+  });
 });

@@ -1258,6 +1258,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         ['amazon-ergo-1.0', 'openai-completions'],
         ['gpt-6.3-astra', 'openai-responses'],
         ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
+        ['deepseek-v4.1-flash-fast', 'openai-completions'],
         ['tinsel-alpha-free', 'openai-responses'],
         ['muse-ember-1.1-free', 'openai-responses'],
         ['subq-savant-1.4-free', 'openai-responses'],

@@ -577,10 +577,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       throw error;
     });
-    if (SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+    const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
+      args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
+    if (piPreRunHook || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      } else if (piPreRunHook) {
+        throw unsupported(extended ?? entry);
       } else if (entry.access === 'write') {
         const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
         if (input && typeof input === 'object' && 'groupDelivery' in input) {

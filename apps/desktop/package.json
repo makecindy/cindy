@@ -259,6 +259,7 @@
     "typescript-eslint": "^8.0.0",
     "unified": "11.0.5",
     "vite": "^6.4.4",
+    "vite-main-dev": "npm:vite@8.4.2",
     "vitest": "^3.2.4"
   }
 }
