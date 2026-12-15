@@ -31,6 +31,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { managedHostBuild, stageManagedHost } from './forge-managed-host';
 import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
@@ -2047,6 +2048,13 @@ const config: ForgeConfig = {
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
           installMacDesktopWidgetsExtension(buildPath, opts.platform, opts.arch);
+          const managed = managedHostBuild(process.env.CINDY_FORGE_HANDOVER);
+          if (managed) {
+            const resources = packagedResourcesPath(buildPath, opts.platform);
+            await stageManagedHost(managed, resources, {
+              platform: opts.platform, arch: opts.arch, version: DESKTOP_PACKAGE_VERSION, region: CINDY_REGION,
+            }, () => _require('@electron/asar').extractFile(path.join(resources, 'app.asar'), path.join('.vite', 'build', 'index.js')));
+          }
         }
       } finally {
         removeCindySourceMetadata();

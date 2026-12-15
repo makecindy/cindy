@@ -133,6 +133,7 @@ function cleanOutDir() {
 }
 
 function runForgeMake({
+  managedHost,
   platform,
   arch,
   region,
@@ -172,8 +173,9 @@ function runForgeMake({
     CINDY_FORGE_CI_ARTIFACT: ciArtifact ? '1' : '',
   };
   for (const key of Object.keys(forgeEnv)) {
-    if (key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete forgeEnv[key];
+    if (['nodefaultcurrentdirectoryinexepath', 'cindy_forge_handover'].includes(key.toLowerCase())) delete forgeEnv[key];
   }
+  if (managedHost) forgeEnv.CINDY_FORGE_HANDOVER = managedHost;
   if (noSign) delete forgeEnv.CINDY_WIN_SIGN_CMD;
   execFileSync(process.execPath, [
     path.join(__dirname, 'forge-cli.mjs'), 'make', '--platform', platform, '--arch', arch,
@@ -487,6 +489,9 @@ async function main() {
 
     cleanOutDir();
     runForgeMake({
+      managedHost: args.managedHost && JSON.stringify({
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha,
+      }),
       platform,
       arch,
       region,
