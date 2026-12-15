@@ -1468,3 +1468,47 @@ it.each(['startup', 'runtime'])('revalidates the display on GPU %s failure', asy
   expect(h.capture).toHaveBeenCalledOnce();
   expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
 });
+
+it('caps Windows auto video between drags and probes back up only after the queue drains', async () => {
+  const h = setup();
+  Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
+  h.capture.mockResolvedValueOnce(h.video);
+  const sdp = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 100\r\na=rtpmap:100 VP8/90000\r\n';
+  h.offer(false, false, false, 'auto', 60, sdp);
+  await flush();
+  const peer = h.peers[0] as any;
+  const row = {
+    id: 'v', type: 'outbound-rtp', kind: 'video', transportId: 't',
+    packetsSent: 0, totalPacketSendDelay: 0,
+  };
+  expect(peer.remote.sdp).toContain('x-google-min-bitrate=350;');
+  let availableOutgoingBitrate = 1_000_000;
+  peer.getStats = vi.fn(async () => new Map<string, object>([
+    ['v', { ...row }],
+    ['t', { selectedCandidatePairId: 'p' }],
+    ['p', { availableOutgoingBitrate }],
+    ['unused', { availableOutgoingBitrate: 30_000_000 }],
+  ]));
+  const sample = async (delay: number, packets = 100) => {
+    row.packetsSent += packets;
+    row.totalPacketSendDelay += delay * packets / 1000;
+    await vi.advanceTimersByTimeAsync(250);
+  };
+  const ceiling = () => peer.video.setParameters.mock.calls.at(-1)[0].encodings[0].maxBitrate;
+  await sample(0);
+  await sample(0);
+  expect(ceiling()).toBe(20_000_000);
+  await sample(725.6, 6);
+  expect(ceiling()).toBe(800_000);
+  availableOutgoingBitrate = 20_000_000;
+  for (let i = 0; i < 3; i++) await sample(0);
+  expect(ceiling()).toBe(800_000);
+  await sample(0);
+  expect(ceiling()).toBe(1_200_000);
+  for (let i = 0; i < 20; i++) await sample(0);
+  expect(ceiling()).toBe(20_000_000);
+  h.stop();
+  peer.getStats.mockClear();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(peer.getStats).not.toHaveBeenCalled();
+});

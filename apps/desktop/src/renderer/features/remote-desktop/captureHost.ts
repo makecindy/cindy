@@ -1,4 +1,4 @@
-import { dragFeedback } from './dragFeedback';
+import { dragFeedback, WINDOWS_AUTO_MIN_KBPS } from './dragFeedback';
 import {
   isDesktopInput,
   isLinkLocalHostIceCandidate,
@@ -227,6 +227,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let background = false;
   let interactiveBoost = false;
   let pressure: ReturnType<typeof dragFeedback> | undefined;
+  let pressureTimer: ReturnType<typeof setInterval> | undefined;
   let dragBitrateActive = false;
   let primaryDown = false;
   let cancelDeferredMove: (() => void) | undefined;
@@ -241,7 +242,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     interactiveBoostTimer = undefined;
     interactiveBoost = false;
     dragBitrateActive = false;
-    pressure?.reset();
   };
   let senderUpdates = Promise.resolve();
   const updateVideoSenders = (
@@ -274,6 +274,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     viewerHidden = false;
     background = false;
     clearInteractiveBoost();
+    clearInterval(pressureTimer);
+    pressure?.reset();
+    pressure = undefined;
     cancelDeferredMove = undefined;
     applyEncoder = null;
     exchanging = false;
@@ -433,7 +436,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       }
       viewerHidden = command.hidden;
       if (viewerHidden) {
-        const retune = interactiveBoost || dragBitrateActive;
+        const retune = interactiveBoost || dragBitrateActive || Number.isFinite(pressure?.ceiling(false));
+        pressure?.reset();
         clearInteractiveBoost();
         if (retune) void applyEncoder?.();
       }
@@ -444,7 +448,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     if (command.op === 'background-viewing') {
       if (command.lease !== activeLease) return;
       background = command.background === true;
-      if (background) clearInteractiveBoost();
+      if (background) {
+        pressure?.reset();
+        clearInteractiveBoost();
+      }
       void applyEncoder?.();
       return;
     }
@@ -492,8 +499,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               activeProfile.captureMaxEdge,
             );
             const targetBitrate =
-              dragBitrateActive && dragBitrate && !native && !background && !viewerHidden
-                ? Math.min(limits.maxBitrate, pressure?.ceiling() ?? dragBitrate)
+              pressure && !native && !background && !viewerHidden
+                ? Math.min(limits.maxBitrate, pressure.ceiling(dragBitrateActive))
                 : limits.maxBitrate;
             const targetFramerate =
               interactiveBoost && !native && !background && !viewerHidden
@@ -735,6 +742,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           bundlePolicy: 'max-bundle',
         });
         peer = rtc;
+        const samplePressure = () => {
+          if (current !== generation || !pressure || native || background || viewerHidden) return;
+          void pressure.sample(typeof rtc.getStats === 'function' ? rtc :
+            rtc.getSenders().find((sender) => sender.track?.kind === 'video'));
+        };
         const counts = candidateCounts;
         const counted = countedRemoteCandidates;
         const reportDiagnostic = (entry: DesktopHostDiagnostic) => {
@@ -1150,9 +1162,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             !native && !background && !viewerHidden &&
             desktopVideoFramerate(command.settings) < 60 &&
             events.some((event) => event.kind !== 'release');
-          if (dragBitrateActive)
-            void pressure?.sample(rtc.getSenders().find((sender) => sender.track?.kind === 'video'));
-          else if (wasDragging) pressure?.reset();
+          if (dragBitrateActive) samplePressure();
           const changed = wasDragging !== dragBitrateActive || (boost && !interactiveBoost);
           if (boost) interactiveBoost = true;
           if (changed) void tune();
@@ -1386,7 +1396,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           type: 'offer',
           sdp:
             command.settings && command.sdp
-              ? withDesktopBitrateHints(command.sdp, profile)
+              ? withDesktopBitrateHints(command.sdp, dragBitrate && !native
+                  ? { ...profile, minBitrateKbps: WINDOWS_AUTO_MIN_KBPS }
+                  : profile)
               : command.sdp,
         });
         for (const line of command.sdp?.split(/\r?\n/) ?? []) {
@@ -1462,6 +1474,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           applyEncoder = tune;
           if (!(await tune())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
         }
+        if (pressure && current === generation) pressureTimer = setInterval(samplePressure, 250);
         if (viewerHidden) void applyViewerHidden();
         if (!command.attemptId)
           await new Promise<void>((resolve) => {
