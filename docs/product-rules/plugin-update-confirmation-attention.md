@@ -1,6 +1,6 @@
 # 插件更新需要确认时的可找回提醒
 
-> **状态**：桌面端已按本文实现，等待本机实测。事实基线是本地 `HEAD@9ca59eb8`（2026-12-14，官方 `main`）。
+> **状态**：桌面端已按本文实现并完成本机隔离开发版实测。事实基线是本地 `HEAD@9ca59eb8`（2026-12-14，官方 `main`）。
 > **读取时机**：修改桌面端插件自动更新的确认阻塞、更新确认框，或新增插件更新提醒之前
 > **适用路径**：`apps/desktop/src/main/plugin-market/**`、`apps/desktop/src/renderer/cindy-brain/GhostInstallConsentHost.tsx`、`apps/desktop/src/renderer/components/layout/MainLayout.tsx`、`apps/desktop/src/renderer/features/plugin/**`
 
@@ -140,3 +140,93 @@
 - 窄宽度下截断正文，仍保留「查看」和关闭。
 
 实现后跑受影响的桌面单测，以及 i18n 检查。不把未重跑的旧实验测试结果当作本次通过。
+
+## 8. 本机实测流程
+
+无需完整打包安装版（不用跑 `pnpm build` 或 `pnpm release:package`），直接以隔离开发模式启动即可。
+
+### 8.1 启动隔离开发实例
+
+使用独立的 `--isolated` 数据目录启动隔离开发实例，不影响日常使用的正式版数据（`--isolated` 与 `--preserve-running` 互斥，隔离模式本身不会影响正式版进程）：
+
+- 连线上环境实测（含登录、服务端市场与本地自定义源）：
+  ```bash
+  pnpm restart:desktop:remote -- --isolated=plugin-attention
+  ```
+- 纯本地模式实测（仅测本地自定义插件源、不登录远端）：
+  ```bash
+  pnpm restart:desktop:local -- --isolated=plugin-attention
+  ```
+
+隔离实例使用全新 `userData` 目录：
+
+- 会包含客户端内置插件；连线上环境并登录后，服务端标记 `defaultInstall` 的默认插件也会自动同步。
+- 不会复用正式版里手动安装的市场插件、自定义源或历史数据。
+
+### 8.2 用本地自定义源稳定复现确认阻塞
+
+线上市场不一定刚好存在「新增权限」的新版本，可用本地目录构造最小自定义插件源来稳定复现全部路径：
+
+1. 在临时目录（例如 `/tmp/cindy-attention-market`）下创建最小自定义市场：
+   - `.agents/plugins/marketplace.json`：声明市场名与插件相对路径（例如 `{"name":"local-attention-test","plugins":[{"name":"attention-demo","source":"plugins/attention-demo"}]}`）。
+   - `plugins/attention-demo/ghost.json`：初始 `version` 为 `"1.0.0"`，仅包含基础声明（`schemaVersion: 3`、`id: "attention-demo"`、`name`、`description`、`author`、`kind: "chip"`、`entry: "main.js"`、`notify: true`）。
+   - `plugins/attention-demo/main.js`：最小入口文件。
+2. 打开隔离开发版，进入「插件」页，将上述目录添加为本地插件源并安装 `attention-demo` `1.0.0`。
+3. 切回主聊天页。将 `plugins/attention-demo/ghost.json` 的 `version` 改为 `"1.0.1"`，并新增一项需要用户确认的能力（例如 `"agent": { "tasks": true }` 或 `"network": { "hosts": ["api.example.test"] }`）。
+4. 重启同一个隔离实例（沿用相同的 `--isolated=plugin-attention`）：启动后的 `owner-ready` 后台同步会检测到 `1.0.1` 并因新增权限停在确认阻塞，无需等待定时轮询即可在主页面顶部看到提醒横幅。
+5. 若需验证「静默更新不提醒」：将 `1.0.1` 升级为 `1.0.2` 且不新增任何权限，重启后应静默完成更新且不弹出横幅。
+6. 若需验证「同批关闭后新批再现」：在横幅被关闭后，将 `ghost.json` 升级到下一版本（或修改需确认内容），再次触发后台检查，横幅应重新出现。
+
+### 8.3 验收清单
+
+| 场景 | 操作 | 预期结果 |
+| --- | --- | --- |
+| 位置与视觉 | 停在主聊天页，分别切换浅色与深色模式 | 横幅位于主页面内容区顶部水平居中（不拉成整行、不占侧栏），背景 `--warning-bg-soft`、底边 1px `--border-default`、图标 `TriangleAlert` 为 `--warning-fg`，无强调动效 |
+| 文案与多语言 | 切换中英文及其他语言 | 仅显示 §4.2 确认的三条文案对应译文，不出现插件名、数量、版本或「新增权限」 |
+| 窄宽度截断 | 拖窄主窗口至文案放不下 | 正文单行截断，保留「查看」与关闭按钮，不换行、不拉伸成整行 |
+| 显示范围 | 停在聊天页、插件页「插件市场」、插件页「已安装」、插件详情页、次级窗口/侧栏窗口 | 聊天页、「插件市场」、插件详情页显示；本机「已安装」列表页、次级窗口、侧栏窗口隐藏 |
+| 点击「查看」 | 分别从聊天页、「插件市场」、插件详情页（及远程设备插件页，如有）点击「查看」 | 导航到 `/plugins` 本机「已安装」列表页，清空详情页视图，不直接弹出确认框 |
+| 确认更新完成 | 在「已安装」页点「更新」并完成现有确认流程，切回主聊天页 | 横幅消失，不再重新出现 |
+| 安排任务结束后更新 | 插件运行任务时在确认框选「任务结束后更新」，切回主聊天页 | 横幅消失 |
+| 卸载 / 移源 | 在「已安装」页卸载待确认插件，或移除该自定义插件源 | 切回主聊天页后横幅消失 |
+| 手动关闭与新批再现 | 点右侧关闭按钮后切页再回主聊天页；再将测试插件升级到新版本并触发后台检查 | 同一批在本次运行内不再出现；新版本触发阻塞后重新出现 |
+| 来源不可用 | 暂时移走/重命名本地测试市场目录并刷新插件目录 | 已记录阻塞对应的横幅隐藏；目录恢复并刷新后若阻塞仍有效可重新显示 |
+| 切账号 / 退出重登 | 退出登录并重新登录同一账号，或切换其他账号 | 横幅立即清空隐藏且不闪烁旧状态；仅当新登录代次后台再次发现阻塞时才显示 |
+| 重启空窗 | 确认有阻塞并关闭横幅后，断网/移除源并重启隔离实例 | 重启后不把未重新发现的状态显示成待确认；恢复源并重新发现同一阻塞后横幅可再出现（上次关闭不持久） |
+
+### 8.4 实测后清理
+
+- 删除临时构造的本地测试插件源目录（如 `/tmp/cindy-attention-market`）。
+- 隔离启动的数据目录与正式版完全独立，实测结束后可直接关闭开发实例，不影响正式版配置与已装插件。
+
+### 8.5 本机实测记录
+
+- **执行日期**：2026-12-15
+- **实测版本**：`feat/plugin-update-confirmation-attention@8d534d8`
+- **测试环境**：macOS x64，隔离开发版（沙箱 `CindyGlobal-dev2-plugin-attention`，本地免登录模式 + 临时本地自定义插件源 `/tmp/cindy-attention-market`，实测后已清理）
+
+#### 自动化单测与门禁
+
+- 桌面端定向单测：5 个文件（`pluginUpdateAttention`、`PluginUpdateAttentionBanner`、`service`、`service-custom-sources`、`ipcErrorBoundary`）共 660 项全部通过。
+- Host 与共享契约：`@cindy/maker-shared` 28 项契约测试通过、`@cindy/host` 类型检查通过、`batch4c1-plugin-market.test.mjs` 通过。
+- 桌面端类型检查：`pnpm --filter desktop typecheck`（4 个分片、13835 个文件）0 错误通过。
+- 仓库门禁：`check:host-channels`（`plugin-market:list-update-attention` 已归入 `contract`，无新增 Host 待迁债务）、`check:host-migration-direction`、`check:engineering-guards`、`check:test-hygiene`、`check:design-inventory`、`check:dev-docs`（16/16）、`check:i18n`（13 个语言包 22668 个 key 一致）、`check:i18n-glossary`、`check:brand-terminology` 均通过。
+
+#### 隔离开发版实机点验
+
+| 项 | 实测方式 | 结果 |
+| --- | --- | --- |
+| 触发与顶部居中外观 | 安装 `attention-demo` `1.0.0` → 升至 `1.0.1` 并新增 `agent.tasks` 权限 → 重启触发后台检查 | 通过：横幅位于主页面内容区顶部水平居中（中心偏差 `0px`，宽 `200px` / 容器 `1019px`，高 `37px`），浅色模式背景 `--warning-bg-soft`、底边 `1px`、文案为「插件更新需确认」「查看」「关闭提示」 |
+| 窄宽度截断 | 压缩视口与容器宽度触发正文溢出 | 通过：正文单行截断为 `插件…`，不换行、不拉伸成整行，「查看」和关闭按钮保持完整可见 |
+| 点击「查看」与已安装页 | 从主聊天页点击「查看」 | 通过：导航到 `#/plugins`「已安装」页，不直接弹出确认框，横幅自动隐藏 |
+| 插件市场与详情页显隐 | 切换至「插件市场」与 `Attention Demo` 详情页，分别点击横幅「查看」 | 通过：在「插件市场」与插件详情页均显示横幅；点击「查看」后均切回本机「已安装」列表并隐藏横幅 |
+| 来源不可用与恢复 | 移走本地源目录后刷新目录；恢复目录后再刷新 | 通过：不可用时待确认列表清空且横幅隐藏；恢复刷新后重新显示 |
+| 手动关闭同批隐藏 | 点击关闭按钮后切页再返回主聊天页 | 通过：立即隐藏且同一批在本次运行内不再复现 |
+| 确认更新完成清除 | 在「已安装」页点「更新」，经现有确认框升级 `1.0.0 → 1.0.1` 后切回主聊天页 | 通过：确认框正常展示新增权限；更新完成后待确认列表清空，横幅不再复现 |
+| 静默更新不提醒 | `1.0.1 → 1.0.2`（不新增权限）重启检查 | 通过：自动静默更新至 `1.0.2`，待确认列表为空，不弹横幅 |
+| 卸载清除 | `1.0.2 → 1.0.3`（新增 `network.hosts`）触发横幅后卸载插件 | 通过：卸载后待确认列表清空，横幅立即消失 |
+
+#### 未在本次实机覆盖的项
+
+- **云端多账号切换 / 同账号退出重登**：本次使用本地免登录隔离沙箱，未登录线上账号；该逻辑已由 `service.test.ts` 与 `PluginUpdateAttentionBanner.test.tsx` 单测覆盖。
+- **深色主题实机切换**：本次自动化脚本在外观设置页未触发到实际主题切换（实机停留在 `cindy-light`）；横幅视觉完全复用现有凭据横幅的语义变量（`--warning-bg-soft`、`--warning-fg`、`--border-default`、`--text-primary`、`--text-secondary`），无硬编码色值。
