@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -1521,6 +1522,84 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
+    'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));
+    const model = 'small-retry-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-retry', name: 'Small Retry', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_RETRY_TEST_KEY',
+        models: [{ id: model, name: 'Small Retry', reasoning: false, contextWindow: 32_768 }],
+      }], env: { CINDY_PI_RETRY_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+        model, providerId: 'small-retry', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500));
+      await sendCompletedTurn(handle, 'EARLY_RETRY_CANARY ' + 'first message '.repeat(2_000));
+      const nativeFile = handle.id;
+      await handle.close();
+      const entries = readFileSync(nativeFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const assistant = entries.findLast(entry => entry.type === 'message' && entry.message?.role === 'assistant');
+      appendFileSync(nativeFile, [
+        { type: 'message', id: 'retry-user', parentId: entries.at(-1).id, timestamp: new Date().toISOString(),
+          message: { role: 'user', content: [{ type: 'text', text: 'RECENT_RETRY_CANARY ' + 'last message '.repeat(mode === 'no-history' ? 1 : 4_000) }], timestamp: Date.now() } },
+        { ...assistant, id: 'retry-length', parentId: 'retry-user', message: { ...assistant.message,
+          content: [{ type: 'text', text: 'partial' }], stopReason: 'length',
+          usage: { ...assistant.message.usage, input: 32_516, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 32_517 } } },
+      ].map(entry => JSON.stringify(entry) + '\n').join(''));
+      handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+        model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: nativeFile });
+      const before = seenRequests.length;
+      if (mode === 'no-history') {
+        const tree = await handle.getSessionTree!();
+        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow(/could not free enough context/);
+        expect(seenRequests).toHaveLength(before);
+        expect(await handle.getSessionTree!()).toEqual(tree);
+        return;
+      }
+      scriptedResponses.push(chatCompletionsStreamBody('RETRY_SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      if (mode === 'manual-compact') {
+        const result = await handle.compactSession!();
+        expect(result.noop).not.toBe(true);
+        expect(result.estimatedTokensAfter).toBeLessThan(19_660);
+        const id = handle.id;
+        await handle.close();
+        handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+          model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: id });
+      } else if (mode === 'cancel-after-compact') {
+        const controller = new AbortController();
+        const request = PiRpcProcess.prototype.request;
+        const spy = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+          const result = await request.call(this, command, options);
+          if (command.type === 'compact') controller.abort();
+          return result;
+        });
+        try {
+          await expect(handle.send({ type: 'user', content: 'Cancelled retry' }, { signal: controller.signal })).rejects.toThrow();
+          expect(seenRequests.length - before).toBe(1);
+        } finally { spy.mockRestore(); }
+      }
+      const events = await sendCompletedTurn(handle, 'Continue the incomplete task');
+      if (mode === 'retry') {
+        expect(events.some(event => event.type === 'compact_boundary' && (event.data as { trigger?: string }).trigger === 'manual')).toBe(true);
+      }
+      const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1].messages)).toContain('RETRY_SUMMARY_CANARY');
+      expect(JSON.stringify(requests[1].messages)).not.toContain('EARLY_RETRY_CANARY');
+      expect(JSON.stringify(requests[1].messages)).toContain('RECENT_RETRY_CANARY');
+      expect(requests[1].max_tokens ?? requests[1].max_completion_tokens).toBeGreaterThan(2_000);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('reports reasoning exhaustion from the real Pi OpenAI-compatible runtime', { timeout: 60_000 }, async () => {
     const deps = buildDeps();
     deps.resolvePiNativeProviders = async () => ({
@@ -1560,6 +1639,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(events.find((event) => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
       expect(seenRequests.length - requestsBefore).toBe(1);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(788072);
+      const beforeRetry = seenRequests.length;
+      await sendCompletedTurn(handle, 'Continue the incomplete response');
+      expect(seenRequests.length - beforeRetry).toBe(1);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -3431,6 +3513,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       };
       const readTools = ['read', 'grep', 'find', 'ls'];
       const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'snapshot') {
+        const active = await handle.callNativeToolCatalog!('setActiveTools',
+          [[...readTools, 'cindy_project_query', 'cindy_request_worktree']]) as string[];
+        expect(active.sort()).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      }
       if (mode === 'review') {
         const [request] = await turn(false);
         expect(names(request)).toEqual(readTools.sort());
@@ -3445,7 +3532,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(imProjectQuery.requested).toBe(false);
 
       const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
-      expect(names(request)).toEqual([...readTools, 'cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(names(request)).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
       expect(snapshot.read).toHaveBeenCalledOnce();
       expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
       expect(JSON.stringify(result.messages)).toContain('pinned-readme');

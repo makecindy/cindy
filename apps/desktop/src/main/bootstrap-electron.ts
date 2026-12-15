@@ -2,6 +2,12 @@ import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { hasManagedRetirement, pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
+import {
+  acquireScopedSingleInstanceLock,
+  getActiveAttachedClientData,
+  resolveAttachedServiceProfile,
+  resolveBusinessUserDataDir,
+} from './attachedClientDataCore.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   cleanupLegacyDevShortcutOnce,
@@ -507,6 +513,7 @@ import {
   getSensitiveMediaBlocklist,
   isPathAllowedAgainst,
 } from './filePathPolicy';
+import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPathCore.js';
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
@@ -1123,6 +1130,7 @@ import {
   registerMakerIpc as registerMakerCoreIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
+  retryOrcaRemoteWorkerReleases,
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
   isSessionInTurn,
@@ -1638,7 +1646,7 @@ function hostDelegation(): HostDelegationConfig | null {
   if (hostDelegationConfig === undefined) {
     hostDelegationConfig = resolveHostDelegation({
       env: process.env,
-      userDataDir: app.getPath('userData'),
+      userDataDir: resolveBusinessUserDataDir(app.getPath('userData')),
     });
   }
   return hostDelegationConfig;
@@ -2073,7 +2081,7 @@ function installHostClientMode(): boolean {
         return forwardSessionImage(args, {
           check: captureSessionImageOwner(() => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
             ? null : projectWindowOwnerStamp(), document.signal),
-          profileDir: app.getPath('userData'), resolveLegacy: url => imageCacheStore.resolveSafe(url).absPath,
+          profileDir: resolveBusinessUserDataDir(app.getPath('userData')), resolveLegacy: url => imageCacheStore.resolveSafe(url).absPath,
           fetchRemoteImage: fetchLightboxImage, fetchRemoteMediaImage: fetchRemoteMediaImageBytes, now: Date.now,
           invoke: input => ipcProxy.invoke(entry, [input], document),
         });
@@ -2538,7 +2546,7 @@ function installHostClientMode(): boolean {
         skillInstallProgress.forward(payload, ownerStamp);
         return;
       }
-      if (channel === 'learn:event') {
+      if (channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED) {
         if (!authManager.getAuthState().ownerBoundaryPending) deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
@@ -3619,11 +3627,13 @@ authManager.setAccountSwitchTeardown(async () => {
 authManager.setAuthSessionTeardown(teardownAuthAccountBoundary);
 authManager.setProjectionRepairTeardown(teardownGhostProjectionBoundary);
 
-void clearStalePiSubagentLaunchFence(path.join(app.getPath('userData'), 'pi-agent-home')).catch(
-  (err: unknown) => {
-    piSubagentLog.warn('stale Subagent launch fence cleanup failed (non-fatal):', err);
-  },
-);
+if (!hostClientMode) {
+  void clearStalePiSubagentLaunchFence(path.join(app.getPath('userData'), 'pi-agent-home')).catch(
+    (err: unknown) => {
+      piSubagentLog.warn('stale Subagent launch fence cleanup failed (non-fatal):', err);
+    },
+  );
+}
 
 void reapHistoricalClaudeOrphans().catch((err: unknown) => {
   createLogger('claude-orphan-reaper').warn('initial reap threw', { error: String(err) });
@@ -5339,7 +5349,7 @@ const shouldRequestLockForInstance =
     isPackaged: app.isPackaged,
     schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
   });
-const realUserDataDirForLock = app.getPath('userData');
+const realUserDataDirForLock = resolveBusinessUserDataDir(app.getPath('userData'));
 const lockScopeDirForLock = authenticatedClientSingleton(realUserDataDirForLock, process.env) ?? (
   getCindyVersionLockScope() === 'profile'
     ? realUserDataDirForLock
@@ -5381,18 +5391,13 @@ const startupGate = runSingleInstanceStartupGate({
   shouldRequestLock: shouldRequestLockForInstance,
   isPackaged: app.isPackaged,
   squirrelStartup: started,
-  acquireLock: () => {
-    if (lockScopeDirForLock === realUserDataDirForLock) {
-      return app.requestSingleInstanceLock(startupRequestForLock);
-    }
-    fs.mkdirSync(lockScopeDirForLock, { recursive: true });
-    app.setPath('userData', lockScopeDirForLock);
-    try {
-      return app.requestSingleInstanceLock(startupRequestForLock);
-    } finally {
-      app.setPath('userData', realUserDataDirForLock);
-    }
-  },
+  acquireLock: () => acquireScopedSingleInstanceLock({
+    appPaths: app,
+    lockScopeDir: lockScopeDirForLock,
+    requestLock: () => app.requestSingleInstanceLock(startupRequestForLock),
+    ensureDir: (dir) => fs.mkdirSync(dir, { recursive: true }),
+    layout: getActiveAttachedClientData(),
+  }),
   onLockRejected: () => {
     if (startupUrlForLock && windowsHandoff) {
       const queued = windowsHandoff.forward(startupUrlForLock, startupRequestForLock);
@@ -5875,7 +5880,7 @@ const createWindow = () => {
   });
   let devLoadRetries = 0;
   if (personalMonitorEnvironment) {
-    mainWindow.webContents.on('did-start-navigation', (event) => {
+    onWebContentsEvent(mainWindow.webContents, 'did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) personalLoadFailures.delete(mainWindow);
     });
   }
@@ -7680,7 +7685,7 @@ const registerIpcHandlers = () => {
     const owner = sender.id;
     if (!contactChangeOwners.has(owner)) {
       contactChangeOwners.add(owner);
-      sender.once('destroyed', () => {
+      onceWebContentsEvent(sender, 'destroyed', () => {
         contactChangeOwners.delete(owner);
         contactChangeHandlers.cancel(owner);
       });
@@ -9466,6 +9471,7 @@ const registerIpcHandlers = () => {
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         let absPath: string | null = null;
+        let allowPercentFallback = false;
         if (params?.url?.startsWith('xdt-image://')) {
           try {
             absPath = imageCacheStore.resolveSafe(params.url).absPath;
@@ -9486,18 +9492,20 @@ const registerIpcHandlers = () => {
           }
         } else if (params?.filePath && path.isAbsolute(params.filePath)) {
           absPath = params.filePath;
+          allowPercentFallback = true;
         }
         if (!absPath) {
           return { success: false, error: 'url 或 filePath 必须二选一' };
         }
-        absPath = path.normalize(absPath);
-        if (!isPathAllowed(absPath)) {
-          return { success: false, error: '不允许访问该路径' };
+        const resolved = resolveExistingLocalPathWithPercentFallback(path.normalize(absPath), {
+          allowFallback: allowPercentFallback,
+          isAllowed: isPathAllowed,
+          exists: fs.existsSync,
+        });
+        if (!resolved.ok) {
+          return { success: false, error: resolved.reason === 'denied' ? '不允许访问该路径' : '文件不存在' };
         }
-        if (!fs.existsSync(absPath)) {
-          return { success: false, error: '文件不存在' };
-        }
-        shell.showItemInFolder(absPath);
+        shell.showItemInFolder(resolved.absPath);
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -9513,6 +9521,7 @@ const registerIpcHandlers = () => {
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         let absPath: string | null = null;
+        let allowPercentFallback = false;
         let kind: 'image' | 'video' | 'unknown' = 'unknown';
         if (params?.url?.startsWith('xdt-image://')) {
           try {
@@ -9538,16 +9547,20 @@ const registerIpcHandlers = () => {
           }
         } else if (params?.filePath && path.isAbsolute(params.filePath)) {
           absPath = params.filePath;
+          allowPercentFallback = true;
         }
         if (!absPath) {
           return { success: false, error: 'url 或 filePath 必须二选一' };
         }
-        if (!isPathAllowed(absPath)) {
-          return { success: false, error: '不允许访问该路径' };
+        const resolved = resolveExistingLocalPathWithPercentFallback(path.normalize(absPath), {
+          allowFallback: allowPercentFallback,
+          isAllowed: isPathAllowed,
+          exists: fs.existsSync,
+        });
+        if (!resolved.ok) {
+          return { success: false, error: resolved.reason === 'denied' ? '不允许访问该路径' : '文件不存在' };
         }
-        if (!fs.existsSync(absPath)) {
-          return { success: false, error: '文件不存在' };
-        }
+        absPath = resolved.absPath;
         try {
           if (process.platform === 'win32') {
             await copyFileToClipboardWindows(absPath);
@@ -10285,7 +10298,7 @@ const registerIpcHandlers = () => {
       params: { url: string },
     ): Promise<{ base64: string; mimeType: string }> => {
       assertTrustedAppRendererEvent(event);
-      return readCachedImage(params, app.getPath('userData'));
+      return readCachedImage(params, resolveBusinessUserDataDir(app.getPath('userData')));
     },
   );
 
@@ -10463,11 +10476,13 @@ async function initializeReadyDesktop(): Promise<void> {
 
   await ensureMainAppPresence('app-ready');
 
-  void desktopClaudeAuthAdapter.ensureSharedGlobalSkills().catch((error: unknown) => {
-    createLogger('built-in-skills').warn('built-in Skill preparation failed', {
-      error: error instanceof Error ? error.message : String(error),
+  if (!hostClientMode) {
+    void desktopClaudeAuthAdapter.ensureSharedGlobalSkills().catch((error: unknown) => {
+      createLogger('built-in-skills').warn('built-in Skill preparation failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     });
-  });
+  }
 
   if (app.isPackaged && process.platform === 'darwin' && !app.isInApplicationsFolder()) {
     const chosen = dialog.showMessageBoxSync({
@@ -11071,8 +11086,9 @@ async function initializeReadyDesktop(): Promise<void> {
   });
   registerRemoteResourcesIpc();
   const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
+  const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));
   if (app.isPackaged && !getInstanceConfig()) {
-    await consumeDesktopStop(app.getPath('userData'), disableDesktop);
+    await consumeDesktopStop(desktopServiceProfile(), disableDesktop);
   }
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
@@ -11109,9 +11125,9 @@ async function initializeReadyDesktop(): Promise<void> {
       !process.argv.some(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))) {
     const exeDir = path.dirname(app.getPath('exe'));
     let restoringSession = getPersistedAppSessionMode() === 'cloud';
-    desktopTurn = createDesktopTurnProvisioner(app.getPath('userData'));
+    desktopTurn = createDesktopTurnProvisioner(desktopServiceProfile());
     const stop = startDesktopStandby({
-      profile: app.getPath('userData'),
+      profile: desktopServiceProfile(),
       installDir: process.platform === 'darwin' ? path.resolve(exeDir, '../..') : exeDir,
       serviceName: CURRENT_CINDY_REGION === 'cn' ? 'cindycn' : 'cindy',
       scope: () => {
@@ -11294,21 +11310,25 @@ async function initializeReadyDesktop(): Promise<void> {
     recoverReceivedShares();
     notifyNetworkRecoveryConnectivityChange('system-resume');
     notifyGoalConnectivityRecovered();
+    retryOrcaRemoteWorkerReleases();
   });
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'relay-online') {
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('device-link-connected');
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'peer-online') {
       notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases(signal.deviceId);
     }
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
@@ -11476,6 +11496,7 @@ let makerShutdownSettled = false;
 onQuit(
   'pi-subagent-runners',
   async () => {
+    if (hostClientMode) return;
     const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
     try {
       releaseQuitLaunchFence = await acquirePiSubagentLaunchFence(agentHome);
@@ -11521,9 +11542,10 @@ onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', async () => {
+  const profileDir = resolveBusinessUserDataDir(app.getPath('userData'));
   let proceed: ReturnType<typeof pendingManagedRetirement>;
   try {
-    proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
+    proceed = pendingManagedRetirement(profileDir, getActiveAppSession());
   } catch (error) {
     try { await stopImConnection('quit'); }
     catch (stopError) { throw new AggregateError([error, stopError], 'Managed retirement verification and IM shutdown failed'); }
@@ -11532,7 +11554,7 @@ onQuit('im', async () => {
   if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
-  return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,
+  return retireDesktopTransports(profileDir, getActiveAppSession,
     () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
     process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined,
     !!proceed).then(proceed);
@@ -11540,6 +11562,7 @@ onQuit('im', async () => {
 onQuit(
   'pi-subagent-final-sweep',
   async () => {
+    if (hostClientMode) return;
     const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
     try {
       if (!quitLaunchFenceRaised) {
@@ -11838,6 +11861,7 @@ function startReadyWorktreeMaintenance(): void {
     },
     recycleCurrentSession: (sessionId, status) =>
       recycleSessionWorktreeForStatusChange(sessionId, status),
+    onWorktreeChanged: broadcastWorktreeChanged,
     onAttemptComplete: async () => {
       await auditRegisteredWorktrees();
       broadcastWorktreeChanged('');

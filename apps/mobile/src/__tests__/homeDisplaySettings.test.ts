@@ -592,7 +592,7 @@ describe('task info and retained Home behavior', () => {
     const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
     let callback: ts.Expression | undefined;
     function visit(node: ts.Node) {
-      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect' && node.arguments[0]?.getText(file).includes('subscribeHomeSessionPrSchedule')) callback = node.arguments[0];
       ts.forEachChild(node, visit);
     }
     if (!hook) throw new Error('Missing PR hook');
@@ -614,7 +614,7 @@ describe('task info and retained Home behavior', () => {
       intervalMs: 90_000,
     });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', refreshKeyRef: { current: 'updated' }, refreshActionRef: { current: null }, scope: '0', userId: 'u1',
       subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(), setTimeout: vi.fn(),
       subscribeHomeSessionPrInvalidation: (_key: string, fn: () => void) => { invalidate = fn; return stopInvalidation; },
       expireHomeSessionPr,
@@ -644,7 +644,7 @@ describe('task info and retained Home behavior', () => {
     const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
     let callback: ts.Expression | undefined;
     function visit(node: ts.Node) {
-      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect' && node.arguments[0]?.getText(file).includes('subscribeHomeSessionPrSchedule')) callback = node.arguments[0];
       ts.forEachChild(node, visit);
     }
     if (!hook) throw new Error('Missing PR hook');
@@ -660,7 +660,7 @@ describe('task info and retained Home behavior', () => {
       intervalMs: 90_000,
     });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', refreshKeyRef: { current: 'updated' }, refreshActionRef: { current: null }, scope: '0', userId: 'u1',
       subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(),
       setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
       subscribeHomeSessionPrInvalidation: () => vi.fn(), expireHomeSessionPr: vi.fn(),

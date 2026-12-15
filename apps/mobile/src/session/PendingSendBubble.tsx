@@ -41,10 +41,7 @@ import {
 import { shouldShowSourceDevice } from '@cindy/maker-shared/message-source';
 import { sourceDeviceLabel } from '@/session/messageSourceLabels';
 import { useRemoteDeviceIdentity } from '@/session/remoteSessionStore';
-import {
-  getSentAttachmentThumbUri,
-  useSentAttachmentThumbsVersion,
-} from '@/session/sentAttachmentThumbStore';
+import { useSentAttachmentThumbUri } from '@/session/sentAttachmentThumbStore';
 import {
   isPendingSendItemInteractive,
   isPendingSendItemSelected,
@@ -107,7 +104,7 @@ function useThumbCellUri(
 ): string | null {
   const identity = thumb.uri ?? thumb.ossRef ?? thumb.key;
   const previewRef = thumb.previewRef ?? thumb.ossRef;
-  const durableUri = previewRef ? getSentAttachmentThumbUri(previewRef) : null;
+  const durableUri = useSentAttachmentThumbUri(previewRef);
   const localUri = [durableUri, thumb.uri].find((uri) => uri && !failedUris.includes(uri)) ?? null;
   const [remoteState, setRemoteState] = useState<{ uri: string; identity: string } | null>(null);
   const remoteUri = remoteState?.identity === identity && !failedUris.includes(remoteState.uri) ? remoteState.uri : null;
@@ -220,7 +217,6 @@ function AttachmentThumbStrip({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  useSentAttachmentThumbsVersion();
   if (thumbs.length === 0) return null;
   const tileHeight = userImageTileHeight(thumbs.length);
   return (

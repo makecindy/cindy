@@ -646,6 +646,25 @@ function handleVisualForkRequest(req: Partial<ForkRequest>): ForkReceipt<RemoteS
   return receipt;
 }
 
+function visualProjectFolder(repositoryUrl: string | undefined, name: string | undefined): string {
+  let slug = typeof name === 'string' ? name.trim() : '';
+  if (repositoryUrl) {
+    const url = repositoryUrl.trim();
+    let end = url.length;
+    while (end > 0 && url[end - 1] === '/') end -= 1;
+    const path = url.slice(0, end);
+    const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf(':')) + 1;
+    slug = path.slice(start).replace(/\.git$/i, '');
+  }
+
+  const folder = slug.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  let start = 0;
+  let end = folder.length;
+  while (start < end && folder[start] === '-') start += 1;
+  while (end > start && folder[end - 1] === '-') end -= 1;
+  return folder.slice(start, end) || `project-${++visualProjectCreateSeq}`;
+}
+
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
@@ -1132,10 +1151,7 @@ async function visualMockInvoke<T = unknown>(
         : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
       let projectKey = request.projectKey;
       if (request.create && (projectKey === 'local:' || request.repositoryUrl)) {
-        const rawSlug = request.repositoryUrl
-          ? request.repositoryUrl.trim().replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/i, '') ?? ''
-          : (typeof changes.name === 'string' ? changes.name.trim() : '');
-        const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
+        const folder = visualProjectFolder(request.repositoryUrl, changes.name);
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);

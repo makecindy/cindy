@@ -37,7 +37,16 @@ const mocks = vi.hoisted(() => ({
   peerResetListeners: [] as Array<(value: { deviceId: string }) => void>,
   statusListeners: [] as Array<(value: { status: 'online' | 'connecting' | 'stopped' }) => void>,
   presenceListeners: [] as Array<(value: { deviceId: string; online: boolean }) => void>,
+  controlListeners: [] as Array<(value: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void>,
 }));
+
+function emitControl(deviceId: string, enabled: boolean): void {
+  for (const cb of [...mocks.controlListeners]) cb({ deviceId, enabled, disabledControlDeviceIds: enabled ? [] : [deviceId] });
+}
+
+const controlDisabledError = () => new Error(
+  "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally",
+);
 
 function emitPush(push: { deviceId: string; channel: string; payload: unknown }): void {
   for (const cb of [...mocks.pushListeners]) cb(push);
@@ -62,11 +71,16 @@ beforeEach(() => {
   mocks.statusListeners.length = 0;
   mocks.peerResetListeners.length = 0;
   mocks.reopenedListeners.length = 0;
+  mocks.controlListeners.length = 0;
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
       deviceLink: {
         invoke: mocks.invoke,
+        onControlTargetChanged: (listener: (value: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void) => {
+          mocks.controlListeners.push(listener);
+          return () => { mocks.controlListeners = mocks.controlListeners.filter(item => item !== listener); };
+        },
         onPeerLinkReopened: (listener: (value: { deviceId: string }) => void) => {
           mocks.reopenedListeners.push(listener);
           return () => { mocks.reopenedListeners = mocks.reopenedListeners.filter(item => item !== listener); };
@@ -99,6 +113,39 @@ afterEach(() => {
   cleanup();
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+it('stops quota fallback, polling and route reconnects on local denial and resumes once', async () => {
+  mocks.invoke.mockRejectedValueOnce(controlDisabledError()).mockResolvedValue(null);
+  renderHook(() => useRemoteCodexAccountUsage('device-1', 'openai', { live: true }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  renderHook(() => useRemoteClaudeSessionRoute('device-1', 'sess-1'));
+  expect(mocks.controlListeners).toHaveLength(1);
+  await act(async () => {
+    for (const listener of mocks.reopenedListeners) listener({ deviceId: 'device-1' });
+    requestRemoteCodexLiveRefresh('device-1', 'openai');
+    await vi.advanceTimersByTimeAsync(300_000);
+  });
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  act(() => emitControl('device-1', true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(mocks.invoke.mock.calls.map(([, channel]) => channel).sort()).toEqual([
+    'maker:claude-session-route:get', 'maker:usage:account',
+    'maker:usage:codex-rate-limits', 'maker:usage:codex-rate-limits',
+  ]);
+});
+
+it('drops late quota replies across rapid control changes without waking the neighboring device', async () => {
+  const old = Promise.withResolvers<unknown>();
+  mocks.invoke.mockReturnValueOnce(old.promise).mockResolvedValue({ account: {}, rateLimits: { limitId: 'new' } });
+  const first = renderHook(() => useRemoteCodexRateLimits('device-1', 'openai'));
+  renderHook(() => useRemoteCodexRateLimits('device-2', 'openai'));
+  act(() => { emitControl('device-1', false); emitControl('device-1', true); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  act(() => emitControl('device-1', true));
+  await act(async () => { old.reject(controlDisabledError()); });
+  expect(first.result.current?.rateLimits.limitId).toBe('new');
+  expect(mocks.invoke.mock.calls.map(([id]) => id)).toEqual(['device-1', 'device-2', 'device-1']);
 });
 
 it('shares native quota without polling from passive task consumers', async () => {
@@ -749,4 +796,237 @@ it('never asks a shared-task host for account quota, even on focus, reconnects o
   await flushMicrotasks();
   expect(mocks.invoke).toHaveBeenCalledWith('device-1', 'maker:usage:account', ['codex', 'openai', 'default-subscription-account']);
   expect(neighbor.result.current).toMatchObject({ primary: { usedPercent: 3 } });
+});
+
+describe('locally disabled control target', () => {
+  const native = (usedPercent: number) => ({ providerId: 'openai', account: { planType: 'pro' },
+    rateLimits: { secondary: { usedPercent, windowMinutes: 10080 } } });
+  const callsTo = (deviceId: string) => mocks.invoke.mock.calls.filter(([device]) => device === deviceId).length;
+  const wake = (deviceId: string, request: () => void) => act(() => {
+    mocks.presenceListeners.forEach(cb => cb({ deviceId, online: false }));
+    mocks.presenceListeners.forEach(cb => cb({ deviceId, online: true }));
+    mocks.peerResetListeners.forEach(cb => cb({ deviceId }));
+    mocks.reopenedListeners.forEach(cb => cb({ deviceId }));
+    mocks.statusListeners.forEach(cb => cb({ status: 'connecting' }));
+    mocks.statusListeners.forEach(cb => cb({ status: 'online' }));
+    document.dispatchEvent(new Event('visibilitychange'));
+    request();
+  });
+
+  it('stops quota rereads after control is turned off, keeps the cached quota and reloads once when it returns', async () => {
+    mocks.invoke.mockResolvedValue(native(4));
+    const views = renderHook(() => ({
+      live: useRemoteCodexAccountUsage('mini', 'openai', { live: true }),
+      group: useRemoteCodexRateLimits('mini', 'openai'),
+    }));
+    await flushMicrotasks();
+    expect(views.result.current.live?.secondary?.usedPercent).toBe(4);
+    expect(views.result.current.group?.rateLimits.secondary?.usedPercent).toBe(4);
+    const loaded = callsTo('mini');
+
+    mocks.invoke.mockRejectedValue(controlDisabledError());
+    act(() => emitControl('mini', false));
+    wake('mini', () => {
+      requestRemoteCodexLiveRefresh('mini', 'openai');
+      requestRemoteCodexRateLimitsRefresh('mini', 'openai', true, undefined, true);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(callsTo('mini')).toBe(loaded);
+    expect(views.result.current.live?.secondary?.usedPercent).toBe(4);
+    expect(views.result.current.group?.rateLimits.secondary?.usedPercent).toBe(4);
+
+    mocks.invoke.mockResolvedValue(native(22));
+    act(() => emitControl('mini', true));
+    await flushMicrotasks();
+    expect(callsTo('mini')).toBe(loaded + 1);
+    expect(views.result.current.live?.secondary?.usedPercent).toBe(22);
+    expect(views.result.current.group?.rateLimits.secondary?.usedPercent).toBe(22);
+    act(() => emitControl('mini', true));
+    await flushMicrotasks();
+    expect(callsTo('mini')).toBe(loaded + 1);
+  });
+
+  it('tries an unloaded disabled target once, skips remount retries, leaves neighbors polling and loads after control returns', async () => {
+    const mirror = createRemoteDeviceUsageMirror<{ remaining: number }>({
+      invokeChannel: 'usage:test',
+      pushChannel: 'usage:test-changed',
+      refreshIntervalMs: 60_000,
+      refreshOnReconnect: true,
+      failureBackoffMs: 60_000,
+    });
+    mocks.invoke.mockImplementation(async (device) => {
+      if (device === 'mini') throw controlDisabledError();
+      return { remaining: 50 };
+    });
+    const first = renderHook(() => ({ mini: mirror.useMirror('mini'), studio: mirror.useMirror('studio') }));
+    await flushMicrotasks();
+    expect(first.result.current).toEqual({ mini: null, studio: { remaining: 50 } });
+    expect(callsTo('mini')).toBe(1);
+
+    wake('mini', () => mirror.request('mini', undefined, true, undefined, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    first.unmount();
+    const second = renderHook(() => mirror.useMirror('mini'));
+    await flushMicrotasks();
+    expect(callsTo('mini')).toBe(1);
+    expect(callsTo('studio')).toBeGreaterThan(5);
+
+    mocks.invoke.mockResolvedValue({ remaining: 80 });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    act(() => emitControl('mini', true));
+    await flushMicrotasks();
+    expect(callsTo('mini')).toBe(1);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    await flushMicrotasks();
+    expect(callsTo('mini')).toBe(2);
+    expect(second.result.current).toEqual({ remaining: 80 });
+    mirror.resetForTest();
+  });
+
+  it('keeps the cached quota when turning control off cancels an in-flight reread', async () => {
+    mocks.invoke.mockResolvedValue(native(4));
+    const group = renderHook(() => useRemoteCodexRateLimits('mini', 'openai'));
+    await flushMicrotasks();
+    let fail!: (error: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    act(() => requestRemoteCodexRateLimitsRefresh('mini', 'openai'));
+    act(() => emitControl('mini', false));
+    await act(async () => fail(controlDisabledError()));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(group.result.current?.rateLimits.secondary?.usedPercent).toBe(4);
+  });
+
+  it('retains only the last authorized quota for the current owner while control is disabled', async () => {
+    const late = Promise.withResolvers<unknown>();
+    mocks.invoke.mockResolvedValueOnce(native(4)).mockReturnValueOnce(late.promise);
+    const group = renderHook(() => useRemoteCodexRateLimits('mini', 'openai'));
+    await flushMicrotasks();
+    act(() => requestRemoteCodexRateLimitsRefresh('mini', 'openai'));
+    act(() => emitControl('mini', false));
+    await act(async () => { late.resolve(native(85)); });
+    expect(group.result.current?.rateLimits.secondary?.usedPercent).toBe(4);
+    group.unmount();
+    expect(mocks.controlListeners).toHaveLength(0);
+
+    setDataOwnerGeneration('owner-b');
+    Object.assign(window.electronAPI.deviceLink, {
+      getState: async () => ({ disabledControlDeviceIds: ['mini'] }),
+    });
+    const other = renderHook(() => useRemoteCodexRateLimits('mini', 'openai'));
+    await flushMicrotasks();
+    expect(other.result.current).toBeNull();
+    expect(callsTo('mini')).toBe(2);
+  });
+
+  it('does not latch a disabled failure that settles after control has returned', async () => {
+    const mirror = createRemoteDeviceUsageMirror<{ remaining: number }>({ invokeChannel: 'usage:test', pushChannel: 'usage:test-changed' });
+    let fail!: (error: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    mocks.invoke.mockResolvedValue({ remaining: 70 });
+    const view = renderHook(() => mirror.useMirror('mini'));
+    act(() => emitControl('mini', false));
+    act(() => emitControl('mini', true));
+    await act(async () => fail(controlDisabledError()));
+    await flushMicrotasks();
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(view.result.current).toEqual({ remaining: 70 });
+    mirror.resetForTest();
+  });
+});
+
+describe('per-device control state for usage mirrors', () => {
+  const native = (usedPercent: number) => ({ providerId: 'openai', account: { planType: 'pro' },
+    rateLimits: { secondary: { usedPercent, windowMinutes: 10080 } } });
+  const callsTo = (deviceId: string) => mocks.invoke.mock.calls.filter(([device]) => device === deviceId).length;
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1); await vi.advanceTimersByTimeAsync(1); });
+
+  it.each(['late', 'early'] as const)('rereads once after a brief off and on when the disabled reply arrives %s', async (reply) => {
+    let controlOn = true;
+    let nativeReads = 0;
+    let failNative!: (error: unknown) => void;
+    mocks.invoke.mockImplementation((_device, channel) => {
+      if (!controlOn) return Promise.reject(controlDisabledError());
+      if (channel !== 'maker:usage:codex-rate-limits') return Promise.resolve({ secondary: { usedPercent: 9, windowMinutes: 10080 } });
+      nativeReads++;
+      if (nativeReads === 2) return new Promise((_resolve, reject) => { failNative = reject; });
+      return Promise.resolve(native(nativeReads === 1 ? 4 : 22));
+    });
+    const view = renderHook(() => useRemoteCodexAccountUsage('mini', 'openai', { live: true }));
+    await settle();
+    expect(view.result.current?.secondary?.usedPercent).toBe(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    act(() => requestRemoteCodexLiveRefresh('mini', 'openai'));
+    expect(nativeReads).toBe(2);
+    controlOn = false;
+    act(() => emitControl('mini', false));
+    if (reply === 'early') {
+      await act(async () => failNative(controlDisabledError()));
+      await settle();
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    controlOn = true;
+    act(() => emitControl('mini', true));
+    if (reply === 'late') await act(async () => failNative(controlDisabledError()));
+    await settle();
+    expect(nativeReads).toBe(3);
+    expect(view.result.current?.secondary?.usedPercent).toBe(22);
+  });
+
+  it('keeps a disabled reply for one device from being voided by another device control change', async () => {
+    const mirror = createRemoteDeviceUsageMirror<{ remaining: number }>({
+      invokeChannel: 'usage:test',
+      pushChannel: 'usage:test-changed',
+      refreshIntervalMs: 60_000,
+      refreshOnReconnect: true,
+      failureBackoffMs: 60_000,
+    });
+    let failMini!: (error: unknown) => void;
+    mocks.invoke.mockImplementation((device) => device === 'mini'
+      ? new Promise((_resolve, reject) => { failMini = reject; })
+      : Promise.resolve({ remaining: 50 }));
+    const view = renderHook(() => ({ mini: mirror.useMirror('mini'), studio: mirror.useMirror('studio') }));
+    await settle();
+    act(() => emitControl('studio', false));
+    act(() => emitControl('studio', true));
+    await act(async () => failMini(controlDisabledError()));
+    mocks.invoke.mockImplementation(async (device) => {
+      if (device === 'mini') throw controlDisabledError();
+      return { remaining: 60 };
+    });
+    act(() => {
+      mocks.presenceListeners.forEach(cb => cb({ deviceId: 'mini', online: false }));
+      mocks.presenceListeners.forEach(cb => cb({ deviceId: 'mini', online: true }));
+      mocks.peerResetListeners.forEach(cb => cb({ deviceId: 'mini' }));
+      mirror.request('mini', undefined, true, undefined, true);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(callsTo('mini')).toBe(1);
+    expect(callsTo('studio')).toBeGreaterThan(5);
+    expect(view.result.current).toEqual({ mini: null, studio: { remaining: 60 } });
+    mirror.resetForTest();
+  });
+
+  it('skips a newly opened provider on an explicitly disabled device and loads each provider once when control returns', async () => {
+    mocks.invoke.mockImplementation(async (_device, _channel, args) => ({
+      providerId: args[1], primary: { usedPercent: args[1] === 'account-2' ? 70 : 10 },
+    }));
+    const first = renderHook(() => useRemoteCodexAccountUsage('mini', 'account-1'));
+    await settle();
+    expect(callsTo('mini')).toBe(1);
+    act(() => emitControl('mini', false));
+    const second = renderHook(() => useRemoteCodexAccountUsage('mini', 'account-2'));
+    await settle();
+    expect(callsTo('mini')).toBe(1);
+    expect(second.result.current).toBeNull();
+    act(() => emitControl('mini', true));
+    await settle();
+    expect(callsTo('mini')).toBe(3);
+    expect(first.result.current?.primary?.usedPercent).toBe(10);
+    expect(second.result.current?.primary?.usedPercent).toBe(70);
+    act(() => emitControl('mini', true));
+    await settle();
+    expect(callsTo('mini')).toBe(3);
+  });
 });

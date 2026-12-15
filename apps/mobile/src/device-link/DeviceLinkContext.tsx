@@ -1217,14 +1217,18 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           && backgroundReleaseGenerationRef.current === releaseGeneration
           && toSend.every((topic) => registryRef.current.hasTopic(deviceId, topic));
         const superseded = Symbol('subscription superseded');
+        let stage: 'link-open' | 'subscription' = 'link-open';
         try {
           await recoverLinkBeforeSend(client, deviceId, () => {
             if (!current()) throw superseded;
           });
+          stage = 'subscription';
           return await sendSubscribeWithAccessHandling(client, deviceId, toSend, current);
         } catch (err) {
           if (err === superseded) return false;
-          record?.('subscription', 'failed', undefined, classifySyncErrorCode(err));
+          const errorCode = classifySyncErrorCode(err);
+          mobileDebugLog('warn', 'recovery', 'subscription send failed', { stage, errorCode, topicCount: toSend.length });
+          record?.('subscription', 'failed', undefined, errorCode);
           throw err;
         }
       },
@@ -3883,43 +3887,56 @@ async function sendSubscribeWithAccessHandling(
   }
 }
 
+const SUBSCRIBE_INVOKE_TIMEOUT_MS = 25_000;
+
 async function sendSubscribe(
   client: PeerLinks,
   deviceId: string,
   topics: readonly string[],
   shouldSend?: () => boolean,
 ): Promise<boolean> {
-  const slot = acquireDeviceSendSlot(deviceId);
-  try {
-    await ensureOnlineForRequest(client, deviceId);
-  } catch (err) {
+  const attemptOnce = async (): Promise<boolean> => {
+    const slot = acquireDeviceSendSlot(deviceId);
+    try {
+      await ensureOnlineForRequest(client, deviceId, { requestTimeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
+    } catch (err) {
+      settleDeviceSend(deviceId, slot, 'inconclusive');
+      throw err;
+    }
+    if (shouldSend && !shouldSend()) {
+      settleDeviceSend(deviceId, slot, 'inconclusive');
+      return false;
+    }
+    let result: InvokeResultPayload;
+    try {
+      result = await client.invoke(deviceId, {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{
+          topics,
+          controllerName: mobileDeviceName(),
+          capabilities: controllerCapabilitiesFor(deviceId),
+        }],
+      }, SUBSCRIBE_INVOKE_TIMEOUT_MS);
+    } catch (err) {
+      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+      throw err;
+    }
     settleDeviceSend(deviceId, slot, 'inconclusive');
+    if (isInvokeResultReachabilityEvidence(result)) {
+      markRemoteResponseEvidence(deviceId);
+    }
+    unwrapInvoke(result);
+    return true;
+  };
+  try {
+    return await attemptOnce();
+  } catch (err) {
+    const code = classifySyncErrorCode(err);
+    if ((code === 'SYNC_INVOKE_TIMEOUT' || (err instanceof DeviceLinkError && err.code === 'INVOKE_TIMEOUT')) && (!shouldSend || shouldSend())) {
+      return await attemptOnce();
+    }
     throw err;
   }
-  if (shouldSend && !shouldSend()) {
-    settleDeviceSend(deviceId, slot, 'inconclusive');
-    return false;
-  }
-  let result: InvokeResultPayload;
-  try {
-    result = await client.invoke(deviceId, {
-      channel: DL_SUBSCRIBE_CHANNEL,
-      args: [{
-        topics,
-        controllerName: mobileDeviceName(),
-        capabilities: controllerCapabilitiesFor(deviceId),
-      }],
-    });
-  } catch (err) {
-    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
-    throw err;
-  }
-  settleDeviceSend(deviceId, slot, 'inconclusive');
-  if (isInvokeResultReachabilityEvidence(result)) {
-    markRemoteResponseEvidence(deviceId);
-  }
-  unwrapInvoke(result);
-  return true;
 }
 
 async function sendUnsubscribe(

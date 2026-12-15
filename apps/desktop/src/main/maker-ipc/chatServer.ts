@@ -799,8 +799,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     generations.set(roomId, generation(roomId) + 1);
     snapshots.delete(roomId);
     summaries.delete(roomId);
-    pendingSummaries.clear();
-    pendingListGroups.clear();
+    if (roomId) {
+      pendingSummaries.delete(roomId);
+    } else {
+      pendingSummaries.clear();
+      pendingListGroups.clear();
+    }
   };
   const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
   const notificationBaselines = new Map<string, bigint>();

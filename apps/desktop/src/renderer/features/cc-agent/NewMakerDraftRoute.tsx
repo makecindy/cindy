@@ -464,7 +464,8 @@ import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalo
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
 import { closeAllTabs as closeRightSidebarTabs } from '@/features/right-sidebar/store';
 import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
-import { normalizeProjectKey } from './lib/projectGrouping';
+import { normalizeProjectKey, projectIdentityKeyForSession } from './lib/projectGrouping';
+import { selectDraftProject } from './lib/projectOrderHold';
 import { requestSidebarProjectRestore } from './lib/sidebarProjectRestore';
 
 const log = createLogger('NewMakerDraftRoute');
@@ -1783,11 +1784,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const hasRememberedModelGroupDevice = Boolean(
     rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
   );
+  const rememberedModelGroupSettled = rememberedModelGroupDeviceId
+    ? (devicesModelGroupsSettled.get(rememberedModelGroupDeviceId) ?? true)
+    : true;
   useEffect(() => {
-    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice) {
+    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice && !rememberedModelGroupSettled) {
       readDeviceModelGroupsOnce(rememberedModelGroupDeviceId);
     }
-  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, readDeviceModelGroupsOnce]);
+  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, rememberedModelGroupSettled, readDeviceModelGroupsOnce]);
   const modelGroupDevices = useMemo(
     () => modelGroupDeviceIds.flatMap((deviceId) => {
       const routes = userDefinedModelGroupRoutes(devicesModelGroups.get(deviceId)?.config);
@@ -3789,13 +3793,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
 
   const applyDraftTarget = useCallback(
-    (req: DraftTargetRequest) => {
+    (req: DraftTargetRequest, explicit = true) => {
       const deviceChanged = !isSameNewMakerDevice(req.deviceId, {
         deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
         remoteHostId: effectiveRemoteHostId,
       }, req.remoteHostId);
       const workingDirChanged = req.workingDir !== draft.workingDir;
 
+      selectDraftProject(projectIdentityKeyForSession({
+        workingDir: req.workingDir,
+        deviceLinkDeviceId: req.deviceId ?? undefined,
+        remoteHostId: req.remoteHostId ?? null,
+      }), explicit);
       if (deviceChanged || workingDirChanged) stripProjectRelativeMentions(deviceChanged);
 
       if (deviceChanged) {
@@ -3991,11 +4000,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         deviceName: dialogueTargetRequest.deviceName,
         workingDir: defaultDir,
         explicitNoProject: explicitDialogue || preserveRemoteExplicitNoProject,
-      });
+      }, !isGenericPrompt);
     } else if (
       defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, currentDraft)
     ) {
-      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
     }
     navigate(`${location.pathname}${location.search}${location.hash}`, {
       replace: true,
@@ -4065,7 +4074,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (workspace) {
         modePickerSelectionSeqRef.current += 1;
         const workingDir = visibleWorkingDir(workspace.workingDir, workspace.deviceId, workspace.remoteHostId);
-        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null });
+        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null }, false);
       }
       const { restoreLastCreatedWorkspace: _consumed, ...state } = location.state;
       navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state });
@@ -4083,18 +4092,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (workspace) {
         modePickerSelectionSeqRef.current += 1;
         const workingDir = visibleWorkingDir(workspace.workingDir, workspace.deviceId, workspace.remoteHostId);
-        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null });
+        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null }, false);
         return;
       }
       const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
       if (defaultDir) {
-        applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+        applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
       }
       return;
     }
     const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
     if (defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, currentDraft)) {
-      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
     }
   }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, workspaceTargetRequest, location, navigate, visibleWorkingDir]);
 
@@ -9803,6 +9812,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   <ProjectSettingsDialog
                     key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
                     create={projectSettingsMode === 'create'}
+                    navigate={navigate}
                     project={{
                       projectKey: effectiveRemoteHostId
                         ? `remote:${encodeURIComponent(effectiveRemoteHostId)}:${effectiveWorkingDir}`
@@ -9854,7 +9864,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
                     }
                     className="inline-flex h-[30px] min-w-20 max-w-[220px] items-center justify-center gap-1.5 rounded-full border border-[var(--create-agent-control-border)] bg-[var(--create-agent-control-bg)] px-3 text-12 font-medium leading-[1.167] text-[var(--create-agent-control-text)] transition-colors hover:bg-[var(--create-agent-control-bg-hover)] active:bg-[var(--create-agent-control-bg-pressed)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--create-agent-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60"
-                    aria-label={t('newChat.collaboration.modeLabel')}
+                    title={effectiveWorkingDir ?? undefined}
+                    aria-label={effectiveWorkingDir
+                      ? `${t('newChat.collaboration.modeLabel')}: ${createAgentModeLabel}`
+                      : t('newChat.collaboration.modeLabel')}
                   >
                     {effectiveWorkingDir ? <ResolvedProjectIcon directory={effectiveWorkingDir}
                       remoteHostId={effectiveRemoteHostId} deviceId={effectiveDeviceLinkDeviceId}

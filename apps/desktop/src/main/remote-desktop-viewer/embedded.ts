@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, type WebContents } from 'electron';
 import {
   LIVE_SCREEN_ID,
@@ -132,11 +133,11 @@ export class EmbeddedLiveScreens {
     if (this.watched.has(sender)) return;
     this.watched.add(sender);
     const retire = () => this.retireSender(sender);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) retire();
     });
-    sender.on('render-process-gone', retire);
-    sender.once('destroyed', retire);
+    onWebContentsEvent(sender, 'render-process-gone', retire);
+    onceWebContentsEvent(sender, 'destroyed', retire);
   }
   private retireSender(sender: WebContents): void {
     for (const entry of [...this.entries.values()])

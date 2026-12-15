@@ -344,6 +344,7 @@ const externalChromeBackend = new ExternalChromeBackend(
 const browserProfileLifecycleQueue = createBrowserProfileLifecycleQueue();
 const externalBackend: BrowserBackend = {
   kind: 'external',
+  activate: () => externalChromeBackend.activate(),
   call: wrapRuntimeWithProfileLifecycleQueue(externalChromeBackend, browserProfileLifecycleQueue).call,
   dispose: () => browserProfileLifecycleQueue.run(() => externalChromeBackend.dispose()),
 };

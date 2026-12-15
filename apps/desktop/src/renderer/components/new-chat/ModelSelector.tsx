@@ -952,6 +952,10 @@ function remoteCatalogFailureMessage(t: Translate, share: boolean, errors: Array
   return undefined;
 }
 
+function isOptionalRemotePiUnavailable(error: string | null | undefined): boolean {
+  return typeof error === 'string' && error.includes("Agent 'pi' is not registered");
+}
+
 export function resolveRemoteModelListStatus({
   deviceId,
   agentKind,
@@ -970,7 +974,9 @@ export function resolveRemoteModelListStatus({
   if (!deviceId) return 'idle';
   const required = agentKind
     ? [agentKind === 'claude-code' ? cc : agentKind === 'codex' ? codex : pi]
-    : [cc, codex, pi];
+    : isOptionalRemotePiUnavailable(pi.error) && pi.capabilities == null
+      ? [cc, codex]
+      : [cc, codex, pi];
   if (required.some((state) => !!state.error
     && !isTemporaryFailureWithSnapshot(state.error, state.capabilities != null))) return 'error';
   if (providers.error && !providers.unsupported
@@ -1069,6 +1075,10 @@ function ModelSelectorContentView({
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
   const confirmDialog = useOptionalConfirmDialog();
+  const pickerGeneration = useRef(0);
+  useLayoutEffect(() => () => {
+    pickerGeneration.current += 1;
+  }, [pickerOpen, subscriptionTaskId]);
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
   const readCatalogue = pluginEngines?.readCatalogue
     ?? (hasPluginEngines ? requestPluginEnginesRefresh : undefined);
@@ -2073,6 +2083,7 @@ function ModelSelectorContentView({
       providers,
     });
     if (!rowAgentKind) return true;
+    if (rowAgentKind === 'pi' && !pi.capabilities && isOptionalRemotePiUnavailable(pi.error)) return true;
     const candidates = provider ? [provider] : providers;
     return !candidates.some(
       (provider) =>
@@ -3386,6 +3397,7 @@ function ModelSelectorContentView({
                   {modelGroups && (
                     <ModelGroupsPickerSection
                       picker={modelGroups}
+                      detachGeneration={pickerGeneration}
                       query={query}
                       onPicked={() => onDismiss?.()}
                       variant={query.trim() ? 'search' : 'all'}
@@ -3413,6 +3425,7 @@ function ModelSelectorContentView({
               modelGroupsView: (
                 <ModelGroupsPickerSection
                   picker={modelGroups}
+                  detachGeneration={pickerGeneration}
                   query=""
                   onPicked={() => onDismiss?.()}
                   activeEffort={activeRouteEffort ?? null}
@@ -3423,6 +3436,7 @@ function ModelSelectorContentView({
               modelGroupsAutoView: (
                 <ModelGroupsPickerSection
                   picker={modelGroups}
+                  detachGeneration={pickerGeneration}
                   query=""
                   onPicked={() => onDismiss?.()}
                   hideSectionTitle

@@ -102,6 +102,12 @@ function settingsFilePath(): string {
   return path.join(getUserDataDir(), DEVICE_LINK_SETTINGS_FILE);
 }
 
+function assertSettingsTarget(file: string): void {
+  if (settingsFilePath() !== file) {
+    throw new Error('device-link settings target path changed before publish');
+  }
+}
+
 function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
@@ -415,6 +421,7 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   peer?: string,
   publish?: (file: string, serialized: string) => void,
 ): () => DeviceLinkSettings[K] {
+  assertSettingsTarget(file);
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
@@ -459,11 +466,21 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
   return () => {
     const serialized = JSON.stringify(next, null, 2);
+    assertSettingsTarget(file);
     if (publish) publish(file, serialized);
     else {
       const tmp = `${file}.${process.pid}.locked.tmp`;
       fs.writeFileSync(tmp, serialized, 'utf-8');
-      fs.renameSync(tmp, file);
+      try {
+        assertSettingsTarget(file);
+        fs.renameSync(tmp, file);
+      } catch (error) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+        }
+        throw error;
+      }
     }
     cached = null;
     cachedIdentity = null;
