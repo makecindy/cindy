@@ -162,6 +162,14 @@ interface PrCacheStore {
   clearAll: () => void;
 }
 
+function taskStatusCandidates(store: PrCacheStore, sessionId: string): SessionPrRef[] {
+  const confirmed = store.getSuccessfulStatusesForSession(sessionId);
+  return store.getRefs(sessionId).filter((ref) => {
+    const status = confirmed.get(prStatusKey(ref));
+    return !(status?.ok && status.status === 'merged');
+  }).slice(0, MAX_TASK_STATUS_QUERIES);
+}
+
 function createPrCacheStore(): PrCacheStore {
   const refsBySession = new Map<string, SessionPrRef[]>();
   const orderedSnapshots = new WeakMap<SessionPrRef[], {
@@ -441,7 +449,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   if (storeRef.current === null) storeRef.current = createPrCacheStore();
   const store = storeRef.current;
   const ownerGenRef = useRef(0);
-  const unverifiedMerges = useRef(new WeakSet<PrStatusResult>());
   const inFlightSessions = useRef(new Map<string, number>());
   const remoteRefsInFlight = useRef(new Map<string, number>());
   const remoteRefsFetchedAt = useRef(new Map<string, number>());
@@ -866,23 +873,22 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const fetchStatusesForRefs = useRef((sessionId: string, periodic = false) => {
     const rawSnapshot = store.getRawRefs(sessionId);
-    const snapshot = store.getRefs(sessionId).slice(0, MAX_TASK_STATUS_QUERIES);
-    const refs = periodic
-      ? snapshot.filter(ref => {
-          const result = store.getStatus(sessionId, prStatusKey(ref));
-          return !(result?.ok && result.status === 'merged' && !unverifiedMerges.current.has(result));
-        })
-      : snapshot;
-    if (refs.length === 0) return;
+    const snapshot = taskStatusCandidates(store, sessionId);
     const gen = ownerGenRef.current;
     if (inFlightSessions.current.get(sessionId) === gen) return;
     const deviceId =
       remoteDeviceBySession.current.get(sessionId) ??
       prConsumers.current.get(sessionId)?.deviceId;
     if (gate.isScoped(sessionId, deviceId)) return;
+    if (snapshot.length === 0) {
+      if (rawSnapshot.length > 0 && !rawSnapshot.some(ref => deviceId && gate.statusDenied(deviceId, sessionId, ref))) {
+        store.setRefreshError(sessionId, 'statuses', false);
+      }
+      return;
+    }
     const hasDeniedStatus = () =>
       Boolean(deviceId && snapshot.some(ref => gate.statusDenied(deviceId, sessionId, ref)));
-    let refsToFetch = deviceId ? refs.filter(ref => !gate.statusDenied(deviceId, sessionId, ref)) : refs;
+    let refsToFetch = deviceId ? snapshot.filter(ref => !gate.statusDenied(deviceId, sessionId, ref)) : snapshot;
     if (!refsToFetch.length) return;
     const requestedKeys = new Set(refsToFetch.map(prStatusKey));
     const snapshotKeys = refsToFetch.length === snapshot.length ? requestedKeys : new Set(snapshot.map(prStatusKey));
@@ -972,12 +978,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     }
     if (deviceId && refsToFetch.length === 0 && cachedRemoteResults.length > 0) {
       store.applyStatuses(sessionId, cachedRemoteResults, cachedRemoteStorePushSeqs);
-      for (const result of cachedRemoteResults) {
-        if (result.ok && result.status === 'merged') {
-          const current = store.getStatus(sessionId, prStatusKey(result));
-          if (current) unverifiedMerges.current.delete(current);
-        }
-      }
       store.setRefreshError(sessionId, 'statuses', hasDeniedStatus());
       clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
       remoteStatusesFetched.current.set(sessionId, {
@@ -997,10 +997,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         if (deviceId && unresponsiveDevicesStore.has(deviceId)) return;
         if (deviceId && periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'statuses')) return;
         if (deviceId) remoteStatusesFetched.current.delete(sessionId);
-        for (const key of requestedKeys) {
-          const previous = store.getStatus(sessionId, key);
-          if (previous?.ok && previous.status === 'merged') unverifiedMerges.current.add(previous);
-        }
         const results: PrStatusResult[] = [...cachedRemoteResults];
         const resultReadSeqs: number[] = [...cachedRemoteStorePushSeqs];
         const resultRemotePushSeqs: number[] = [...cachedRemotePushSeqs];
@@ -1106,12 +1102,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
         if (gen !== ownerGenRef.current || gate.isScoped(sessionId)) return;
         store.applyStatuses(sessionId, results, resultReadSeqs);
-        for (const result of results) {
-          if (result.ok && result.status === 'merged') {
-            const current = store.getStatus(sessionId, prStatusKey(result));
-            if (current) unverifiedMerges.current.delete(current);
-          }
-        }
         store.setRefreshError(sessionId, 'statuses', hasDeniedStatus());
         if (deviceId) {
           if (batchMrStatusFailure !== null) {
@@ -1163,7 +1153,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           inFlightSessions.current.delete(sessionId);
           if (gen === ownerGenRef.current && prConsumers.current.has(sessionId) &&
               rawSnapshot !== store.getRawRefs(sessionId)) {
-            const latest = store.getRefs(sessionId).slice(0, MAX_TASK_STATUS_QUERIES);
+            const latest = taskStatusCandidates(store, sessionId);
             if (latest.some(ref => !snapshotKeys.has(prStatusKey(ref)))) {
               fetchStatusesForRefs(sessionId);
             }
@@ -1215,12 +1205,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         remoteRefsFetchedAt.current.set(sessionId, Date.now());
         store.setRefreshError(sessionId, 'refs', false);
         log.debug('remote pr refs fetched', { sessionId, count: refs.length });
-        const previousRefs = store.getRefs(sessionId);
-        const knownKeys = new Set(previousRefs.slice(0, MAX_TASK_STATUS_QUERIES).map(prStatusKey));
+        const knownKeys = new Set(taskStatusCandidates(store, sessionId).map(prStatusKey));
         store.setSessionRefs(sessionId, refs);
-        const ordered = store.getRefs(sessionId);
-        const hasNewRef = ordered.slice(0, MAX_TASK_STATUS_QUERIES).some(ref => !knownKeys.has(prStatusKey(ref)));
-        if (ordered.length > 0 && prConsumers.current.has(sessionId)) {
+        const hasNewRef = taskStatusCandidates(store, sessionId).some(ref => !knownKeys.has(prStatusKey(ref)));
+        if (refs.length > 0 && prConsumers.current.has(sessionId)) {
           fetchStatusesForRefs(sessionId, periodic && !hasNewRef);
         }
       } catch (err) {
@@ -1296,16 +1284,15 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       else watchers.set(cacheKey, count - 1);
     };
 
+    const confirmed = store.getSuccessfulStatusesForSession(sessionId).get(key);
+    if (confirmed?.ok && confirmed.status === 'merged') return release;
     const existing = store.getStatus(sessionId, key);
     const existingSettled =
       existing !== undefined && (existing.ok || existing.reason === 'not-found');
     if (
       existingSettled &&
       prConsumers.current.has(sessionId) &&
-      store
-        .getRefs(sessionId)
-        .slice(0, MAX_TASK_STATUS_QUERIES)
-        .some((item) => prStatusKey(item) === key)
+      taskStatusCandidates(store, sessionId).some((item) => prStatusKey(item) === key)
     ) {
       return release;
     }

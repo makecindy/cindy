@@ -6,7 +6,7 @@ import { GitContextBadge } from '../../../src/renderer/features/cc-agent/GitCont
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 
 const session = { id: 'pr-order-fixture', workspaceKind: 'dialogue' } as Session;
-const refs: SessionPrRef[] = [14, 13, 12, 11].map((prNumber) => ({
+const refs: SessionPrRef[] = [15, 14, 13, 12, 11].map((prNumber) => ({
   id: `ref-${prNumber}`,
   sessionId: session.id,
   owner: 'example',
@@ -17,13 +17,13 @@ const refs: SessionPrRef[] = [14, 13, 12, 11].map((prNumber) => ({
   lastSeenAt: prNumber,
   associationSource: 'explicit',
 }));
-const titles = ['最近提到的已合并 PR', '正在进行的 PR', '等待评审的 PR', '仍开放的 PR'];
+const titles = ['最近提到的已关闭 PR', '最近提到的已合并 PR', '正在进行的 PR', '等待评审的 PR', '仍开放的 PR'];
 const statuses: PrStatusResult[] = refs.map((ref, index) => ({
   ...ref,
   ok: true,
-  status: ref.prNumber === 14 ? 'merged' : 'open',
+  status: ref.prNumber === 15 ? 'closed' : ref.prNumber === 14 ? 'merged' : 'open',
   title: titles[index],
-  branch: ref.prNumber === 14 ? 'finished-work' : 'active-work',
+  branch: ref.prNumber === 15 ? 'closed-work' : ref.prNumber === 14 ? 'finished-work' : 'active-work',
   htmlUrl: ref.url,
   unresolvedCount: 0,
 }));

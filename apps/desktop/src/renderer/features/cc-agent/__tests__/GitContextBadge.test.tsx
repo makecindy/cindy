@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { copyTextToClipboard } from '../../../../main/textClipboard';
-import type { PrStatusResult, SessionPrRef, SessionPrRefAction } from '@cindy/maker-shared';
+import { prStatusKey, type PrStatusResult, type SessionPrRef, type SessionPrRefAction } from '@cindy/maker-shared';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionGitContext } from '@/hooks/useSessionGitContext';
@@ -32,12 +32,13 @@ import { SessionPrManager } from '../SessionPrManager';
 
 const managerMocks = vi.hoisted(() => ({
   invalidate: vi.fn(),
+  confirmedStatuses: new Map<string, PrStatusResult>(),
   sortables: [] as { element: HTMLElement; options: Record<string, unknown> }[],
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ invalidateRemotePrRefs: managerMocks.invalidate }),
   usePrRefsForSession: () => [],
-  usePrStatuses: () => ({ successfulStatuses: new Map() }),
+  usePrStatuses: () => ({ successfulStatuses: managerMocks.confirmedStatuses }),
 }));
 vi.mock('sortablejs', () => ({
   default: {
@@ -775,6 +776,7 @@ describe('SessionPrManager', () => {
   function fixture(deviceId?: string, activeCount = 4, readOnly = false) {
     managerMocks.sortables.length = 0;
     managerMocks.invalidate.mockClear();
+    managerMocks.confirmedStatuses.clear();
     let refs: SessionPrRef[] = Array.from({ length: activeCount + 1 }, (_, index) => index + 1).map(
       (prNumber) => ({
         id: `manager-${prNumber}`,
@@ -988,6 +990,18 @@ describe('SessionPrManager', () => {
       expect(screen.getByText('Title 5')).toBeTruthy();
     },
   );
+
+  it('uses the confirmed merge and still requests the status of a closed PR', async () => {
+    const f = fixture();
+    const merge = f.statusFor(1);
+    const closed = f.statusFor(2);
+    if (!merge.ok || !closed.ok) throw new Error('Expected confirmed fixture statuses');
+    managerMocks.confirmedStatuses.set(prStatusKey(merge), { ...merge, status: 'merged' });
+    managerMocks.confirmedStatuses.set(prStatusKey(closed), { ...closed, status: 'closed' });
+    await f.open();
+    expect(f.statuses.mock.calls.map(([queries]) => queries.map((query) => query.prNumber))).toEqual([[2, 3, 4]]);
+    expect(screen.getByText('Title 1')).toBeTruthy();
+  });
 
   it.each([undefined, 'device-2'])(
     'queries 12 rows in serial batches and stops after close (%s)',

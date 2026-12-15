@@ -93,9 +93,11 @@ export function SessionPrManager({
     for (const id of requestedStatusIds.current.keys()) {
       if (!activeIds.has(id)) requestedStatusIds.current.delete(id);
     }
-    const pending = orderActive(result).slice(0, PR_MANAGER_STATUS_LIMIT).filter(
-      (row) => !requestedStatusIds.current.has(row.id),
-    );
+    const pending = orderActive(result).filter((row) => {
+      const key = prStatusKey(row);
+      const status = successfulStatuses?.get(key) ?? statuses.get(key);
+      return !(status?.ok && status.status === 'merged');
+    }).slice(0, PR_MANAGER_STATUS_LIMIT).filter((row) => !requestedStatusIds.current.has(row.id));
     if (pending.length === 0) return;
     setStatuses((previous) => {
       const next = new Map(previous);
