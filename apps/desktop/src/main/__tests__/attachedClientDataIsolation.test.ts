@@ -16,6 +16,7 @@ import {
   readAttachedFallbackJson,
   resetAttachedClientDataForTest,
   resolveBusinessUserDataDir,
+  resolveExistingAttachedClientDataRoot,
 } from '../attachedClientDataCore.js';
 import { startMainCompileCache, type MainCompileCacheRuntime } from '../mainCompileCache.js';
 
@@ -311,5 +312,47 @@ describe('attachedClientDataCore', () => {
     expect(enabled).toEqual([path.join(layout.root, 'main-compile-cache', 'packaged', '1.0.0-abc')]);
     expect(flushes).toBe(1);
     expect(isPathInsideForbiddenProfile(path.join(profileDir, 'main-compile-cache'), profileDir, 'win32', (v) => v)).toBe(true);
+  });
+
+  it('peeks existing attached client root read-only without creating directories and fails closed on symlinks', () => {
+    const root = mkRoot('cindy-g3-peek-');
+    const appDataDir = path.join(root, 'appData');
+    const profileDir = path.join(appDataDir, 'Cindy');
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    const platform = process.platform === 'linux' ? 'darwin' : process.platform;
+
+    expect(resolveExistingAttachedClientDataRoot({
+      appDataDir,
+      profileDir,
+      region: 'global',
+      platform,
+      sameDirectoryCutover: true,
+    })).toBeNull();
+    expect(existsSync(path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT))).toBe(false);
+
+    const prepared = prepareAttachedClientDataDir({
+      appDataDir,
+      profileDir,
+      region: 'global',
+      platform,
+      sameDirectoryCutover: true,
+    })!;
+    expect(resolveExistingAttachedClientDataRoot({
+      appDataDir,
+      profileDir,
+      region: 'global',
+      platform,
+      sameDirectoryCutover: true,
+    })).toBe(prepared.root);
+
+    rmSync(prepared.root, { recursive: true, force: true });
+    symlinkSync(profileDir, prepared.root, directoryLink);
+    expect(resolveExistingAttachedClientDataRoot({
+      appDataDir,
+      profileDir,
+      region: 'global',
+      platform,
+      sameDirectoryCutover: true,
+    })).toBeNull();
   });
 });

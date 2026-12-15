@@ -317,4 +317,84 @@ describe('gpuRenderingPolicy', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('resolves primary isolated policy before fallback profile directory and stops at first valid policy without writing', () => {
+    const sourceDir = mkTempDir();
+    const clientDir = mkTempDir();
+    const disableHardwareAcceleration = vi.fn();
+    const commandLine = { appendSwitch: vi.fn(), getSwitchValue: () => '' };
+
+    fs.writeFileSync(
+      path.join(sourceDir, GPU_RENDERING_POLICY_FILE),
+      JSON.stringify({ version: 1, disableHardwareAcceleration: true, reason: 'user', updatedAt: '2026-12-15T00:00:00Z' }),
+    );
+    const fromFallback = configureGpuRenderingPolicy({
+      repairBackup: false,
+      platform: 'linux',
+      env: {},
+      commandLine,
+      disableHardwareAcceleration,
+      userDataDir: clientDir,
+      fallbackUserDataDirs: [sourceDir],
+      appVersion: '3.2.0',
+    });
+    expect(fromFallback).toMatchObject({ hardwareAccelerationDisabled: true, fallbackReason: 'user' });
+    expect(disableHardwareAcceleration).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(clientDir)).toEqual([]);
+
+    disableHardwareAcceleration.mockClear();
+    fs.writeFileSync(
+      path.join(clientDir, GPU_RENDERING_POLICY_FILE),
+      JSON.stringify({ version: 1, disableHardwareAcceleration: false, reason: 'user', updatedAt: '2026-12-15T01:00:00Z' }),
+    );
+    const overriddenByClient = configureGpuRenderingPolicy({
+      repairBackup: false,
+      platform: 'linux',
+      env: {},
+      commandLine,
+      disableHardwareAcceleration,
+      userDataDir: clientDir,
+      fallbackUserDataDirs: [sourceDir],
+      appVersion: '3.2.0',
+    });
+    expect(overriddenByClient).toMatchObject({ hardwareAccelerationDisabled: false, fallbackReason: null });
+    expect(disableHardwareAcceleration).not.toHaveBeenCalled();
+
+    expect(
+      recordGpuCrashLoopFallback({ userDataDir: clientDir, appVersion: '3.2.0', crashCount: 3 }),
+    ).toBe(false);
+    fs.writeFileSync(
+      path.join(clientDir, GPU_RENDERING_POLICY_FILE),
+      JSON.stringify({ version: 1, disableHardwareAcceleration: true, reason: 'gpu-crash-loop', appVersion: '3.2.0', crashCount: 3, updatedAt: '2026-12-15T02:00:00Z' }),
+    );
+    const fromClientCrashLoop = configureGpuRenderingPolicy({
+      repairBackup: false,
+      platform: 'linux',
+      env: {},
+      commandLine,
+      disableHardwareAcceleration,
+      userDataDir: clientDir,
+      fallbackUserDataDirs: [sourceDir],
+      appVersion: '3.2.0',
+    });
+    expect(fromClientCrashLoop).toMatchObject({ hardwareAccelerationDisabled: true, fallbackReason: 'gpu-crash-loop' });
+    expect(disableHardwareAcceleration).toHaveBeenCalledTimes(1);
+
+    disableHardwareAcceleration.mockClear();
+    const expiredCrashLoopFallsBackToProfileUser = configureGpuRenderingPolicy({
+      repairBackup: false,
+      platform: 'linux',
+      env: {},
+      commandLine,
+      disableHardwareAcceleration,
+      userDataDir: clientDir,
+      fallbackUserDataDirs: [sourceDir],
+      appVersion: '3.3.0',
+    });
+    expect(expiredCrashLoopFallsBackToProfileUser).toMatchObject({
+      hardwareAccelerationDisabled: true,
+      fallbackReason: 'user',
+    });
+    expect(disableHardwareAcceleration).toHaveBeenCalledTimes(1);
+  });
 });

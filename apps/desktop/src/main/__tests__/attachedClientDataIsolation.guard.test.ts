@@ -9,22 +9,41 @@ describe('attached client data isolation source contracts', () => {
   const bootstrapSrc = readFileSync(path.join(mainDir, 'bootstrap-electron.ts'), 'utf8').replace(/\r\n/g, '\n');
   const lifecycleSrc = readFileSync(path.join(mainDir, 'lifecycle.ts'), 'utf8').replace(/\r\n/g, '\n');
 
-  it('exits window 1 on coordinate before preparing or applying attached client data isolation', () => {
+  it('isolates adopted client paths and resolves GPU policy synchronously before async handover', () => {
+    const preAwaitDirectIdx = indexSrc.indexOf('const directAdoptedBeforeAwait = app.isPackaged && !instanceConfig && isHostProfileAdopted(source);');
+    const preAwaitAdoptedIdx = indexSrc.indexOf('const sameDirAdoptedBeforeAwait = sameDirCutoverCandidate && directAdoptedBeforeAwait;');
+    const preAwaitApplyIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)', preAwaitAdoptedIdx);
+    const earlyGpuIdx = indexSrc.indexOf('earlyGpuPolicy = configureGpu(', preAwaitApplyIdx);
+    const enterManagedIdx = indexSrc.indexOf('const route = await enterManagedDesktop(');
     const coordIdx = indexSrc.indexOf("if (route === 'coordinate') exit(0);");
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
-    const prepareIdx = indexSrc.indexOf('prepareAttachedClientDataDir(');
+    const postAwaitCatchIdx = indexSrc.indexOf('} catch (error) {', attachIdx);
+    const readyFailClosedIdx = indexSrc.indexOf("if (verifiedClientData && app.isReady()) throw recoveryFailure('DIRECTORY');", attachIdx);
+    const adoptionMismatchIdx = indexSrc.indexOf("} else if (attachedClientData) {\n      throw new AdmissionError('HANDOVER_UNVERIFIED');", attachIdx);
+    const versionStartupIdx = indexSrc.indexOf('prepareCindyVersionStartup(acquireStartupProfile);');
+    const postVersionReapplyIdx = indexSrc.indexOf(
+      "if (attachedClientData && app.getPath('userData') === attachedClientData.profileDir) {\n    applyAttachedClientElectronPaths(app, attachedClientData);\n  }",
+      versionStartupIdx,
+    );
     const loggerIdx = indexSrc.indexOf('initLogger({');
-    const configureUserDataIdx = indexSrc.indexOf("configureUserDataDir(app.getPath('userData'));");
-    const applyIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
+    const configureUserDataIdx = indexSrc.indexOf('configureUserDataDir(currentBusinessUserDataDir());');
     const compileIdx = indexSrc.indexOf('startMainCompileCache({');
 
-    expect(coordIdx).toBeGreaterThan(-1);
+    expect(preAwaitDirectIdx).toBeGreaterThan(-1);
+    expect(preAwaitAdoptedIdx).toBeGreaterThan(preAwaitDirectIdx);
+    expect(preAwaitApplyIdx).toBeGreaterThan(preAwaitAdoptedIdx);
+    expect(earlyGpuIdx).toBeGreaterThan(preAwaitApplyIdx);
+    expect(enterManagedIdx).toBeGreaterThan(earlyGpuIdx);
+    expect(coordIdx).toBeGreaterThan(enterManagedIdx);
     expect(attachIdx).toBeGreaterThan(coordIdx);
-    expect(prepareIdx).toBeGreaterThan(attachIdx);
-    expect(loggerIdx).toBeGreaterThan(prepareIdx);
+    expect(readyFailClosedIdx).toBeGreaterThan(attachIdx);
+    expect(adoptionMismatchIdx).toBeGreaterThan(readyFailClosedIdx);
+    expect(adoptionMismatchIdx).toBeLessThan(postAwaitCatchIdx);
+    expect(indexSrc.slice(enterManagedIdx, postAwaitCatchIdx)).not.toContain('configureGpu(');
+    expect(postVersionReapplyIdx).toBeGreaterThan(versionStartupIdx);
+    expect(loggerIdx).toBeGreaterThan(postVersionReapplyIdx);
     expect(configureUserDataIdx).toBeGreaterThan(loggerIdx);
-    expect(applyIdx).toBeGreaterThan(configureUserDataIdx);
-    expect(compileIdx).toBeGreaterThan(applyIdx);
+    expect(compileIdx).toBeGreaterThan(configureUserDataIdx);
     expect(indexSrc).toContain('forbiddenProfileDir: attachedClientData.profileDir');
   });
 

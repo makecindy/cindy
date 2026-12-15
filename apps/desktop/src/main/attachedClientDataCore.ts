@@ -155,6 +155,44 @@ function ensureIsolatedChildDir(
   return verified;
 }
 
+export function resolveExistingAttachedClientDataRoot(input: {
+  appDataDir: string;
+  profileDir: string;
+  region: CindyRegion;
+  platform: NodeJS.Platform;
+  sameDirectoryCutover: boolean;
+}): string | null {
+  if (!input.sameDirectoryCutover || input.platform === 'linux') return null;
+  if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') return null;
+  try {
+    const { realDir: realProfile, scope } = directoryScope(input.profileDir);
+    const realAppData = realpathSync.native(input.appDataDir);
+    verifyOwnedRealDirectory(realAppData, false);
+    if (isSameOrDescendantPath(realProfile, realAppData, input.platform)) return null;
+    const parentTarget = path.join(realAppData, ATTACHED_CLIENT_DATA_PARENT);
+    if (!lstatSync(parentTarget, { bigint: true, throwIfNoEntry: false })) return null;
+    const parent = verifyOwnedRealDirectory(parentTarget, true);
+    if (
+      isSameOrDescendantPath(realProfile, parent, input.platform)
+      || isSameOrDescendantPath(parent, realProfile, input.platform)
+    ) {
+      return null;
+    }
+    const rootTarget = path.join(parent, `${input.region}-${scope.slice(0, 16)}`);
+    if (!lstatSync(rootTarget, { bigint: true, throwIfNoEntry: false })) return null;
+    const root = verifyOwnedRealDirectory(rootTarget, true);
+    if (
+      isSameOrDescendantPath(realProfile, root, input.platform)
+      || isSameOrDescendantPath(root, realProfile, input.platform)
+    ) {
+      return null;
+    }
+    return root;
+  } catch {
+    return null;
+  }
+}
+
 export function prepareAttachedClientDataDir(input: {
   appDataDir: string;
   profileDir: string;
