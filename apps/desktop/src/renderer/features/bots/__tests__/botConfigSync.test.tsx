@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { listBotSkills, readBotSkill } from '../../../../main/maker-ipc/botSkillStore';
+import { botSkillSettingsList } from '../../../../main/maker-ipc/botSkillSettingsCore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { buildCompanionProfileConfigSnapshot } from '../../../../main/companion-cloud/profileConfigSnapshot';
 import {
@@ -47,6 +52,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     i18n: { language: 'en' },
   }),
 }));
+vi.mock('../../../../main/maker-ipc/teammateGuide', () => ({}));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.toastSuccess, error: vi.fn() } }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -686,6 +692,77 @@ describe('syncBotConfigAcrossDevices', () => {
     expect(newPeerPatch.avatarColor).toBeUndefined();
     expect(newPeerPatch.capabilities.skillsExcluded).toBeUndefined();
     expect(newPeerPatch.capabilities.systemSkillsOff).toEqual(['core-weather']);
+  });
+
+  it('keeps target skills on incomplete local scans and prunes again after a complete empty scan', async () => {
+    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-config-sync-'));
+    const bot = makeLocalBot();
+    const home = path.join(userDataDir, 'bots', bot.id);
+    const active = path.join(home, 'workspace', '.agents', 'skills');
+    const disabled = path.join(home, 'disabled-skills');
+    const access = { projectMode: true };
+    localSkillsList.mockImplementation(async (id: string, purpose?: string) => {
+      const unreadable = purpose === 'config-sync' ? new Set<string>() : undefined;
+      return botSkillSettingsList(await listBotSkills(userDataDir, id, true, true, access, unreadable), unreadable);
+    });
+    localSkillsRead.mockImplementation((id: string, slug: string) => readBotSkill(userDataDir, id, slug, access));
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({
+      version: 1,
+      ops: ['profile.get', 'profile.update', 'capabilities.catalog', 'skills.save', 'skills.setEnabled', 'skills.delete'],
+    });
+    mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+      if (op === 'profile.get') return { profile: makeLocalBot({ id: 'existing' }) };
+      if (op === 'capabilities.catalog') return {
+        entries: { skill: [], mcp: [], toolset: [] },
+        personal: [{ slug: 'kpi', name: 'KPI' }, { slug: 'stale', name: 'Stale' }],
+      };
+      return {};
+    });
+    const sync = () => syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot },
+      target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'update', botId: 'existing', botName: 'Existing' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    try {
+      await fs.mkdir(path.join(active, 'kpi'), { recursive: true });
+      await fs.mkdir(path.join(disabled, 'good'), { recursive: true });
+      await fs.writeFile(path.join(active, 'kpi', 'SKILL.md'), 'Check KPIs.');
+      await fs.writeFile(path.join(disabled, 'good', 'skill.md'), 'Good skill.');
+      const read = fs.readFile;
+      const denied = vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+        if (file === path.join(active, 'kpi', 'SKILL.md')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return read(file, options);
+      });
+      try {
+        expect((await listBotSkills(userDataDir, bot.id, true, true, access)).map(skill => skill.slug)).toEqual(['good']);
+        expect((await sync()).failedPersonalSkills).toEqual(['kpi']);
+        expect(localSkillsRead).toHaveBeenCalledTimes(1);
+        expect(mocks.invokeBotSettings).toHaveBeenCalledWith('desk-b', 'skills.setEnabled', 'existing', { slug: 'good', enabled: false });
+        expect(mocks.invokeBotSettings.mock.calls.map(call => call[1])).not.toContain('skills.delete');
+      } finally { denied.mockRestore(); }
+
+      mocks.invokeBotSettings.mockClear();
+      for (const directory of [active, disabled]) {
+        const readdir = fs.readdir;
+        const fault = vi.spyOn(fs, 'readdir').mockImplementation(async (dir, options) => {
+          if (dir === directory) throw Object.assign(new Error('I/O failure'), { code: 'EIO' });
+          return readdir(dir, options);
+        });
+        try {
+          await expect(sync()).rejects.toMatchObject({ code: 'FAILED' });
+          expect(mocks.invokeBotSettings).not.toHaveBeenCalled();
+        } finally { fault.mockRestore(); }
+      }
+      await fs.rm(active, { recursive: true });
+      await fs.rm(path.join(disabled, 'good'), { recursive: true });
+      expect((await sync()).failedPersonalSkills).toEqual([]);
+      expect(mocks.invokeBotSettings.mock.calls.filter(call => call[1] === 'skills.delete').map(call => call[3].slug))
+        .toEqual(['kpi', 'stale']);
+    } finally {
+      await fs.rm(userDataDir, { recursive: true, force: true });
+    }
   });
 
   it('aborts before mutating target when local listSkills fails', async () => {
