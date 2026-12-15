@@ -1,11 +1,8 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import {
-  DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted,
-  DeviceLinkError, DL_SUBSCRIBE_CHANNEL, isBestEffortTeardownInvoke, isScopedPeer,
-  isSshTunnelOpenInvoke, isProviderSharePeer, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload,
-} from '@cindy/device-link';
+import * as deviceLink from '@cindy/device-link';
+import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from '../linkRecovery';
 
@@ -42,10 +39,9 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
   const online = vi.fn(async () => {});
   const bridge = { supportsOutboundPreSendCheck, currentConnectionEpoch: 1 };
   const deps = {
-    DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted,
+    ...deviceLink,
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
-    DeviceLinkError, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
-    requiresSessionLink, isScopedPeer, parseProviderSharePeer, isProviderSharePeer, DL_SUBSCRIBE_CHANNEL,
+    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink,
     readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
