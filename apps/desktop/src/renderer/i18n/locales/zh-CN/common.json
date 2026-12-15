@@ -20934,6 +20934,13 @@
           "system": "状态"
         }
       },
+      "hiddenProjects": {
+        "title": "已隐藏的项目",
+        "restore": "恢复",
+        "restoreLabel": "恢复「{{name}}」",
+        "restoreFailed": "未能恢复项目，请稍后再试。",
+        "restored": "已恢复项目「{{name}}」"
+      },
       "projectAction": {
         "menu": "「{{name}}」项目菜单",
         "previewFailed": "无法读取这个项目的任务。请重试。",
@@ -20943,7 +20950,7 @@
         "unpin": "取消置顶项目",
         "hideProject": "隐藏项目",
         "hideProjectTitle": "从项目列表隐藏「{{name}}」？",
-        "hideProjectDescription": "{{path}} 中的文件和任务历史都会保留。你可以在「搜索」中打开以前的任务，包括已归档的任务。",
+        "hideProjectDescription": "{{path}} 中的文件和任务历史都会保留。你可以在「搜索」中打开以前的任务，包括已归档的任务。随时可以在项目列表底部的「已隐藏的项目」中恢复。",
         "hideProjectFailed": "未能隐藏项目。",
         "removeFromSidebar": "从 Cindy 移除项目…",
         "removeFromSidebarConfirmTitle": "从 Cindy 移除「{{name}}」？",

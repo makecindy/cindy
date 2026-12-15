@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
+  hiddenSidebarProjects,
   isProjectHidden,
   isSessionInProject,
   isSessionInProjectComparisonSet,
@@ -247,6 +248,36 @@ describe('sidebar project visibility', () => {
         'linux',
       ).map((entry) => entry.projectKey),
     ).toEqual(['remote:host-a:/one', 'local:/two']);
+  });
+
+  it('lists exactly the hidden projects a catalogue still holds', () => {
+    const projects = [
+      project('local:/one'),
+      project('remote:host-a:/one'),
+      project('device:device-a:/one'),
+      project('local:/two'),
+    ];
+    const hidden = new Set(['local:/one', 'device:device-a:/one', 'local:/gone']);
+
+    expect(hiddenSidebarProjects(projects, hidden, 'linux').map((entry) => entry.projectKey))
+      .toEqual(['local:/one', 'device:device-a:/one']);
+    expect(hiddenSidebarProjects(projects, new Set(), 'linux')).toEqual([]);
+    expect(
+      [
+        ...hiddenSidebarProjects(projects, hidden, 'linux'),
+        ...visibleSidebarProjects(projects, hidden, 'linux'),
+      ].map((entry) => entry.projectKey).sort(),
+    ).toEqual(projects.map((entry) => entry.projectKey).sort());
+  });
+
+  it('matches hidden catalogue entries through Windows path identity', () => {
+    expect(
+      hiddenSidebarProjects(
+        [project('local:d:/aiwork/project-a'), project('local:d:/aiwork/project-b')],
+        new Set(['local:D:/AIWork/Project-A']),
+        'win32',
+      ).map((entry) => entry.projectKey),
+    ).toEqual(['local:d:/aiwork/project-a']);
   });
 });
 

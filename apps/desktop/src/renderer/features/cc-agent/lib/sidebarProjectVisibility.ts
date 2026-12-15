@@ -139,6 +139,27 @@ export function visibleSidebarProjects(
   );
 }
 
+export function hiddenSidebarProjects(
+  projects: readonly ProjectNode[],
+  hiddenProjectKeys: ReadonlySet<string>,
+  localPlatform: ProjectKeyComparisonScope,
+): ProjectNode[] {
+  if (hiddenProjectKeys.size === 0) return [];
+  const hiddenProjectComparisonKeys = buildProjectKeyComparisonSet(
+    hiddenProjectKeys,
+    localPlatform,
+  );
+  if (hiddenProjectComparisonKeys.size === 0) return [];
+  return projects.filter(
+    (project) =>
+      projectKeyComparisonSetHas(
+        hiddenProjectComparisonKeys,
+        project.projectKey,
+        localPlatform,
+      ),
+  );
+}
+
 export function sidebarSessionsWithHiddenProjectsAsDialogues(
   sessions: readonly Session[],
   hiddenProjectKeys: ReadonlySet<string>,

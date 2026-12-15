@@ -21273,6 +21273,13 @@
           "system": "Estado"
         }
       },
+      "hiddenProjects": {
+        "title": "Projetos ocultos",
+        "restore": "Restaurar",
+        "restoreLabel": "Restaurar «{{name}}»",
+        "restoreFailed": "Não foi possível restaurar o projeto. Tente novamente mais tarde.",
+        "restored": "“{{name}}” restaurado"
+      },
       "projectAction": {
         "menu": "Menu do projeto {{name}}",
         "previewFailed": "Não foi possível carregar as tarefas deste projeto. Tente novamente.",
@@ -21282,7 +21289,7 @@
         "unpin": "Desafixar projeto",
         "hideProject": "Ocultar projeto",
         "hideProjectTitle": "Ocultar {{name}} da lista de projetos?",
-        "hideProjectDescription": "Os ficheiros em {{path}} e o histórico de tarefas serão mantidos. Use a pesquisa para abrir tarefas anteriores, incluindo as arquivadas.",
+        "hideProjectDescription": "Os ficheiros em {{path}} e o histórico de tarefas serão mantidos. Use a pesquisa para abrir tarefas anteriores, incluindo as arquivadas. Pode restaurá-lo a qualquer momento em «Projetos ocultos», no fim da lista de projetos.",
         "hideProjectFailed": "Não foi possível ocultar o projeto.",
         "removeFromSidebar": "Remover projeto do Cindy…",
         "removeFromSidebarConfirmTitle": "Remover {{name}} do Cindy?",

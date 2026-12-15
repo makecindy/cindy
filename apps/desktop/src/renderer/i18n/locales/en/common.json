@@ -21043,6 +21043,13 @@
           "system": "State"
         }
       },
+      "hiddenProjects": {
+        "title": "Hidden projects",
+        "restore": "Restore",
+        "restoreLabel": "Restore “{{name}}”",
+        "restoreFailed": "Couldn't restore the project. Try again.",
+        "restored": "Restored “{{name}}”"
+      },
       "projectAction": {
         "menu": "Project menu for {{name}}",
         "previewFailed": "Could not load this project’s sessions. Try again.",
@@ -21052,7 +21059,7 @@
         "unpin": "Unpin project",
         "hideProject": "Hide project",
         "hideProjectTitle": "Hide {{name}} from the project list?",
-        "hideProjectDescription": "Files in {{path}} and session history are kept. Use Search to open previous sessions, including archived ones.",
+        "hideProjectDescription": "Files in {{path}} and session history are kept. Use Search to open previous sessions, including archived ones. Restore it anytime from “Hidden projects” at the bottom of the project list.",
         "hideProjectFailed": "Could not hide the project.",
         "removeFromSidebar": "Remove project from Cindy…",
         "removeFromSidebarConfirmTitle": "Remove {{name}} from Cindy?",
