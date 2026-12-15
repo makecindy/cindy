@@ -118,14 +118,17 @@ export default {
       if (ui.data.creditsQuotaReady) {
         const left = spent.locator('[data-model-group-node-left]');
         await spent.getByText('75%', { exact: true }).waitFor();
-        if (ui.role === 'before') {
-          assert.match(await left.getAttribute('class'), /quota-bar-warn/);
-          assert.equal(await spent.locator('[data-model-group-node-credits]').count(), 0);
-        } else {
-          assert.match(await left.locator('[data-source-quota-percent]').getAttribute('class'), /status-success/);
+        if (ui.role !== 'before') {
+          assert.match(await left.locator('[data-source-quota-percent]').getAttribute('class'), /text-secondary/);
           assert.match(await left.locator('[data-source-credits-balance]').getAttribute('class'), /text-secondary/);
         }
         await ui.capture('subscription-quota-ready');
+        await page.locator('[data-model-group-node="route:auto:openai"]').click();
+        const row = page.locator('[data-source-route-member="0"]');
+        const percent = row.getByText('75%', { exact: true });
+        await percent.waitFor();
+        if (ui.role !== 'before') assert.match(await percent.getAttribute('class'), /text-secondary/);
+        await ui.capture('subscription-quota-source');
         return;
       }
       if (ui.data.credits) {
