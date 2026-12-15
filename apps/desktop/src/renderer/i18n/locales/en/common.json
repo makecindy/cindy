@@ -2530,6 +2530,22 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "userBubble": {
+        "title": "My message bubble color",
+        "presets": "Color",
+        "default": "Default",
+        "peach": "First Draft",
+        "yellow": "Daybreak",
+        "sage": "Spark",
+        "blue": "Dreamscape",
+        "lavender": "Night Cat",
+        "red": "Red Collar",
+        "custom": "Custom color",
+        "preview": "Message preview",
+        "sampleUser": "Help me organize today’s ideas.",
+        "sampleAssistant": "Sure, let’s work through your ideas together.",
+        "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",

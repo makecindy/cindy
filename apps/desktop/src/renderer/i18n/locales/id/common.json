@@ -2527,6 +2527,22 @@
       "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Warna balon pesanmu",
+        "presets": "Warna",
+        "default": "Default",
+        "peach": "Draf pertama",
+        "yellow": "Fajar",
+        "sage": "Inspirasi",
+        "blue": "Alam mimpi",
+        "lavender": "Kucing malam",
+        "red": "Kalung merah",
+        "custom": "Warna khusus",
+        "preview": "Pratinjau pesan",
+        "sampleUser": "Bantu rapikan inspirasi hari ini.",
+        "sampleAssistant": "Baik, ayo susun idenya bersama.",
+        "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",

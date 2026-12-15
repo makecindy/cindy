@@ -2492,6 +2492,22 @@
       "deviceUnavailable": "사용 불가"
     },
     "appearance": {
+      "userBubble": {
+        "title": "내 메시지 말풍선 색상",
+        "presets": "색상",
+        "default": "기본값",
+        "peach": "초안",
+        "yellow": "새벽빛",
+        "sage": "영감",
+        "blue": "꿈결",
+        "lavender": "밤고양이",
+        "red": "목걸이",
+        "custom": "사용자 지정 색상",
+        "preview": "메시지 미리보기",
+        "sampleUser": "오늘 떠오른 아이디어를 정리해 줘.",
+        "sampleAssistant": "좋아요, 함께 아이디어를 정리해 봐요.",
+        "hint": "라이트·다크 모드에 맞춰 밝기가 자동 조정됩니다. 이 기기에만 저장됩니다."
+      },
       "chatLayout": {
         "label": "채팅 레이아웃",
         "standard": "표준",

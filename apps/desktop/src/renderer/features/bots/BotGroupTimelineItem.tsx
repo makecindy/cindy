@@ -798,6 +798,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   <BotGroupMessageEditBox
                     edit={inlineEdit}
                     quote={quote}
+                    ownBubble
                     attachments={hasAttachments ? <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} /> : undefined}
                   />
                 </div>
@@ -805,7 +806,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!share && !inlineEdit && (hasText || hasAttachments || taskEntries) ? (
                 <div className={cn("flex min-w-0 max-w-full flex-col", outerThreadPreview ? "w-full" : "w-fit")}>
                   <div className="relative min-w-0 max-w-full">
-                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user"
+                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user" own
                       data-testid="bot-group-self-bubble"
                       className={cn('flex flex-col', threadInBubble && threadPreview ? 'gap-0' : 'gap-2')}
                     >

@@ -2578,6 +2578,22 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Cor do balão das minhas mensagens",
+        "presets": "Cor",
+        "default": "Padrão",
+        "peach": "Primeiro rascunho",
+        "yellow": "Amanhecer",
+        "sage": "Faísca",
+        "blue": "Paisagem dos sonhos",
+        "lavender": "Gato noturno",
+        "red": "Coleira vermelha",
+        "custom": "Cor personalizada",
+        "preview": "Prévia da mensagem",
+        "sampleUser": "Me ajude a organizar as ideias de hoje.",
+        "sampleAssistant": "Claro, vamos organizar suas ideias juntos.",
+        "hint": "Adapta-se aos modos claro e escuro para manter o texto legível. Salvo apenas neste dispositivo."
+      },
       "chatLayout": {
         "label": "Layout do chat",
         "standard": "Padrão",

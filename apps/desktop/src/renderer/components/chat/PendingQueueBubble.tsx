@@ -341,6 +341,8 @@ export function PendingQueueBubble({
           : {})}
         content={body}
         automationOrigin={letterOrigin ?? entry.chatMessage.automationOrigin}
+        isSyntheticTrigger={presentation.isSyntheticTrigger || entry.chatMessage.isSyntheticTrigger}
+        isLocalPending={Boolean(localSend || entry.remoteDelivery) && !presentation.isSyntheticTrigger && !presentation.isScheduler && !presentation.isSession && !presentation.isOrca && !presentation.isPlugin}
         sessionId={sessionId}
         workingDir={entry.createOpts.workingDir ?? ''}
         sourceDevice={entry.sourceDevice ?? entry.chatMessage.sourceDevice}

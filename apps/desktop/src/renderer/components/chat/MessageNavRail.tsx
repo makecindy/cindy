@@ -122,7 +122,7 @@ function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false
       <div className="flex max-w-[344px] flex-col gap-1">
         <PreviewHeading entry={entry} sessionId={sessionId} />
         <span className={cn('text-13', entry.isOwn
-          ? 'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
+          ? 'chat-own-bubble max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
           : 'truncate text-[var(--text-secondary)]')}>
           {entry.isOwn ? <span className="line-clamp-2 whitespace-normal break-words">{preview}</span> : preview}
         </span>

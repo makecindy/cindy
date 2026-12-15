@@ -11,6 +11,7 @@ import {
 import { onLocalThemesChange } from '../themes/local-themes';
 import { prepareThemeSelection, presentTheme } from '../appearance/AppearancePresenter';
 import { AppearanceMotionContext } from '../appearance/AppearanceMotionContext';
+import { mountDesktopUserBubbleAppearance } from '../appearance/userBubblePreference';
 import type { ThemeType } from '../themes/types';
 
 export type Theme = 'system' | 'light' | 'dark';
@@ -240,6 +241,7 @@ export function ThemeProvider({
   syncWindowVibrancy?: boolean;
 }) {
   const [theme, setThemeState] = useState<Theme>(getStoredTheme);
+  useEffect(mountDesktopUserBubbleAppearance, []);
   const [familyId, setFamilyIdState] = useState<string>(getStoredFamilyId);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     typeof window === 'undefined' || typeof window.matchMedia !== 'function'

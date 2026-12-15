@@ -2492,6 +2492,22 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "君讯气泡之色",
+        "presets": "色",
+        "default": "常例",
+        "peach": "初稿",
+        "yellow": "曙色",
+        "sage": "灵犀",
+        "blue": "幽梦",
+        "lavender": "夜猫",
+        "red": "朱环",
+        "custom": "自拟色",
+        "preview": "讯之先览",
+        "sampleUser": "助我理一理今日之灵感。",
+        "sampleAssistant": "善，且与君一同理清思绪。",
+        "hint": "深浅模式下自调明暗，以保文字清晰。仅存于此设备。"
+      },
       "chatLayout": {
         "label": "对谈布置",
         "standard": "常式",
