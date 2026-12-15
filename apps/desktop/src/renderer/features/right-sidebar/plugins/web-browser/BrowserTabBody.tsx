@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Gauge, RotateCw, X } from 'lucide-react';
 
+import { getForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
@@ -342,20 +343,26 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       shouldBrowserCommentHandleHostEscape(event, {
         root: rootRef.current,
         wrapper: wrapperRef.current,
-        chromeOverlayOpen,
+        chromeOverlayOpen: chromeOverlayOpenRef.current,
       }),
-    [chromeOverlayOpen],
+    [],
   );
+  const commentEscapeActive = tabVisible && (comment.mode === 'starting' || comment.mode === 'selecting');
   useEffect(() => {
-    if (!tabVisible || (comment.mode !== 'starting' && comment.mode !== 'selecting')) return;
+    const root = rootRef.current;
+    if (!commentEscapeActive || !root) return;
+    const unregister = registerComposerEscapeLayer(root, (event) => event !== undefined && canHandleHostEscape(event));
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!canHandleHostEscape(event)) return;
+      if (event.key !== 'Escape' || getForegroundComposerEscapeLayer(event) !== root) return;
       event.preventDefault();
       commentExitRef.current();
     };
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [tabVisible, comment.mode, canHandleHostEscape]);
+    return () => {
+      unregister();
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [commentEscapeActive, canHandleHostEscape]);
   const swipeIndicator = useBrowserWebviewSwipe({
     webview: browser.webview,
     enabled: tabVisible && comment.mode === 'off',

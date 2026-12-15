@@ -14,6 +14,7 @@ import {
   type BrowserCommentCommandEnvelope,
   type BrowserCommentTargetInfo,
 } from '../../../../../../shared/browserComment';
+import { TodoListCard } from '@/components/chat/TodoListCard';
 import { useRightSidebarMaximizeEscape } from '@/components/layout/useRightSidebarMaximizeEscape';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { VIM_HINTS_ACTIVE_DATASET_KEY } from '@/lib/vimModePreference';
@@ -326,6 +327,69 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
     await webview.ackLastCommand(true);
     expect(screen.getByText('rightSidebar.browser.commentModeHint')).toBeTruthy();
   }
+
+  function renderPlanAndBrowser() {
+    render(
+      <>
+        <TodoListCard todos={[{ content: 'Inspect page', status: 'in_progress' }]} />
+        <BrowserTabBody
+          state={{ url: 'file:///tmp/page.html', title: 'Page', favicon: null, isAudible: false }}
+          ctx={makeCtx()}
+          active
+          shellVisible
+        />
+      </>,
+    );
+    return {
+      plan: screen.getByRole('button', { name: 'chat.planPill.step' }),
+      comment: screen.getByRole('button', { name: 'rightSidebar.browser.comment' }),
+    };
+  }
+
+  it.each(['starting', 'selecting'] as const)('exits %s page comments before a keyboard-pinned plan', async (mode) => {
+    const { plan, comment } = renderPlanAndBrowser();
+    fireEvent.click(plan, { detail: 0 });
+    fireEvent.click(comment, { detail: 0 });
+    expect(webview.lastCommand().command).toBe(BROWSER_COMMENT_ENTER_MODE_CHANNEL);
+    if (mode === 'selecting') await webview.ackLastCommand(true);
+    fireEvent.keyDown(plan, { key: 'Tab' });
+    act(() => comment.focus());
+    expect(document.activeElement).toBe(comment);
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+    expect(dispatchEscape(comment).defaultPrevented).toBe(true);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(webview.lastCommand().command).toBe(BROWSER_COMMENT_ENTER_MODE_CHANNEL);
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+
+    expect(dispatchEscape(comment).defaultPrevented).toBe(true);
+    expect(webview.lastCommand().command).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+    expect(dispatchEscape(comment).defaultPrevented).toBe(true);
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the newer plan in front when the browser acknowledges comment selection', async () => {
+    const { plan, comment } = renderPlanAndBrowser();
+    fireEvent.click(comment, { detail: 0 });
+    fireEvent.click(plan, { detail: 0 });
+    await webview.ackLastCommand(true);
+
+    expect(dispatchEscape(document.body).defaultPrevented).toBe(true);
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('rightSidebar.browser.commentModeHint')).toBeTruthy();
+    expect(dispatchEscape(document.body).defaultPrevented).toBe(true);
+    expect(webview.lastCommand().command).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+  });
+
+  it('does not reserve Escape for page comments outside their host scope', async () => {
+    const { plan } = renderPlanAndBrowser();
+    fireEvent.click(plan, { detail: 0 });
+    await enterSelectingMode();
+
+    expect(dispatchEscape(plan).defaultPrevented).toBe(true);
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('rightSidebar.browser.commentModeHint')).toBeTruthy();
+  });
 
   it('exits selecting mode on Esc from host body, toolbar button, right-sidebar pane, and idle chat composer, and allows re-entry', async () => {
     render(
