@@ -482,7 +482,7 @@ it('registers a symlinked task folder only by the real path its picker proof nam
     const real = path.join(root, 'real');
     const linked = path.join(root, 'linked');
     await fs.mkdir(real);
-    await fs.symlink(real, linked);
+    await fs.symlink(real, linked, process.platform === 'win32' ? 'junction' : 'dir');
     const scopeId = projectDirectoryGrantScope(h.stamp, 'sidebar-folder');
     const picked = await issueWritableDirectoryPickerGrant({
       useCanonicalPath: true,
@@ -500,7 +500,7 @@ it('registers a symlinked task folder only by the real path its picker proof nam
     expect(h.register).not.toHaveBeenCalled();
     await create(picked);
     expect(h.register).toHaveBeenCalledTimes(1);
-    expect(h.register.mock.calls[0]![0]).toBe(real);
+    expect(h.register.mock.calls[0]![0]).toBe(real.split(path.sep).join('/'));
 
     h.register.mockClear();
     await issueWritableDirectoryPickerGrant({ useCanonicalPath: true, scopeId, senderId: 7, directory: linked });
