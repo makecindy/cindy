@@ -338,6 +338,53 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('wrong');
 });
 
+it('reuses unscaled formula markup across tablet pane widths without sharing document reports', () => {
+  render('math', 'x^2 + y^2'); tick();
+  const narrow = state.props;
+  message(narrow, { kind: 'math-rendered', markup: '<span class="katex">unscaled-sum</span>' });
+  message(narrow, { kind: 'math-height', stage: 'katex', height: 132 });
+  act(() => state.layout({ nativeEvent: { layout: { width: 840 } } }));
+  expect(state.live).toBe(0);
+  expect(state.height).toBe(60);
+  tick();
+  expect(state.props.source.html.includes('unscaled-sum')).toBe(true);
+  expect(state.props.source.html).not.toContain('script.textContent =');
+  message(narrow, { kind: 'math-rendered', markup: '<span>late-sum</span>' });
+  message(narrow, { kind: 'math-height', stage: 'katex', height: 190 });
+  expect(state.height).toBe(60);
+  message(state.props, { kind: 'math-height', stage: 'katex', height: 74 });
+  act(() => state.layout({ nativeEvent: { layout: { width: 520 } } }));
+  tick();
+  expect(state.props.source.html.includes('unscaled-sum')).toBe(true);
+  expect(state.props.source.html).not.toContain('late-sum');
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  expect(state.height).toBe(132);
+});
+
+it('keeps cached formulas local to the same TeX, reading size, palette and history', () => {
+  const source = String.raw`\def\score{3}\score^2`;
+  render('math', source); tick();
+  message(state.props, { kind: 'math-rendered', markup: '<span class="katex">macro-three</span>' });
+  render('math', String.raw`\def\score{4}\score^2`); tick();
+  expect(state.props.source.html).not.toContain('macro-three');
+  render('math', source, true, 'xl'); tick();
+  expect(state.props.source.html).not.toContain('macro-three');
+  state.dark = true;
+  render('math', source); tick();
+  expect(state.props.source.html).not.toContain('macro-three');
+  state.dark = false;
+  render('math', source); tick();
+  expect(state.props.source.html).toContain('macro-three');
+  const previous = runtime;
+  runtime = new RichContentRuntime();
+  try {
+    render('math', source); tick();
+  } finally {
+    previous.clear();
+  }
+  expect(state.props.source.html).not.toContain('macro-three');
+});
+
 it('recovers bounded once for math and exposes retry for mermaid when the Android render process is killed', () => {
   render('math', 'a+b=c'); tick();
   expect(state.mounts).toBe(1);
