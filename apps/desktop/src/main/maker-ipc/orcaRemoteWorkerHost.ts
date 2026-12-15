@@ -27,6 +27,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
+import type { SessionExecutionResolverDeps } from './sessionExecutionSelection.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
 const log = createLogger('orca-remote-worker');
@@ -55,6 +56,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
   broadcastSessionCreated(sessionId: string): void;
   isSelfDeviceId?(deviceId: string): boolean;
+  readLocalDraftDefault?: SessionExecutionResolverDeps['readDefault'];
   readVisibleLocalModels?(agent: AgentKind): Promise<readonly OrcaRemoteWorkerModel[]>;
   resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
@@ -146,13 +148,22 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
       }
       assertOwner();
     } else if (deps.readVisibleLocalModels && !modelGroup && request.agentDeviceId == null
-      && request.model && request.providerId == null) {
+      && request.providerId == null) {
       assertOwner();
-      const models = await deps.readVisibleLocalModels(request.agentKind);
-      assertOwner();
-      const providerId = models.find(model => model.id === request.model)?.defaultProviderId;
-      if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
-      request = { ...request, providerId };
+      const draft = request.model || companion ? undefined : deps.readLocalDraftDefault?.();
+      const model = request.model ?? draft?.model;
+      if (model) {
+        const matchingDraft = draft?.agentKind === request.agentKind ? draft : undefined;
+        let providerId = matchingDraft?.providerId;
+        if (!providerId) {
+          const models = await deps.readVisibleLocalModels(request.agentKind);
+          assertOwner();
+          providerId = models.find(entry => entry.id === model)?.defaultProviderId;
+          if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+        }
+        request = { ...request, model, providerId, effort: request.effort ?? matchingDraft?.effort,
+          fastMode: request.fastMode ?? matchingDraft?.fastMode };
+      }
     }
     const { row } = await deps.openSession({
       id: request.sessionId,

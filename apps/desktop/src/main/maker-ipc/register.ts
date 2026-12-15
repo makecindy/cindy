@@ -2133,7 +2133,7 @@ import {
   writeGhostErrandSessionId,
 } from '../cindy-brain/pluginTaskPrefsStore.js';
 import { isGhostPickedDir } from '../cindy-brain/pickGrantsStore.js';
-import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError } from './sessionExecutionSelection.js';
+import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionExecutionSelection } from './sessionExecutionSelection.js';
 import { createGhostAgentTurnRunner, createLocalGhostSessionAdmission } from './ghostAgentTurnRunner.js';
 import { createGhostErrandRunner } from './ghostErrandRunner.js';
 import {
@@ -12742,6 +12742,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
   });
 
+  const readLocalDraftDefault = (): SessionExecutionSelection | undefined => {
+    const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
+    return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
+      model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
+      fastMode: route.fastMode } : undefined;
+  };
   const readVisibleOrcaWorkerRoutingContext = async (snapshotOnly?: boolean) => {
     await waitForModelVisibilityMirror();
     const discoveryDeps = {
@@ -12842,6 +12848,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       openSession,
       modelGroupStart: modelGroupSessionStart,
       isSelfDeviceId: deviceId => deviceId === getSelfDeviceId(),
+      readLocalDraftDefault,
       readVisibleLocalModels: async agent => {
         const routing = await readVisibleOrcaWorkerRoutingContext(true);
         return localAvailableModels(maker.getCapabilities(agent).availableModels, routing.availability[agent] ?? [],
@@ -18075,12 +18082,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!profile || profile.pendingMutation) throw new Error('发起任务正在切换模型，请稍后重试');
       return { ...profile.effective, effort: profile.effective.effort ?? undefined };
     },
-    readDefault: () => {
-      const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
-      return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
-        model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
-        fastMode: route.fastMode } : undefined;
-    },
+    readDefault: readLocalDraftDefault,
     availableAgents: () => maker.listAvailableAgents(),
     availableModels: agent => maker.getCapabilities(agent).availableModels,
     readProviderRouting: () => getProviderRoutingContext(),
