@@ -254,6 +254,7 @@ import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
+import { PLUGIN_ENGINES_INVOKE } from '../../shared/pluginEngines.js';
 import { type ProviderMetadataReadOptions, handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, deviceAccessGeneration, noteControllerAccessAllowed, notifyDeviceAccessChanged, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -3545,6 +3546,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 }
 
 type BackgroundInvokeOptions = ProviderMetadataReadOptions & {
+  emptyPluginListOnShareRefusal?: true;
   preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
 };
 
@@ -3621,6 +3623,7 @@ export async function remoteBackgroundInvoke(
   const liveShareCatalog = peer?.role === 'host' && isLiveShareCatalogRead(channel, args);
   const ownerArgs = liveShareCatalog ? [] : args;
   const ownerOptions = liveShareCatalog ? { ...options, liveProviderMetadata: true as const } : options;
+  const emptyOnRefusal = options?.emptyPluginListOnShareRefusal && channel === PLUGIN_ENGINES_INVOKE.LIST;
   const refusedOwnerShare = peer?.role === 'host' && getReceivedShares({ retainUnavailable: true }).some(share =>
     share.shareId === peer.shareId && share.hostDeviceId === peer.deviceId) ? peer.shareId : undefined;
   try {
@@ -3635,6 +3638,7 @@ export async function remoteBackgroundInvoke(
       return readStandbyCatalog().then(fallback => fallback ?? result);
     }
     noteProviderShareAccessFailure(refusedOwnerShare);
+    if (emptyOnRefusal) return { ok: true, result: [] };
     const retainCause = channel === 'maker:remote-agent:v1';
     return { ok: false, error: {
       code: retainCause ? result.error.code : 'IPC_ERROR',
@@ -3646,6 +3650,7 @@ export async function remoteBackgroundInvoke(
     if (!current()) throw error;
     if (error instanceof DeviceLinkError && isProviderShareRefusal(error.code, error.message)) {
       noteProviderShareAccessFailure(refusedOwnerShare);
+      if (emptyOnRefusal) return { ok: true, result: [] };
       throw Object.assign(new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE), { code: error.code });
     }
     if (isTemporaryProviderMetadataFailure(error)) {

@@ -29,6 +29,7 @@ import {
 } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare';
 import {
   PLUGIN_ENGINES_INVOKE,
   pluginEngineKeyFromProviderId,
@@ -180,6 +181,7 @@ export function usePluginEngines(enabled = true): readonly PluginEngineView[] {
 }
 
 interface DeviceCatalogue {
+  revalidate(): Promise<PluginEngineRead>;
   read(): Promise<void>;
   ensureLoaded(): void;
   recoverTransport(): void;
@@ -409,6 +411,12 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
   };
   const subscribers = new Map<() => void, { prefetchOnReconnect: boolean; activeDemand: boolean; observeOnly: boolean }>();
   const catalogue: DeviceCatalogue = {
+    async revalidate() {
+      const generation = deviceGeneration;
+      await catalogue.read();
+      if (!isDataOwnerGenerationCurrent(owner) || generation !== deviceGeneration) return { kind: 'superseded' };
+      return { kind: 'current', engines: catalogue.snapshot() };
+    },
     read() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return Promise.resolve();
       if (pending) return pending;
@@ -433,8 +441,17 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
               return { kind: 'transport-blocked' as const };
             }
           }
-          const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
-          return { kind: 'reply' as const, reply };
+          try {
+            const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+            return { kind: 'reply' as const, reply };
+          } catch (error) {
+            const code = extractIpcError(error)?.code;
+            if ((code === 'REMOTE_AGENT_SHARE_PAUSED' || code === 'REMOTE_AGENT_SHARE_REMOVED')
+              && providerShareIdOfAgentDeviceId(parseModelCatalogKey(deviceId)?.agentDeviceId)) {
+              return { kind: 'reply' as const, reply: [] };
+            }
+            throw error;
+          }
         })
         .then((outcome) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) {
@@ -715,6 +732,14 @@ export function hasRemotePluginEngineSubscribers(deviceId: string): boolean {
 
 export function hasRemotePluginEngineInterest(deviceId: string): boolean {
   return existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.hasLoadedConsumers() ?? false;
+}
+
+type PluginEngineRead =
+  | { kind: 'superseded' }
+  | { kind: 'current'; engines: readonly PluginEngineView[] | null };
+
+export function revalidateRemotePluginEngines(deviceId: string): Promise<PluginEngineRead> {
+  return deviceCatalogue(getDataOwnerGeneration(), deviceId).revalidate();
 }
 
 export function prefetchRemotePluginEngines(deviceId: string): Promise<void> {

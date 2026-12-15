@@ -6,7 +6,7 @@ import { invokeModelCatalog } from '../../../renderer/lib/invokeModelCatalog';
 import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { extractIpcError } from '../../../shared/ipcError';
 
-function fixture() {
+function fixture(assertReceivedShareNotRemoved: ControlledModelCatalogDeps['assertReceivedShareNotRemoved'] = null) {
   const locations = vi.fn<ControlledModelCatalogDeps['locations']>(async () => ({ status: 'complete', locations: [
     { agentDeviceId: 'device-a', name: 'A' },
     { agentDeviceId: 'share:b-only', name: 'Provider · Owner' },
@@ -17,13 +17,39 @@ function fixture() {
   const isAccessRevokedByPeer = vi.fn((_id: string) => false);
   const retryShareDirectory = vi.fn<ControlledModelCatalogDeps['retryShareDirectory']>(async () => ({ receivedChangeSequence: 4 }));
   return { locations, invoke, assertOwner, assertCaller, isAccessRevokedByPeer, retryShareDirectory,
-    read: createControlledModelCatalogReader({ assertReceivedShareNotRemoved: null, locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
+    read: createControlledModelCatalogReader({ assertReceivedShareNotRemoved, locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
 }
 const request = (agentDeviceId = 'device-a') => ({
   op: 'read', agentDeviceId, channel: 'maker:provider:list', args: [],
 });
 
 describe('controlled model catalogs', () => {
+  it.each(['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(
+    'checks the saved plugin route before forwarding and before publishing after %s', async code => {
+      let active = false;
+      const share = 'share:b-only';
+      const check = vi.fn((id: string, pluginDevice?: string) => {
+        if (!active && id === 'b-only' && pluginDevice === share) throw new Error(`[${code}] unavailable`);
+      });
+      const f = fixture(check);
+      const list = { ...request(share), channel: 'maker:list-plugin-engines' };
+      f.locations.mockResolvedValueOnce({ status: 'complete', locations: [] });
+      await expect(f.read(list)).rejects.toThrow(code);
+      expect(f.invoke).not.toHaveBeenCalled();
+      active = true;
+      f.invoke.mockImplementationOnce(async () => {
+        active = false;
+        return { ok: true, result: [] };
+      });
+      await expect(f.read(list)).rejects.toThrow(code);
+      expect(f.invoke).toHaveBeenCalledOnce();
+      await f.read(request(share));
+      expect(check).toHaveBeenLastCalledWith('b-only', undefined);
+      active = true;
+      f.invoke.mockResolvedValue({ ok: true, result: [] });
+      await expect(f.read(list)).resolves.toEqual([]);
+    },
+  );
   it('rejects a revoked device despite cached admission, keeps shares and accepts renewed access', async () => {
     const f = fixture();
     await f.read({ op: 'locations' });
