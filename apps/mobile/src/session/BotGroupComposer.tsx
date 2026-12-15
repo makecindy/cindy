@@ -651,7 +651,6 @@ export function BotGroupComposer({
             hitSlop={CONTROL_HIT_SLOP}
             disabled={sending}
             onPress={draftEditAction(() => {
-              // Folding unmounts the native input but keeps its draft.
               foldedTopicSelection.current = selectionRef.current;
               setTopicComposerOpen(false);
               setFocused(false);
