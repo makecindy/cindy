@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createProviderOAuthOwners, runProviderQuotaAction, type ProviderOAuthRendererSender } from './providerCredentialCommandsCore.js';
 import { captureProviderDiscovery } from '../maker-host/providerProbeCommandsCore.js';
 import { isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
@@ -1717,7 +1718,7 @@ export function registerProviderHandlers(
     connectionTests.set(sender, operation);
     const owner = captureProviderOwnerSession();
     const abort = () => controller.abort();
-    sender.once?.('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(sender, 'destroyed', abort);
     try {
       const result = await deps.testConnection(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { ok: false, latencyMs: 0, decision: 'cancelled' };
@@ -1727,7 +1728,7 @@ export function registerProviderHandlers(
       throwIpcError('INVALID_PARAMS', 'invalid provider connection test');
     }
     finally {
-      sender.removeListener?.('destroyed', abort);
+      offDestroyed();
       if (connectionTests.get(sender) === operation) connectionTests.delete(sender);
     }
   });
@@ -1754,13 +1755,13 @@ export function registerProviderHandlers(
     detections.set(sender, operation);
     const owner = captureProviderOwnerSession();
     const abort = () => controller.abort();
-    sender.once?.('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(sender, 'destroyed', abort);
     try {
       const result = await deps.detectProvider?.(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { candidates: [], reason: 'insufficient_evidence' };
       return result ?? { candidates: [], reason: 'insufficient_evidence' };
     } finally {
-      sender.removeListener?.('destroyed', abort);
+      offDestroyed();
       if (detections.get(sender) === operation) detections.delete(sender);
     }
   });
