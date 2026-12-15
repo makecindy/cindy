@@ -48,7 +48,8 @@ export function useCompanionAutomations(input: {
       }, locale);
     } catch { if (current.current === started) setError(true); }
     finally {
-      if (current.current === started) { setPending(null); void load(); }
+      setPending(null);
+      if (current.current === started) void load();
     }
   };
   const toggle = (id: string, on: boolean) => {
