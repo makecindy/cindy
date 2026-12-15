@@ -22,7 +22,6 @@
   }
 }
 
-/* Compact in-bubble thread entry inside main-timeline message bubbles. */
 [data-testid="bot-group-self-bubble"] {
   --chat-bubble-px: 16px;
   --chat-bubble-py: 12px;
@@ -33,7 +32,6 @@
   --chat-bubble-py: 10px;
 }
 
-/* Keep full bottom padding inside the body wrapper so the absolute read receipt (bottom: 12px) stays aligned with the last line. */
 .bot-group-bubble-body {
   margin: calc(-1 * var(--chat-bubble-py, 10px)) calc(-1 * var(--chat-bubble-px, 14px)) 0;
   padding: var(--chat-bubble-py, 10px) var(--chat-bubble-px, 14px);

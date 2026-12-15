@@ -43,9 +43,7 @@ function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
 
 export function BotGroupThreadPreview({ message, members, onOpen, active = false, variant = 'default', tone = 'assistant' }: {
   message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
-  /** `in-bubble`: Telegram-style attached footer bar inside a message bubble. */
   variant?: 'default' | 'in-bubble';
-  /** Bubble background tone so overlapping avatar rings blend with the host surface. */
   tone?: 'assistant' | 'user';
 }) {
   const { t, i18n } = useTranslation();

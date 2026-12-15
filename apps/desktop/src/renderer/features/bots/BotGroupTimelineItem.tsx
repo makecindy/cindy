@@ -635,7 +635,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const inlineEdit = !thread && !topicCard && self && !share ? props.edit : undefined;
   const isPlanCard = message.kind === 'plan';
   const hasTaskEntries = !share && ((message.liveTasks?.length ?? 0) > 0 || Boolean(message.liveTask) || (message.process?.startedTasks?.length ?? 0) > 0);
-  // Messages rendered inside a main-timeline bubble attach their thread entry as a bottom bar inside the bubble.
   const threadInBubble = !thread && !topicCard && !isPlanCard && (
     self
       ? !share && !inlineEdit && (hasText || hasAttachments || hasTaskEntries)
