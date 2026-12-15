@@ -120,7 +120,6 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     linkActions.current = { contentId, values: new Map() };
   }
   const textDigest = useMemo(() => tableDocumentTextDigest(text), [text]);
-  // Resizing the carrier changes column CSS, not the serialized document.
   const content = useMemo(() => buildTableMessageContent(blocks, { copyEnabled: codeCopyEnabled, streaming }),
     [blocks, codeCopyEnabled, streaming]);
   const minColumnWidth = layout.markdownTableCellMinWidth;
