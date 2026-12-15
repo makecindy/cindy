@@ -9,6 +9,7 @@ import { mergeMobileLocalSlashCommands } from '@/session/systemCard';
 import { mergeMobileGoalCommand } from '@/session/desktopSlashCommands';
 import { composerSlashInvocationName, detectComposerTrigger, filterSlashCommands } from '@/session/composerPalette';
 import { composerDocumentProjectedText, mentionComposerNode, replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
+import { composerNodesForPlainTextPaste } from '@/session/composerPaste';
 import { buildComposerRichInputHtml } from '@/session/composerRichInputHtml';
 import { parseComposerWebMessage } from '@/session/composerRichInputProtocol';
 import { createVoiceDraftTapTracker } from '@/session/voiceDraftTapToStop';
@@ -48,6 +49,53 @@ it.each(['existing', 'new'])('offers every loaded skill in the %s task slash pal
   expect(visible.filter((command: { kind: string }) => command.kind === 'agent-skill'))
     .toEqual([...skills].sort((a, b) => a.name.localeCompare(b.name)));
 
+});
+
+it.each(['hidden', 'split', 'typed'] as const)('protects a long paste from a resource pick (%s)', (mode) => {
+  const paste = 'trace line\n'.repeat(24) + (mode === 'hidden' ? '@re' : mode === 'split' ? '@' : '');
+  const tail = mode === 'hidden' ? '' : mode === 'split' ? 're' : '@re';
+  const atoms = composerNodesForPlainTextPaste(paste);
+  expect(atoms[0].type).toBe('pasted-text');
+  const composerDocument = { version: 1 as const, nodes: [...atoms, ...textComposerDocument(tail).nodes] };
+  const draft = composerDocumentProjectedText(composerDocument);
+  const apply = vi.fn();
+  const caret = vi.fn();
+  pageCallback('selectAtResource', {
+    draftRef: { current: draft }, composerDocumentRef: { current: composerDocument },
+    queueEditingRef: { current: null }, messageEditingRef: { current: null },
+    composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: caret } },
+    applyComposerDocument: apply, detectComposerTrigger, replaceComposerTextRange, mentionComposerNode,
+  })({ type: 'file', name: 'readme', relPath: 'readme' });
+  const trigger = pageCallback('composerTrigger', { draft, composerDocument, detectComposerTrigger })();
+  if (mode === 'typed') {
+    expect(trigger.kind).toBe('at');
+    const next = apply.mock.calls[0][0];
+    expect(next.nodes[0]).toEqual(atoms[0]);
+    expect(composerDocumentProjectedText(next)).toBe(paste + '@readme ');
+    expect(caret).toHaveBeenCalledExactlyOnceWith(next);
+  } else {
+    expect(apply).not.toHaveBeenCalled();
+    expect(caret).not.toHaveBeenCalled();
+    expect(trigger.kind).toBe('none');
+  }
+});
+
+it('ignores a stale skill pick after a slash query becomes a folded paste', () => {
+  const draft = '/' + 'x'.repeat(4_000);
+  const composerDocument = { version: 1 as const, nodes: composerNodesForPlainTextPaste(draft) };
+  const apply = vi.fn();
+  const caret = vi.fn();
+  const pendingSkillSelectionRef = { current: null };
+  pageCallback('selectSlashCommand', {
+    pendingSkillSelectionRef, sessionId: 's1',
+    draftRef: { current: draft }, composerDocumentRef: { current: composerDocument },
+    queueEditingRef: { current: null }, messageEditingRef: { current: null },
+    composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: caret } },
+    applyComposerDocument: apply, detectComposerTrigger, replaceComposerTextRange, composerSlashInvocationName, slashCommandTextNode,
+  })({ name: 'help', kind: 'agent-skill' });
+  expect(apply).not.toHaveBeenCalled();
+  expect(caret).not.toHaveBeenCalled();
+  expect(pendingSkillSelectionRef.current).toBeNull();
 });
 
 it.each([false, true])('atomically applies a selected slash command while queue editing=%s', (editing) => {

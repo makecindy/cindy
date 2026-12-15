@@ -5888,11 +5888,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
+    const trigger = detectComposerTrigger(draftRef.current, composerDocumentRef.current);
+    if (trigger.kind !== 'slash') return;
     pendingSkillSelectionRef.current = command.kind === 'agent-skill'
       ? { name: command.name, sid: sessionId }
       : null;
-    const trigger = detectComposerTrigger(draftRef.current);
-    if (trigger.kind !== 'slash') return;
     const nextDocument = replaceComposerTextRange(
       composerDocumentRef.current,
       trigger.from,
@@ -5923,7 +5923,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [applyComposerDocument]);
 
   const selectAtResource = useCallback((item: MobileAtResourceItem) => {
-    const trigger = detectComposerTrigger(draftRef.current);
+    const trigger = detectComposerTrigger(draftRef.current, composerDocumentRef.current);
     if (trigger.kind !== 'at') return;
     const nextDocument = replaceComposerTextRange(
       composerDocumentRef.current,
@@ -15407,7 +15407,7 @@ function SessionComposerPalette({
   currentSession, deviceId, maker, openLink, shareSelectionActive, nativeShellLayout,
   contextSheetOpen, composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
 }: SessionComposerPaletteProps) {
-  const { draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
+  const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t } = useTranslation();
   const [slashCommands, setLocalSlashCommands] = useState<MobileSlashCommand[]>([]);
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
@@ -15427,7 +15427,7 @@ function SessionComposerPalette({
     slashLoadSeqRef.current += 1;
     atLoadSeqRef.current += 1;
   }, []);
-  const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
+  const composerTrigger = useMemo(() => detectComposerTrigger(draft, composerDocument), [draft, composerDocument]);
   const pluginPaletteVisible = useMemo(() => detectComposerPluginTrigger(draft) !== null, [draft]);
   const visibleSlashCommands = useMemo(
     () => canUseComposer && composerTrigger.kind === 'slash'
@@ -15819,7 +15819,7 @@ function SessionComposerInput({
   const composerScrollViewRef = useRef<ScrollViewInstance>(null);
   const composerScrollEnabledRef = useRef(false);
   const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);
-  const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
+  const composerTrigger = useMemo(() => detectComposerTrigger(draft, composerDocument), [draft, composerDocument]);
   const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;
   const voiceIsListening = voiceState === 'listening';
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
