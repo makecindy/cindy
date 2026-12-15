@@ -561,6 +561,7 @@ export function RemoteDesktopSession({
     useConnectionRoutePreference(deviceId);
   const connectionRouteRef = useRef(connectionRoute);
   connectionRouteRef.current = connectionRoute;
+  const recentDirect = useRef<{ peer: string; until: number } | null>(null);
   const [videoRoute] = useState(() => new RemoteDesktopAutoVideoRoute());
   const [turnAvailable, setTurnAvailable] = useState<boolean | null>(null);
   const audioUnavailable = useRef(false);
@@ -964,7 +965,8 @@ export function RemoteDesktopSession({
                   () =>
                     deviceConnectionIsDirect(
                       linkRef.current.getDeviceConnections([deviceId]).get(deviceId),
-                    ),
+                    ) ||
+                    (recentDirect.current?.peer === deviceId && recentDirect.current.until > Date.now()),
                   caps,
                 ),
                 settings: {
@@ -1445,6 +1447,7 @@ export function RemoteDesktopSession({
         AppState.currentState !== "active"
       )
         return;
+      if (!recovery.current.returned || displayId) recentDirect.current = null;
       stop(!displayId || displayId === recovery.current.displayId);
       if (displayId) {
         recovery.current.resuming = false;
@@ -2519,6 +2522,7 @@ export function RemoteDesktopSession({
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
             reason: remoteDesktopAttemptEndReason(reason),
           });
+        recentDirect.current = null;
         videoRoute.attemptEnded(reason);
         recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
@@ -2573,6 +2577,9 @@ export function RemoteDesktopSession({
           typeof value === "number" && Number.isFinite(value) && value >= 0
             ? value
             : null;
+        recentDirect.current = transport === "direct" && Platform.OS === "ios"
+          ? { peer: deviceId, until: Date.now() + 15_000 }
+          : null;
         setNetwork({
           transport,
           videoQuality: readVideoReceiveQuality(message),

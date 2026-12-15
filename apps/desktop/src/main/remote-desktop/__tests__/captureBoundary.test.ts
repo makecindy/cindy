@@ -3381,7 +3381,8 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
   ]);
   await expect(h.deps.frame('1', false, 'lease')).resolves.toBeNull();
 
-  h.source = Promise.resolve([]);
+  h.source = Promise.resolve([{ id: 'screen:0:0', display_id: '' }]);
+  h.getSources.mockClear();
   h.getSources.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
     h.source = Promise.resolve([
       { id: 'screen:2', display_id: '2' },
@@ -3390,6 +3391,9 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
   });
   const resumedOffer = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await vi.advanceTimersByTimeAsync(249);
+  expect(h.getSources).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
   await waitForHostOffer();
   const resumedCmd = h.owner.send.mock.lastCall[1];
   expect(resumedCmd.sourceId).toBe('screen:1');

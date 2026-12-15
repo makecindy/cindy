@@ -775,7 +775,10 @@ async function diagnoseWindowsCaptureFailure(
   return { windowsSupport: support, lockState };
 }
 
-async function sources(thumbnail: boolean | 'probe' = false, timeoutMs: number = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs) {
+async function sources(
+  thumbnail: boolean | 'probe' = false,
+  timeoutMs: number = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs,
+) {
   if (
     process.platform === 'darwin' &&
     systemPreferences.getMediaAccessStatus('screen') !== 'granted'
@@ -961,12 +964,18 @@ async function offer(
           );
           source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
           if (!source && process.platform === 'win32' && !nativeAvailable && offerCurrent()) {
+            const transient = available.some((item) => item.display_id === '');
+            if (transient) {
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              if (!offerCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+            }
             const remaining = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs - (performance.now() - started);
             if (remaining > 0) {
               const refreshed = await sources('probe', Math.min(remaining, 750));
               if (!offerCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
               source = desktopCaptureSource(refreshed, lease.display.id, screen.getAllDisplays());
               log.info('remote-desktop Windows capture source retry', {
+                missingDisplayId: transient,
                 initialCount: available.length,
                 retryCount: refreshed.length,
                 matched: Boolean(source),
