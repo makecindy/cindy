@@ -179,7 +179,6 @@ export function permitsProjectQuery(
   if (!github && !gitlab && !contacts && !feishu) {
     if (!options?.imLazyWorktree || isKnownPlugin) return false;
     if (typeof params.ghost_id !== 'string' || !params.ghost_id) return false;
-    // An omitted namespace lets the desktop handler resolve a bare name to a local install, so require it to be explicit.
     if (params.namespace === undefined || params.namespace === 'local') return false;
     if (params.namespace !== null && typeof params.namespace !== 'string') return false;
     if (method === 'ghost_info') return keys(params, 'ghost_id namespace');

@@ -156,7 +156,6 @@ describe('project queries', () => {
     ]) {
       expect(permitsProjectQuery('mcp__cindy__ghost_call', denied, providers, lazy)).toBe(false);
     }
-    // Omitted namespace could resolve to a local install of the same plugin: reject it and pin it to the public root.
     const omitted = { ghost_id: 'helper', tool: 'run', args: {} };
     expect(permitsProjectQuery('mcp__cindy__ghost_call', omitted, providers, lazy)).toBe(false);
     expect(permitsProjectQuery('mcp__cindy__ghost_info', { ghost_id: 'helper' }, providers, lazy)).toBe(false);
