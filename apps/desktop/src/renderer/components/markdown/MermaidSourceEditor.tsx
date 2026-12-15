@@ -30,7 +30,6 @@ export function MermaidSourceEditorHost({ scopeRef }: { scopeRef: RefObject<HTML
     const onOpen = (ev: Event) => {
       const detail = (ev as CustomEvent<MermaidEditOpenDetail>).detail;
       if (!detail) return;
-      // The closest file body owns the diagram and its draft.
       ev.stopPropagation();
       setState((current) => current ?? { source: detail.source, applyEdit: detail.applyEdit });
     };
