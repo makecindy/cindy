@@ -1,7 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { onAppSessionCommitted } from '../../../desktop/src/main/appSessionState.js';
+import type { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { createImRegionalHandover } from '../agent/wave4/imRegionalHandover.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID, verify, type KeyObject } from 'node:crypto';
 import path from 'node:path';
+import { isRegionalRequest, regionalConnectionId, regionalDesktopId, regionalSigningBytes, validRegionalReply,
+  type RegionalRequest, type RegionalReply } from '../../../desktop/src/main/im/regionalControlProtocolCore.js';
 import { assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/project-root-identity';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, type ClientDirectorySelection } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
@@ -17,7 +22,7 @@ type Stream = {
 };
 type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
-const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown) => string>();
+const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
   signal: AbortSignal;
   check(): void;
@@ -31,6 +36,126 @@ export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+type Request = HostIpcHandlerContext;
+type ReplyTransport = { connected(): boolean; next(): boolean; excludeSelf(): void };
+type Settlement = ReturnType<typeof captureDeletion>;
+const deletions = new WeakMap<Request, Settlement>();
+
+function captureDeletion(ctx: Request, transport: ReplyTransport, original: () => boolean, lifetime: AbortSignal,
+  retain: (pending?: () => boolean) => void) {
+  if (ctx.caller !== 'local' || !ctx.onReplyFinished || !ctx.assertCallerAuthorized || !ctx.owner.dataOwnerId ||
+      !Number.isSafeInteger(ctx.owner.ownerGeneration + 1) || deletions.has(ctx)) return deny();
+  let started = false;
+  let committed = false;
+  let consumed = false;
+  let payload: unknown;
+  let delivery: (() => void) | undefined;
+  const signal = AbortSignal.any([ctx.signal, lifetime]);
+  function finish() {
+    if (!deletions.delete(ctx)) return;
+    signal.removeEventListener('abort', finish);
+    delivery = undefined;
+    retain();
+  }
+  function check() {
+    if (!deletions.has(ctx) || signal.aborted || !original() || !transport.connected() || (committed && !transport.next())) {
+      finish();
+      deny();
+    }
+  }
+  const settlement = {
+    finish,
+    begin() {
+      if (started) return deny();
+      started = true;
+      check();
+      ctx.assertCallerAuthorized!();
+    },
+    excludeSelf: transport.excludeSelf,
+    detached() {
+      check();
+      retain(transport.next);
+      const unsubscribe = onAppSessionCommitted(() => {
+        unsubscribe();
+        if (transport.next()) committed = true;
+        else finish();
+      });
+      queueMicrotask(unsubscribe);
+    },
+    authorize() {
+      check();
+      if (!committed) ctx.assertCallerAuthorized!();
+    },
+    seal(value: unknown, verify: () => void) {
+      if (!committed || delivery) deny();
+      check();
+      delivery = verify;
+      payload = value;
+    },
+    consume() { consumed = true; },
+    current(value: unknown) {
+      if (consumed || !delivery || value !== payload) return false;
+      try { check(); delivery(); check(); return true; }
+      catch { finish(); return false; }
+    },
+  };
+  deletions.set(ctx, settlement);
+  ctx.onReplyFinished(finish);
+  signal.addEventListener('abort', finish, { once: true });
+  check();
+  return settlement;
+}
+
+export function createDeletionReplyOwner(
+  ports: Parameters<typeof createAccountDeletionCommit>[0],
+  createCommit: typeof createAccountDeletionCommit,
+) {
+  if (typeof createCommit !== 'function') return deny();
+  const operation = new AsyncLocalStorage<Settlement>();
+  const originals = new WeakMap<Request, Request>();
+  const owner = createCommit({
+    ...ports,
+    get store() { return ports.store; },
+    get nativeInstance() { return ports.nativeInstance; },
+    get profileDir() { return ports.profileDir; },
+    registeredDocument: ctx => ports.registeredDocument(originals.get(ctx) ?? ctx),
+    suspend(account) {
+      const settlement = operation.getStore() ?? deny();
+      settlement.excludeSelf();
+      const retirement = ports.suspend(account);
+      return {
+        drain: check => retirement.drain(check),
+        restore: () => retirement.restore(),
+        detach() {
+          if (retirement.detach() !== undefined) return deny();
+          settlement.detached();
+        },
+      };
+    },
+  });
+  return {
+    requestChallenge: owner.requestChallenge, recover: owner.recover, close: owner.close,
+    async confirm(ctx: Request, input: unknown) {
+      const settlement = deletions.get(ctx) ?? deny();
+      settlement.begin();
+      const view = Object.freeze({ ...ctx, assertCallerAuthorized: settlement.authorize });
+      originals.set(view, ctx);
+      try {
+        const { result, receipt } = await operation.run(settlement, () => owner.confirm(view, input));
+        if (receipt) {
+          if (!result || typeof result !== 'object' || !('success' in result) || result.success !== true) return deny();
+          if ('value' in result) Object.freeze(result.value);
+          settlement.seal(Object.freeze(result), receipt.activate(view));
+        }
+        return result;
+      } catch (error) {
+        settlement.finish();
+        throw error;
+      }
+    },
+  };
 }
 
 type WritableDirectoryTarget = {
@@ -80,7 +205,7 @@ function verifyRoot(root: ProjectRootIdentity) {
 export function createHostDocumentRegistry(now = Date.now) {
   type Document = {
     document: string; created: number; born: number; ticket: string; abort: AbortController; expires: number; timer?: NodeJS.Timeout;
-    instance: string; windowBinding?: WindowBinding; stream?: Stream; used: Map<string, number>;
+    pending?: () => boolean; instance: string; windowBinding?: WindowBinding; stream?: Stream; used: Map<string, number>;
   };
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
@@ -131,18 +256,19 @@ export function createHostDocumentRegistry(now = Date.now) {
           retire() { if (active.get(id) === life) close(id, life.created); },
         }),
       });
-      regionalTickets.set(handle, (original, ticket) => {
-        if (!live() || stream !== original || life.ticket !== ticket) return deny();
-        return createHash('sha256').update(JSON.stringify([streamId, document, ticket])).digest('hex');
+      regionalTickets.set(handle, (original, ticket, instance, stamp) => {
+        if (!live() || stream !== original || life.instance !== instance || !matchesHostIpcOwnerStamp(owner, stamp) || life.ticket !== ticket) return deny();
+        return regionalConnectionId(streamId, document, life.ticket);
       });
       return handle;
     },
-    control(scope: Scope, operation: unknown, born: unknown, ticket: unknown, sent: unknown) {
+    control(scope: Scope, operation: unknown, born: unknown, ticket: unknown, sent: unknown, revokeOnly = false) {
       const id = key(scope);
       const created = createdAt(scope.document);
       const stream = scope.stream;
-      if (stream?.signal.aborted || (stream && stream.current?.(scope.owner) === false)) return deny();
+      if (stream?.signal.aborted || (!revokeOnly && stream && stream.current?.(scope.owner) === false)) return deny();
       const life = get(id);
+      if (revokeOnly && (!stream || !life?.pending || (operation !== 'retire' && operation !== 'release'))) return deny();
       if (life && life.instance !== scope.instance) return deny();
       if (stream && (operation === 'retire' || operation === 'release')) {
         if (!life || life.stream !== stream || ticket !== life.ticket) return deny();
@@ -173,7 +299,7 @@ export function createHostDocumentRegistry(now = Date.now) {
       active.set(id, next);
       const lifetime = windowBinding ? stream?.windowSignal : stream?.signal;
       lifetime?.addEventListener('abort', () => {
-        if (active.get(id) === next) {
+        if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {
           close(id, created);
           if (!windowBinding) retired.delete(id);
         }
@@ -181,7 +307,7 @@ export function createHostDocumentRegistry(now = Date.now) {
       arm(id, next, born + DOCUMENT_LIFETIME_MS);
       return next.ticket;
     },
-    bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown) {
+    bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport) {
       const id = key(scope);
       const life = get(id);
       if (!life || life.instance !== scope.instance || life.stream !== scope.stream || life.ticket !== ticket) return deny();
@@ -229,6 +355,23 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
       } });
+      if (reply) {
+        const ctx = context as Request;
+        const { stream, born, document, instance, windowBinding } = life;
+        if (!stream || ctx.nativeHostInstance !== instance || ctx.callerDocument !== document || ctx.owner !== scope.owner) return deny();
+        let pinned = false;
+        const streamId = stream.id;
+        const lifetime = AbortSignal.any([life.abort.signal, stream.signal]);
+        return captureDeletion(ctx, reply, () => get(id) === life && stream.id === streamId && life.stream === stream &&
+          life.born === born && life.ticket === ticket && life.document === document && life.instance === instance &&
+          life.windowBinding === windowBinding, lifetime, pending => {
+            if (pending && life.pending) deny();
+            if (!pending && !pinned) return;
+            pinned = !!pending;
+            life.pending = pending;
+            if (!pending && windowBinding && stream.windowSignal?.aborted && active.get(id) === life) close(id, life.created);
+          });
+      }
     },
   };
 }
@@ -236,6 +379,7 @@ export function createHostDocumentRegistry(now = Date.now) {
 type RegionalRuntime = ReturnType<typeof createImRegionalHandover>;
 type RegionalTake = Awaited<ReturnType<ReturnType<RegionalRuntime['forRequest']>['take']>>;
 interface RegionalEndpoint extends Pick<RegionalRuntime, 'forRequest'> {
+  readonly controlV2?: RegionalController;
   readonly peerInstance: string;
   readonly profile: string;
   readonly realm: string;
@@ -250,19 +394,88 @@ export function captureRegionalConnection(ctx: HostIpcHandlerContext) {
   return regionalConnections.get(ctx) ?? null;
 }
 
+type LiveDocument = NonNullable<ReturnType<ReturnType<typeof createHostDocumentRegistry>['authenticated']>>;
+export type RegionalControlContext = Readonly<{
+  documentId: string; documentSignal: AbortSignal; connectionId: string; windowBinding: WindowBinding; assertCurrent(): void;
+}>;
+export type RegionalController = (request: RegionalRequest, context: RegionalControlContext, signal: AbortSignal,
+  registerReplyCheck: (check: () => boolean) => void) => Promise<RegionalReply>;
+const controls = new WeakSet<RegionalControlContext>();
+const claimed = new WeakMap<AbortSignal, Map<string, number>>();
+
+export function assertRegionalControlContext(context: RegionalControlContext) {
+  if (!controls.has(context)) deny();
+  context.assertCurrent();
+}
+
+function reserve(signal: AbortSignal, request: RegionalRequest) {
+  const now = Date.now();
+  const used = claimed.get(signal) ?? new Map<string, number>();
+  for (const [key, until] of used) if (until <= now) used.delete(key);
+  if (request.expiresAt <= now || request.expiresAt > now + 30_000 || used.has(request.requestId) || used.size >= 2048)
+    throwIpcError('PRECONDITION_FAILED', 'Regional request unavailable');
+  used.set(request.requestId, request.expiresAt);
+  claimed.set(signal, used);
+}
+
+export async function runSignedRegionalControl(
+  endpoint: RegionalEndpoint, instanceId: string, stream: Stream, document: LiveDocument, publicKey: KeyObject,
+  input: Record<string, unknown>, signal: AbortSignal, current: () => boolean, send: (body: object) => void,
+) {
+  const { proof, ...request } = input;
+  const binding = document.windowBinding;
+  const control = endpoint.controlV2;
+  if (!control || !binding || !isRegionalRequest(request) || typeof proof !== 'string'
+    || !/^[A-Za-z0-9_-]{86}$/.test(proof) || !publicKey || request.peerInstance !== regionalDesktopId(instanceId, publicKey)
+    || !(binding.windowRole === 'main' || (binding.windowRole === 'secondary' && request.operation.startsWith('wx.')))) return deny();
+  const connectionId = (regionalTickets.get(document) ?? deny())(stream, request.documentTicket, instanceId, request.owner);
+  const frame = { instanceId, streamId: stream.id, documentId: document.id,
+    connectionGeneration: binding.connectionGeneration, connectionId };
+  const signature = Buffer.from(proof, 'base64url');
+  if (signature.toString('base64url') !== proof || !verify(null, regionalSigningBytes(frame, request), publicKey, signature)) return deny();
+  reserve(document.signal, request);
+  Object.freeze(request.owner);
+  if (request.operation === 'wx.commit') Object.freeze(request.payload[3]);
+  Object.freeze(request.payload);
+  Object.freeze(request);
+  const assertCurrent = () => {
+    document.assertCurrent();
+    if (!current() || endpoint.controlV2 !== control || endpoint.peerInstance !== request.peerInstance
+      || endpoint.realm !== request.realm || endpoint.profile !== request.profile) deny();
+  };
+  const scope = Object.freeze({ documentId: document.id, documentSignal: document.signal, connectionId,
+    windowBinding: binding, assertCurrent });
+  const active = AbortSignal.any([signal, stream.signal, document.signal]);
+  const checks: (() => boolean)[] = [];
+  assertCurrent();
+  active.throwIfAborted();
+  controls.add(scope);
+  const reply = await control(request, scope, active, check => checks.push(check));
+  assertCurrent();
+  active.throwIfAborted();
+  if (!checks.length || !checks.every(check => check() === true) || !validRegionalReply(frame, request, reply))
+    throwIpcError('PRECONDITION_FAILED', 'Regional response unavailable');
+  if (request.preflight && reply.result === null && endpoint.assertReady() !== undefined) return deny();
+  assertCurrent();
+  active.throwIfAborted();
+  send({ instance: instanceId, document: document.id, operationId: request.operationId,
+    requestId: request.requestId, epoch: request.epoch, ...reply });
+}
+
 export async function runRegionalControl(
   endpoint: RegionalEndpoint, instance: string, stream: Stream,
-  document: NonNullable<ReturnType<ReturnType<typeof createHostDocumentRegistry>['authenticated']>>,
+  document: LiveDocument,
   input: Record<string, unknown> & { owner: HostIpcOwnerStamp }, signal: AbortSignal, current: () => boolean,
   reply: (receipt: RegionalTake['receipt'] | null) => void,
 ) {
+  if (endpoint.controlV2 !== undefined || Object.hasOwn(input, 'version')) return deny();
   const { operation, operationId, epoch, owner, profile, realm, peerInstance } = input;
   if (typeof operationId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(operationId)
     || typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 1
     || typeof profile !== 'string' || !profile || typeof realm !== 'string' || !realm
     || typeof peerInstance !== 'string' || !peerInstance || peerInstance === instance
     || typeof endpoint.acceptLease !== 'function') return deny();
-  const connectionId = (regionalTickets.get(document) ?? deny())(stream, input.documentTicket);
+  const connectionId = (regionalTickets.get(document) ?? deny())(stream, input.documentTicket, instance, owner);
   const assertCurrent = () => {
     document.assertCurrent();
     if (!current() || endpoint.profile !== profile || endpoint.realm !== realm || endpoint.peerInstance !== peerInstance) deny();

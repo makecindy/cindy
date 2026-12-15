@@ -3,7 +3,7 @@ import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
-import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { normalizeScheduledBaselineModelGroupId, parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
@@ -15,6 +15,7 @@ export interface ScheduledModelSelection {
   model: string;
   providerId: string | null;
   accountId?: string | null;
+  modelGroupId?: string;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
@@ -61,15 +62,27 @@ export function createScheduledModelScope(deps: {
     if (owner !== deps.ownerEpoch?.()) throw new Error('Account changed during scheduled model selection');
   };
   const scope = {
-    async begin(sessionId: string): Promise<string | undefined> {
+    async begin(sessionId: string, options?: { modelGroupId?: string | null }): Promise<string | undefined> {
       const owner = deps.ownerEpoch?.();
       let row = await deps.read(sessionId);
       assertOwner(owner);
       if (!row) return undefined;
+      const hasModelGroupOption = options !== undefined && options.modelGroupId !== undefined;
+      const normalizedModelGroupId = hasModelGroupOption
+        ? (options.modelGroupId === null ? undefined : (normalizeScheduledBaselineModelGroupId(options.modelGroupId) ?? undefined))
+        : undefined;
       const reuseBaseline = async (existing: ScheduledModelBaseline, captured: NonNullable<typeof row>) => {
-        if (existing.agentDeviceId === undefined) {
-          const written = await deps.write(sessionId,
-            { ...existing, agentDeviceId: captured.profile.agentDeviceId ?? null }, captured.profileRevision, captured.baseline);
+        const needsDeviceUpgrade = existing.agentDeviceId === undefined;
+        const needsModelGroupUpdate = hasModelGroupOption && existing.modelGroupId !== normalizedModelGroupId;
+        if (needsDeviceUpgrade || needsModelGroupUpdate) {
+          const { modelGroupId: _existingGroupId, ...rest } = existing;
+          const nextGroupId = hasModelGroupOption ? normalizedModelGroupId : existing.modelGroupId;
+          const nextBaseline: ScheduledModelBaseline = {
+            ...rest,
+            agentDeviceId: existing.agentDeviceId === undefined ? (captured.profile.agentDeviceId ?? null) : existing.agentDeviceId,
+            ...(nextGroupId ? { modelGroupId: nextGroupId } : {}),
+          };
+          const written = await deps.write(sessionId, nextBaseline, captured.profileRevision, captured.baseline);
           assertOwner(owner);
           if (written === false) {
             throw new ScheduledModelSelectionBusyError('Companion profile changed during baseline upgrade');
@@ -96,8 +109,13 @@ export function createScheduledModelScope(deps: {
       }
       if (prepared) return reuseBaseline(prepared, row);
       const scopeId = deps.createId();
-      const written = await deps.write(sessionId, { ...row.profile, agentDeviceId: row.profile.agentDeviceId ?? null,
-        effort: row.profile.effort || null, scopeId }, profileRevision, row.baseline);
+      const written = await deps.write(sessionId, {
+        ...row.profile,
+        agentDeviceId: row.profile.agentDeviceId ?? null,
+        effort: row.profile.effort || null,
+        ...(normalizedModelGroupId ? { modelGroupId: normalizedModelGroupId } : {}),
+        scopeId,
+      }, profileRevision, row.baseline);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope creation');
       return scopeId;
