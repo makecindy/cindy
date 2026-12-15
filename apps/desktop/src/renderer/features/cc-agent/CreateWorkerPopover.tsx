@@ -281,11 +281,11 @@ interface RemoteWorkerRoles {
 
 function workerModelSnapshot({
   agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
-  pluginEngine, pluginEngineOrigin, modelSelectionChosen, restoredModelSelection,
+  pluginEngine, pluginEngineOrigin, modelSettingsEdited, modelSelectionChosen, restoredModelSelection,
 }: WorkerDraftValues) {
   return {
     agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
-    pluginEngine, pluginEngineOrigin, modelSelectionChosen, restoredModelSelection,
+    pluginEngine, pluginEngineOrigin, modelSettingsEdited, modelSelectionChosen, restoredModelSelection,
   };
 }
 
@@ -1087,7 +1087,6 @@ function CreateWorkerPopoverForm({
   const appliedLeadModelKeyRef = useRef<string | null>(null);
   const interactedRef = useRef(false);
   const taskInteractedRef = useRef(false);
-  const modelSettingsEditedRef = useRef(false);
 
   const canUseLeadModelGroup = !sshRemote && (!leadDeviceId || taskHostCaps?.supportsOrcaWorkerModelGroup !== false);
   const applyLeadModelDefault = (
@@ -1139,8 +1138,7 @@ function CreateWorkerPopoverForm({
     setAnimateDismissal(false);
     interactedRef.current = false;
     taskInteractedRef.current = false;
-    modelSettingsEditedRef.current = false;
-    patchDraft({ permissionChosen: false, initialTaskEdited: undefined });
+    patchDraft({ permissionChosen: false, initialTaskEdited: undefined, modelSettingsEdited: undefined });
     setPermissionResetError(null);
     if (leadDeviceId) restoreFormRef.current({ stored: DEFAULT_WORKER_CREATION_PREFS, roles: EMPTY_WORKER_ROLE_PREFS, prefsFromHost: false });
     else {
@@ -1165,6 +1163,7 @@ function CreateWorkerPopoverForm({
       || executionDeviceId
       || interactedRef.current
       || modelSelectionChosenRef.current
+      || draft.modelSettingsEdited
       || !leadModelKey
       || appliedLeadModelKeyRef.current === leadModelKey
     ) return;
@@ -1172,7 +1171,7 @@ function CreateWorkerPopoverForm({
     if (!currentLead) return;
     appliedLeadModelKeyRef.current = leadModelKey;
     applyLeadModelDefaultRef.current(currentLead, leadAgentDeviceIdRef.current);
-  }, [executionDeviceId, leadModelKey, open, prefsRestored]);
+  }, [draft.modelSettingsEdited, executionDeviceId, leadModelKey, open, prefsRestored]);
 
   const permissionRequest = useCallback(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
     const api = window.electronAPI;
@@ -1262,7 +1261,6 @@ function CreateWorkerPopoverForm({
       }
       if (!selectedBotKey) snapshots.devices.set(executionDeviceId, workerModelSnapshot(draft));
       const previousModel = useCompanionDefaults ? undefined : snapshots.devices.get(next);
-      if (previousModel) modelSettingsEditedRef.current = true;
       setExecutionProjectSnapshot(undefined);
       const expectedPrefix = next ? `${next}:` : 'local:';
       const restored = !useCompanionDefaults && !previousModel ? roleDraftForRef.current(selectedRole, next) : null;
@@ -1278,6 +1276,7 @@ function CreateWorkerPopoverForm({
           agentDeviceId: next ? null : leadAgentDeviceIdRef.current,
           providerSource: next || (leadDeviceId && !hostPrefs) ? null : prefs[agent].providerId,
         }),
+        modelSettingsEdited: previousModel?.modelSettingsEdited,
         executionDeviceId: next,
         selectedBotKey: selectedBotKey?.startsWith(expectedPrefix) ? selectedBotKey : null,
         remoteDirMode: 'dialogue',
@@ -1560,9 +1559,8 @@ function CreateWorkerPopoverForm({
   const updateEffort = useCallback(
     (next: Effort) => {
       interactedRef.current = true;
-      modelSettingsEditedRef.current = true;
       if (followsRemoteDefault) setModelSelectionStatus(false, false);
-      patchDraft({ effort: next });
+      patchDraft({ effort: next, modelSettingsEdited: true });
       if (modelMemory && activeMemorySourceId && model) {
         modelMemory.setEffort(agent, activeMemorySourceId, model, next);
       }
@@ -1572,9 +1570,8 @@ function CreateWorkerPopoverForm({
   const updateFast = useCallback(
     (enabled: boolean | 'ultrafast') => {
       interactedRef.current = true;
-      modelSettingsEditedRef.current = true;
       if (followsRemoteDefault) setModelSelectionStatus(false, false);
-      patchDraft({ fast: enabled });
+      patchDraft({ fast: enabled, modelSettingsEdited: true });
       if (modelMemory && activeMemorySourceId && model) {
         modelMemory.setFast(agent, activeMemorySourceId, model, enabled);
       }
@@ -1720,7 +1717,7 @@ function CreateWorkerPopoverForm({
     if (remoteRoles.memory !== 'host' || executionDeviceId || selectedBotKey) return;
     if (!editingTeamMember && !interactedRef.current) return;
     const restored = roleDraftForRef.current(selectedRole, null);
-    if (!modelSelectionChosenRef.current && !modelSettingsEditedRef.current) {
+    if (!modelSelectionChosenRef.current && !draft.modelSettingsEdited) {
       setModelSelectionStatus(restored.values.modelSelectionChosen, restored.values.restoredModelSelection);
       patchDraft(restored.modelValues);
     }
@@ -1734,7 +1731,7 @@ function CreateWorkerPopoverForm({
         ),
       }));
     }
-  }, [companionLaunchContext, defaultTaskFor, draft.awaitingRolePreferences, editingAppendMember, editingTeamMember, executionDeviceId, leadDeviceId, open, remoteRoles,
+  }, [companionLaunchContext, defaultTaskFor, draft.awaitingRolePreferences, draft.modelSettingsEdited, editingAppendMember, editingTeamMember, executionDeviceId, leadDeviceId, open, remoteRoles,
     selectedBotKey, selectedRole, setDraft, setModelSelectionStatus, patchDraft]);
   const draftForRoleChange = (current: WorkerDraftValues, next: string | null, prefillTask: boolean): WorkerDraftValues => {
     const restored = roleDraftFor(next, current.executionDeviceId);
@@ -1743,6 +1740,7 @@ function CreateWorkerPopoverForm({
       ...current,
       ...((restored.hasRoleModel || restored.followsRemoteDefault) && !current.selectedBotKey ? {
         ...restored.modelValues,
+        modelSettingsEdited: undefined,
         modelSelectionChosen: restored.values.modelSelectionChosen,
         restoredModelSelection: restored.values.restoredModelSelection,
       } : {}),

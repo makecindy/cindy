@@ -61,6 +61,7 @@ export interface WorkerDraftValues {
   modelGroupOrigin: WorkerModelOrigin;
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
+  modelSettingsEdited?: true;
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;
 }

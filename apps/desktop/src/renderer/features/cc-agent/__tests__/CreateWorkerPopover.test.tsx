@@ -68,6 +68,7 @@ import { OrcaTeamEnableChatCard, OrcaTeamProgressViewContext } from '../OrcaTeam
 import { useOrcaWorkerCreationDialog } from '../useOrcaWorkerCreationDialog';
 import { WorkerListToolbar } from '../RolePillDropdown';
 import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
+import { snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
 import { readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from '../workerTeamDraftMemory';
 import { createWorkerDraft } from '../workerFormDraft';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
@@ -1037,6 +1038,53 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(favorite.disabled).toBe(false));
     await act(async () => fireEvent.click(favorite));
   };
+
+  it.each(['effort', 'Fast'] as const)('preserves only edited %s in a reopened team draft', async setting => {
+    const owner = 'reopen-team-model-settings';
+    setUpNewTaskFavorites(owner);
+    const lead = model('gpt-5.5', ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [lead], hasFastMode: true } as never;
+    mocks.localProviders = [{ id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [lead] } }];
+    const { submit, finish } = submitTeamWithReceipts();
+    const leadModel = { agent: 'codex', model: lead.id, effort: 'high', fast: false } as const;
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'tester', values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const props = { open: true, onClose: vi.fn(), onCreate: vi.fn(), leadModel };
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    const view = render(<CreateWorkerPopover {...props}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    fireEvent.click(screen.getByTestId(setting === 'effort' ? 'edit-active-effort' : 'edit-active-fast'));
+    const expected = setting === 'effort' ? { effort: 'low' } : { fast: true };
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+    expect(submit).toHaveBeenCalledOnce();
+    const [queued, saved] = submit.mock.calls[0];
+    const values = saved.members[0].values;
+    expect(values).toMatchObject({ ...expected, modelSettingsEdited: true, modelSelectionChosen: false });
+    expect(snapshotWorkerTeamMember(values)).toMatchObject(expected);
+    expect(snapshotWorkerTeamMember(values)).not.toHaveProperty('modelSettingsEdited');
+    expect(queued[0].form).toMatchObject(expected);
+    expect(queued[0].form).not.toHaveProperty('modelSettingsEdited');
+    view.unmount();
+    render(<CreateWorkerPopover {...props}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: saved, onSubmit: submit }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    const selector = screen.getByTestId('model-selector');
+    expect(setting === 'effort' ? selector.dataset.effort : selector.dataset.fast).toBe(setting === 'effort' ? 'low' : 'true');
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1][0][0].form).toMatchObject(expected);
+    await finish();
+    const prefs = readWorkerCreationPrefs();
+    expect(readWorkerRolePrefs(prefs, owner).memory.tester?.modelSelectionByHost).toBeUndefined();
+    expect(prefs.modelSelectionByHost?.[workerModelSelectionScope(owner, 'local')]).toBeUndefined();
+    expect(JSON.stringify(prefs)).not.toContain('modelSettingsEdited');
+  });
 
   it('applies a late Lead model to an unconfigured team member', async () => {
     setUpNewTaskFavorites('late-team-lead-model');
@@ -3937,6 +3985,38 @@ describe('CreateWorkerPopover', () => {
         ? { task: initialTask, permission: 'auto' }
         : { task: previousTask });
       expect(workerPermissionOverride(hostPrefs, owner)).toBeNull();
+    });
+
+    it('keeps an edited team setting when remote role preferences arrive', async () => {
+      const owner = 'remote-team-edited-settings';
+      setUpNewTaskFavorites(owner);
+      const currentModel = model('claude-opus-4-7', ['low', 'high'], 'high');
+      const remoteRoles = Promise.withResolvers<ReturnType<typeof toRemoteWorkerRoles>>();
+      const invoke = vi.fn(async (_device: string, channel: string) =>
+        channel === 'maker:worker-roles:get' ? remoteRoles.promise : { ok: true });
+      useRemote(invoke);
+      mocks.modelsByAgent['claude-code'] = [currentModel];
+      mocks.capabilitiesByAgent['claude-code'] = { availableModels: [currentModel], supportsOrcaWorkerPermissionMode: true };
+      const editDraft: WorkerTeamDraft = {
+        pinnedDevices: [], customRoles: [],
+        members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), agent: 'claude-code', selectedRole: 'reviewer',
+          model: currentModel.id, effort: 'low', modelSettingsEdited: true, awaitingRolePreferences: true } }],
+      };
+      render(<CreateWorkerPopover open deviceId="device-a" leadSessionId="lead" projectSelectionEnabled={false}
+        onClose={vi.fn()} onCreate={vi.fn()} appendTeam={{ id: 'remote-edited-settings', existingMembers: [] }}
+        appendTeamLimits={{ activeCount: 1, hardLimit: 5 }}
+        teamEnable={{ leadName: 'Lead', editDraft, onSubmit: vi.fn() }} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+      expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+      const hostPrefs = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
+        role: 'reviewer', task: 'Review the deployment',
+        model: { scope: workerModelSelectionScope(owner, 'local'), selection: {
+          agent: 'claude-code', agentDeviceId: null, model: currentModel.id, providerId: null, fast: false, effort: 'high',
+        } },
+      });
+      await act(async () => remoteRoles.resolve(toRemoteWorkerRoles(hostPrefs, owner)));
+      await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' }).value).toBe('Review the deployment'));
+      expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
     });
 
     it('third review: does not overwrite a newer Host task when appending a member without instructions', async () => {
