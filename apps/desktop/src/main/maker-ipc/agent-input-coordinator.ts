@@ -306,7 +306,7 @@ export interface AgentInputSendOpts {
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
-    onReopenQuotaDispatching?(): void;
+    setReopenQuotaOfferCaptured?(captured: boolean): void;
     liveQuotaOnly?: true;
     reopenQuota?: true;
     signal: AbortSignal;
@@ -678,7 +678,7 @@ interface ActiveTurn {
   providerGroupReconnect?: AutoResumeInfo;
   reconnectRecovery?: AbortController;
   liveQuotaSendPending?: boolean;
-  quotaReopenDispatching?: boolean;
+  reopenQuotaOfferCaptured?: boolean;
   schedulerAccepted?: boolean;
   stopped?: boolean;
 }
@@ -2393,8 +2393,7 @@ export class AgentInputCoordinator {
     const liveQuotaSendPending = state.activeTurn?.liveQuotaSendPending === true;
     const automaticOrigin = isAutomaticOriginItem(item)
       || (liveQuotaSendPending && !!item.sourcePlugin && !isManualSchedulerContinuation(item));
-    const queuesBehindQuotaReopen = state.activeTurn?.quotaReopenDispatching === true
-      && this.isSharedReconnectPending(sessionId) && !isUiContinuationItem(item);
+    const queuesBehindQuotaReopen = state.activeTurn?.reopenQuotaOfferCaptured === true && !isUiContinuationItem(item);
     const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
     if (!automaticOrigin) state.orcaReportsStopped = false;
@@ -7063,7 +7062,7 @@ export class AgentInputCoordinator {
           ...(!existingReconnect ? { liveQuotaOnly: true as const } : {}),
           ...(reopenQuota ? {
             reopenQuota: true as const,
-            onReopenQuotaDispatching: () => { active.quotaReopenDispatching = true; },
+            setReopenQuotaOfferCaptured: captured => { active.reopenQuotaOfferCaptured = captured; },
           } : {}),
           ...(liveQuotaRecovery ? {
             liveQuota: liveQuotaRecovery,
