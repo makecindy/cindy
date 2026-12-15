@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   uploadImage: vi.fn(),
   claimPatchableOpener: vi.fn((): string | null => null),
   advanceRoundAnchor: vi.fn(),
+  claimRoundAnchor: vi.fn(),
   resolveGroupTopicReplyAnchor: vi.fn(),
   resolveMediaUrl: vi.fn((): string | null => null),
 }));
