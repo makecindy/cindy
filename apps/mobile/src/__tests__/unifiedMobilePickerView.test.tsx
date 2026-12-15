@@ -4,6 +4,11 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UnifiedModelPickerView } from '@/session/UnifiedModelPickerView';
 import { UnifiedModelPickerView as IosModelPickerView } from '@/session/UnifiedModelPickerView.ios';
+const rail = vi.hoisted(() => ({
+  screen: { width: 1280, height: 900 },
+  handlers: new Map<string, { onLayout?: (event: unknown) => void; onScroll?: (event: unknown) => void }>(),
+  scrollTo: vi.fn(),
+}));
 const virtualList = vi.hoisted(() => ({ scrollToOffset: vi.fn(), scrollToIndex: vi.fn(), props: null as any }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async () => {
@@ -11,7 +16,14 @@ vi.mock('react-native', async () => {
   const View = ({ children, accessibilityElementsHidden, pointerEvents, accessibilityValue, accessibilityLabel, testID }: any) => el('div', { 'aria-hidden': accessibilityElementsHidden, 'data-pointer-events': pointerEvents, 'data-quota': accessibilityValue?.now, 'aria-label': accessibilityLabel, 'data-testid': testID }, children);
   return {
     Platform: { OS: "android" },
-    View, ScrollView: View,
+    Dimensions: { get: () => rail.screen },
+    View,
+    ScrollView: ({ ref, testID, onLayout, onScroll, ...props }: any) => {
+      const isTabRail = testID === 'modelSheet.subTabs';
+      if (isTabRail) rail.handlers.set(testID, { onLayout, onScroll });
+      useImperativeHandle(ref, () => ({ scrollTo: isTabRail ? rail.scrollTo : vi.fn() }), [isTabRail]);
+      return el(View, { ...props, testID });
+    },
     FlatList: ({
       ref,
       testID,
@@ -41,7 +53,10 @@ vi.mock('react-native', async () => {
       );
     },
 
-    Pressable: ({ children, onPress, disabled, accessibilityLabel, testID }: any) => el('button', { onClick: onPress, disabled, 'aria-label':accessibilityLabel, 'data-testid':testID }, children),
+    Pressable: ({ children, onPress, disabled, accessibilityLabel, testID, onLayout }: any) => {
+      if (testID?.startsWith('modelSheet.subTabs.')) rail.handlers.set(testID, { onLayout });
+      return el('button', { onClick: onPress, disabled, 'aria-label': accessibilityLabel, 'data-testid': testID }, children);
+    },
     Keyboard: { dismiss: vi.fn() },
     StyleSheet: { create: (styles: any) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
@@ -146,6 +161,9 @@ vi.mock('@/theme', async () => {
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 beforeEach(() => {
+  rail.screen = { width: 1280, height: 900 };
+  rail.handlers.clear();
+  rail.scrollTo.mockReset();
   virtualList.scrollToOffset.mockReset();
   virtualList.scrollToIndex.mockReset();
   virtualList.props = null;
@@ -1176,6 +1194,91 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(onSelectHarness).toHaveBeenCalledOnce();
   },
 );
+
+function mountTabRail() {
+  const id = 'modelSheet.subTabs';
+  const onQuery = vi.fn();
+  const onSelect = vi.fn();
+  const onFilter = vi.fn();
+  const tabs = ['all', 'anthropic', 'openai', 'google', 'deepseek'].map(key => ({ key, label: key }));
+  const render = (active = 'deepseek', query = '') => act(() => root.render(createElement(UnifiedModelPickerView, {
+    visible: true, testID: 'modelSheet', title: 'Models', query, onQuery, filter: 'provider', onFilter,
+    filters: [], groups: [], subTabs: query ? undefined : { label: 'Brands', active, tabs, onSelect },
+  } as any)));
+  const layout = (name: string, x: number, width: number, y = 0) => act(() => {
+    rail.handlers.get(name)?.onLayout?.({ nativeEvent: { layout: { x, y, width, height: 30 } } });
+  });
+  const offset = (x: number) => act(() => {
+    rail.handlers.get(id)?.onScroll?.({ nativeEvent: { contentOffset: { x, y: 0 } } });
+  });
+  render();
+  return {
+    render, onSelect, onFilter, onQuery, offset,
+    resize: (width: number) => layout(id, 0, width),
+    measure: (y = 0) => { layout(id + '.all', 20, 68, y); layout(id + '.deepseek', 396, 120, y); },
+  };
+}
+
+it('keeps the selected brand in view as the Android tablet sheet narrows, without changing the filter', () => {
+  const picker = mountTabRail();
+  picker.measure();
+  picker.resize(560);
+  expect(rail.scrollTo).not.toHaveBeenCalled();
+  picker.resize(280);
+  expect(rail.scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 236, animated: false });
+  picker.offset(236);
+  picker.render('all');
+  expect(rail.scrollTo).toHaveBeenLastCalledWith({ x: 20, animated: false });
+  expect(picker.onFilter).not.toHaveBeenCalled();
+  expect(picker.onSelect).not.toHaveBeenCalled();
+});
+
+it('reveals the active brand on a fresh rail after clearing a typed model search', () => {
+  const picker = mountTabRail();
+  picker.resize(280);
+  picker.measure();
+  picker.offset(236);
+  const input = host.querySelector('input')!;
+  act(() => {
+    input.value = 'gpt';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(picker.onQuery).toHaveBeenLastCalledWith('gpt');
+  picker.render('deepseek', 'gpt');
+  expect(host.querySelector('[data-testid="modelSheet.subTabs"]')).toBeNull();
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid="modelSheet.search.clear"]')!.click());
+  expect(picker.onQuery).toHaveBeenLastCalledWith('');
+  rail.scrollTo.mockClear();
+  picker.render();
+  picker.resize(280);
+  expect(rail.scrollTo).not.toHaveBeenCalled();
+  picker.measure();
+  expect(rail.scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 236, animated: false });
+  expect(picker.onSelect).not.toHaveBeenCalled();
+});
+
+it('allows manual browsing of the sub-tabs and ignores unchanged viewport measurements', () => {
+  const picker = mountTabRail();
+  picker.resize(280);
+  picker.measure();
+  rail.scrollTo.mockClear();
+  picker.offset(12);
+  picker.render();
+  picker.resize(280);
+  picker.measure(10);
+  expect(rail.scrollTo).not.toHaveBeenCalled();
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid="modelSheet.subTabs.all"]')!.click());
+  expect(picker.onSelect).toHaveBeenCalledExactlyOnceWith('all');
+});
+
+it('does not reposition the rail on an Android phone', () => {
+  rail.screen = { width: 390, height: 844 };
+  const picker = mountTabRail();
+  picker.resize(390);
+  picker.measure();
+  picker.resize(280);
+  expect(rail.scrollTo).not.toHaveBeenCalled();
+});
 
 it('renders Android 3-tier speed in its own group with selected state, gates resetScopeHint on canReset, and keeps subTabs in detail view', async () => {
   const row = {

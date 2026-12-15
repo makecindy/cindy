@@ -23,7 +23,7 @@ import {
   X,
   Zap,
 } from "lucide-react-native";
-import { Pressable, FlatList, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Dimensions, Pressable, FlatList, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
@@ -77,6 +77,51 @@ const EMPTY_MODEL_ITEMS: readonly never[] = [];
 const extractModelItemKey = (item: { key: string }) => item.key;
 
 type PickerStyles = ReturnType<typeof makeStyles>;
+
+function useTabletSubTabRail(active: string | undefined) {
+  const rail = useRef<ScrollViewInstance | null>(null);
+  const viewport = useRef({ width: 0, offset: 0 });
+  const frames = useRef(new Map<string, LayoutRectangle>());
+  const attach = useCallback((view: ScrollViewInstance | null) => {
+    rail.current = view;
+    if (!view) {
+      frames.current.clear();
+      viewport.current = { width: 0, offset: 0 };
+    }
+  }, []);
+  const reveal = useCallback(() => {
+    const frame = active ? frames.current.get(active) : undefined;
+    const { width, offset } = viewport.current;
+    if (!rail.current || !frame || frame.width <= 0 || width <= 0) return;
+    const right = frame.x + frame.width;
+    const x = frame.x < offset || frame.width > width ? frame.x : Math.max(offset, right - width);
+    if (Math.abs(x - offset) < 0.5) return;
+    viewport.current.offset = x;
+    rail.current.scrollTo({ x, animated: false });
+  }, [active]);
+  useEffect(reveal, [reveal]);
+
+  return {
+    attach,
+    resize(width: number) {
+      if (Platform.OS !== "android") return;
+      const screen = Dimensions.get("screen");
+      const next = Math.min(screen.width, screen.height) >= 600 ? width : 0;
+      if (viewport.current.width === next) return;
+      viewport.current.width = next;
+      reveal();
+    },
+    scroll(offset: number) {
+      viewport.current.offset = offset;
+    },
+    measure(key: string, frame: LayoutRectangle) {
+      const previous = frames.current.get(key);
+      if (previous?.x === frame.x && previous.width === frame.width) return;
+      frames.current.set(key, frame);
+      if (key === active) reveal();
+    },
+  };
+}
 
 const AndroidModelRow = memo(function AndroidModelRow({
   row,
@@ -775,8 +820,13 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     ) : tab.providerMark ? (
       <MobileProviderMark {...tab.providerMark} color={ink} />
     ) : null;
+  const subTabRail = useTabletSubTabRail(p.visible && !searching ? activeSubTab : undefined);
   const subTabs = p.subTabs && !searching ? (
     <ScrollView
+      ref={subTabRail.attach}
+      onLayout={event => subTabRail.resize(event.nativeEvent.layout.width)}
+      onScroll={event => subTabRail.scroll(event.nativeEvent.contentOffset.x)}
+      scrollEventThrottle={32}
       accessibilityLabel={p.subTabs.label}
       contentContainerStyle={styles.subTabs}
       horizontal
@@ -791,6 +841,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         return (
           <Pressable
             key={tab.key}
+            onLayout={event => subTabRail.measure(tab.key, event.nativeEvent.layout)}
             accessibilityLabel={tab.label}
             accessibilityRole="button"
             accessibilityState={{ selected, disabled: p.busy }}
