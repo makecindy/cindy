@@ -1161,6 +1161,7 @@ function CreateWorkerPopoverForm({
       !open
       || !prefsRestored
       || executionDeviceId
+      || selectedBotKey
       || interactedRef.current
       || modelSelectionChosenRef.current
       || draft.modelSettingsEdited
@@ -1171,7 +1172,7 @@ function CreateWorkerPopoverForm({
     if (!currentLead) return;
     appliedLeadModelKeyRef.current = leadModelKey;
     applyLeadModelDefaultRef.current(currentLead, leadAgentDeviceIdRef.current);
-  }, [draft.modelSettingsEdited, executionDeviceId, leadModelKey, open, prefsRestored]);
+  }, [draft.modelSettingsEdited, executionDeviceId, leadModelKey, open, prefsRestored, selectedBotKey]);
 
   const permissionRequest = useCallback(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
     const api = window.electronAPI;

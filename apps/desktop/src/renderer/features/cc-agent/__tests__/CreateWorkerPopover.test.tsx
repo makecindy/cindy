@@ -1086,6 +1086,62 @@ describe('CreateWorkerPopover', () => {
     expect(JSON.stringify(prefs)).not.toContain('modelSettingsEdited');
   });
 
+  it.each(['plugin engine', 'model group'] as const)('keeps the companion default in a team request when the Lead uses a %s', async route => {
+    setUpNewTaskFavorites('companion-default-team');
+    const bot = { id: 'companion-default-worker', name: 'Writing buddy', avatar: '✍️', avatarColor: 'violet' };
+    const leadSessionId = 'companion-default-lead';
+    const enableOrca = vi.fn(async (_leadId: string, _options: Parameters<typeof window.electronAPI.maker.enableOrca>[1]) => ({
+      workerId: 'worker-companion-default', workerSessionId: 'session-companion-default', dispatched: false,
+    }));
+    Object.assign(window.electronAPI, {
+      maker: { ...window.electronAPI.maker, enableOrca },
+      localDb: {
+        ...window.electronAPI.localDb,
+        bots: { list: async () => [bot] },
+        orcaWorkflows: {
+          ...window.electronAPI.localDb.orcaWorkflows,
+          listWorkersByLeads: async () => ({ [leadSessionId]: [] }),
+          getByLeadSession: async () => null,
+        },
+      },
+    });
+    await ensureBotProfilesLoaded(true);
+    mocks.modelGroupsConfig = { routes: [{
+      id: 'team-lead-group', name: 'Lead group', strategy: 'priority',
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'codex/gpt-5.5' }],
+    }], sourceRoutes: [] };
+    const props = {
+      open: true, leadSessionId, leadName: 'Lead', eligible: true, viewId: 'companion-default-team',
+      onClose: vi.fn(), onCreate: vi.fn(), onFirstCreated: vi.fn(), enableFirst: createOrcaEnableRequest(),
+      projectSelectionEnabled: false, pluginEnginesEnabled: true,
+    };
+    const view = render(<OrcaTeamEnableDialog {...props} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(picker.getByRole('radio', { name: bot.name }));
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    const leadModel = route === 'plugin engine'
+      ? { agent: 'acp', model: 'dsh-pro', providerId: 'acp-plugin:dsh-acp:dsh' } as const
+      : { agent: 'codex', model: 'codex/gpt-5.5', modelGroup: 'team-lead-group' } as const;
+    view.rerender(<OrcaTeamEnableDialog {...props} leadModel={leadModel} />);
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(enableOrca).toHaveBeenCalledOnce());
+    const [leadId, options] = enableOrca.mock.calls[0];
+    expect(leadId).toBe(leadSessionId);
+    expect(options).toMatchObject({ botId: bot.id, model: '' });
+    expect(options).not.toHaveProperty('modelGroup');
+    expect(options.workerAgent).not.toBe('acp');
+  });
+
+  it('keeps SSH Worker creation in single mode even when team creation is available', () => {
+    render(<CreateWorkerPopover open sshRemote leadSessionId="ssh-lead" onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', onSubmit: vi.fn() }} />);
+    expect(screen.queryByRole('radio', { name: 'orca.teamMode.team' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'orca.createWorker.submit' })).toBeTruthy();
+  });
+
   it('applies a late Lead model to an unconfigured team member', async () => {
     setUpNewTaskFavorites('late-team-lead-model');
     const fallback = model('codex/gpt-5.5');
