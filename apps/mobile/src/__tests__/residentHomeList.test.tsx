@@ -238,7 +238,7 @@ it.each([
 }) => {
   state.platform = 'android';
   state.segments = ['sessions', '[sessionId]'];
-  state.width = 840; // 760 dp of safe content: wide enough, but caps the visible sidebar at 360 dp.
+  state.width = 840;
   let layout: ReturnType<typeof useSessionPaneLayout>;
   let preference: ReturnType<typeof useSessionSidebarWidthPreference>;
   function Probe() {
