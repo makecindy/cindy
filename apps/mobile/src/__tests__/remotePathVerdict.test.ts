@@ -205,4 +205,23 @@ describe('remotePathVerdict', () => {
       vi.useRealTimers();
     }
   });
+  it('notifies a newly failing path at its own deadline even when a longer sweep is already scheduled', async () => {
+    vi.useFakeTimers();
+    try {
+      const failing = vi.fn(async (): Promise<RemotePathStatResult> => { throw new Error('offline'); });
+      for (let i = 0; i < 3; i += 1) {
+        await verifyRemotePathCached('dev', '/w', '/w/long', failing);
+        vi.advanceTimersByTime(300_000);
+      }
+      await verifyRemotePathCached('dev', '/w', '/w/long', failing);
+      const listener = vi.fn();
+      subscribeRemotePathVerdictChange(listener, remotePathVerdictKey('dev', '/w', '/w/short'));
+      await verifyRemotePathCached('dev', '/w', '/w/short', failing);
+      listener.mockClear();
+      vi.advanceTimersByTime(30_001);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

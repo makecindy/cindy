@@ -8541,6 +8541,46 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     }
   });
 
+  it('applies refreshed fields to carried teammate tasks unless a live patch is newer', () => {
+    const teammate = { id: 'bot-1', name: 'Helper' };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
+      session('s-carried', {
+        title: 'Old title', source: 'bot', taskTeammate: teammate,
+        createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
+      }),
+      session('s-patched', {
+        title: 'Old patched', source: 'bot', taskTeammate: teammate,
+        createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
+      }),
+    ]);
+    const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-patched',
+      patch: { title: 'Live title', updatedAt: '2026-12-15T00:09:00Z' },
+    });
+    const applied = remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      'dev-1',
+      'Mac Studio',
+      [
+        session('s-carried', {
+          title: 'Fresh title', source: 'bot', taskTeammate: teammate,
+          createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:05:00Z',
+        }),
+        session('s-patched', {
+          title: 'Stale title', source: 'bot', taskTeammate: teammate,
+          createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:01:00Z',
+        }),
+      ],
+      new Set(['s-carried', 's-patched']),
+      membershipEpoch,
+    );
+    expect(applied).toBe(true);
+    const rows = remoteSessionStore.getSessions();
+    expect(rows.find((row) => row.id === 's-carried')?.title).toBe('Fresh title');
+    expect(rows.find((row) => row.id === 's-carried')?.updatedAt).toBe('2026-12-15T00:05:00Z');
+    expect(rows.find((row) => row.id === 's-patched')?.title).toBe('Live title');
+  });
+
   it('batches MAKER_EVENT_BATCH_CHANNEL notifications and merges teammate enrichment without clobbering live patches', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
       session('s-live', {

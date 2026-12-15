@@ -56,6 +56,7 @@ function capMapSize(map: Map<string, unknown>, cap: number): void {
 const changeListeners = new Set<(key: string) => void>();
 const keyedListeners = new Map<string, Set<(key: string) => void>>();
 let staleTimer: ReturnType<typeof setTimeout> | null = null;
+let staleTimerDeadline = Number.POSITIVE_INFINITY;
 
 export function subscribeRemotePathVerdictChange(
   listener: (key: string) => void,
@@ -117,9 +118,15 @@ export function peekRemotePathVerdictForRender(
 }
 
 function scheduleStaleSweep(delayMs: number): void {
-  if (staleTimer !== null) return;
+  const deadline = Date.now() + Math.max(1, delayMs);
+  if (staleTimer !== null) {
+    if (staleTimerDeadline <= deadline) return;
+    clearTimeout(staleTimer);
+  }
+  staleTimerDeadline = deadline;
   staleTimer = setTimeout(() => {
     staleTimer = null;
+    staleTimerDeadline = Number.POSITIVE_INFINITY;
     const now = Date.now();
     let earliest = Number.POSITIVE_INFINITY;
     const expired: string[] = [];
@@ -207,6 +214,7 @@ export function _clearRemotePathVerdictCache(): void {
     clearTimeout(staleTimer);
     staleTimer = null;
   }
+  staleTimerDeadline = Number.POSITIVE_INFINITY;
   changeListeners.clear();
   keyedListeners.clear();
 }

@@ -4334,6 +4334,18 @@ export const remoteSessionStore = {
         nextSessions.push(session);
         continue;
       }
+      if (
+        membershipUnchanged
+        && carriedTeammateIds?.has(session.id)
+        && sessionPendingWrites.pendingFields(session.id).length === 0
+        && !(Date.parse(session.updatedAt) > Date.parse(matched.updatedAt))
+      ) {
+        nextSessions.push(preserveSessionRuntimeFields(
+          stamp(matched, deviceId, resolvedDeviceName),
+          session,
+        ));
+        continue;
+      }
       const nextTeammate = matched.taskTeammate;
       const teammateChanged = nextTeammate !== undefined
         && (
