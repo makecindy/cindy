@@ -19,7 +19,7 @@ const HISTORY_MAX_PAGES = 40;
 
 export interface ClaudeHistoryOrigin {
   agentDeviceId: string | null;
-  providerId?: string;
+  providerId: string | null;
 }
 
 type HistoryRow = Pick<Message, 'role' | 'content' | 'createdAt' | 'agentKind' | 'agentMeta'>;
@@ -46,7 +46,7 @@ export function traceClaudeHistoryOrigin(
       if (fromAgentDeviceId !== null && typeof fromAgentDeviceId !== 'string') return { origin: null, settled: true };
       origin = {
         agentDeviceId: fromAgentDeviceId,
-        ...(typeof fromProviderId === 'string' ? { providerId: fromProviderId } : {}),
+        providerId: typeof fromProviderId === 'string' ? fromProviderId : null,
       };
     } else if (boundary.resumed !== true) {
       return { origin, settled: true };
@@ -60,7 +60,7 @@ export async function findClaudeHistoryOrigin(
   currentAgentDeviceId: string | null,
   startedAtMs = 0,
 ): Promise<ClaudeHistoryOrigin | null> {
-  let origin: ClaudeHistoryOrigin = { agentDeviceId: currentAgentDeviceId };
+  let origin: ClaudeHistoryOrigin = { agentDeviceId: currentAgentDeviceId, providerId: null };
   let before: string | undefined;
   for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
     const rows = await listMessagesFor(sessionId, { limit: HISTORY_PAGE_ROWS, ...(before ? { before } : {}) });

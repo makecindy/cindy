@@ -59,6 +59,11 @@ describe('findClaudeHistoryOrigin', () => {
     });
   });
 
+  it('keeps the default connection that the original computer used', async () => {
+    serve([row('user'), row('assistant'), moved('mini', 'office', { fromProviderId: null, toProviderId: 'office-only' }), row('user')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toEqual({ agentDeviceId: 'mini', providerId: null });
+  });
+
   it('returns the computer that hosts the task when the history began there', async () => {
     serve([row('user'), row('assistant'), moved(null, 'office'), row('user')]);
     await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: null });

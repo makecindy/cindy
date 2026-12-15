@@ -65,6 +65,14 @@ describe('useClaudeSessionOwnerRecovery', () => {
     });
   });
 
+  it('returns to the default connection instead of the one that was refused', async () => {
+    mocks.findOrigin.mockResolvedValue({ agentDeviceId: 'mini', providerId: null });
+    const { result, pick } = setup({ session: { ...session, providerId: 'office-only' } as Session });
+    await waitFor(() => expect(result.current.switchBack).not.toBeNull());
+    await act(async () => expect(await result.current.switchBack!.onSwitch()).toBe(true));
+    expect(pick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId: null, agentDeviceId: 'mini' }));
+  });
+
   it('reports a switch that did not happen so the message is not sent', async () => {
     const { result } = setup({ pick: { current: vi.fn(async () => false) } });
     await waitFor(() => expect(result.current.switchBack).not.toBeNull());
@@ -76,7 +84,7 @@ describe('useClaudeSessionOwnerRecovery', () => {
     [null, 'chat.errorBanner.claudeSessionOwnerSwitchBackLocal'],
     ['task-host', 'chat.errorBanner.claudeSessionOwnerSwitchBack:name-of-task-host'],
   ])('names the computer that hosts the task (%s)', async (taskDeviceId, label) => {
-    mocks.findOrigin.mockResolvedValue({ agentDeviceId: null });
+    mocks.findOrigin.mockResolvedValue({ agentDeviceId: null, providerId: null });
     const { result } = setup({ taskDeviceId });
     await waitFor(() => expect(result.current.switchBack?.label).toBe(label));
   });

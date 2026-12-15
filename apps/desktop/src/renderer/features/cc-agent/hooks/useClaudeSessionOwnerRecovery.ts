@@ -55,7 +55,6 @@ export function useClaudeSessionOwnerRecovery({
   }, [originKey, sessionId, agentDeviceId, startedAtMs]);
   const origin = found && found.key === originKey ? found.origin : null;
 
-  const providerId = origin?.providerId ?? session?.providerId ?? 'anthropic';
   const model = session?.model;
   const effort = session?.effort;
   const fastMode = session?.fastMode;
@@ -69,7 +68,7 @@ export function useClaudeSessionOwnerRecovery({
       onSwitch: async () => {
         const applied = await pick.current?.({
           agent: 'claude-code',
-          providerId,
+          providerId: origin.providerId,
           modelId: model,
           ...(effort ? { effort } : {}),
           ...(fastMode !== undefined ? { fastMode } : {}),
@@ -79,7 +78,7 @@ export function useClaudeSessionOwnerRecovery({
         return applied;
       },
     };
-  }, [origin, model, effort, fastMode, providerId, taskDeviceId, locationName, pick, t]);
+  }, [origin, model, effort, fastMode, taskDeviceId, locationName, pick, t]);
 
   const unsentTurn = useMemo(
     () => (active && copySupported ? findClaudeUnsentTurn(messages) : null),
