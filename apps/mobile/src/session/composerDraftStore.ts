@@ -122,7 +122,9 @@ export function discardDetachedComposerSend(sessionId: string, clientId: string,
   return enqueueStorageOperation(id, async () => {
     guard();
     if (draftSends.get(id)?.clientId !== clientId) return;
-    const document = documentDrafts.get(id) ?? emptyComposerDocument();
+    const stored = documentDrafts.has(id) ? undefined : await readStoredDraftDocument(id);
+    guard();
+    const document = documentDrafts.get(id) ?? stored?.document ?? emptyComposerDocument();
     const done = { clientId };
     const serialized = serializeDraftDocument(id, document, done);
     if (detachedDraftBackups.has(id)) {

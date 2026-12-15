@@ -456,6 +456,57 @@ describe('composerDraftStore', () => {
     expect(JSON.parse(store.get(primaryKey)!)).toMatchObject(updated);
   });
 
+  it.each([
+    ['primary', 'latest B'],
+    ['backup', 'latest B'],
+    ['primary', ''],
+  ] as const)('deletes a failed send before its %s draft finishes hydrating without discarding %j', async (location, draft) => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const session = 's1';
+    const current = textComposerDocument(draft);
+    const failed = {
+      accountId: 'account-a', deviceId: 'device-a',
+      item: { sessionId: session, clientId: 'send-a', text: 'message A' },
+      draftHandoff: { before: textComposerDocument('message A'), after: emptyComposerDocument(), detached: true },
+    } as DurableOutboxRecord;
+    const primaryKey = drafts.__testing.documentStorageKeyForSession(session);
+    const backupKey = 'xdt.mobileComposerDetachedDraft.v1.s1';
+    const key = location === 'primary' ? primaryKey : backupKey;
+    const journal = JSON.stringify({ ...current, draftEditedAt: 3000, pendingSend: { clientId: 'send-a', recovery: failed } });
+    store.set(key, journal);
+
+    expect(await drafts.readDetachedComposerSend(session, 'account-a', 'device-a')).toEqual(failed);
+    expect(drafts.readComposerDocumentDraftSync(session)).toBeNull();
+    let resumeRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { resumeRead = resolve; });
+    vi.mocked(storage.getItem).mockImplementationOnce(async (requestedKey) => {
+      const captured = store.get(requestedKey) ?? null;
+      await readGate;
+      return captured;
+    });
+    const unfinishedRead = drafts.readComposerDocumentDraft(session);
+    try {
+      await drafts.discardDetachedComposerSend(session, 'send-a', () => {});
+      await drafts.flushComposerDraftWrites(session);
+      expect(store.has(backupKey)).toBe(false);
+      expect(JSON.parse(store.get(primaryKey)!)).toEqual({
+        ...current, draftEditedAt: 3000, pendingSend: { clientId: 'send-a' },
+      });
+      expect(await drafts.readDetachedComposerSend(session, 'account-a', 'device-a')).toBeUndefined();
+    } finally {
+      resumeRead();
+      await unfinishedRead;
+    }
+
+    // reset-modules: cold launch after leaving must read only the updated draft envelope
+    vi.resetModules();
+    const restarted = await import('@/session/composerDraftStore');
+    expect(await restarted.readComposerDocumentDraft(session)).toEqual(current);
+    expect(await restarted.readDetachedComposerSend(session, 'account-a', 'device-a')).toBeUndefined();
+  });
+
   it('rehydrates the original local draft edit time without restamping the recovered draft', async () => {
     const drafts = await import('@/session/composerDraftStore');
     const { textComposerDocument } = await import('@/session/composerDocument');

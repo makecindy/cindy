@@ -3989,10 +3989,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       quoteHydration,
       readComposerDocumentDraft(sessionId),
       readComposerDraft(sessionId),
-      recoveredSendAt !== undefined && deviceId ? readSyncedComposerDraft(deviceId, sessionId) : undefined,
       recoveredSendAt,
-    ])).then(([, storedDocument, storedDraft, , recoveredSendAt]) => {
+    ])).then(async ([, storedDocument, storedDraft, recoveredSendAt]) => {
       if (cancelled || appliedRouteDraftRef.current !== key || !isMobileAuthOwnerCurrent(draftOwner)) return;
+      if (deviceId && (recoveredSendAt !== undefined
+        || (storedDocument && composerDraftEditedAt(storedDocument) !== undefined)
+        || composerDraftEditedAt(composerDocumentRef.current) !== undefined)) {
+        await readSyncedComposerDraft(deviceId, sessionId);
+        if (cancelled || appliedRouteDraftRef.current !== key || !isMobileAuthOwnerCurrent(draftOwner)) return;
+      }
       finished = true;
       const hydratedQuotes = [...getQuotes(sessionId)];
       const fallbackText = storedDraft ?? routeDraft ?? '';
@@ -4028,7 +4033,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       }
       clearQuotes(sessionId);
-      if (recoveredSendAt !== undefined && deviceId) {
+      if (deviceId && (recoveredSendAt !== undefined || draftEditedAt !== undefined)) {
         preserveRecoveredLocalDraft(deviceId, sessionId, composerDocumentProjectedText(nextDocument), recoveredSendAt, draftEditedAt);
       }
       applyComposerDocument(nextDocument, { preserveEditedAt: true });
