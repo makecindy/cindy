@@ -741,6 +741,8 @@ function sameMapEntries<V>(
   return a === b || (!!a && !!b && mapContentEqual(a, b, valueEqual));
 }
 
+export type MobileFollowRequest = { itemKey: string | null; stage: 'send' | 'saved' };
+
 export function MessageRenderer({
   boundByokLoginEngine,
   modelProviders,
@@ -852,7 +854,7 @@ export function MessageRenderer({
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
   focusedRequestKey?: number | string | null;
-  followLatestRequestKey?: number | string | null;
+  followLatestRequestKey?: number | string | MobileFollowRequest | null;
   items: readonly MobileMessageRenderItem[];
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
@@ -2395,6 +2397,11 @@ export function MessageRenderer({
   const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
   checkTurnTopAnchorRef.current = checkTurnTopAnchor;
   const followedLocalSendKeysRef = useRef(new Set<string>());
+  const userTookOverSendFollow = useCallback((itemKey: string) => {
+    const previous = previousFollowLatestRequestKeyRef.current;
+    return typeof previous === 'object' && previous?.itemKey === itemKey
+      && (isDraggingRef.current || (userScrollForOlderRef.current && !nearBottomRef.current));
+  }, []);
   useLayoutEffect(() => {
     if (!historyActive) return;
     const now = Date.now();
@@ -2405,6 +2412,7 @@ export function MessageRenderer({
       if (sentAt === null || now - sentAt >= LOCAL_SEND_FRESH_MS) continue;
       if (followedLocalSendKeysRef.current.has(item.key)) return;
       followedLocalSendKeysRef.current.add(item.key);
+      if (userTookOverSendFollow(item.key)) return;
       if (focusedItemKeyRef.current && lastAppliedFocusKeyRef.current !== focusRunKey) return;
       explicitBottomOverrideKeyRef.current = null;
       anchoredTurnTopKeyRef.current = null;
@@ -2412,7 +2420,7 @@ export function MessageRenderer({
       scrollToBottom();
       return;
     }
-  }, [focusRunKey, historyActive, listData, scrollToBottom]);
+  }, [focusRunKey, historyActive, listData, scrollToBottom, userTookOverSendFollow]);
 
   const handleFollowLatestRequest = useCallback((requestKey: unknown) => {
     if (requestKey === null || requestKey === undefined) return;
@@ -2435,9 +2443,11 @@ export function MessageRenderer({
       return;
     }
     if (previousFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
+    const superseded = typeof followLatestRequestKey === 'object' && followLatestRequestKey?.stage === 'saved'
+      && followLatestRequestKey.itemKey && userTookOverSendFollow(followLatestRequestKey.itemKey);
     previousFollowLatestRequestKeyRef.current = followLatestRequestKey;
-    handleFollowLatestRequest(followLatestRequestKey);
-  }, [historyActive, followLatestRequestKey, handleFollowLatestRequest]);
+    if (!superseded) handleFollowLatestRequest(followLatestRequestKey);
+  }, [historyActive, followLatestRequestKey, handleFollowLatestRequest, userTookOverSendFollow]);
 
   const beginLoadEarlier = useCallback(() => {
     if (!historyActiveRef.current || !onLoadEarlier) return;

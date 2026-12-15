@@ -309,6 +309,7 @@ import {
   COMPANION_AVATAR_SIZE,
   findLastUserMessageClientId,
   type CompanionQuoteOptions,
+  type MobileFollowRequest,
   type MobileMessageActionBusyKind,
   type MobileMessageDraft,
   type MobileMessageEditDraft,
@@ -1991,7 +1992,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pageMessageWorkLeaseRef.current?.update(pageHasMessageWork);
   }, [pageHasMessageWork]);
   const outboxSessionAliveRef = useRef<string | null>(sessionId);
-  const [messageListFollowLatestRequestKey, setMessageListFollowLatestRequestKey] = useState(0);
+  const [messageListFollowLatestRequestKey, setMessageListFollowLatestRequestKey] = useState<MobileFollowRequest | null>(null);
   const [bottomOverlayContentHeight, setBottomOverlayContentHeight] = useState(0);
   const [composerInputTop, setComposerInputTop] = useState(0);
   const [topOverlayHeight, setTopOverlayHeight] = useState(0);
@@ -6608,8 +6609,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   composerAnnotationsRef.current = composerAnnotations;
 
-  const requestMessageListFollowLatest = useCallback(() => {
-    setMessageListFollowLatestRequestKey((key) => key + 1);
+  const requestMessageListFollowLatest = useCallback((clientId?: string, stage: 'send' | 'saved' = 'send') => {
+    setMessageListFollowLatestRequestKey({ itemKey: clientId ? pendingSendItemKey(clientId) : null, stage });
   }, []);
 
   const handleBottomOverlayLayout = useCallback((event: LayoutChangeEvent) => {
@@ -7625,7 +7626,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ).agentReferences
         : serializeComposerDocument(hydratedDocumentAtSend).agentReferences;
     }
-    requestMessageListFollowLatest();
+    requestMessageListFollowLatest(outboxClientId);
     const useLocalOutbox = useDurableOutbox;
     if (useLocalOutbox) {
       try {
@@ -7786,7 +7787,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void maker.setPermissionMode(sessionId, restored).catch(() => undefined);
         }
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
-        requestMessageListFollowLatest();
+        requestMessageListFollowLatest(item.clientId, 'saved');
         } finally {
           handoff?.release(committed);
           if (!committed && record) await removeOutboxFiles(record).catch(() => undefined);
