@@ -5,6 +5,7 @@ export interface CollectedModelDiscoveryPages {
   complete: boolean;
 }
 
+const MAX_MODELS = 10_000;
 const NEXT_HINT = /^(next.*|has_?(more|next).*|.*cursor.*|.*page_?token.*)$/i;
 const PAGE_COUNT = /^(total_?pages|page_?count|pages|last_?page|num_?pages)$/i;
 const TOTAL = /^(total|total_?count|total_?items|total_?results|count_?total)$/i;
@@ -43,9 +44,14 @@ export async function collectModelDiscoveryPagesWithStatus(
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
+  const openRouterIds = isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password
+    ? new Set<string>() : undefined;
+  const recordCatalogId = openRouterIds && ((id: string) => {
+    if (openRouterIds.size < MAX_MODELS && id.trim()) openRouterIds.add(id);
+  });
   const append = (parsed: DiscoveredModel[]) => {
     for (const model of parsed) {
-      if (models.size >= 10_000) break;
+      if (models.size >= MAX_MODELS) break;
       const previous = models.get(model.id);
       models.set(model.id, previous ? {
         ...previous,
@@ -64,10 +70,11 @@ export async function collectModelDiscoveryPagesWithStatus(
   let current = origin;
   let complete = false;
   for (let count = 0; count < 100; count++) {
-    const parsed = parseModelsListResponse(page, endpoint);
+    const parsed = parseModelsListResponse(page, endpoint, recordCatalogId);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     append(parsed);
-    if (models.size >= 10_000) return partial();
+    const collected = openRouterIds?.size ?? models.size;
+    if (models.size >= MAX_MODELS || collected >= MAX_MODELS) return partial();
     if (!page || typeof page !== 'object' || Array.isArray(page)) { complete = true; break; }
     const data = page as Record<string, unknown>;
     const next = new URL(current);
@@ -83,14 +90,14 @@ export async function collectModelDiscoveryPagesWithStatus(
       try { resolved = new URL(link, current); } catch { break; }
       if (resolved.origin !== origin.origin || resolved.pathname !== origin.pathname || resolved.username || resolved.password) break;
       next.href = resolved.href;
-    } else if (data.has_more === true || hasUnfollowedPagination(data, models.size)) break;
+    } else if (data.has_more === true || hasUnfollowedPagination(data, collected)) break;
     else { complete = true; break; }
     if (visited.has(next.toString())) break;
     visited.add(next.toString());
     try { page = await fetchPage(next.toString()); } catch { break; }
     current = next;
   }
-  if (isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password) {
+  if (openRouterIds) {
     const speech = new URL(origin);
     speech.searchParams.set('output_modalities', 'speech');
     try {

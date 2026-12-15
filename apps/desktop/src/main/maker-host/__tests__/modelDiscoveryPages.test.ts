@@ -72,9 +72,44 @@ describe('model list pagination', () => {
     expect(result.complete).toBe(complete);
   });
 
+  const openRouter = 'https://openrouter.ai/api/v1/models';
+  const batch = { id: 'batch', endpoints: ['/api/v1/batches'] };
+  const mixed = { id: 'chat', endpoints: ['/api/v1/batches', '/api/v1/chat/completions'] };
+
+  it('counts OpenRouter batch-only IDs toward the catalog total without offering them', async () => {
+    const fetch = vi.fn(async () => ({ data: [] }));
+    const result = await collectModelDiscoveryPagesWithStatus({
+      data: [mixed, batch], total_count: 2, links: { next: null },
+    }, openRouter, fetch);
+    expect(result).toMatchObject({ complete: true, models: [{ id: 'chat' }] });
+    expect(fetch.mock.calls).toEqual([[`${openRouter}?output_modalities=speech`]]);
+  });
+
+  it('counts distinct IDs across OpenRouter pages even when a page has only batch models', async () => {
+    const result = await collectModelDiscoveryPagesWithStatus({ data: [batch], next: '?page=2' },
+      openRouter, async url => url.endsWith('?page=2')
+        ? { data: [mixed, { slug: 'other', endpoints: batch.endpoints }], total_count: 3 }
+        : { data: [] });
+    expect(result).toMatchObject({ complete: true, models: [{ id: 'chat' }] });
+  });
+
+  it.each([
+    ['missing row', [], ['chat', 'voice']],
+    ['duplicate batch ID', [batch], ['chat', 'voice']],
+    ['batch ID now interactive', [{ id: 'batch' }], ['chat', 'batch', 'voice']],
+    ['invalid IDs', [{ ...batch, id: '' }, { ...batch, id: ' ' }, { ...batch, id: 1 }, { endpoints: batch.endpoints }], ['chat', 'voice']],
+  ] as const)('keeps an incomplete OpenRouter catalog partial: %s', async (_reason, extra, expected) => {
+    const result = await collectModelDiscoveryPagesWithStatus({ data: [batch], next: '?page=2' },
+      openRouter, async url => url.endsWith('?page=2')
+        ? { data: [mixed, ...extra], total_count: 3 }
+        : { data: [{ id: 'voice', architecture: { output_modalities: ['speech'] } }] });
+    expect(result.complete).toBe(false);
+    expect(result.models?.map(model => model.id)).toEqual(expected);
+  });
+
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {
-    const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'] },
-      'https://openrouter.ai/api/v1/models', async () => { throw new Error('offline'); });
-    expect(result).toMatchObject({ complete: false, models: [{ id: 'one' }] });
+    const result = await collectModelDiscoveryPagesWithStatus({ data: [mixed, batch], total_count: 2 },
+      openRouter, async () => { throw new Error('offline'); });
+    expect(result).toMatchObject({ complete: false, models: [{ id: 'chat' }] });
   });
 });
