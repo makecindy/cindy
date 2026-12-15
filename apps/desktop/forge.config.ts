@@ -31,6 +31,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { managedHostBuild, stageManagedHost } from './forge-managed-host';
 import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
@@ -880,6 +881,12 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         path.join(__dirname, 'native', 'remote-desktop', 'linux-viewer-display.py'),
         path.join(destDir, 'linux-viewer-display.py'),
       );
+      const linuxAiVirtualDisplay = path.join(destDir, 'linux-ai-virtual-display.py');
+      fs.copyFileSync(
+        path.join(__dirname, 'native', 'remote-desktop', 'linux-ai-virtual-display.py'),
+        linuxAiVirtualDisplay,
+      );
+      fs.chmodSync(linuxAiVirtualDisplay, 0o755);
       fs.copyFileSync(
         path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-clipboard.py'),
         path.join(destDir, 'linux-gnome-clipboard.py'),
@@ -1069,6 +1076,30 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
     );
     if (result.error || result.status !== 0) throw new Error('Remote desktop capture build failed');
     fs.chmodSync(capture, 0o755);
+    const aiVirtualDisplay = path.join(destDir, 'cindy-ai-virtual-display');
+    const aiVirtualDisplayResult = spawnSync(
+      'xcrun',
+      [
+        'clang',
+        path.join(__dirname, 'native', 'remote-desktop', 'macos-ai-virtual-display.m'),
+        ...captureArch,
+        '-mmacosx-version-min=10.15',
+        '-fobjc-arc',
+        '-O2',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'CoreGraphics',
+        '-framework',
+        'ApplicationServices',
+        '-o',
+        aiVirtualDisplay,
+      ],
+      { stdio: 'inherit' },
+    );
+    if (aiVirtualDisplayResult.error || aiVirtualDisplayResult.status !== 0)
+      throw new Error('AI virtual display helper build failed');
+    fs.chmodSync(aiVirtualDisplay, 0o755);
   } else if (process.platform === 'win32' && platform === 'win32') {
     if (arch !== 'x64' && arch !== 'arm64')
       throw new Error('Unsupported Windows desktop architecture');
@@ -2017,6 +2048,13 @@ const config: ForgeConfig = {
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
           installMacDesktopWidgetsExtension(buildPath, opts.platform, opts.arch);
+          const managed = managedHostBuild(process.env.CINDY_FORGE_HANDOVER);
+          if (managed) {
+            const resources = packagedResourcesPath(buildPath, opts.platform);
+            await stageManagedHost(managed, resources, {
+              platform: opts.platform, arch: opts.arch, version: DESKTOP_PACKAGE_VERSION, region: CINDY_REGION,
+            }, () => _require('@electron/asar').extractFile(path.join(resources, 'app.asar'), path.join('.vite', 'build', 'index.js')));
+          }
         }
       } finally {
         removeCindySourceMetadata();

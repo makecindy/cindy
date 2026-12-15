@@ -640,6 +640,8 @@
     "copyLinkAction": "Aufgabenlink kopieren",
     "unpin": "Lösen",
     "pin": "Anheften",
+    "markAsUnread": "Als ungelesen markieren",
+    "markUnreadUnsupported": "Aktualisiere Cindy auf dem verbundenen Computer, um Aufgaben als ungelesen zu markieren.",
     "restore": "Aus Archiv wiederherstellen",
     "archive": "Archivieren",
     "deleteAction": "Aufgabe löschen",

@@ -48,7 +48,7 @@ import { GhostNotifySlot } from '../../../desktop/src/main/cindy-brain/notifySlo
 import { GhostBadgeSlot } from '../../../desktop/src/main/cindy-brain/badgeSlot.js';
 import { forgetGhostRecentUsage } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
-import { forgetGhostRecommendations, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { getDirDepositVault, getSaveDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
 import { PluginDownloadSlot } from '../../../desktop/src/main/cindy-brain/downloadSlot.js';
@@ -1481,9 +1481,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           throwHostPluginInstallError(result.rejection);
         }
         committed = true;
+        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
+        catch { log.warn('ghost update history unavailable'); }
         suspended.delete(id);
         runtime.resetFuse(id);
         await reconcile().catch(() => log.warn('plugin runtime reconciliation after update failed'));
+        publish('ghosts:recommendations-changed', {});
         return result.ghost;
       } finally {
         try { if (!committed && safeToResume) await restoreAfterRejectedChange(id); }

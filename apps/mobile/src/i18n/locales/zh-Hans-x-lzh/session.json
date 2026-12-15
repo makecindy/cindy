@@ -640,6 +640,8 @@
     "copyLinkAction": "录差事链接",
     "unpin": "去置顶",
     "pin": "居首",
+    "markAsUnread": "标为未阅",
+    "markUnreadUnsupported": "请更新所连电脑之 Cindy，乃可标为未阅。",
     "restore": "解封存",
     "archive": "封存",
     "deleteAction": "删差事",

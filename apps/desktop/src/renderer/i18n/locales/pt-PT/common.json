@@ -24629,7 +24629,7 @@
     "newTaskTeam": {
       "plannerTitle": "Nova tarefa · Configuração da equipa",
       "lead": "Lead",
-      "writeToLead": "Escrever ao Lead",
+      "writeToLead": "Escrever a primeira mensagem",
       "createTogether": "O envio da primeira mensagem cria a tarefa e a equipa",
       "members": "Membros da equipa: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
@@ -24803,9 +24803,9 @@
       "limitsUnavailable": "O limite de membros está indisponível.",
       "applyHardLimit": "Ao aplicar esta opção, excederia o limite de {{count}} membros. Adicione-os um a um se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipa atingido ({{count}}).",
-      "hardLimitWithResolution": "A equipa tem {{active}} membros e o limite é de {{limit}}. Arquive um membro ou aumente o limite nas definições.",
-      "reachesHardLimit": "Ao adicionar estes membros, a equipa atingirá o limite de {{count}}.",
-      "overHardLimit": "Ainda pode adicionar {{available}}. Retire {{excess}} deste rascunho. Arquive um membro ou aumente o limite nas definições.",
+      "hardLimitWithResolution": "O limite de {{limit}} foi atingido. A equipa tem atualmente {{active}} membros. Arquive um membro ou aumente o limite nas definições.",
+      "reachesHardLimit": "Ao adicionar estes membros, a equipa atingirá o limite de {{count}}. Para adicionar mais membros, aumente o limite nas definições.",
+      "overHardLimit": "Adicionar estes membros ultrapassaria o limite de {{limit}}. Ainda pode adicionar {{available}}. Retire {{excess}} do rascunho, arquive um membro ou aumente o limite nas definições.",
       "submitDeviceOffline": "{{name}} está offline",
       "submitDeviceNeedsUpdate": "{{name}} precisa de ser atualizado",
       "lead": "Lead · {{name}}",
@@ -24970,7 +24970,7 @@
       "from": "Criar branch a partir de",
       "fromSuffix": "(alterável)",
       "splitWarning": "Uma nova branch começará no commit mais recente de {{branch}}. As alterações sem commit do Lead não serão transferidas. As alterações posteriores permanecerão separadas até serem integradas.",
-      "dialogue": "A tarefa atual não tem projeto, pelo que não é possível criar uma worktree. O Worker trabalhará em {{directory}}.",
+      "dialogue": "A tarefa atual não tem projeto, pelo que não é possível criar uma worktree.",
       "notGit": "Este diretório não é um repositório Git, pelo que não é possível criar uma worktree. O Worker trabalhará em {{directory}}.",
       "emptyRepo": "Este repositório ainda não tem commits, pelo que não é possível criar uma worktree. O Worker trabalhará em {{directory}}.",
       "detachedHead": "HEAD destacado · {{sha}}",
@@ -28818,5 +28818,31 @@
         "countPrefix": "Repetir ação N vezes"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Ecrã virtual AI",
+    "description": "Execute a automação do navegador e o trabalho de ambiente de trabalho do Agent num ecrã isolado sem roubar o foco do ecrã principal.",
+    "statusRunning": "Em execução",
+    "statusIdle": "Desligado",
+    "statusUnsupported": "Indisponível",
+    "start": "Iniciar ecrã virtual",
+    "stop": "Parar",
+    "routeBrowser": "Mover navegador do Agent para aqui",
+    "backend": {
+      "macos-cg-virtual-display": "Ecrã estendido macOS CoreGraphics",
+      "linux-hyprland-headless": "Ecrã sem monitor Linux Hyprland",
+      "linux-xvfb": "Ecrã sem monitor Linux Xvfb",
+      "windows-unsupported": "Windows (ainda não suportado)",
+      "unsupported": "Indisponível"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "O Windows requer um controlador de ecrã virtual assinado e está previsto para uma atualização separada.",
+    "linuxDependencyHint": "Instale o Xvfb (por exemplo, xvfb ou xorg-server-xvfb) ou execute o Cindy em Hyprland para ativar o ecrã virtual AI.",
+    "errorGeneric": "Não foi possível atualizar o ecrã virtual AI. Verifique as permissões do sistema ou dependências e tente novamente.",
+    "routeBrowserSuccess": "O navegador do Agent foi movido para o ecrã virtual AI sem retirar o foco.",
+    "routeBrowserXvfbHint": "Utilize DISPLAY {{display}} para iniciar sessões de navegador sem interface neste ecrã virtual.",
+    "routeBrowserMissing": "Não foi encontrado nenhum navegador gerido pelo Cindy em execução. Inicie primeiro a automação do navegador.",
+    "permissionRequired": "Conceda permissão de Acessibilidade nas Definições do Sistema para mover janelas sem roubar o foco."
   }
 }

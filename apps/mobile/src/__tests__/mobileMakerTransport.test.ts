@@ -715,6 +715,7 @@ describe("mobile maker transport", () => {
       "maker:schedule:mark-schedule-runs-read",
       "maker:schedule:delete-run",
       "notification:clear-session-attention",
+      "notification:mark-session-unread",
       "maker:project-automation:remove-schedule",
       "maker:input:get-projection",
       "maker:input:enqueue",
@@ -1444,10 +1445,12 @@ describe("mobile maker transport", () => {
 
     await maker.clearSessionAttention("s1", "explicit");
     await maker.clearSessionAttention("s1", "explicit", "manual:tok-1");
+    await maker.markSessionUnread("s1");
 
     expect(calls.map((call) => [call.channel, call.args])).toEqual([
       ["notification:clear-session-attention", ["s1", "explicit"]],
       ["notification:clear-session-attention", ["s1", "explicit", "manual:tok-1"]],
+      ["notification:mark-session-unread", ["s1"]],
     ]);
   });
 

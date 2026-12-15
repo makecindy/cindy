@@ -24216,7 +24216,7 @@
     "newTaskTeam": {
       "plannerTitle": "新增任務 · 團隊編排",
       "lead": "Lead",
-      "writeToLead": "寫給 Lead 的話",
+      "writeToLead": "去寫第一則訊息",
       "createTogether": "傳送第一句話時，任務和團隊一起建立",
       "recheckTeam": "任務所在電腦已更換，請先核對團隊成員的設定。",
       "recheckMember": "請在任務所在電腦上核對這位成員的設定。",
@@ -24380,9 +24380,9 @@
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
-      "hardLimitWithResolution": "目前已有 {{active}} 人，上限是 {{limit}} 人。可歸檔成員，或在設定中調高上限。",
-      "reachesHardLimit": "新增後將達到 {{count}} 人上限。",
-      "overHardLimit": "還可新增 {{available}} 人，請減少 {{excess}} 人。可歸檔成員，或在設定中調高上限。",
+      "hardLimitWithResolution": "已達到 {{limit}} 人上限，目前有 {{active}} 人。可歸檔成員，或在設定中調高上限。",
+      "reachesHardLimit": "新增後將達到 {{count}} 人上限。如需更多成員，可在設定中調高上限。",
+      "overHardLimit": "新增後將超過 {{limit}} 人上限。還可新增 {{available}} 人，請減少 {{excess}} 人。可歸檔成員，或在設定中調高上限。",
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
@@ -24544,7 +24544,7 @@
       "from": "從",
       "fromSuffix": "建立（可更換）",
       "splitWarning": "會從 {{branch}} 的最新提交建立新分支。Lead 尚未提交的變更不會帶過去，之後雙方的變更互不可見，需要再合併。",
-      "dialogue": "目前任務未指定專案，無法新建 worktree。Worker 將在 {{directory}} 工作。",
+      "dialogue": "目前任務未指定專案，無法新建 worktree。",
       "notGit": "這個目錄不是 Git 儲存庫，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "emptyRepo": "儲存庫還沒有任何提交，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "detachedHead": "分離 HEAD · {{sha}}",
@@ -28300,5 +28300,31 @@
         "countPrefix": "數字前綴重複執行次數"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 獨立虛擬螢幕",
+    "description": "在獨立工作畫布中執行 Agent 瀏覽器自動化與桌面操作，不搶佔主螢幕焦點。",
+    "statusRunning": "執行中",
+    "statusIdle": "未開啟",
+    "statusUnsupported": "暫不支援",
+    "start": "開啟虛擬螢幕",
+    "stop": "關閉",
+    "routeBrowser": "將 Agent 瀏覽器移入畫布",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 延伸虛擬螢幕",
+      "linux-hyprland-headless": "Linux Hyprland 無頭虛擬螢幕",
+      "linux-xvfb": "Linux Xvfb 無頭虛擬螢幕",
+      "windows-unsupported": "Windows（暫不支援）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 需要已簽署的虛擬顯示驅動程式，暫不在目前版本支援，將於後續版本另行提供。",
+    "linuxDependencyHint": "請先安裝 Xvfb（例如 xvfb 或 xorg-server-xvfb）或在 Hyprland 環境下執行，以啟用 AI 獨立虛擬螢幕。",
+    "errorGeneric": "無法操作 AI 獨立虛擬螢幕，請檢查系統權限或相依套件後重試。",
+    "routeBrowserSuccess": "已將 Agent 瀏覽器移入 AI 獨立虛擬螢幕，未搶佔主螢幕焦點。",
+    "routeBrowserXvfbHint": "請使用 DISPLAY {{display}} 在此虛擬螢幕中啟動無頭瀏覽器。",
+    "routeBrowserMissing": "找不到執行中的 Cindy 託管瀏覽器，請先啟動瀏覽器自動化。",
+    "permissionRequired": "請在系統設定中授予輔助使用權限，以在不搶佔焦點的情況下移動視窗。"
   }
 }
