@@ -740,7 +740,7 @@ function RemoteFilePreviewContent() {
             <FilePreviewPage
               deviceId={deviceId}
               absolutePathOf={absolutePathOf}
-              active={Math.abs(index - pageIndex) <= 1}
+              active={screenFocused && Math.abs(index - pageIndex) <= 1}
               visible={screenFocused && index === pageIndex}
               onHtmlPanChange={reportHtmlPan}
               onMarkdownPagerChange={reportMarkdownPager}
@@ -1215,15 +1215,18 @@ function PdfPreviewPage({
     if (!active || requestedRef.current || !workdir) return undefined;
     requestedRef.current = true;
     requestedAtRecoveryEpochRef.current = latestRecoveryEpochRef.current;
-    let cancelled = false;
+    const abort = new AbortController();
+    let completed = false;
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false })
+    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => abort.signal.aborted })
       .then(async (url) => {
+        if (abort.signal.aborted) return;
         if (!model) return { uri: url, release() {} };
         const uri = await downloadRemoteMediaShareTemp(
           url,
           shareMimeForFileName(item.name),
           item.name,
+          abort.signal,
         );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         return {
@@ -1238,17 +1241,23 @@ function PdfPreviewPage({
         };
       })
       .then((source) => {
-        if (cancelled) { source.release(); return; }
+        if (!source) return;
+        if (abort.signal.aborted) { source.release(); return; }
+        completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
         setUrl(source.uri);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (abort.signal.aborted) return;
+        completed = true;
         setFailure(formatRemoteError(err));
       });
     return () => {
-      cancelled = true;
+      if (!completed) {
+        requestedRef.current = false;
+        abort.abort();
+      }
     };
   }, [active, exportToUrl, item.mtimeMs, item.relPath, requestEpoch, workdir,
     model,

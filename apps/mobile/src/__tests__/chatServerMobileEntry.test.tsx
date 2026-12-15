@@ -2794,6 +2794,22 @@ describe('incremental mobile group sync and 429 resilience', () => {
 });
 
 describe('foreground group send fast path, concurrency, and backoff', () => {
+  it('leaves no five-second chat scan running for an empty outbox', async () => {
+    vi.useFakeTimers();
+    const account = getMobileAuthOwner().accountKey;
+    function Delivery() { useChatOutboxDelivery(account); return null; }
+    const scan = vi.spyOn(mobileDurableOutbox, 'getSnapshot');
+    try {
+      await render(Delivery);
+      scan.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['compact', 'full'] as const)('projects a %s POST receipt immediately and settles with zero post-send read storm or sensitive log fields', async receiptMode => {
     const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
     const { serializeMobileDebugRecord } = await import('@/debug/mobileDebugRecord');
