@@ -5,7 +5,6 @@ import {
 import { withSharedGlobalSkillProjectionMutation } from '../authBoundaryQuarantine.js';
 import { getAppDataDir } from '../userDataPath.js';
 import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
-import { sharedBuiltInSkillsRoot } from './built-in-skill-activation.js';
 import {
   createManagedSkills,
   readBuiltInSkillDescriptorsInRequestScope,
@@ -26,7 +25,7 @@ export async function prepareCindyCodexSkills(codexHome: string, sourceCodexHome
   await withSharedGlobalSkillProjectionMutation(ownerId, async () => {
     await prepareCodexGlobalSkillsLinks(codexHome, {
       sourceCodexHome,
-      managedRoots: [...await cindyManagedSkillRoots(), sharedBuiltInSkillsRoot(getAppDataDir())],
+      managedRoots: await cindyManagedSkillRoots(),
       appDataDir: getAppDataDir(),
       managedSkills: await listCindyManagedSkills(),
     });

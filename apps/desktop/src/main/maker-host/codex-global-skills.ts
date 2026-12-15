@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
+import { sharedBuiltInSkillsRoot } from './built-in-skill-activation.js';
 
 import {
   ensureDirectoryLink,
@@ -219,13 +220,17 @@ export async function prepareCodexGlobalSkillsLinks(
   const realPathCache: RealPathCache = new Map();
   const appDataDir =
     opts.appDataDir && path.isAbsolute(opts.appDataDir) ? opts.appDataDir : undefined;
+  const managedRoots = [
+    ...(opts.managedRoots ?? []),
+    ...(appDataDir ? [sharedBuiltInSkillsRoot(appDataDir)] : []),
+  ];
   const [skillsDirReal, existingEntries, resolvedAppDataDir] = await Promise.all([
     cachedRealPathOrNull(paths.skillsDir, realPathCache),
     fsp.readdir(paths.skillsDir),
     appDataDir ? cachedRealPathOrNull(appDataDir, realPathCache) : Promise.resolve(null),
   ]);
   const resolvedOwnedRoots = await mapWithConcurrency(
-    opts.managedRoots ?? [],
+    managedRoots,
     CODEX_SKILL_LINK_CONCURRENCY,
     (root) => cachedRealPathOrNull(root, realPathCache),
   );
@@ -246,7 +251,7 @@ export async function prepareCodexGlobalSkillsLinks(
   ];
 
   const desiredLinks = new Set(sourceDefs.map((source) => source.link));
-  const ownedRoots = [...(opts.managedRoots ?? [])];
+  const ownedRoots = [...managedRoots];
   for (const realRoot of resolvedOwnedRoots) {
     if (realRoot) ownedRoots.push(realRoot);
   }

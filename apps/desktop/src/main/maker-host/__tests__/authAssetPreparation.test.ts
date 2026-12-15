@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreparationCache } from '../preparation-cache.js';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { configureUserDataDir } from '../../userDataPath.js';
@@ -16,9 +16,10 @@ const state = vi.hoisted(() => ({
   managedSkills: [] as Array<{ claudeCommandName: string; path?: string }>,
   fingerprint: 'fp-1',
   projectionHome: '',
+  appData: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
-vi.mock('electron', () => ({ app: { getPath: () => '', getAppPath: () => '', isPackaged: true }, safeStorage: {} }));
+vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? state.appData : '', getAppPath: () => '', isPackaged: true }, safeStorage: {} }));
 vi.mock('@cindy/maker-core', () => ({}));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: false }) }));
 vi.mock('../../appSessionState.js', async (original) => ({
@@ -78,9 +79,51 @@ beforeEach(() => {
   state.managedSkills = [];
   state.fingerprint = 'fp-1';
   state.logs = [];
+  state.appData = '';
 });
 
 describe('asset preparation boundaries', () => {
+  it.each(['listing', 'runtime', 'linked-history'])('replaces relocated formal links with private skills during %s preparation', async (entry) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-legacy-ownership-'));
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(path.join(root, 'user-home'));
+    const real = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');
+    const profile = path.join(root, 'custom-profile');
+    const home = path.join(profile, 'codex-home');
+    const source = path.join(profile, 'system-skills', '.versions', 'private', 'skills', 'learn');
+    const legacy = path.join(root, 'external', 'shared-system-skills');
+    const oldSource = path.join(legacy, 'skills', 'learn');
+    state.appData = path.join(root, 'app-data');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    for (const dir of [source, oldSource, path.join(home, 'skills'), path.join(state.appData, 'Cindy')]) mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(source, 'SKILL.md'), 'private');
+    writeFileSync(path.join(oldSource, 'SKILL.md'), 'formal');
+    symlinkSync(legacy, path.join(state.appData, 'Cindy', 'shared-system-skills'), linkType);
+    const link = path.join(home, 'skills', real.codexManagedSkillLinkName('cindy:learn'));
+    const obsolete = path.join(home, 'skills', 'cindy-obsolete');
+    for (const candidate of [link, obsolete]) symlinkSync(realpathSync(oldSource), candidate, linkType);
+    state.managedSkills = [{ claudeCommandName: 'cindy:learn', path: path.join(source, 'SKILL.md') }];
+    state.codexLinks.mockImplementation((target, options) => real.prepareCodexGlobalSkillsLinks(target, { ...options, homeDir: path.join(root, 'user-home') }));
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
+      pendingAssetsPrep: new PreparationCache(0), listingSkillsPrep: new PreparationCache(0),
+    }) as DesktopCodexAuthAdapter;
+    Object.defineProperty(adapter, 'codexHome', { value: home });
+    try {
+      if (entry === 'listing') await adapter.ensureGlobalCodexSkillsForListing();
+      else if (entry === 'runtime') await adapter.ensureGlobalCodexAssets();
+      else await adapter.getAuthEnv({ nativeSubscriptionAccount: {
+        id: 'fixture', configDir: path.join(root, 'linked-config'), historyDir: home,
+        defaultProfile: false, assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      } });
+      expect(realpathSync(link)).toBe(realpathSync(source));
+      expect(existsSync(obsolete)).toBe(false);
+      expect(readFileSync(path.join(oldSource, 'SKILL.md'), 'utf8')).toBe('formal');
+    } finally {
+      homeSpy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('invalidates isolated preparation from the private manifest rather than the formal manifest', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-private-skill-fingerprint-'));
     const profile = path.join(root, 'isolated-profile');

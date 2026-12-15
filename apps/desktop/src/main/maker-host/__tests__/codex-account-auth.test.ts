@@ -112,6 +112,32 @@ afterEach(() => {
 });
 
 describe('native Codex account credentials', () => {
+  it('replaces relocated formal links in independent account preparation without trusting formal skill sources', async () => {
+    const real = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');
+    vi.mocked(prepareCodexGlobalSkillsLinks).mockImplementationOnce((home, options) =>
+      real.prepareCodexGlobalSkillsLinks(home, { ...options, homeDir: path.join(state.root, 'user-home') }),
+    );
+    expect((await loginCodexAccount('account-a', () => true)).ok).toBe(true);
+    const home = codexAccountHome('account-a');
+    const profile = path.join(state.root, 'custom-profile');
+    const source = path.join(profile, 'system-skills', '.versions', 'private', 'skills', 'learn');
+    const appData = path.join(state.root, 'app-data');
+    const legacy = path.join(state.root, 'external', 'shared-system-skills');
+    const oldSource = path.join(legacy, 'skills', 'learn');
+    for (const dir of [source, oldSource, path.join(home, 'skills'), path.join(appData, 'Cindy')]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'private');
+    fs.writeFileSync(path.join(oldSource, 'SKILL.md'), 'formal');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(legacy, path.join(appData, 'Cindy', 'shared-system-skills'), linkType);
+    const link = path.join(home, 'skills', real.codexManagedSkillLinkName('cindy:learn'));
+    fs.symlinkSync(fs.realpathSync(oldSource), link, linkType);
+    await prepareCodexAccountHome('account-a', [profile], [{
+      kind: 'agent-skill', source: 'skill', name: 'learn', path: path.join(source, 'SKILL.md'), claudeCommandName: 'cindy:learn',
+    }], appData);
+    expect(fs.realpathSync(link)).toBe(fs.realpathSync(source));
+    expect(fs.readFileSync(path.join(oldSource, 'SKILL.md'), 'utf8')).toBe('formal');
+  });
+
   it('keeps the original identity when its model cache cannot be removed', async () => {
     await loginCodexAccount('account-a', () => true);
     const home = codexAccountHome('account-a');
