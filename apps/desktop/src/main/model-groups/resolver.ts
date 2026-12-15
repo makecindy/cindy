@@ -482,7 +482,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off
+        const baseEligible = (!candidate.off || modelGroupCandidateKey(candidate) === continuingSourceKey)
           && remoteAllowed
           && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
           && !sshHostId

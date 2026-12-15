@@ -432,6 +432,7 @@
     "joinedTab": "Meine Beitritte",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "ownedLoadFailed": "Laden nicht möglich",
+    "statusUnconfirmed": "Der Freigabestatus lässt sich gerade nicht bestätigen. Bitte erneut laden.",
     "loadingOwned": "Wird geladen…",
     "retryAction": "Neu laden",
     "invitationCopyFailed": "Einladungslink konnte nicht kopiert werden. Versuche es erneut.",
@@ -9927,7 +9928,6 @@
         "chatAria": "Mit {{name}} chatten",
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
-        "agentInvoked": "Vom Agent aufgerufen",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
         "installAria": "{{name}} installieren"
       },
@@ -15953,6 +15953,7 @@
         "remoteUnsupported": "{{device}} benötigt eine neuere Cindy-Version zum Kopieren von Konfigurationen.",
         "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
+        "remoteMainTaskUnavailable": "Die Hauptaufgabe des ausgewählten Freundes ist nicht verfügbar. Öffne {{target}} auf {{device}} und versuche es erneut.",
         "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
         "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
@@ -24409,7 +24410,9 @@
     "newTaskTeam": {
       "plannerTitle": "Neue Aufgabe · Team zusammenstellen",
       "lead": "Lead",
-      "writeToLead": "An Lead schreiben",
+      "writeToLead": "Erste Nachricht schreiben",
+      "cancelTeam": "Team verwerfen und zur Nachricht zurückkehren",
+      "reviewChanges": "Bestätige die Teamänderungen vor dem Senden.",
       "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
       "members": "Mitglieder im Team: {{names}}",
       "sendAndEnable": "Senden und Zusammenarbeit starten",
@@ -24535,7 +24538,9 @@
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
         "blank": "Leeres Team",
+        "restoreDraft": "Vorherigen Entwurf wiederherstellen",
         "modified": "Ungespeichert",
+        "adjustedForThisRun": "Nur dieses Mal",
         "restore": "Gespeichertes Team wiederherstellen",
         "removeConfirmTitle": "Gespeichertes Team entfernen?",
         "removeConfirmBody": "„{{name}}“ wird aus den gespeicherten Teams entfernt. Bereits erstellte Teams und ihre Mitglieder bleiben erhalten.",
@@ -24576,9 +24581,9 @@
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "applyHardLimit": "Dies würde das Limit von {{count}} Mitgliedern überschreiten. Füge sie einzeln hinzu, wenn noch Platz ist, oder archiviere bestehende Mitglieder.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
-      "hardLimitWithResolution": "Das Team hat {{active}} Mitglieder. Das Limit liegt bei {{limit}}. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
-      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}.",
-      "overHardLimit": "Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus diesem Entwurf. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "hardLimitWithResolution": "Das Teamlimit von {{limit}} ist erreicht. Das Team hat derzeit {{active}} Mitglieder. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}. Wenn du mehr Mitglieder brauchst, erhöhe das Limit in den Einstellungen.",
+      "overHardLimit": "Mit diesen Mitgliedern würdest du das Limit von {{limit}} überschreiten. Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus dem Entwurf, archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
       "submitDeviceOffline": "{{name}} ist offline",
       "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
@@ -24741,7 +24746,7 @@
       "from": "Branch erstellen von",
       "fromSuffix": "(änderbar)",
       "splitWarning": "Ein neuer Branch beginnt beim neuesten Commit auf {{branch}}. Nicht committete Änderungen des Leads werden nicht übernommen. Spätere Änderungen bleiben bis zum Merge getrennt.",
-      "dialogue": "Die aktuelle Aufgabe hat kein Projekt, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
+      "dialogue": "Die aktuelle Aufgabe hat kein Projekt, daher kann kein Worktree erstellt werden.",
       "notGit": "Dieses Verzeichnis ist kein Git-Repository, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27683,6 +27688,10 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Aufgaben an die neuen Einstellungen anpassen",
+      "activityWindow": "Verwendet in den letzten",
+      "activityDays_other": "{{count}} Tage",
+      "activityDays_one": "{{count}} Tag",
       "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
@@ -27893,7 +27902,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
@@ -27909,6 +27918,7 @@
       "allowCredits": "Nach Verbrauch des Kontingents mit Credits fortfahren",
       "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
+      "sourceOffAlignmentHint": "Neue Aufgaben überspringen diese Quelle. Bestehende Aufgaben bleiben bis zur Angleichung, solange die Quelle verfügbar ist.",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
       "try": {
@@ -27986,9 +27996,12 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsAmount": "{{credits}} Credits",
         "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsAmountDisabled": "{{credits}} credits nicht aktiviert",
         "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
-        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt",
+        "creditsAmountUnlimited": "Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
@@ -28525,5 +28538,31 @@
         "countPrefix": "Aktion N-mal wiederholen"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Virtuelles AI-Display",
+    "description": "Führe Browser-Automatisierung und Desktop-Arbeit des Agent auf einem isolierten Display aus, ohne dem Hauptbildschirm den Fokus zu entziehen.",
+    "statusRunning": "Läuft",
+    "statusIdle": "Aus",
+    "statusUnsupported": "Nicht verfügbar",
+    "start": "Virtuelles Display starten",
+    "stop": "Stoppen",
+    "routeBrowser": "Agent-Browser hierher verschieben",
+    "backend": {
+      "macos-cg-virtual-display": "Erweitertes macOS-CoreGraphics-Display",
+      "linux-hyprland-headless": "Headless-Display unter Linux Hyprland",
+      "linux-xvfb": "Headless-Display unter Linux Xvfb",
+      "windows-unsupported": "Windows (noch nicht unterstützt)",
+      "unsupported": "Nicht verfügbar"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows benötigt einen signierten virtuellen Anzeigetreiber und ist für ein separates Update geplant.",
+    "linuxDependencyHint": "Installiere Xvfb (z. B. xvfb oder xorg-server-xvfb) oder starte Cindy unter Hyprland, um das virtuelle AI-Display zu aktivieren.",
+    "errorGeneric": "Das virtuelle AI-Display konnte nicht aktualisiert werden. Prüfe Systemberechtigungen oder Abhängigkeiten und versuche es erneut.",
+    "routeBrowserSuccess": "Der Agent-Browser wurde ohne Fokuswechsel auf das virtuelle AI-Display verschoben.",
+    "routeBrowserXvfbHint": "Verwende DISPLAY {{display}}, um Headless-Browsersitzungen auf diesem virtuellen Display zu starten.",
+    "routeBrowserMissing": "Kein laufender von Cindy verwalteter Browser gefunden. Starte zuerst die Browser-Automatisierung.",
+    "permissionRequired": "Erteile in den Systemeinstellungen die Bedienungshilfen-Berechtigung, um Fenster ohne Fokusverlust zu verschieben."
   }
 }
