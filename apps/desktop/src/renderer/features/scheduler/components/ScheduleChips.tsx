@@ -759,7 +759,6 @@ function TimePicker({
     const current = input.value;
     const replaceAll = input.selectionStart === 0 && input.selectionEnd === current.length;
     const digits = `${replaceAll ? '' : current}${digit}`.replace(/\D/g, '').slice(-2);
-    // Collapse even when the first digit leaves the controlled value unchanged.
     if (replaceAll) input.setSelectionRange(current.length, current.length);
     const next = Math.min(Number(digits), max);
     setValue(pad(next));
