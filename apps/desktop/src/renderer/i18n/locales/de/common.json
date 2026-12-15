@@ -9927,7 +9927,6 @@
         "chatAria": "Mit {{name}} chatten",
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
-        "agentInvoked": "Vom Agent aufgerufen",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
         "installAria": "{{name}} installieren"
       },
@@ -27933,9 +27932,12 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsAmount": "{{credits}} Credits",
         "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsAmountDisabled": "{{credits}} credits nicht aktiviert",
         "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
-        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt",
+        "creditsAmountUnlimited": "Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",

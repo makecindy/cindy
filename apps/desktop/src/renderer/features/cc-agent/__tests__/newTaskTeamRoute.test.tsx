@@ -26,6 +26,7 @@ import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '../newMakerDraftKeys';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory } from '../workerTeamDraftMemory';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
+import { createWorkerDraft } from '../workerFormDraft';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 
 const deviceId = 'fixture-team-host';
@@ -104,6 +105,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it('keeps the model edit marker in the live team draft only', async () => {
+  setNewMakerDraftOwner(ownerId);
+  const values = { ...createWorkerDraft(false), selectedRole: 'reviewer', effort: 'low', modelSettingsEdited: true } as const;
+  const team = {
+    version: 1 as const,
+    draft: { members: [{ id: 'reviewer', values }], pinnedDevices: [], customRoles: [] },
+    members: [{ id: 'reviewer', form: { agent: 'codex' as const, role: 'reviewer', model: values.model,
+      effort: 'low', providerId: null, initialTask: '' } }],
+  };
+  patchDraft({ collab: { enabled: true, worker: 'codex', team } });
+  expect(getDraft().collab.team?.draft.members[0].values.modelSettingsEdited).toBe(true);
+  const key = `xdt:newMakerTeamDraft:v1:${encodeURIComponent(ownerId)}`;
+  await waitFor(() => expect(window.localStorage.getItem(key)).not.toBeNull());
+  const saved = window.localStorage.getItem(key)!;
+  expect(saved).not.toContain('modelSettingsEdited');
+  const restored = readNewTaskTeamDraft(JSON.parse(saved).team);
+  expect(restored?.draft.members[0].values).toMatchObject({ effort: 'low', modelSelectionChosen: false });
+  expect(restored?.draft.members[0].values).not.toHaveProperty('modelSettingsEdited');
 });
 
 const newTaskRoutes: Array<{

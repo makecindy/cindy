@@ -9865,7 +9865,6 @@
         "chatAria": "與 {{name}} 言談",
         "manageAction": "理",
         "manageAria": "理 {{name}}",
-        "agentInvoked": "Agent 自召",
         "oauthAuthorizationExpired": "授權已失效，須重新連線",
         "installAria": "納 {{name}}"
       },
@@ -27765,9 +27764,12 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits 未啟用",
+        "creditsAmountDisabled": "{{credits}} credits 未啟用",
         "creditsDisabledHint": "智能擇路不耗此 credits，可於路由中勾選啟用",
-        "creditsUnlimited": "{{left}}% · credits 無限"
+        "creditsUnlimited": "{{left}}% · credits 無限",
+        "creditsAmountUnlimited": "credits 無限"
       },
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",

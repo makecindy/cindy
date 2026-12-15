@@ -1,5 +1,5 @@
 import { useRoutingPrivacy } from './routingPrivacy';
-import { remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { remoteSourceQuotaStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -89,7 +89,7 @@ import {
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceQuotaBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -1029,13 +1029,13 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                   option?.displayDetail,
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
-                const credits = sourceCreditsStatus(options, source);
-                const remoteCredits = remoteSourceCreditsStatus(options, source);
-                const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
+                const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
+                const remoteQuota = sourceQuotaForDisplay(remoteSourceQuotaStatus(options, source), reason, t);
+                const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
                   ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
-                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceQuotaStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))
                     ? t('modelGroups.settings.sourceOffHint')
                     : t('modelGroups.settings.sourceOffHintNoAlternative');
@@ -1066,25 +1066,25 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     hint={(() => {
                       const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
-                      if (!credits && !remoteCredits && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      if (!quota && !remoteQuota && !poolUsesCredits) return sourceRowHint(detail, reason);
                       return <>
                         {sourceRowHint(detail, reason)}
-                        {credits && <>
+                        {quota && <>
                           {(detail || reason) && ' · '}
-                          <SourceCreditsControl status={credits} checked={source.allowCredits === true}
+                          <SourceCreditsControl status={{ ...quota, usingCredits: quota.usingCredits && !reason && !source.off }} checked={source.allowCredits === true}
                             onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
                               ...item, allowCredits: checked ? true : undefined,
                             }))} />
                         </>}
-                        {remoteCredits && <>
+                        {remoteQuota && <>
                           {(detail || reason) && ' · '}
-                          <SourceCreditsBalance status={remoteCredits} />
+                          <SourceQuotaBalance {...remoteQuota} usingCredits={remoteQuota.usingCredits && !reason && !source.off} />
                         </>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>;
                     })()}
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
-                    className={sourceRowClassName(source.off, !!reason || credits?.blocked === true)}
+                    className={sourceRowClassName(source.off, !!reason || quota?.blocked === true)}
                     trailing={
                       <div className="flex shrink-0 items-center gap-1">
                         {tasksBySource && (

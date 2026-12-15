@@ -887,7 +887,7 @@ describe('team planner device layout', () => {
     },
   );
 
-  it('starts an appended member without the remembered task from restored role settings', () => {
+  it('shows the restored suggestion on an appended member and lets the user clear or edit it', () => {
     const submitted = vi.fn();
     const remembered = 'Review the release checklist.';
     render(<Planner onSubmit={submitted} limits={limitsWithRoom} initiallyEmpty
@@ -899,8 +899,8 @@ describe('team planner device layout', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
     const task = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
     const reviewer = grid.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
-    expect(task.value).toBe('');
-    expect(reviewer.getAttribute('title')).toBeNull();
+    expect(task.value).toBe(remembered);
+    expect(reviewer.getAttribute('title')).toBe(remembered);
     expect(grid.getByText('Existing member')).toBeTruthy();
     fireEvent.change(task, { target: { value: '   ' } });
     expect(reviewer.getAttribute('title')).toBeNull();

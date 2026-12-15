@@ -1235,6 +1235,106 @@ it.each([
   }
 });
 
+it.each([
+  { strategy: 'weighted' as const, parentId: undefined, paused: false, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'rotate' as const, parentId: undefined, paused: false, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: false, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: true, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'weighted' as const, parentId: undefined, paused: false, autoSwitch: false, expected: 'keep' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: false, autoSwitch: false, expected: 'keep' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: true, autoSwitch: false, expected: 'keep' as const },
+])('preserves ACP account mismatch handling when the mismatched account is turned off on $strategy ($parentId, paused $paused, autoSwitch $autoSwitch)', async ({ strategy, parentId, paused, autoSwitch, expected }) => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' },
+    models: [
+      { id: current.model, displayName: 'Gemini 4 Neon' },
+      { id: 'gemini-4-pro', displayName: 'Gemini 4 Pro' },
+    ],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const retiring = { ...current, accountId: 'a', off: true, weight: 1 };
+  const otherModelOnMismatchedAccount = { ...current, model: 'gemini-4-pro', accountId: 'a', weight: 10 };
+  const selected = { ...current, accountId: 'b', weight: 1 };
+  const otherEngine = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6', weight: 4 };
+  const routeId = parentId ? 'src:agy-retiring' : 'custom-retiring';
+  const alignment = { id: 'a'.repeat(64), routeId, targetKey: modelGroupCandidateKey(retiring) };
+  host.route = {
+    id: routeId,
+    name: 'Accounts',
+    strategy,
+    ...(parentId ? { parent: { id: parentId, name: 'Auto Agy' } } : {}),
+    ...(autoSwitch ? {} : { autoSwitch: false }),
+    candidates: [retiring, otherModelOnMismatchedAccount, selected, otherEngine],
+  };
+  host.binding = {
+    selection: { type: 'route', id: routeId },
+    pickedKey: modelGroupCandidateKey(selected),
+    at: 1,
+    alignment,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'a', label: 'A', paused, usable: !paused, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'thread-a' ? 'a' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: 'thread-a', lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: false });
+  if (expected === 'switch') {
+    expect(decision).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      crossAccount: true,
+      crossEngine: false,
+      target: { agentKind: 'acp', providerId, model: current.model, accountId: 'b' },
+    });
+  } else {
+    expect(decision).toMatchObject({ action: 'keep', reason: 'auto-switch-off' });
+  }
+  expect(host.binding?.alignment).toEqual(alignment);
+});
+
+it('handles legacy default ACP thread mismatch when the default account is turned off on a weighted route', async () => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: current.model, displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const legacyDefault = { ...current, accountId: 'default', off: true, weight: 1 };
+  const selected = { ...current, accountId: 'b', weight: 1 };
+  host.route = {
+    id: 'legacy-default-weighted',
+    name: 'Legacy Default',
+    strategy: 'weighted',
+    candidates: [legacyDefault, selected],
+  };
+  host.binding = {
+    selection: { type: 'route', id: host.route.id },
+    pickedKey: modelGroupCandidateKey(selected),
+    at: 1,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'default', label: 'Default', paused: false, usable: true, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'legacy-thread' ? 'default' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: 'legacy-thread', lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: true });
+  expect(decision).toMatchObject({
+    action: 'switch',
+    cause: 'preflight-unavailable',
+    crossAccount: true,
+    crossEngine: false,
+    target: { agentKind: 'acp', providerId, model: current.model, accountId: 'b' },
+  });
+});
+
 it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {
   const providerId = 'acp-plugin:custom-acp:custom';
   host.engines = [

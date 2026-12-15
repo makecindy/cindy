@@ -10022,7 +10022,6 @@
         "chatAria": "Chatear con {{name}}",
         "manageAction": "Administrar",
         "manageAria": "Administrar {{name}}",
-        "agentInvoked": "Invocado por Agent",
         "oauthAuthorizationExpired": "La autorización venció: es necesario volver a conectar",
         "installAria": "Instalar {{name}}"
       },
@@ -28267,9 +28266,12 @@
         "off": "Sin usar",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsAmount": "{{credits}} créditos",
         "creditsDisabled": "{{left}} % · {{credits}} credits sin activar",
+        "creditsAmountDisabled": "{{credits}} credits sin activar",
         "creditsDisabledHint": "El enrutamiento inteligente no usará estos credits. Puedes activarlos en la configuración de la ruta.",
-        "creditsUnlimited": "{{left}}% · créditos ilimitados"
+        "creditsUnlimited": "{{left}}% · créditos ilimitados",
+        "creditsAmountUnlimited": "créditos ilimitados"
       },
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",

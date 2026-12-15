@@ -1668,6 +1668,7 @@ function remoteInvokeEpoch(deviceId: string): string {
 const topicSubscriptionControllers = new Set<string>();
 const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
+  inboundSession?: symbol;
   epoch: number;
   generation: number;
   background: boolean;
@@ -1720,7 +1721,7 @@ function captureInboundController(peer: string): () => boolean {
   return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
     connectionOf(activeClient, peer) === link.connection &&
     link.connection.getConnectionEpoch() === link.epoch &&
-    link.connection.getPeerLinkGeneration(peer) === link.generation;
+    (link.connection.getInboundSessionToken?.(peer) ?? link.connection.getPeerLinkGeneration(peer)) === (link.inboundSession ?? link.generation);
 }
 const controllerConnectionEpochByDevice = new Map<string, number>();
 const controllerLinkGenerationByDevice = new Map<string, number>();
@@ -1808,16 +1809,17 @@ function markControllerLinkActive(
   const catalogInvalidations = background && capabilities.includes(CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
   const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
-  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
+  const inboundSession = connection.getInboundSessionToken?.(deviceId);
+  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0) && previous.inboundSession === inboundSession) {
     previous.generation = generation;
     return;
   }
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
-      previous.generation !== generation || previous.background !== background ||
+      previous.generation !== generation || previous.inboundSession !== inboundSession || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations, githubPluginOrigin });
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, inboundSession, background, catalogInvalidations, githubPluginOrigin });
   }
 }
 
