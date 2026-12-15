@@ -100,6 +100,7 @@ import {
   createFileBrowserMediaResolver,
   remoteFileMediaUrl,
 } from '@/session/fileBrowserGallery';
+import { useFileLightboxShare } from '@/session/useFileLightboxShare';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import {
   ImageLightbox,
@@ -391,6 +392,7 @@ function RemoteFileBrowserContent() {
   }, [absolutePathOf, galleryImages]);
 
   const shareLightboxImage = useCallback(async (
+    signal: AbortSignal,
     _media: unknown,
     displayUri: string,
     mimeType?: string,
@@ -399,14 +401,23 @@ function RemoteFileBrowserContent() {
       const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
       const localUri = displayUri.startsWith('file://')
         ? displayUri
-        : await downloadRemoteMediaShareTemp(displayUri, mime);
+        : await downloadRemoteMediaShareTemp(displayUri, mime, undefined, signal);
+      if (signal.aborted) return;
       if (!localUri) throw new Error('failed to obtain local image file');
       const sharing = await import('expo-sharing');
+      if (signal.aborted) return;
       await sharing.shareAsync(localUri, { mimeType: mime });
     } catch {
-      showNotice(t('files.browser.shareFailed'));
+      if (!signal.aborted) showNotice(t('files.browser.shareFailed'));
     }
   }, [showNotice, t]);
+  const { cancelShare, onShareImage } = useFileLightboxShare(
+    lightbox, shareLightboxImage, [auth.accountGeneration, deviceId, sessionId, workdir, relPath],
+  );
+  const closeLightbox = useCallback(() => {
+    cancelShare();
+    setLightbox(null);
+  }, [cancelShare]);
 
   const openItem = useCallback((item: FileBrowserGridItem) => {
     if (item.kind === 'dir') {
@@ -584,7 +595,7 @@ function RemoteFileBrowserContent() {
       onPress: (image) => {
         const rel = relPathFromGalleryKey(image.key);
         if (!rel) return;
-        setLightbox(null);
+        closeLightbox();
         sendItemToSession({
           key: image.key,
           name: image.title,
@@ -597,7 +608,7 @@ function RemoteFileBrowserContent() {
         });
       },
     },
-  ], [absolutePathOf, lightboxCopied, sendItemToSession, showLightboxCopied, t]);
+  ], [absolutePathOf, closeLightbox, lightboxCopied, sendItemToSession, showLightboxCopied, t]);
 
   const lightboxAnnotation = useMemo((): ImageLightboxAnnotationConfig => ({
     submitLabel: t('files.browser.sendToSession'),
@@ -610,7 +621,7 @@ function RemoteFileBrowserContent() {
           ? { naturalWidth: context.naturalWidth, naturalHeight: context.naturalHeight }
           : {}),
       });
-      setLightbox(null);
+      closeLightbox();
       router.navigate({
         pathname: '/sessions/[sessionId]',
         params: {
@@ -620,7 +631,7 @@ function RemoteFileBrowserContent() {
         },
       });
     },
-  }), [deviceId, router, sessionId, t]);
+  }), [closeLightbox, deviceId, router, sessionId, t]);
 
   const copyCurrentDirPath = useCallback(() => {
     setTitleMenuOpen(false);
@@ -1030,9 +1041,9 @@ function RemoteFileBrowserContent() {
           extraActions={lightboxActions}
           images={lightbox.images}
           initialUrl={lightbox.initialUrl}
-          onClose={() => setLightbox(null)}
+          onClose={closeLightbox}
           onResolveRemoteMedia={resolveFileMedia}
-          onShareImage={shareLightboxImage}
+          onShareImage={onShareImage}
           showFileHeader
         />
       ) : null}

@@ -81,6 +81,7 @@ import {
   type FileBrowserRemoteOpEntry,
   type FileBrowserSortMode,
 } from '@/session/fileBrowserGrid';
+import { useFileLightboxShare } from '@/session/useFileLightboxShare';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import { ImageLightbox } from '@/session/ImageLightbox';
 import { buildMediaPayload } from '@/session/messagePayload';
@@ -579,18 +580,21 @@ function RemoteFilePreviewContent() {
   }, [absolutePathOf, showNotice, t]);
 
   const shareMarkdownLightboxImage = useCallback(async (
+    signal: AbortSignal,
     media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
   ) => {
     const fileName = media.title || pathDisplayName(media.url.split('?')[0]) || 'image.png';
     const mime = mimeType || media.mimeType || shareMimeForFileName(fileName);
-    const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, fileName);
+    const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, fileName, signal);
+    if (signal.aborted) return;
     if (!localUri) {
       showNotice(t('files.preview.downloadFailed'));
       return;
     }
     const sharing = await import('expo-sharing');
+    if (signal.aborted) return;
     await sharing.shareAsync(localUri, { mimeType: mime });
   }, [showNotice, t]);
 
@@ -618,6 +622,9 @@ function RemoteFilePreviewContent() {
       payload,
     }];
   }, [current, lightboxUrl]);
+  const { cancelShare, onShareImage } = useFileLightboxShare(
+    markdownLightbox, shareMarkdownLightboxImage, [auth.accountGeneration, deviceId, sessionId, workdir, current?.key],
+  );
 
   const disableFullScreenPopGesture = current
     ? blocksFullScreenPopGesture(current.relPath, current.previewKind)
@@ -814,8 +821,11 @@ function RemoteFilePreviewContent() {
           initialUrl={markdownLightbox.initialUrl}
           initialImageKey={markdownLightbox.initialImageKey}
           onResolveRemoteMedia={markdownLightbox.onResolveRemoteMedia}
-          onShareImage={shareMarkdownLightboxImage}
-          onClose={() => setMarkdownLightbox(null)}
+          onShareImage={onShareImage}
+          onClose={() => {
+            cancelShare();
+            setMarkdownLightbox(null);
+          }}
         />
       ) : null}
     </SafeAreaView>
