@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Dimensions, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { File } from "expo-file-system";
 import {
@@ -43,6 +43,9 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const [password, setPassword] = useState("");
   const [query, setQuery] = useState("");
   const [find, setFind] = useState(false);
+  const screen = find && Platform.OS === "android" ? Dimensions.get("screen") : null;
+  const keepFindFocusOnSubmit =
+    screen !== null && Math.min(screen.width, screen.height) >= 600;
   const [matches, setMatches] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -210,6 +213,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             onChangeText={setQuery}
             onSubmitEditing={() => command({ type: "find", value: query })}
             style={styles.input}
+            submitBehavior={keepFindFocusOnSubmit ? "submit" : undefined}
             returnKeyType="search"
           />
           <PreviewIconButton
