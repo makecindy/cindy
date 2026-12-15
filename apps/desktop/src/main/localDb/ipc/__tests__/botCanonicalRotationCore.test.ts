@@ -470,7 +470,12 @@ describe('restoreRotatedBotCanonicalSessions', () => {
         targetSessionId, request: clientId ? { sessionId: targetSessionId, clientId } : undefined,
       }, async () => { await (await origins.prepare(id, targetSessionId))(); });
     const onScheduleChanged = vi.fn();
-    const ports = { client, assertCurrent() {}, closeSession: async () => {}, onScheduleChanged, getScheduleReplyOrigins: () => origins };
+    const ensureQueueRestored = vi.fn(async (_id: string) => true);
+    const hasPendingInput = vi.fn(() => false);
+    const ports = {
+      client, assertCurrent() {}, closeSession: vi.fn(async () => {}), onScheduleChanged,
+      getScheduleReplyOrigins: () => origins, ensureQueueRestored, hasPendingInput,
+    };
     try {
       vi.spyOn(grants, 'retargetScheduleGrants').mockResolvedValue(0);
       seedCompanion(sqlite, { botId: 'bot', sessionId: 'new', createdAt: 2, lastActivityAt: 3, messageCount: 1 });
@@ -487,6 +492,14 @@ describe('restoreRotatedBotCanonicalSessions', () => {
           id === 'missing' ? 'gone' : id === 'local' ? undefined : 'new:c0');
       }
       const before = new Map(records);
+      ensureQueueRestored.mockRejectedValueOnce(new Error('snapshot unavailable')).mockResolvedValueOnce(false);
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toEqual([]);
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toEqual([]);
+      hasPendingInput.mockReturnValueOnce(true);
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toEqual([]);
+      expect(ensureQueueRestored).toHaveBeenCalledWith('new');
+      expect(ports.closeSession).not.toHaveBeenCalled();
+      expect(records).toEqual(before);
       vi.spyOn(origins, 'restoreCanonicalTarget').mockRejectedValue(new Error('write interrupted'));
       await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toHaveLength(1);
       expect(records).toEqual(before);
@@ -578,6 +591,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       const onBotProfileChanged = vi.fn();
 
       const restored = await restoreRotatedBotCanonicalSessions({
+        ensureQueueRestored: async () => true, hasPendingInput: () => false,
         onScheduleChanged: vi.fn(),
         getScheduleReplyOrigins: () => scheduleReplyOrigins,
         client,
@@ -610,6 +624,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(onBotProfileChanged).toHaveBeenCalledWith('bot-legacy');
 
       const secondPass = await restoreRotatedBotCanonicalSessions({
+        ensureQueueRestored: async () => true, hasPendingInput: () => false,
         onScheduleChanged: vi.fn(),
         getScheduleReplyOrigins: () => scheduleReplyOrigins,
         client,
@@ -630,6 +645,7 @@ describe('startBotCanonicalRotationMaintenance', () => {
     const { sqlite, client } = createFixtureDb();
     try {
       const read = vi.fn(() => ({
+        ensureQueueRestored: async () => true, hasPendingInput: () => false,
         onScheduleChanged: vi.fn(),
         getScheduleReplyOrigins: () => scheduleReplyOrigins,
         client,

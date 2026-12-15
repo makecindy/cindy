@@ -2414,6 +2414,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         assertHostIpcWritable();
       };
       return {
+        ensureQueueRestored: id => inputQueue.schedulerQueue().ensureQueueRestored(id),
+        hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
         getScheduleReplyOrigins: () => scheduleReplyOrigins,
         onScheduleChanged: scheduleId => hostScheduler.getSchedulerIfInitialized()?.emit('changed', { type: 'changed', scheduleId }),
         client: snapshot.client,

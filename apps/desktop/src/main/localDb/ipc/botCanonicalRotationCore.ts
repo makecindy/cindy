@@ -257,8 +257,13 @@ async function resolveRestoreChain(
   };
 }
 
+type BotCanonicalRestorePorts = BotCanonicalRotationPorts & ScheduleOriginRestorePorts & {
+  ensureQueueRestored(sessionId: string): Promise<boolean>;
+  hasPendingInput(sessionId: string): boolean;
+};
+
 export async function restoreRotatedBotCanonicalSessions(
-  ports: BotCanonicalRotationPorts & ScheduleOriginRestorePorts,
+  ports: BotCanonicalRestorePorts,
 ): Promise<BotCanonicalRestoreOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
@@ -308,10 +313,13 @@ export async function restoreRotatedBotCanonicalSessions(
     ports.assertCurrent();
 
     try {
+      if (!await ports.ensureQueueRestored(candidate.currentSessionId)) continue;
+      ports.assertCurrent();
       const outcome = await coordinateBotCanonicalReplacement(
         candidate.currentSessionId,
         async () => {
           ports.assertCurrent();
+          if (ports.hasPendingInput(candidate.currentSessionId)) return null;
           const [targetRow] = await ports.client.drizzle
             .select({
               id: sessions.id,
@@ -355,6 +363,7 @@ export async function restoreRotatedBotCanonicalSessions(
           }
           ports.assertCurrent();
 
+          if (ports.hasPendingInput(candidate.currentSessionId)) return null;
           const txResult = await ports.client.tx<BotsRestoreRotatedCanonicalSessionResult>(
             'bots.restoreRotatedCanonicalSession',
             {
@@ -630,7 +639,7 @@ export async function rotateOversizedBotCanonicalSessions(
 }
 
 export function startBotCanonicalRotationMaintenance(
-  read: () => (BotCanonicalRotationPorts & ScheduleOriginRestorePorts) | null,
+  read: () => BotCanonicalRestorePorts | null,
   options?: {
     restoreInitialDelayMs?: number;
     initialDelayMs?: number;

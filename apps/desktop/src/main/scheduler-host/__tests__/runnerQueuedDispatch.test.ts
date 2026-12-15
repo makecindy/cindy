@@ -585,6 +585,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       }, () => storage.insert(schedule));
       await expect(restoreRotatedBotCanonicalSessions({
         client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
+        ensureQueueRestored: async () => true, hasPendingInput: () => false,
       })).resolves.toHaveLength(1);
       expect(await storage.get(schedule.id)).toMatchObject({ id: schedule.id, targetSessionId: SESSION_ID });
       const run = scheduler.runNow(schedule.id);

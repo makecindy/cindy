@@ -333,6 +333,8 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   const scheduleReplyOrigins = { snapshotForRestore: vi.fn(), restoreCanonicalTarget: vi.fn() };
   const embedded = fixture(false, {
     scheduleReplyOrigins, getSchedulerIfInitialized: () => ({ emit }),
+    ensureSchedulerQueueRestored: async (id: string) => id === 'ready',
+    hasPendingSchedulerTargetInput: (id: string) => id === 'busy',
     getDesktopComposerDraft,
     getMakerIfReady: () => ({ closeSession }),
     broadcastSessionPatched,
@@ -341,6 +343,8 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   embedded.api.startReadyWorktreeMaintenance();
   const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
   const ports = readPorts()!;
+  expect(await ports.ensureQueueRestored('ready')).toBe(true);
+  expect(ports.hasPendingInput('busy')).toBe(true);
   expect(ports.getScheduleReplyOrigins()).toBe(scheduleReplyOrigins);
   ports.onScheduleChanged('daily');
   expect(emit).toHaveBeenCalledWith('changed', { type: 'changed', scheduleId: 'daily' });
