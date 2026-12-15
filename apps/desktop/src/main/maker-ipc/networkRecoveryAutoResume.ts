@@ -124,7 +124,12 @@ export function classifyNetworkRecoveryReason(
     reason === 'remote_agent_lost' ||
     reason === 'remote_agent_closed' ||
     reason === REMOTE_RUN_ENDED_REASON ||
-    REMOTE_DEVICE_UNREACHABLE_RE.test(message)
+    REMOTE_DEVICE_UNREACHABLE_RE.test(message) ||
+    ((code === 'LAZY_CREATE_FAILED' ||
+      code === 'REHYDRATE_FAILED' ||
+      reason === 'LAZY_CREATE_FAILED' ||
+      reason === 'REHYDRATE_FAILED') &&
+      /\bno link-accept\b/i.test(message))
   ) {
     return 'remote-device';
   }

@@ -8,8 +8,10 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
-verified: 2026-12-12
-verifiedRevision: 620b64091ea97da18c735c40570cb16ff18c7522
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
+verified: 2026-12-13
+verifiedRevision: 98610377c3cb85ab938b4eac004d29e155f1ce96
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -17,6 +19,8 @@ Connect your providers in Settings and confirm at least one model is available o
 1. Open smart routing in Settings, create a model group and give it a name you will recognize in a task.
 2. Add candidate models or sources. Check the account, device and model for each member and choose the routing mode offered in the form.
 3. Select the group in a new task and send a short message. To use a specific model, select that model directly in the task.
+
+If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
