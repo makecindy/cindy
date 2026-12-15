@@ -9260,6 +9260,56 @@ describe('Agent prewarm', () => {
   });
 });
 
+describe('inline media continuation', () => {
+  const trigger = {
+    clientId: 'continue-ui', content: CONTINUE_AFTER_ERROR_PROMPT, delivery: 'turn',
+    [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation', interrupted: true } as const,
+  };
+
+  it('opens without the queued native id and attaches the handoff only to the outgoing continuation', async () => {
+    const session = createSession({ agentKind: 'acp' });
+    let pending: string | null = null;
+    const { deps } = createDeps({
+      prepareUnhealthySession: async (_id, _retry, _fresh, manual) => {
+        if (manual) pending = 'Page one is complete';
+        return !!manual;
+      },
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: async (_id, opts) => { if (pending) opts.resumeSessionId = undefined; },
+      bootstrapSession: vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      peekPendingHandoff: async () => pending,
+      consumePendingHandoff: () => { pending = null; },
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', CONTINUE_AFTER_ERROR_PROMPT, {
+      agentKind: 'acp', workingDir: '/repo', resumeSessionId: 'over-limit',
+    }, { persistUserMessage: trigger });
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resumeSessionId: undefined }));
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const wire = typeof sent === 'string' ? sent : sent.content;
+    expect(wire).toContain('Page one is complete');
+    expect(wire).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(pending).toBeNull();
+  });
+
+  it.each(['automatic', 'device', 'mobile', 'unmarked', 'schedule', 'app exit'] as const)(
+    'does not mark %s as a manual desktop error continuation', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'app exit' ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          ...trigger, content, autoResume: scenario === 'automatic',
+          [FORWARDED_REQUEST_RECEIPT]: scenario === 'unmarked' ? undefined : trigger[FORWARDED_REQUEST_RECEIPT],
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined);
+    },
+  );
+});
+
 describe('shared ownership rejection during lazy send', () => {
   it.each([false, true])('sends once with durable history after fresh open (restart=%s)', async restart => {
     const { session } = createDeps();

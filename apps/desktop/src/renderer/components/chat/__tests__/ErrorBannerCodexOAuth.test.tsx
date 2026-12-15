@@ -445,6 +445,33 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
 
+  const mediaError = 'ACP session/prompt failed (-32603): mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+
+  it.each(['live', 'restored'])('offers a text continuation for an inline media error without resending the old prompt (%s)', async kind => {
+    const retry = vi.fn();
+    const resume = vi.fn(async () => {});
+    const props = { agentKind: 'acp' as const, sessionSource: 'desktop' as const, errorReason: 'acp-request-failed' };
+    render(kind === 'live'
+      ? <ErrorBanner {...props} error={mediaError} onRetry={retry} retryText="image prompt" onContinueAfterError={resume} />
+      : <ErrorTailErrorBanner {...props} errorText={mediaError} onContinue={resume} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.continueWithText' })); });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('explains inline media history without offering a local action for a remote task or rewriting quota errors', () => {
+    const { rerender } = render(<ErrorBanner agentKind="acp" sessionSource="desktop" agentDeviceId="peer"
+      error={mediaError} onContinueAfterError={vi.fn()} onRetry={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.continueWithText' })).toBeNull();
+    rerender(<MemoryRouter><ErrorMessageCard message={mediaError} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    rerender(<ErrorBanner agentKind="acp" sessionSource="desktop" error={mediaError} errorReason="acp-usage-limit" onRetry={vi.fn()} />);
+    expect(screen.queryByText('chat.errorBanner.acpInlineMediaLimit')).toBeNull();
+  });
+
   it('localizes Antigravity executor missing-tool-step failures in ErrorBanner and keeps Retry enabled', () => {
     const onRetry = vi.fn();
     render(

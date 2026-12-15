@@ -134,6 +134,7 @@ export function ErrorTailErrorBanner({
   className?: string;
   style?: React.CSSProperties;
 }) {
+  const errorKey = errorReasonI18nKey(errorReason, errorText);
   const usageLimitRecovery = useMemo(() => {
     const parsedCreatedAt =
       typeof errorCreatedAt === 'number'
@@ -164,7 +165,8 @@ export function ErrorTailErrorBanner({
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
-      retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      retryText={errorKey === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' ? async () => onContinue() : undefined}
       onRetry={() => void onContinue()}
       onCancel={onDismiss}
       dismissOnEscape={dismissOnEscape}
