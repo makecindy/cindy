@@ -1221,14 +1221,13 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
       list: () => liveScreenSource().list(),
       open: async (plugin, id, ended, identity) => {
         const provider = liveScreenSource();
-        const source = identity === undefined ? provider : {
-          list: () => provider.list(),
-          open: (p: string, key: string) => provider.open(p, key, identity),
+        const source = {
+          open: (p: string, key: string) => provider.open(p, key, identity, { reconnect: true }),
           input: (p: string, key: string, events: Parameters<typeof provider.input>[2]) => provider.input(p, key, events, identity),
           control: (p: string, key: string, options: Parameters<typeof provider.control>[2]) => provider.control(p, key, options, identity),
           close: (p: string, key: string) => provider.close(p, key, identity),
         };
-        const listed = (await source.list()).find(
+        const listed = (await provider.list()).find(
           (item) => item.plugin === plugin && item.id === id && (identity === undefined || item.pluginIdentity === identity),
         );
         if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
@@ -1237,7 +1236,7 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
         liveSession = null;
         liveRetirement.retire(previous);
         await liveRetirement.settled();
-        const opened = await source.open(plugin, id);
+        const opened = await provider.open(plugin, id, identity);
         const { width, height, ...descriptor } = opened.screen;
         const screen = { plugin, id, ...(identity === undefined ? {} : {pluginIdentity:identity}), name: listed.name, ...descriptor };
         const session = new LiveScreenSession(
@@ -1486,18 +1485,12 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
   ) {
     const useOverlay = process.platform === 'linux' ? true : nativeOverlay;
     if (process.platform === 'linux') nativeOverlay = true;
-    preparingPrivacy = true;
+    await privacyScreen.set(true, current);
     try {
-      await privacyScreen.set(true, current);
-      try {
-        await nativeCapture.preparePrivacy(nativeDisplay, nativeSettings, useOverlay);
-      } catch (error) {
-        if (current()) privacyScreen.stop();
-        throw error;
-      }
-    } finally {
-      preparingPrivacy = false;
-      if (hasExcludedWindows()) switchHostToNativeVideo();
+      await nativeCapture.preparePrivacy(nativeDisplay, nativeSettings, useOverlay);
+    } catch (error) {
+      if (current()) privacyScreen.stop();
+      throw error;
     }
     if (!current()) {
       throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -1780,24 +1773,47 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   clipboardVersion: () => clipboardCounter.read(),
   stopClipboardVersion: () => clipboardCounter.stop(),
   privacyScreen: async (enabled, current) => {
-    if (process.platform === 'linux' && !isX11Desktop()) return linuxPrivacy.set(enabled, current);
+    if (process.platform === 'linux' && !isX11Desktop()) {
+      try {
+        return await linuxPrivacy.set(enabled, current);
+      } catch (error) {
+        log.warn('Failed to toggle privacy screen', {
+          enabled,
+          code: desktopDiagnosticCode(error),
+        });
+        throw error;
+      }
+    }
     if (process.platform === 'linux') {
       if (enabled && (!x11LocalCapture || !(await supportsX11PrivacyScreen())))
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     } else if (!supportsNativePrivacyScreen()) {
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     }
-    if (enabled) {
-      privacyRequested = true;
-      syncControlledOverlay();
-    }
+    const prepareNative =
+      enabled &&
+      (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
+      Boolean(videoLease && nativeDisplay);
+    if (prepareNative) preparingPrivacy = true;
     let restoreOverlay = !enabled;
     try {
+      if (enabled) {
+        privacyRequested = true;
+        syncControlledOverlay();
+      }
       await setPrivacyScreen(enabled, current);
     } catch (error) {
       restoreOverlay = true;
+      log.warn('Failed to toggle privacy screen', {
+        enabled,
+        code: desktopDiagnosticCode(error),
+      });
       throw error;
     } finally {
+      if (prepareNative) {
+        preparingPrivacy = false;
+        if (hasExcludedWindows()) switchHostToNativeVideo();
+      }
       if (restoreOverlay && current()) {
         privacyRequested = false;
         syncControlledOverlay();
@@ -2161,7 +2177,7 @@ export function registerRemoteDesktopIpc(
       if (captureWindow.retiringSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
     }
-    if (videoPaused) return null;
+    if (videoPaused || preparingPrivacy) return null;
     const generation = offerGeneration;
     const jpeg = await (
       nativeWayland()

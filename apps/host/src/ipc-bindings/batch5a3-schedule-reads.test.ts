@@ -241,9 +241,13 @@ test('Feishu status rejects tokens before reading and discards a previous DB rep
   assert.equal((await pending).status, 409);
 });
 
-test('5A-3a: the offer excludes project reconciliation, schedule creation and hooks', () => {
+test('5A-3a: only template creation moves to a connection-bound writer', () => {
   for (const channel of [
-    'maker:project-automation:revoke-consent', 'maker:schedule:create-from-template',
+    'maker:project-automation:revoke-consent',
     'maker:schedule:test-pre-run-hook',
   ]) assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === channel), false, channel);
+  const template = HOST_IPC_ENTRIES.filter(entry => entry.channel === 'maker:schedule:create-from-template');
+  assert.equal(template.length, 1);
+  assert.equal(template[0].documentScope, 'connection');
+  assert.equal(template[0].nativeOnly, true);
 });

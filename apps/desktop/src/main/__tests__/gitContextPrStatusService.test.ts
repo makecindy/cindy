@@ -571,6 +571,58 @@ describe('GitLab MR status', () => {
     });
   });
 
+  it('broadcasts an unchanged GitLab recovery once after a real 401, without invalidating another MR', async () => {
+    const other = { ...q, prNumber: 8 };
+    const pushed = vi.fn();
+    const gate = createPrStatusBroadcastGate(pushed);
+    let rejected = false;
+    const service = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () => ({ ok: true, token: 'fixture', authHeader: 'PRIVATE-TOKEN' }),
+      fetchGitlab: async (_, query, __, header) => {
+        expect(header).toBe('PRIVATE-TOKEN');
+        if (query.prNumber === q.prNumber && rejected) throw { status: 401 };
+        return remote({ state: 'closed', merged: true });
+      },
+      onObserved: gate.observe,
+    });
+    const refresh = () => service.getStatuses([q, other], { refresh: true });
+    await refresh();
+    expect(pushed).toHaveBeenCalledTimes(2);
+    rejected = true;
+    expect((await refresh())[0]).toMatchObject({ ok: false, authExpired: true });
+    expect(pushed).toHaveBeenCalledTimes(2);
+    rejected = false;
+    await service.getStatuses([q, other]);
+    expect(pushed).toHaveBeenCalledTimes(3);
+    await refresh();
+    expect(pushed).toHaveBeenCalledTimes(3);
+    expect(pushed).toHaveBeenLastCalledWith(expect.objectContaining({ ...q, ok: true, status: 'merged' }));
+  });
+
+  it.each(['PRIVATE-TOKEN', 'Authorization'] as const)('uses only %s for REST and optional GraphQL, tolerating summary 404', async header => {
+    const requests: Headers[] = [];
+    const status = await fetchGitlabMrStatus('fixture', q, async (url, init) => {
+      requests.push(new Headers(init?.headers));
+      return String(url).endsWith('/api/graphql')
+        ? new Response(null, { status: 404 })
+        : Response.json({ iid: 7, title: 'Fix', state: 'merged', source_branch: 'feature' });
+    }, header);
+    expect(status.merged).toBe(true);
+    expect(requests).toHaveLength(2);
+    for (const headers of requests) {
+      expect(headers.get('PRIVATE-TOKEN')).toBe(header === 'PRIVATE-TOKEN' ? 'fixture' : null);
+      expect(headers.get('Authorization')).toBe(header === 'Authorization' ? 'Bearer fixture' : null);
+    }
+  });
+
+  it('does not forward the plugin header to a redirect on another origin', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'https://other.example.com/' } }));
+    await expect(fetchGitlabMrStatus('fixture', q, fetch, 'PRIVATE-TOKEN')).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps REST status and a scoped URL when optional summaries fail', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/api/graphql')
       ? Response.json({ errors: [{ message: 'Unknown field' }] })

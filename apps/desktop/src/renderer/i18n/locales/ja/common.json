@@ -1445,7 +1445,8 @@
     "privacyScreen": "接続中にプライバシースクリーンを表示",
     "privacyScreenHint": "リモート操作中、このパソコンの画面を覆います。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
     "privacyActive": "プライバシースクリーンがオンです。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
-    "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。接続先が Mac の場合は、その Mac で実行中の Cindy に制御の権限があるか確認してください。",
+    "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。",
+    "privacyPermissionRequired": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。接続先が Mac の場合は、その Mac で実行中の Cindy に制御の権限があるか確認してください。",
     "hostMute": "操作先をミュート",
     "hostMuteHint": "接続中は操作先の音声をミュートします",
     "hostMuteFailed": "操作先のミュート状態を変更できません",
@@ -15409,7 +15410,7 @@
       },
       "remove": "削除",
       "removeAria": "{{platform}} を削除",
-      "empty": "既存のボットを追加するか、下で個人用 WeChat を接続すると、{{name}} がそこで返信します。",
+      "empty": "「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せられます。",
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
@@ -15615,7 +15616,13 @@
       "handedOver": "{{apps}} は設定で {{name}} が返信するようになっています。",
       "handedOverSeparator": "、",
       "manageInSettings": "設定で管理",
-      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。"
+      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。",
+      "emptyTitle": "メッセージプラットフォーム未接続",
+      "manageMoreInSettings": "「設定 → IM ボット」で管理・追加",
+      "remoteEmpty": "{{device}} の「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せてください。",
+      "remoteShared": {
+        "title": "{{device}} 上のその他のプラットフォーム"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18781,6 +18788,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
       "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
@@ -18876,6 +18884,13 @@
       "providerSafetyRefusal": "モデルプロバイダーの安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "switchModelAndRetry": "モデルを切り替えて再試行",
       "switchModelAndRetryTitle": "別のモデルを選んでこのターンを再試行",
+      "claudeSessionOwnerSwitchBack": "{{computer}} に戻して続ける",
+      "claudeSessionOwnerSwitchBackLocal": "このコンピューターに戻して続ける",
+      "claudeSessionOwnerSwitchBackFailed": "元のコンピューターに戻せませんでした。オンラインであることを確認してから再試行してください。",
+      "claudeSessionOwnerContinueInCopy": "現在のアカウントでコピーを作って続ける",
+      "claudeSessionOwnerCopyConfirmTitle": "現在の Claude アカウントでコピーを作って続けますか？",
+      "claudeSessionOwnerCopyConfirmDescription": "コピーでは、ここまでの会話が現在サインインしている Claude アカウントで Claude に送信されます。元のタスクは残ります。未送信のメッセージはコピーの入力欄に入るので、確認してから送信してください。",
+      "claudeSessionOwnerCopyConfirm": "コピーを作成",
       "silentStopContinue": "続行",
       "silentStopContinueTitle": "現在のタスクを続行",
       "piTransportClosed": "リモート Pi の接続が切断されました（SSH チャンネルが閉じました）。リモートのタスクは実行中のままです。再接続すると続行できます。",
@@ -20608,7 +20623,8 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "emptyProjects": "空のプロジェクト"
       },
       "filterCreatorsNone": "すべて非表示",
       "filterSelectedCreators": "{{count}} 人を選択",
@@ -24139,8 +24155,8 @@
       "silentStopExhausted": "空の応答を検出したため、自動続行を一時停止しました。",
       "executionResultUnavailable": "実行結果を取得できなかったため、自動継続を停止しました。既存の実行結果を確認するようアシスタントに依頼してください。",
       "unexecutedToolMarkup": "モデルがツール呼び出しをテキストとして出力しました。実行結果を確認できないため、このターンは完了していません。",
-      "outputLimit": "モデルが出力上限に達したため、この応答は不完全な可能性があります。新しいメッセージを送信して続行できます。繰り返す場合は、推論強度を下げるか、先に対話履歴を圧縮してください。",
-      "outputLimitReasoning": "推論が今回の出力予算の大部分を消費したため、応答は不完全な可能性があります。推論強度を下げるか、対話履歴を圧縮してから続行してください。",
+      "outputLimit": "モデルの出力上限に達したため、回答が途中で切れている可能性があります。「続けて」と送るか、分けて回答するよう依頼してください。",
+      "outputLimitReasoning": "思考に出力枠の大半を使ったため、回答が途中で切れている可能性があります。タスクをいくつかの手順に分け、最初の手順だけを依頼してください。",
       "outputLimitUsage": "今回のモデルリクエストの出力は {{outputTokens}} トークンで、うち {{reasoningTokens}} トークンが推論に使われました。",
       "outputLimitOutputUsage": "今回のモデルリクエストの出力は {{outputTokens}} トークンです。",
       "permissionTightenInterruptFailed": "権限を厳格化する際に実行中のタスクを停止できませんでした。タスクは終了まで確認なしで実行され続ける可能性があります。必要に応じて手動で停止してください。",
@@ -24425,6 +24441,7 @@
       "submitDeviceOffline": "{{name}} はオフラインです",
       "submitDeviceNeedsUpdate": "{{name}} は更新が必要です",
       "lead": "Lead · {{name}}",
+      "chooseRole": "役割を選択",
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
       "start_other": "コラボレーションを開始 · {{count}} 人",
@@ -24477,6 +24494,7 @@
         "cancel": "キャンセル"
       },
       "addRole": "ロールを追加",
+      "useCustomRole": "このロールを使う",
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
@@ -24551,6 +24569,7 @@
       "deviceUnreachable": "状態を取得できません",
       "unknownDevice": "別のパソコン",
       "archiveRemoteWorkerConfirmDesc": "この協同から外し、{{device}} で進行中のラウンドを停止します。{{device}} 上のタスク、履歴、ファイルは保持され「協同は終了しました」と表示されるので、そちらで引き続き確認できます。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "この Worker を協同から外し、{{device}} で進行中のラウンドを停止します。worktree 内の未コミットの変更は、ディレクトリを削除する前にスナップショットとして保存されます。{{device}} 上で通常のタスクとして復元できます。",
       "editWorkerAria": "Worker {{name}} を編集"
     },
     "split": {
@@ -26612,6 +26631,14 @@
     "fullscreen": "全画面"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "{{line}} 行目",
+      "invalid": "{{field}} が無効です",
+      "missing": "{{field}} がありません",
+      "limit": "{{field}} の上限を超えています",
+      "duplicate": "{{field}} が重複しています",
+      "more": "その他の無効な行数：{{count}}"
+    },
     "invalidImageReference": "画像の参照先が無効なため、表示できません。",
     "requestImageAgain": "画像の再表示を依頼",
     "requestImageAgainMessage": "この既存の画像（{{name}}、参照先：{{source}}）をもう一度表示してください。元のツール結果またはファイルを確認し、実際のアドレスを使ってください。画像を新たに生成せず、どの画像か特定できない場合は先に私に確認してください。",

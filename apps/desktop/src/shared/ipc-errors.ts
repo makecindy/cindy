@@ -627,8 +627,9 @@ export function isIpcErrorCode(code: unknown): code is IpcErrorCode {
 export function createIpcError(
   code: IpcErrorCode,
   message: string,
+  options?: { cause?: unknown },
 ): Error & { code: IpcErrorCode } {
-  const err = new Error(`[${code}] ${message}`) as Error & { code: IpcErrorCode };
+  const err = new Error(`[${code}] ${message}`, options) as Error & { code: IpcErrorCode };
   err.code = code;
   return err;
 }

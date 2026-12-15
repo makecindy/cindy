@@ -103,6 +103,8 @@ function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
       voiceStopInFlightRef: { current: false },
       voiceRecordingActiveRef: { current: false },
       voiceStartedOnPressInRef: { current: false },
+      voiceOverlayAvailableRef: { current: false },
+      openVoiceOverlayRef: { current: null },
       setShortcutAutoVoiceTick: tick,
     });
     return { runEffect: shortcutAutoVoice!, startup, pressIn, tick, startupInFlight };
@@ -229,6 +231,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
       warmMobileSpeakerFilter: vi.fn(),
       auth: { apiFetch: vi.fn() },
       voiceStartedOnPressInRef: { current: false },
+      voiceOverlayAvailableRef: { current: false },
       voiceRecordingActiveRef: recording,
       voiceStartupInFlightRef: { current: false }, voiceStopInFlightRef: { current: false },
       voiceStartPendingSeqRef: pendingSeq,

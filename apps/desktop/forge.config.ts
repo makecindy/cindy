@@ -718,6 +718,7 @@ function isMacForgePlatform(platform: ForgePlatform): boolean {
 }
 
 const MACOS_VOICE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
+const MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET = 'macos12.0';
 const MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET = 'macos14.0';
 const MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET = 'macos13.0';
 const MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
@@ -1535,6 +1536,50 @@ function buildMacVoiceInputModifierShortcutListener(
   );
 }
 
+function buildMacVoiceInputSpeechRecognitionHelper(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): void {
+  if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
+  const src = path.join(
+    __dirname,
+    'native',
+    'voice-input',
+    'macos-speech-recognition-helper.swift',
+  );
+  const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+  const dest = path.join(destDir, 'xdt-macos-speech-recognition-helper');
+  if (!fs.existsSync(src)) {
+    throw new Error(
+      `[forge] macOS voice input speech recognition helper source missing at ${src}`,
+    );
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  buildSwiftHelperForForgeArch(
+    src,
+    dest,
+    arch,
+    MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
+    [
+      '-O',
+      '-framework',
+      'Foundation',
+      '-framework',
+      'Speech',
+      '-framework',
+      'AVFoundation',
+      '-framework',
+      'CoreMedia',
+    ],
+    'voice input speech recognition helper',
+  );
+  fs.chmodSync(dest, 0o755);
+  const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
+  console.log(
+    `[forge:prePackage] macOS voice input speech recognition helper (${swiftArchLabel(arch, MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
+  );
+}
+
 function buildWindowsVoiceInputFunctionKeyListener(
   targetPlatform: string,
   targetArch: string,
@@ -1839,6 +1884,8 @@ const config: ForgeConfig = {
     ],
     extendInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
+      NSSpeechRecognitionUsageDescription:
+        'Cindy uses on-device speech recognition for fast voice input preview and offline fallback.',
       NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
@@ -1890,6 +1937,8 @@ const config: ForgeConfig = {
     },
     extendHelperInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
+      NSSpeechRecognitionUsageDescription:
+        'Cindy uses on-device speech recognition for fast voice input preview and offline fallback.',
       NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
@@ -2018,6 +2067,7 @@ const config: ForgeConfig = {
         ]);
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
+      buildMacVoiceInputSpeechRecognitionHelper(platform, arch);
       buildLinuxVoiceInputHelper(platform);
       stageLinuxWaylandShortcutsHelper(platform);
       buildMacAgentIslandHelper(platform, arch);

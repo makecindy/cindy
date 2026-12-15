@@ -55,6 +55,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 
 import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { throwIpcError, requireString, requireObject, requireEnum } from '../utils/ipcValidate.js';
 import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { and, eq, ne } from 'drizzle-orm';
@@ -460,13 +461,14 @@ export async function ensureRemoteAgentInstalledOrInstall(
       broadcastSilentInstallStatus({ hostId, agentKind, phase: 'done' });
       return result;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const code = (err as { code?: string }).code;
+      const knownCode = isIpcErrorCode((err as { code?: unknown } | null)?.code);
+      const detail = err instanceof SyntaxError ? 'SyntaxError' : err instanceof Error ? err.message : String(err);
+      const msg = knownCode ? detail : redactCredentialText(redactHostLocalPaths(host.config, detail) ?? detail);
       if (!failureNotified) {
         broadcastSilentInstallStatus({ hostId, agentKind, phase: 'failed', message: msg });
       }
-      if (!code || !isIpcErrorCode(code)) {
-        log.error('silent-install: unexpected error', { hostId, agentKind, error: msg });
+      if (!knownCode) {
+        log.error('silent-install: unexpected error', { agentKind, code: extractSafeTransportErrorCode(err) });
         throwIpcError('INTERNAL', msg);
       }
       throw err;

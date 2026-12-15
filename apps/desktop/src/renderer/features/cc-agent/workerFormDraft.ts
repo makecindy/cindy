@@ -323,6 +323,16 @@ export function resolveWorkerDraftRole(
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
 }
 
+export function clearRemovedWorkerRole(
+  draft: WorkerDraftValues,
+  role: string,
+  builtinRoleName: (role: string) => string,
+): WorkerDraftValues {
+  if (draft.selectedRole === role) return { ...draft, selectedRole: null, customRole: '' };
+  if (resolveCustomWorkerRole(draft.customRole, builtinRoleName) === role) return { ...draft, customRole: '' };
+  return draft;
+}
+
 export function isAbsoluteRemoteDir(value: string): boolean {
   return /^(\/|[a-zA-Z]:[\\/]|\\\\)/.test(value);
 }

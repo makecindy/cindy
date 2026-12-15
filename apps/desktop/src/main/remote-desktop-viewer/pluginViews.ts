@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -93,6 +94,7 @@ function stateMessages(state: LiveScreenRelayState): LiveScreenViewMessage[] {
 export class PluginLiveScreenViews {
   private views = new Map<string, View>();
   private host: WebContents | null = null;
+  private detachHost?: () => void;
   private server: http.Server | null = null;
   private starting: Promise<number> | null = null;
   private port = 0;
@@ -118,18 +120,23 @@ export class PluginLiveScreenViews {
   setHost(sender: WebContents): void {
     if (this.host === sender) return;
     if (this.host) this.endHost(this.host);
-    this.host = sender;
     const gone = () => this.endHost(sender);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) gone();
-    });
-    sender.on('render-process-gone', gone);
-    sender.once('destroyed', gone);
+    this.detachHost = subscribeWebContentsEvents(sender,
+      ['did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) gone();
+      }],
+      ['render-process-gone', gone],
+      ['destroyed', gone, 'once'],
+    );
+    this.host = sender;
   }
   private endHost(sender: WebContents): void {
+    if (this.host !== sender) return;
+    this.detachHost?.();
+    this.detachHost = undefined;
+    this.host = null;
     for (const view of [...this.views.values()])
       if (view.host === sender) this.end(view, 'VIEW_UNAVAILABLE', false);
-    if (this.host === sender) this.host = null;
   }
 
   async handle(instance: string, payload: unknown): Promise<unknown> {

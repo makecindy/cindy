@@ -6,6 +6,7 @@ import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_REMOTE_WORKER_VERSION,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
 } from '@cindy/device-link';
 
 import {
@@ -641,4 +642,14 @@ describe('orca remote worker host', () => {
     );
     expect(broadcastSessionCreated).not.toHaveBeenCalled();
   });
+});
+
+it('keeps the worktree request outside the legacy receiver before session writes', () => {
+  const { host, deps } = setup();
+  const registry = new Map();
+  registerOrcaRemoteWorkerHandlers({ handle: (channel, handler) => { registry.set(channel, handler); } }, host);
+  expect(host.caps()).not.toHaveProperty('ownedWorktree');
+  expect(registry.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(false);
+  expect(deps.openSession).not.toHaveBeenCalled();
+  expect(deps.writeRemoteLead).not.toHaveBeenCalled();
 });

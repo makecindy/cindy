@@ -806,6 +806,8 @@ describe('bot group remote resources', () => {
     });
     expect(service.listGroups).toHaveBeenCalledTimes(2);
     expect(after.items.map(item => item.ref.id)).toEqual(['g3']);
+    expect(after.revision).toMatch(/^[0-9a-f]{32}$/);
+    expect(after.revision).not.toBe(r1.revision);
   });
 
   it('releases single-flight slots on rejection and invalidation without clobbering newer requests', async () => {

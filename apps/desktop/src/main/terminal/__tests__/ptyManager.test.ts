@@ -597,14 +597,48 @@ describe('PtyManager.dispose', () => {
     expect(mgr.has('t1')).toBe(false);
   });
 
-  it('已 exit 时不再 kill', () => {
-    const mgr = makeManager();
+  it('已 exit 时不再 kill (POSIX)', () => {
+    const mgr = makeManager({ platform: 'darwin' });
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
     lastSpawn!.__triggerExit({ exitCode: 0 });
     mgr.dispose('t1');
     expect(lastSpawn!.__killed).toBe(false);
     expect(mgr.has('t1')).toBe(false);
+  });
+
+  it.each(['stop', 'dispose'] as const)('Windows %s before readiness runs kill before releasing the input pipe', action => {
+    const events: string[] = [];
+    const inDestroy = vi.fn(() => { events.push('input destroyed'); });
+    const outDestroy = vi.fn();
+    const workerDispose = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: false,
+      _deferreds: [] as Array<{ run: () => void }>,
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: inDestroy },
+        outSocket: { destroy: outDestroy },
+        _conoutSocketWorker: { dispose: workerDispose },
+      },
+    });
+    vi.mocked(pty.kill).mockImplementation(() => {
+      const run = () => { events.push('native kill'); };
+      if (pty._isReady) run();
+      else pty._deferreds.push({ run });
+    });
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    manager.create({ id: 'early', owner: makeFakeWebContents(), cwd: tmpdir() });
+    expect(pty._isReady).toBe(false);
+    manager[action]('early');
+    expect(pty._deferreds).toHaveLength(0);
+    pty.__triggerExit({ exitCode: 1 });
+    manager.dispose('early');
+    expect(events).toEqual(['native kill', 'input destroyed']);
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(workerDispose).toHaveBeenCalledTimes(1);
   });
 
   it('未知 id dispose 是 no-op', () => {
