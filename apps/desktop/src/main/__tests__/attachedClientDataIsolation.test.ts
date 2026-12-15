@@ -97,6 +97,8 @@ describe('attachedClientDataCore', () => {
     expect(isIsolatedClientWriteTarget(profileDir)).toBe(true);
   });
 
+  const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+
   it('fails closed on symlinked or profile-contained client directories', () => {
     const root = mkRoot('cindy-g3-escape-');
     const appDataDir = path.join(root, 'appData');
@@ -107,55 +109,47 @@ describe('attachedClientDataCore', () => {
       appDataDir: profileDir,
       profileDir,
       region: 'global',
-      platform: 'darwin',
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
       sameDirectoryCutover: true,
     })).toThrow(AdmissionError);
 
-    symlinkSync(profileDir, path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT));
+    symlinkSync(profileDir, path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT), directoryLink);
     expect(() => prepareAttachedClientDataDir({
       appDataDir,
       profileDir,
       region: 'global',
-      platform: 'darwin',
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
       sameDirectoryCutover: true,
     })).toThrow(AdmissionError);
   });
 
-  it('rejects symlinked session dir and group-writable client root on POSIX', () => {
-    if (process.platform === 'win32') return;
+  function sessionFixture() {
     const root = mkRoot('cindy-g3-perm-');
     const appDataDir = path.join(root, 'appData');
     const profileDir = path.join(appDataDir, 'Cindy');
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-
-    const first = prepareAttachedClientDataDir({
+    const prepare = () => prepareAttachedClientDataDir({
       appDataDir,
       profileDir,
       region: 'cn',
-      platform: 'darwin',
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
       sameDirectoryCutover: true,
     })!;
-    rmSync(first.sessionDataDir, { recursive: true, force: true });
-    symlinkSync(profileDir, first.sessionDataDir);
-    expect(() => prepareAttachedClientDataDir({
-      appDataDir,
-      profileDir,
-      region: 'cn',
-      platform: 'darwin',
-      sameDirectoryCutover: true,
-    })).toThrow(AdmissionError);
+    return { profileDir, prepare, first: prepare() };
+  }
 
-    rmSync(first.sessionDataDir, { force: true });
-    mkdirSync(first.sessionDataDir, { mode: 0o700 });
+  it('rejects a session directory linked to the business profile', () => {
+    const { profileDir, prepare, first } = sessionFixture();
+    rmSync(first.sessionDataDir, { recursive: true, force: true });
+    symlinkSync(profileDir, first.sessionDataDir, directoryLink);
+    expect(prepare).toThrow(AdmissionError);
+  });
+
+  it.runIf(typeof process.getuid === 'function')('rejects a group-writable client root on POSIX', () => {
+    const { prepare, first } = sessionFixture();
     chmodSync(first.root, 0o777);
     try {
-      expect(() => prepareAttachedClientDataDir({
-        appDataDir,
-        profileDir,
-        region: 'cn',
-        platform: 'darwin',
-        sameDirectoryCutover: true,
-      })).toThrow(AdmissionError);
+      expect(prepare).toThrow(AdmissionError);
     } finally {
       chmodSync(first.root, 0o700);
     }
