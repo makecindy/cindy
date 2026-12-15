@@ -15400,7 +15400,7 @@
       },
       "remove": "移除",
       "removeAria": "移除 {{platform}}",
-      "empty": "把你已有的机器人添加到平台，或在下方连接个人微信，{{name}} 就会在那里回复。",
+      "empty": "前往「设置 → IM 机器人」接入平台，并交给 {{name}} 回复。",
       "feishuReply": {
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
@@ -15580,7 +15580,13 @@
       "handedOver": "{{apps}} 在设置里交给了 {{name}} 回复。",
       "handedOverSeparator": "、",
       "manageInSettings": "去设置里管理",
-      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。"
+      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。",
+      "emptyTitle": "还没有接入消息平台",
+      "manageMoreInSettings": "前往「设置 → IM 机器人」管理或添加",
+      "remoteEmpty": "在 {{device}} 的「设置 → IM 机器人」中接入平台，并交给 {{name}} 回复。",
+      "remoteShared": {
+        "title": "{{device}} 上的其他平台"
+      }
     },
     "voiceMode": {
       "realtime": {

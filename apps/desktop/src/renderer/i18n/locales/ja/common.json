@@ -15409,7 +15409,7 @@
       },
       "remove": "削除",
       "removeAria": "{{platform}} を削除",
-      "empty": "既存のボットを追加するか、下で個人用 WeChat を接続すると、{{name}} がそこで返信します。",
+      "empty": "「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せられます。",
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
@@ -15580,7 +15580,13 @@
       "handedOver": "{{apps}} は設定で {{name}} が返信するようになっています。",
       "handedOverSeparator": "、",
       "manageInSettings": "設定で管理",
-      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。"
+      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。",
+      "emptyTitle": "メッセージプラットフォーム未接続",
+      "manageMoreInSettings": "「設定 → IM ボット」で管理・追加",
+      "remoteEmpty": "{{device}} の「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せてください。",
+      "remoteShared": {
+        "title": "{{device}} 上のその他のプラットフォーム"
+      }
     },
     "voiceMode": {
       "realtime": {

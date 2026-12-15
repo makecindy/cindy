@@ -15409,7 +15409,7 @@
       },
       "remove": "除",
       "removeAria": "除 {{platform}}",
-      "empty": "增君已有之機器人，或於下方接個人微信，{{name}} 即於彼處回覆。",
+      "empty": "往「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
@@ -15580,7 +15580,13 @@
       "handedOver": "{{apps}} 已於設定中付 {{name}} 應答。",
       "handedOverSeparator": "、",
       "manageInSettings": "往設定理之",
-      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。"
+      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。",
+      "emptyTitle": "尚未接入訊息平台",
+      "manageMoreInSettings": "往「設定 → IM 機器人」理之或增設",
+      "remoteEmpty": "於 {{device}} 之「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
+      "remoteShared": {
+        "title": "{{device}} 上之他平台"
+      }
     },
     "voiceMode": {
       "realtime": {

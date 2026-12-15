@@ -15469,7 +15469,7 @@
       },
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
-      "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "empty": "Connect platforms in Settings → IM bots and hand them to {{name}}.",
       "feishuReply": {
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
@@ -15650,7 +15650,13 @@
       "handedOver": "{{apps}}: handed to {{name}} in Settings.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Manage in Settings",
-      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings."
+      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings.",
+      "emptyTitle": "No messaging platforms yet",
+      "manageMoreInSettings": "Manage or add platforms in Settings → IM bots",
+      "remoteEmpty": "Connect platforms in Settings → IM bots on {{device}} and hand them to {{name}}.",
+      "remoteShared": {
+        "title": "Other platforms on {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
