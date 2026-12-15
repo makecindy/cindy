@@ -25,6 +25,36 @@ describe('unarchiveSessionAfterSend', () => {
     expect(statusOf('s1')).toBe('active');
   });
 
+  it.each(['active', 'missing'] as const)('keeps an archived task on its new host after a late send (%s)', async (result) => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'dev-1', name: 'Mac' },
+      { deviceId: 'dev-2', name: 'Mac' },
+    ]);
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+    remoteSessionStore.setDeviceSessions('dev-2', 'Mac', [
+      session('s1', { updatedAt: '2026-02-01T00:00:00.000Z' }),
+    ]);
+    expect(remoteSessionStore.getSessionDeviceId('s1')).toBe('dev-2');
+    const invoke = vi.fn(async () => {
+      if (result === 'missing') throw Object.assign(new Error('Session not found'), { code: 'NOT_FOUND' });
+      return session('s1', { status: 'active', updatedAt: '2026-03-01T00:00:00.000Z' });
+    });
+    await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
+    expect(remoteSessionStore.getSessionDeviceId('s1')).toBe('dev-2');
+    expect(statusOf('s1')).toBe('archived');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the original shard when the send used its current device ID after relinking', async () => {
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'current', name: 'Mac' }]);
+    remoteSessionStore.setDeviceSessions('original', 'Mac', [session('s1')]);
+    const invoke = vi.fn(async () => session('s1', { status: 'active' }));
+    await unarchiveSessionAfterSend('s1', 'current', invoke as never);
+    expect(invoke).toHaveBeenCalledWith('current', 'local-db:sessions:get', ['s1']);
+    expect(remoteSessionStore.getSessionDeviceId('s1')).toBe('original');
+    expect(statusOf('s1')).toBe('active');
+  });
+
   it('leaves an archived task intact on host failure and refreshes on a second send', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const invoke = vi.fn(async () => session('s1', { status: 'active' })).mockRejectedValueOnce(new Error('HOST_REJECTED'));
