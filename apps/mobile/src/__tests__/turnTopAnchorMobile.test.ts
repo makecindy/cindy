@@ -697,6 +697,7 @@ function productionHarness(options: {
   bottomOverlayHeight?: number;
   viewportHeight?: number;
   positionAtIndex?: (index: number) => number | undefined;
+  androidScreen?: { width: number; height: number };
 } = {}) {
   const ref = <T>(current: T) => ({ current });
   const viewportHeight = options.viewportHeight ?? 800;
@@ -797,6 +798,8 @@ function productionHarness(options: {
 
   const environment: Record<string, any> = {
     ...scrollModel,
+    Platform: { OS: options.androidScreen ? 'android' : 'ios' },
+    Dimensions: { get: () => options.androidScreen },
     listData: listDataRef.current,
     listDataRef,
     topOverlayHeight,
@@ -1866,6 +1869,40 @@ function productionHarness(options: {
       h.nearBottomRef.current = true;
       h.callbacks.handleContentSize(400, 2000);
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 1200 });
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each([
+      { label: 'tablet content then layout', screen: { width: 1200, height: 800 }, contentFirst: true, following: true },
+      { label: 'tablet layout then content', screen: { width: 1200, height: 800 }, contentFirst: false, following: true },
+      { label: 'phone content then layout', screen: { width: 412, height: 892 }, contentFirst: true, following: false },
+      { label: 'tablet authoritative overflow', screen: { width: 1200, height: 800 }, contentFirst: true, following: false, listLength: 910 },
+      { label: 'tablet with keyboard editor', screen: { width: 1200, height: 800 }, contentFirst: true, following: false, inlineEditor: true },
+      { label: 'tablet explicit history browsing', screen: { width: 1200, height: 800 }, contentFirst: true, following: false, browsesHistory: true },
+    ])('settles a fitting disclosure on split resize without a scroll event: $label', ({ screen, contentFirst, following, listLength, inlineEditor, browsesHistory }) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true, viewportHeight: 430, androidScreen: screen });
+      h.listDataRef.current = [makeWorkGroupItem('work')];
+      h.scrollMetricsRef.current = { contentHeight: 320, viewportHeight: 430, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'work');
+      h.callbacks.handleContentSize(740, 390);
+      expect(h.nearBottomRef.current).toBe(true);
+      if (contentFirst) {
+        h.callbacks.handleContentSize(380, 560);
+        expect(h.nearBottomRef.current).toBe(false);
+      }
+      if (listLength) {
+        const getState = h.mockListRef.current.getState;
+        h.mockListRef.current.getState = () => ({ ...getState(), contentLength: listLength });
+      }
+      if (inlineEditor) h.callbacks.keepInlineKeyboard();
+      if (browsesHistory) h.callbacks.handleLoadEarlierPress();
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { width: 380, height: 720 } } });
+      if (!contentFirst) h.callbacks.handleContentSize(380, 560);
+      expect(h.nearBottomRef.current).toBe(following);
+      if (following) expect(h.userScrollForOlderRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       h.callbacks.getTailFollower().reset();
     });
 
