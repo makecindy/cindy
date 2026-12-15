@@ -96,13 +96,8 @@ export default {
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Remount', exact: true }).click();
     assert.deepEqual((await ids()).slice(0, 2), ['reviewer', 'frontend']);
-    await tab('frontend').focus();
-    await page.keyboard.press('Alt+ArrowLeft');
-    assert.deepEqual((await ids()).slice(0, 2), ['frontend', 'reviewer']);
     await tab('reviewer').click();
     assert.equal(await page.getByTestId('focused-worker').textContent(), 'reviewer');
-    await tab('frontend').focus();
-    await page.keyboard.press('Alt+ArrowRight');
     await ui.capture('reordered');
     if (ui.case === 'narrow') {
       const start = await tab('frontend').boundingBox();

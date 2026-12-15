@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import Sortable, { type SortableEvent } from 'sortablejs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -98,6 +98,20 @@ function setReducedMotion(reduced: boolean): void {
   });
 }
 
+function dropWorker(list: HTMLElement, oldIndex: number, newIndex: number) {
+  const sortable = Sortable.get(list)!;
+  act(() => sortable.option('onEnd')!.call(sortable, {
+    from: list,
+    item: list.querySelectorAll('[data-sortable-id]')[oldIndex],
+    oldIndex,
+    newIndex,
+  } as SortableEvent));
+}
+
+function dropFirstWorkerTab() {
+  dropWorker(screen.getByTestId('worker-tabs-scroller').querySelector<HTMLElement>('[data-sortable-scope]')!, 0, 1);
+}
+
 describe('WorkerTabsList overflow scrolling', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -137,7 +151,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const order = () => Array.from(screen.getByTestId('worker-tabs-scroller')
       .querySelectorAll('[data-sortable-id]')).map((el) => el.getAttribute('data-sortable-id'));
     const view = render(<WorkerListToolbar {...props} />);
-    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    dropFirstWorkerTab();
     expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2']);
     expect(onSwitchFocus).not.toHaveBeenCalled();
     view.unmount();
@@ -179,7 +193,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const order = () => [...screen.getByTestId('worker-tabs-scroller').querySelectorAll<HTMLElement>('[data-sortable-id]')]
       .map((row) => row.dataset.sortableId);
     const view = render(<WorkerListToolbar {...props} />);
-    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    dropFirstWorkerTab();
     const prefix = ['worker-1', 'worker-0'];
     expect(order()).toEqual(prefix);
 
@@ -201,7 +215,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it('shares a dropdown drop with the tabs without selecting or archiving a Worker', async () => {
+  it('shares a dropdown drop with the tabs without selecting or archiving a Worker', () => {
     const workers = manyWorkers(4);
     const props = {
       leadSessionId: 'lead-dropdown',
@@ -223,8 +237,8 @@ describe('WorkerTabsList overflow scrolling', () => {
     const ids = (container: HTMLElement) =>
       [...container.querySelectorAll<HTMLElement>('[data-sortable-id]')].map((row) => row.dataset.sortableId);
     const options = createSortable.mock.calls.find(([container]) => container === list)?.[1];
-    const handle = list.querySelector<HTMLButtonElement>(options!.handle!)!;
-    expect(handle.getAttribute('aria-keyshortcuts')).toBe('ArrowUp ArrowDown');
+    const handle = list.querySelector<HTMLElement>(options!.handle!)!;
+    expect(handle.tabIndex).toBe(-1);
     expect(handle.closest('button[aria-current]')).toBeNull();
     act(() => options!.onEnd!.call(Sortable.get(list)!, {
       from: list,
@@ -240,30 +254,15 @@ describe('WorkerTabsList overflow scrolling', () => {
     view.rerender(<WorkerListToolbar {...props} workers={[workers[3], workers[2], workers[0]]} />);
     expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
 
-    const movingHandle = list.querySelectorAll<HTMLButtonElement>('[data-worker-order-handle]')[2];
+    const movingHandle = list.querySelectorAll<HTMLElement>('[data-worker-order-handle]')[2];
     const write = vi.spyOn(Storage.prototype, 'setItem');
-    fireEvent.keyDown(movingHandle, { key: 'ArrowUp', altKey: true });
+    fireEvent.click(movingHandle);
+    fireEvent.keyDown(movingHandle, { key: 'ArrowUp' });
+    fireEvent.keyDown(tabStrip.querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
     expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
+    expect(ids(tabStrip)).toEqual(ids(list));
     expect(write).not.toHaveBeenCalled();
-
-    const onPreviousTask = vi.fn((event: KeyboardEvent) => {
-      if (event.altKey && event.key === 'ArrowUp') {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    });
-    window.addEventListener('keydown', onPreviousTask, true);
-    try {
-      movingHandle.focus();
-      fireEvent.keyDown(movingHandle, { key: 'ArrowUp', altKey: true });
-      expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
-      expect(write).not.toHaveBeenCalled();
-      fireEvent.keyDown(movingHandle, { key: 'ArrowUp' });
-      expect(movingHandle).toBe(list.querySelectorAll('[data-worker-order-handle]')[1]);
-      await waitFor(() => expect(document.activeElement).toBe(movingHandle));
-    } finally {
-      window.removeEventListener('keydown', onPreviousTask, true);
-    }
+    dropWorker(list, 2, 1);
     expect(ids(tabStrip)).toEqual(['worker-3', 'worker-0', 'worker-2']);
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
     fireEvent.click(screen.getByRole('button', { name: /#w0$/ }));
@@ -408,7 +407,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const menu = '[data-sortable-scope^="orca-worker-menu-"]';
     expect(order(tabs)).toEqual(expected);
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
-    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    dropFirstWorkerTab();
     expect(order(tabs)).toEqual([...expected].reverse());
     expect(order(menu)).toEqual(order(tabs));
     expect(localStorage.getItem(key)).toBe(saved);
@@ -453,7 +452,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const order = () => Array.from(screen.getByTestId('worker-tabs-scroller')
       .querySelectorAll('[data-sortable-id]')).map((el) => el.getAttribute('data-sortable-id'));
     const view = render(<WorkerListToolbar {...props} />);
-    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    dropFirstWorkerTab();
     const savedKey = Object.keys(localStorage).find((key) => key.startsWith('orca-worker-tab-order-v1:'))!;
     setDataOwnerGeneration('owner-b');
     view.rerender(<WorkerListToolbar {...props} />);
@@ -470,7 +469,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const reopened = render(<WorkerListToolbar {...props} />);
     expect(order()).toEqual(['worker-0', 'worker-1']);
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
-    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    dropFirstWorkerTab();
     expect(order()).toEqual(['worker-1', 'worker-0']);
     write.mockRestore();
     reopened.unmount();

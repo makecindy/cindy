@@ -25,7 +25,6 @@ import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import {
   cancelWorkerSort,
   WORKER_MENU_SORT_SCOPE,
@@ -486,14 +485,6 @@ function countRunningWorkers(workers: readonly WorkerInfo[]) {
   ).length;
 }
 
-function moveWorker(workers: readonly WorkerInfo[], index: number, offset: number) {
-  const target = index + offset;
-  if (target < 0 || target >= workers.length) return null;
-  const ids = workers.map((worker) => worker.workerId);
-  ids.splice(target, 0, ...ids.splice(index, 1));
-  return ids;
-}
-
 function WorkerMenuRows({
   compact,
   workers,
@@ -558,34 +549,20 @@ function WorkerMenuRows({
       filter="button:not([data-worker-order-handle]), input, textarea, select, a"
       className={className}
       rowClassName="flex items-center gap-1"
-      renderItem={(worker, index) => (
+      renderItem={(worker) => (
         <>
           {renderRow(worker)}
           {canReorder && (
-            <ChromeIconButton
-              data-worker-order-handle=""
-              aria-label={t('orca.rolePill.reorderWorker', { name: getWorkerArchiveDisplayName(worker, workers, t) })}
-              aria-keyshortcuts="ArrowUp ArrowDown"
-              aria-description={t('orca.rolePill.reorderListHint')}
-              tooltip={t('orca.rolePill.reorderListHint')}
-              className="shrink-0 cursor-grab text-[var(--text-secondary)] active:cursor-grabbing"
-              onKeyDown={(event) => {
-                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                event.preventDefault();
-                const next = moveWorker(workers, index, event.key === 'ArrowUp' ? -1 : 1);
-                if (!next) return;
-                const handle = event.currentTarget;
-                onReorder(next);
-                requestAnimationFrame(() => {
-                  if (handle.isConnected && handle.ownerDocument.activeElement === handle.ownerDocument.body) {
-                    handle.focus();
-                  }
-                });
-              }}
-            >
-              <Menu size={14} aria-hidden="true" />
-            </ChromeIconButton>
+            <Tip text={t('orca.rolePill.reorderListHint')}>
+              <span
+                data-worker-order-handle=""
+                role="img"
+                aria-label={t('orca.rolePill.reorderWorker', { name: getWorkerArchiveDisplayName(worker, workers, t) })}
+                className="flex h-7 w-7 shrink-0 cursor-grab items-center justify-center text-[var(--text-secondary)] active:cursor-grabbing"
+              >
+                <Menu size={14} aria-hidden="true" />
+              </span>
+            </Tip>
           )}
         </>
       )}
@@ -1141,7 +1118,6 @@ function WorkerTab({
   open,
   onOpenChange,
   onSelect,
-  onMove,
   onArchive,
 }: {
   worker: WorkerInfo;
@@ -1153,7 +1129,6 @@ function WorkerTab({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: () => void;
-  onMove: (offset: number, tab: HTMLButtonElement) => void;
   onArchive: () => void;
 }) {
   const { t } = useTranslation();
@@ -1245,7 +1220,6 @@ function WorkerTab({
             }}
             data-worker-tab
             aria-description={t('orca.rolePill.reorderHint')}
-            aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
             aria-current={selected ? 'true' : undefined}
             aria-haspopup="dialog"
             aria-expanded={open}
@@ -1264,11 +1238,6 @@ function WorkerTab({
             }}
             onBlur={scheduleClose}
             onKeyDown={(event) => {
-              if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-                event.preventDefault();
-                onMove(event.key === 'ArrowLeft' ? -1 : 1, event.currentTarget);
-                return;
-              }
               const copy = cardRef.current?.querySelector<HTMLButtonElement>('button');
               if (event.key === 'Tab' && !event.shiftKey && copy) {
                 event.preventDefault();
@@ -1409,7 +1378,6 @@ function WorkerTabsList({
 }) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const keyboardMovedTabRef = useRef<HTMLButtonElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const focusedTabRef = useRef<HTMLButtonElement | null>(null);
   const [previewWorkerId, setPreviewWorkerId] = useState<string | null>(null);
@@ -1459,15 +1427,6 @@ function WorkerTabsList({
     ensureChildHorizontallyVisible(container, focusedTab);
     updateScrollState();
   }, [focusedWorkerId, updateScrollState, workers.length]);
-
-  useLayoutEffect(() => {
-    const tab = keyboardMovedTabRef.current;
-    keyboardMovedTabRef.current = null;
-    const container = scrollRef.current;
-    if (!tab || !container?.contains(tab)) return;
-    ensureChildHorizontallyVisible(container, tab);
-    updateScrollState();
-  }, [workers, updateScrollState]);
 
   const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
@@ -1536,7 +1495,7 @@ function WorkerTabsList({
           filter="[data-no-drag]"
           className="flex min-w-max items-center gap-1"
           rowClassName="right-sidebar-tab-sortable-row shrink-0"
-          renderItem={(worker, index) => {
+          renderItem={(worker) => {
             const selected = worker.workerId === focusedWorkerId;
             const attentionKind = resolveWorkerListAttention(
               worker,
@@ -1558,12 +1517,6 @@ function WorkerTabsList({
                 onOpenChange={(open) => setPreviewWorkerId((current) =>
                   open && !dragging ? worker.workerId : current === worker.workerId ? null : current,
                 )}
-                onMove={(offset, tab) => {
-                  const ids = moveWorker(workers, index, offset);
-                  if (!ids) return;
-                  keyboardMovedTabRef.current = tab;
-                  onReorder(ids);
-                }}
                 onSelect={() => onSwitchFocus(worker.workerId)}
                 onArchive={() => void requestArchiveWorker(worker)}
               />
