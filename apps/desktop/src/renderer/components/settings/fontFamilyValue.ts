@@ -1,4 +1,4 @@
-const CSS_GENERIC_FONT_FAMILIES = new Set([
+const CSS_UNQUOTED_FONT_KEYWORDS = new Set([
   'serif',
   'sans-serif',
   'monospace',
@@ -12,7 +12,20 @@ const CSS_GENERIC_FONT_FAMILIES = new Set([
   'emoji',
   'math',
   'fangsong',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
 ]);
+
+export function isCssFontKeyword(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return CSS_UNQUOTED_FONT_KEYWORDS.has(trimmed.toLowerCase());
+}
 
 function isSingleQuotedString(value: string): boolean {
   if (value.length < 2) return false;
@@ -67,6 +80,6 @@ export function formatFontFamilyCss(value: string): string {
   if (!trimmed) return '';
   if (hasUnquotedComma(trimmed) || trimmed.startsWith('var(')) return trimmed;
   if (isSingleQuotedString(trimmed)) return trimmed;
-  if (CSS_GENERIC_FONT_FAMILIES.has(trimmed.toLowerCase())) return trimmed;
+  if (isCssFontKeyword(trimmed)) return trimmed;
   return quoteFontFamily(trimmed);
 }

@@ -1,4 +1,9 @@
-import { hasUnquotedComma, quoteFontFamily, unquoteFontFamily } from './fontFamilyValue';
+import {
+  hasUnquotedComma,
+  isCssFontKeyword,
+  quoteFontFamily,
+  unquoteFontFamily,
+} from './fontFamilyValue';
 
 interface LocalFontRecord {
   readonly family?: string;
@@ -88,7 +93,9 @@ const BLOCKED_ORNAMENTS_RE = /\bornaments$/i;
 
 export function isBlockedFontFamilyName(value: string): boolean {
   const raw = value.trim();
-  if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(')) return false;
+  if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(') || isCssFontKeyword(raw)) {
+    return false;
+  }
   const cleaned = unquoteFontFamily(raw);
   if (!cleaned) return false;
   if (cleaned.startsWith('.')) return true;
@@ -253,7 +260,9 @@ export function isFontFamilyInstalled(families: readonly string[], value: string
 
 export function familyHasUsableGlyphs(family: string): boolean {
   const raw = family.trim();
-  if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(')) return true;
+  if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(') || isCssFontKeyword(raw)) {
+    return true;
+  }
   if (isBlockedFontFamilyName(raw)) return false;
   if (typeof document === 'undefined') return true;
   if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return true;
