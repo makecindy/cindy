@@ -605,7 +605,9 @@ async function submit(options: {
     ? { ...options.collab, team: followNewTaskTeamHost(team, target) } : options.collab;
   const noteLeadInputSent = vi.fn();
   const environment = {
-    startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(),
+    startNewTaskTeam,
+    teamReviewNotice: teamNeedsReview ? 'orca.newTaskTeam.recheckTeam' : undefined,
+    setCreateWorkerOpen: vi.fn(),
     orcaTeamEnableRuns: {
       noteLeadInputSent,
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),

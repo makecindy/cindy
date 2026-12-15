@@ -61,6 +61,7 @@ export type DbTxName =
   | 'bots.updateAttention'
   | 'bots.reconcileCanonicalLink'
   | 'bots.replaceCanonicalSession'
+  | 'bots.restoreRotatedCanonicalSession'
   | 'bots.prepareRuntime'
   | 'bots.finishRuntime'
   | 'bots.pauseLifecycle'
@@ -640,12 +641,6 @@ export interface BotsReplaceCanonicalSessionArgs {
   expectedCanonicalSessionId: string | null;
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
-  allowRotateActive?: boolean;
-  handoffMarker?: {
-    id: string;
-    clientId: string;
-    content: string;
-  };
   session: {
     id: string;
     title: string;
@@ -689,6 +684,25 @@ export interface BotsReplaceCanonicalSessionResult {
   created: boolean;
   canonicalSessionId: string | null;
   archivedCanonicalSessionId: string | null;
+}
+
+export interface BotsRestoreRotatedCanonicalSessionArgs {
+  botId: string;
+  currentCanonicalSessionId: string;
+  targetCanonicalSessionId: string;
+  transientSessionIds: string[];
+  handoffMarker?: {
+    id: string;
+    clientId: string;
+    content: string;
+  } | null;
+  now: number;
+}
+
+export interface BotsRestoreRotatedCanonicalSessionResult {
+  restored: boolean;
+  canonicalSessionId: string | null;
+  restoredMessageCount: number;
   retargetedScheduleIds?: string[];
   retargetedImBindings?: number;
   retargetedDelegations?: number;
@@ -1325,6 +1339,7 @@ export type DbTxArgsByName = {
   'bots.updateAttention': BotsUpdateAttentionArgs;
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkArgs;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionArgs;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionArgs;
   'bots.prepareRuntime': BotsPrepareRuntimeArgs;
   'bots.finishRuntime': BotsFinishRuntimeArgs;
   'bots.pauseLifecycle': BotsLifecycleTransitionArgs;
@@ -1450,6 +1465,7 @@ export type DbTxResultByName = {
   'bots.updateAttention': { changed: boolean };
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkResult;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionResult;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionResult;
   'bots.prepareRuntime': undefined;
   'bots.finishRuntime': boolean;
   'bots.pauseLifecycle': undefined;

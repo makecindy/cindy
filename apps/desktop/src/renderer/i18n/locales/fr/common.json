@@ -438,6 +438,7 @@
     "joinedTab": "Rejointes par moi",
     "reconnecting": "Reconnexion…",
     "ownedLoadFailed": "Chargement impossible",
+    "statusUnconfirmed": "Impossible de confirmer le statut du partage. Veuillez actualiser.",
     "loadingOwned": "Chargement…",
     "retryAction": "Recharger",
     "invitationCopyFailed": "Impossible de copier le lien d'invitation. Réessayez.",
@@ -10022,7 +10023,6 @@
         "chatAria": "Discuter avec {{name}}",
         "manageAction": "Gérer",
         "manageAria": "Gérer {{name}}",
-        "agentInvoked": "Appelé par l'Agent",
         "oauthAuthorizationExpired": "Autorisation expirée : reconnexion requise",
         "installAria": "Installer {{name}}"
       },
@@ -15636,6 +15636,41 @@
           "always": "Toujours"
         }
       },
+      "plugin": {
+        "disabled": "Extension désactivée",
+        "uninstalled": "Extension désinstallée",
+        "settings": "Paramètres de l’extension",
+        "find": "Trouver l’extension",
+        "removeDescription": "Cela déconnectera l’extension de {{name}}. L’historique des conversations est conservé.",
+        "platforms": "Plateformes des extensions",
+        "privateChatConfigured": "Accès à la conversation privée activé",
+        "privateChatUnconfigured": "Accès à la conversation privée désactivé",
+        "bind": {
+          "action": "Connecter",
+          "title": "Connecter {{platform}} à {{name}} ?",
+          "description": "Une fois connectée, l’extension peut transmettre les messages à {{name}} et répondre dans la conversation d’origine.",
+          "privateAccess": "Facultatif. Renseignez uniquement votre propre conversation privée. {{name}} pourra y utiliser sa mémoire personnelle et les fonctions de cet appareil. Les autres conversations privées et les groupes garderont un accès limité.",
+          "senderLabel": "Identifiant de votre compte",
+          "senderPlaceholder": "Identifiant du compte dans les paramètres de l’extension",
+          "routeLabel": "Identifiant de la conversation privée",
+          "routePlaceholder": "Identifiant à copier depuis les paramètres de l’extension",
+          "pairRequired": "Renseignez les deux champs ou laissez-les vides.",
+          "invalid": "Vérifiez le format de l’identifiant du compte et de celui de la conversation privée.",
+          "failed": "Impossible de connecter {{platform}}.",
+          "unavailable": "Cette extension ne peut plus être connectée.",
+          "openSettings": "Ouvrir les paramètres de l’extension",
+          "candidatesLabel": "Choisir une discussion directe à autoriser",
+          "noPrivateAccess": "Ne pas autoriser de discussion privée",
+          "manualToggle": "Saisir manuellement",
+          "hideManualToggle": "Masquer les champs manuels"
+        },
+        "edit": {
+          "title": "Modifier la connexion à {{platform}}",
+          "description": "Laissez les deux champs vides pour désactiver cet accès.",
+          "action": "Enregistrer",
+          "failed": "Impossible d’enregistrer les paramètres de {{platform}}."
+        }
+      },
       "lanes": {
         "title": "Tâches {{platform}}",
         "expand": "Développer les tâches {{platform}}",
@@ -16096,6 +16131,7 @@
         "remoteUnsupported": "{{device}} nécessite une version plus récente de Cindy pour copier une configuration.",
         "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
         "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
+        "remoteMainTaskUnavailable": "La tâche principale de l’ami sélectionné est indisponible. Ouvrez {{target}} sur {{device}}, puis réessayez.",
         "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
         "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
         "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",
@@ -18997,6 +19033,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
@@ -24630,6 +24667,8 @@
       "plannerTitle": "Nouvelle tâche · Configuration de l’équipe",
       "lead": "Lead",
       "writeToLead": "Écrire le premier message",
+      "cancelTeam": "Annuler l’équipe et revenir au message",
+      "reviewChanges": "Confirmez les modifications de l’équipe avant l’envoi.",
       "createTogether": "Le premier message crée la tâche et son équipe",
       "members": "Membres de l’équipe : {{names}}",
       "sendAndEnable": "Envoyer et lancer la collaboration",
@@ -24759,6 +24798,7 @@
           "worktree": "Choisissez une branche de worktree disponible."
         },
         "blank": "Équipe vide",
+        "restoreDraft": "Restaurer le brouillon précédent",
         "modified": "Non enregistré",
         "adjustedForThisRun": "Cette fois seulement",
         "restore": "Restaurer l’équipe enregistrée",
@@ -24809,6 +24849,7 @@
       "submitDeviceOffline": "{{name}} est hors ligne",
       "submitDeviceNeedsUpdate": "{{name}} doit être mis à jour",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choisir un rôle",
       "changeRole": "Modifier le rôle de {{name}}",
       "start_one": "Démarrer la collaboration · {{count}} membre",
       "start_many": "Démarrer la collaboration · {{count}} membres",
@@ -24862,6 +24903,7 @@
         "cancel": "Annuler"
       },
       "addRole": "Ajouter un rôle",
+      "useCustomRole": "Utiliser le rôle",
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
@@ -24937,6 +24979,7 @@
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
       "archiveRemoteWorkerConfirmDesc": "Le retire de cette collaboration et arrête le tour en cours sur {{device}}. La tâche, l'historique et les fichiers sur {{device}} sont conservés et marqués « Collaboration terminée », vous pouvez donc continuer à les consulter là-bas.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Retire ce Worker de la collaboration et arrête le tour en cours sur {{device}}. Les modifications non validées du worktree sont enregistrées dans un instantané avant la suppression du dossier. Vous pouvez le restaurer comme tâche ordinaire sur {{device}}.",
       "editWorkerAria": "Modifier le Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution"
     },
@@ -25622,7 +25665,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Abonnement actuel",
@@ -27953,6 +27997,11 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Ajuster les tâches aux nouveaux réglages",
+      "activityWindow": "Tâches utilisées depuis",
+      "activityDays_other": "{{count}} jours",
+      "activityDays_one": "{{count}} jour",
+      "activityDays_many": "{{count}} jours",
       "entry_many": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
       "entry_one": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
       "entry_other": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
@@ -28173,7 +28222,7 @@
       "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
       "quotaResetOn": "Quota épuisé, réinitialisation le {{time}}",
       "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
-      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de tâches. 1\u2060–\u20601000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",
@@ -28190,6 +28239,7 @@
       "poolCreditsNote": "Les groupes de comptes utilisent les credits selon leurs propres règles. Ce réglage ne peut pas être modifié ici.",
       "useSource": "Autoriser cette route à utiliser {{name}}",
       "sourceOffAlignmentHint": "Les nouvelles tâches ignorent cette source. Les tâches existantes y restent jusqu’à l’application de l’alignement, sauf si la source devient indisponible.",
+      "sourceOffAlignmentManualHint": "Les nouvelles tâches ignorent cette source. Tant qu’elle reste disponible, les tâches qui l’utilisent la conservent jusqu’à l’application de l’alignement.",
       "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
       "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
       "try": {
@@ -28267,9 +28317,12 @@
         "off": "Non utilisé",
         "memberNote": "{{name}} : {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} crédits",
+        "creditsAmount": "{{credits}} crédits",
         "creditsDisabled": "{{left}} % · {{credits}} credits désactivés",
+        "creditsAmountDisabled": "{{credits}} credits désactivés",
         "creditsDisabledHint": "Le routage intelligent n’utilisera pas ces credits. Tu peux les activer dans les paramètres de la route.",
-        "creditsUnlimited": "{{left}}% · crédits illimités"
+        "creditsUnlimited": "{{left}}% · crédits illimités",
+        "creditsAmountUnlimited": "crédits illimités"
       },
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
@@ -28815,5 +28868,31 @@
         "countPrefix": "Répéter l’action N fois"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Écran virtuel AI",
+    "description": "Exécutez l’automatisation navigateur et les actions bureau de l’Agent sur un écran isolé sans voler le focus de votre écran principal.",
+    "statusRunning": "En cours d'exécution",
+    "statusIdle": "Désactivé",
+    "statusUnsupported": "Indisponible",
+    "start": "Démarrer l’écran virtuel",
+    "stop": "Arrêter",
+    "routeBrowser": "Déplacer le navigateur Agent ici",
+    "backend": {
+      "macos-cg-virtual-display": "Écran étendu macOS CoreGraphics",
+      "linux-hyprland-headless": "Écran sans tête Linux Hyprland",
+      "linux-xvfb": "Écran sans tête Linux Xvfb",
+      "windows-unsupported": "Windows (non pris en charge)",
+      "unsupported": "Indisponible"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows nécessite un pilote d’affichage virtuel signé et sera pris en charge dans une mise à jour séparée.",
+    "linuxDependencyHint": "Installez Xvfb (par exemple xvfb ou xorg-server-xvfb) ou exécutez Cindy sous Hyprland pour activer l’écran virtuel AI.",
+    "errorGeneric": "Impossible de mettre à jour l’écran virtuel AI. Vérifiez les autorisations système ou les dépendances puis réessayez.",
+    "routeBrowserSuccess": "Le navigateur Agent a été déplacé sur l’écran virtuel AI sans prendre le focus.",
+    "routeBrowserXvfbHint": "Utilisez DISPLAY {{display}} pour lancer des sessions navigateur sans tête sur cet écran virtuel.",
+    "routeBrowserMissing": "Aucun navigateur géré par Cindy en cours d'exécution. Démarrez d’abord l’automatisation navigateur.",
+    "permissionRequired": "Accordez l’autorisation Accessibilité dans les Réglages Système pour déplacer les fenêtres sans voler le focus."
   }
 }

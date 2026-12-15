@@ -205,8 +205,13 @@ async function fixture(context) {
   t.after(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === family), ctx)[family];
+  const mismatches = [];
+  t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
-    log: record => control.onReply?.(record) });
+    log: record => {
+      if (record.outcome === 'result_mismatch') mismatches.push(record);
+      control.onReply?.(record);
+    } });
   const base = await listen(t, createHostServer({ instanceId, token, ipcRoute: route, events,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller, send) {

@@ -1,4 +1,9 @@
-import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import type { CatalogModel, Provider } from '@cindy/model-providers';
+import * as activeCatalog from '../../maker-host/active-catalog.js';
+import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
+import * as byokCredentials from '../../model-access/byokCredentials.js';
+import { setControllerPlatform } from '../controllerPlatform.js';
+import { MOBILE_BOUND_BYOK_PICKER_CAPABILITY, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, routeSessionPeers, type SessionLane } from '@cindy/agent-net';
 import { projectScheduleEvent, type NormalizedSchedulerEvent } from '@cindy/maker-shared/schedule-events';
 import { LatestStatePushStage } from '../latestStatePushStage';
@@ -318,6 +323,132 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it('keeps Worker project access across a reverse Device Link open but invalidates it on inbound replacement and close', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const relay = new DispatchTestRelay();
+  const host = makeDispatchTestClient(relay, 'host');
+  const controller = makeDispatchTestClient(relay, 'desktop');
+  const incoming = new AgentNetSessionLinks({
+    session: () => null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => 'host',
+    log: diagnosticLog,
+  });
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  const offControllerFrames = controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.src === 'host' && env.id) {
+      controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+    }
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    controller.start();
+    await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    const generationBeforeReverse = routed.getPeerLinkGeneration('desktop');
+    await routed.openLink('desktop', open);
+    expect(routed.getPeerLinkGeneration('desktop')).toBeGreaterThan(generationBeforeReverse);
+    expect(current()).toBe(true);
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    routed.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    offControllerFrames();
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
+});
+
+it('keeps Worker project access across a reverse Agent-Net open but invalidates it on inbound replacement', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const host = makeDispatchTestClient(new DispatchTestRelay(), 'host');
+  const sessions = new Map<string, SessionPeer>();
+  const createLinks = (self: string) => new AgentNetSessionLinks({
+    session: () => sessions.get(self) ?? null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => self,
+    log: diagnosticLog,
+  });
+  const incoming = createLinks('host');
+  const controller = createLinks('desktop');
+  const receivers = new Map<string, (lane: SessionLane, data: Uint8Array) => void>();
+  for (const [self, peer, links] of [['host', 'desktop', incoming], ['desktop', 'host', controller]] as const) {
+    sessions.set(self, new SessionPeer({
+      wire: {
+        write: (lane, data) => {
+          const copy = data.slice();
+          queueMicrotask(() => receivers.get(peer)?.(lane, copy));
+        },
+        get bufferedAmount() { return 0; },
+        onData: cb => { receivers.set(self, cb); },
+      },
+      laneFor: agentNetSessionLane,
+      ...links.handlers(peer),
+    }));
+  }
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.id) controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    await routed.openLink('desktop', open);
+    expect(current()).toBe(true);
+    vi.spyOn(host, 'sendLinkAccept').mockImplementationOnce(() => { throw backpressure(); });
+    expect(() => routed.sendLinkAccept('desktop', 'fallback', { appVersion: '1', allowlistHash: 'test' }))
+      .toThrow('websocket send buffer is full');
+    expect(current()).toBe(true);
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    incoming.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
 });
 
 it('commits embedded member writes only on the admitted controller and worker transaction', async () => {
@@ -3271,5 +3402,88 @@ it('shares socket pressure across devices but waits only for the target deviceâ€
     unwire();
     invokeRegistry.reset();
     vi.unstubAllEnvs();
+  }
+});
+
+
+it('negotiates installed enterprise plugin models only with a current same-account phone and rechecks creation', async () => {
+  const providerId = 'byok-enterprise-fixture';
+  const engineKey = 'demo-plugin:demo-engine';
+  const model: CatalogModel = { id: 'enterprise-instruct', name: 'Enterprise Instruct', contextWindow: 100_000, efforts: ['low', 'high'], defaultEffort: 'high',
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' as const } };
+  const provider = {
+    id: providerId, name: 'Organization Provider', source: 'organization', access: { kind: 'managed' },
+    agents: [], auth: { method: 'apiKey' }, routing: {}, models: {}, byokPluginModels: [model],
+  } satisfies Provider;
+  let bound = true;
+  const catalog = activeCatalog.getActiveCatalog();
+  vi.spyOn(activeCatalog, 'getActiveCatalog').mockImplementation(() => ({
+    ...catalog, providers: [provider],
+  }));
+  vi.spyOn(byokCredentials, 'readReadyByokOrganization').mockReturnValue('test-organization');
+  vi.spyOn(pluginEngines, 'listPluginEngineViews').mockImplementation(() => [{
+    key: engineKey, providerId: `acp-plugin:${engineKey}`, name: 'Demo Engine', ghostId: 'demo-plugin', harnessId: 'demo-engine',
+    availability: { state: 'available' }, models: [], byokModelRelay: true,
+    hostModelRouting: { providers: ['byok'], protocols: ['anthropic-messages'] },
+    boundByokModels: { [providerId]: bound ? [model.id] : [] },
+    permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default',
+  }]);
+  const capabilities = [MOBILE_BOUND_BYOK_PICKER_CAPABILITY];
+  const client = mkClient();
+  const create = vi.fn((_event: unknown, payload: unknown) => payload);
+  invokeRegistry.register('maker:provider:list', () => ({ providers: [provider] }));
+  invokeRegistry.register('maker:session:create-and-enqueue', create);
+  __testing.setActiveClient(client as never);
+  let seq = 0;
+  const invoke = async (peer: string, channel: string, ...args: unknown[]) => {
+    await __testing.handleInvoke(client as never, peer, `byok-${++seq}`, { channel, args });
+    return client.sendInvokeResult.mock.lastCall?.[2];
+  };
+  const connect = (peer: string, platform: string, supported: string[]) => {
+    setControllerPlatform(peer, platform);
+    __testing.handleLinkOpen(client as never, peer, `open-${peer}`, {
+      controllerName: peer, appVersion: '1', protocolVersion: PROTOCOL_VERSION, capabilities: supported,
+    });
+  };
+  try {
+    connect('new-phone', 'ios', capabilities);
+    connect('old-phone', 'ios', []);
+    connect('desktop', 'darwin', capabilities);
+    const scoped = sharedTaskGuestPeer('task', 'fixture', 'guest-mobile');
+    sharedTask.refresh.mockResolvedValue(undefined);
+    sharedTask.capture.mockReturnValue({ author: { displayName: 'Guest' }, isCurrent: () => true });
+    connect(scoped, 'ios', [SHARED_TASK_CAPABILITY, ...capabilities]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(scoped, `open-${scoped}`, expect.anything());
+    const routeProviderId = `acp-plugin:${engineKey}@${providerId}`;
+    await expect(invoke('new-phone', 'maker:provider:list', { capabilities })).resolves.toMatchObject({
+      ok: true, result: { mobileBoundByok: { version: 1, routes: [{
+        providerId, modelId: model.id, modelName: model.name, routeProviderId, engineName: 'Demo Engine',
+        efforts: ['low', 'high'], defaultEffort: 'high', pluginOwnLogin: true,
+      }] } },
+    });
+    expect((await invoke('old-phone', 'maker:provider:list', { capabilities: [] })).result).not.toHaveProperty('mobileBoundByok');
+    expect((await invoke('desktop', 'maker:provider:list', { capabilities })).result).not.toHaveProperty('mobileBoundByok');
+    expect(await invoke(scoped, 'maker:provider:list', { capabilities })).not.toHaveProperty('result.mobileBoundByok');
+
+    const request = { agentKind: 'acp', model: model.id, providerId: routeProviderId };
+    const createChannel = 'maker:session:create-and-enqueue';
+    await expect(invoke('old-phone', createChannel, request)).resolves.toMatchObject({ ok: false });
+    await expect(invoke(scoped, createChannel, request)).resolves.toMatchObject({ ok: false });
+    await expect(invoke('new-phone', createChannel, { ...request, agentDeviceId: 'other-computer' }))
+      .resolves.toMatchObject({ ok: false });
+    await expect(invoke('new-phone', createChannel, { ...request, effort: 'max' })).resolves.toMatchObject({ ok: false });
+    expect(create).not.toHaveBeenCalled();
+
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: true, result: { providerId: routeProviderId, model: model.id, effort: 'high' },
+    });
+    bound = false;
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },
+    });
+    expect(create).toHaveBeenCalledOnce();
+  } finally {
+    invokeRegistry.reset();
   }
 });

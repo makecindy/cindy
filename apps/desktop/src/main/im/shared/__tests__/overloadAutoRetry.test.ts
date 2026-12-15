@@ -536,6 +536,14 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
+  it('stops a session login mismatch even with account and model failover available', () => {
+    const errorData = { reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', isTerminal: true };
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true,
+    })).toEqual({ action: 'stop' });
+  });
+
   it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
     const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };

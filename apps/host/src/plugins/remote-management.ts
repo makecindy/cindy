@@ -9,6 +9,7 @@ import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../../
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE, findInstalledGhostForDeliveryTarget } from '../../../desktop/src/shared/pluginIdentity.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
+import { recordGhostAdded, recordGhostUpdated } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { ghostInstallTargetContext } from '../../../desktop/src/main/cindy-brain/ghostInstallTarget.js';
 import { obtainGhostInstallConsent, type GhostInstallConsentPrompt } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { isReservedConnectionPluginSlug } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
@@ -96,7 +97,17 @@ export function createHostRemotePluginManagement(options: {
           ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
           expectedPackageSha256: inspected.packageSha256, consent: { decision: consent, manifest: inspected.manifest },
           beforePackagePlacement: check,
-        }, { reject: throwHostPluginInstallError, committed: () => {} });
+        }, {
+          reject: throwHostPluginInstallError,
+          committed: (ghost, prior) => {
+            const instanceKey = installedGhostStoragePart(ghost);
+            try {
+              if (prior) recordGhostUpdated(instanceKey);
+              else recordGhostAdded(instanceKey);
+            } catch {
+            }
+          },
+        });
       } finally { release(); }
     } finally {
       await fs.rm(directory, { recursive: true, force: true }).catch(() => {});

@@ -192,12 +192,15 @@ export function useWorkerTeamFavorites({
     }));
   };
 
+  const clearSelection = () => {
+    if (isDraftCurrent()) updateMemory((memory) => memory.selection ? { ...memory, selection: undefined } : memory);
+  };
+
   const restoreUnsaved = (settledMembers: Members, commit: (members: Members) => boolean) => {
-    const currentIsUnsaved = !activeId && hasEdits(settledMembers);
-    if (!commit(currentIsUnsaved ? settledMembers : unsavedDraft ?? [])) return;
-    if (!currentIsUnsaved) parkCurrent(settledMembers);
+    if (!unsavedDraft?.length || !commit(unsavedDraft)) return;
     updateMemory((memory) => ({
-      ...memory, unsavedDraft: undefined, selection: undefined,
+      ...parkWorkerTeamDraft({ ...memory, unsavedDraft: undefined }, settledMembers, baselineSignature),
+      selection: undefined,
     }));
   };
 
@@ -424,6 +427,7 @@ export function useWorkerTeamFavorites({
     rename: (id: string, revision: number, name: string) => change(id, revision, name),
     remove: (id: string, revision: number) => change(id, revision),
     markTemplate,
+    clearSelection,
     restoreUnsaved,
   };
 }
