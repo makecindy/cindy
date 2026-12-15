@@ -6,11 +6,11 @@ import { ComposerNativeInput } from '@/session/ComposerNativeInput.ios';
 import type { ComposerRichInputHandle, ComposerRichInputProps } from '@/session/ComposerRichInput';
 import type { ComposerDocument } from '@/session/composerDocument';
 
-const bridge = vi.hoisted(() => ({ props: {} as any, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
+const bridge = vi.hoisted(() => ({ props: {} as any, caretPosition: false, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
 vi.mock('expo', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
-    requireOptionalNativeModule: () => ({}),
+    requireOptionalNativeModule: () => ({ get caretPosition() { return bridge.caretPosition; } }),
     requireNativeView: () => forwardRef((props, ref) => {
       bridge.props = props;
       useImperativeHandle(ref, () => ({ setDocument: bridge.setDocument }));
@@ -28,7 +28,7 @@ vi.mock('expo-file-system/legacy', () => ({ EncodingType: { Base64: 'base64' }, 
 
 const cleanups: Array<() => void> = [];
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllMocks(); });
+afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllMocks(); bridge.caretPosition = false; });
 function mount(text: string, initialProps: Partial<ComposerRichInputProps> = {}) {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -127,4 +127,25 @@ it('hands native the dictation insertion point so it can scroll to new text', ()
   expect(bridge.props.document.caret).toBe(6);
   render('别的草稿');
   expect(bridge.props.document.caret).toBeUndefined();
+});
+
+it('opts into UIKit caret geometry on supported shells and never forwards hidden or stale positions', () => {
+  const onCaretPosition = vi.fn();
+  const { render } = mount('hello', { onCaretPosition });
+  expect(bridge.props).not.toHaveProperty('trackCaretPosition');
+
+  bridge.caretPosition = true;
+  const document = render('hello');
+  expect(bridge.props.trackCaretPosition).toBe(true);
+  const caret = { x: 38, y: 240 };
+  bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } });
+  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1, caret, typing: true } });
+  expect(onCaretPosition).not.toHaveBeenCalled();
+  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
+  expect(onCaretPosition).toHaveBeenCalledExactlyOnceWith(caret, true);
+
+  render('hello', [], { onCaretPosition, caretHidden: true });
+  expect(bridge.props.trackCaretPosition).toBe(false);
+  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
+  expect(onCaretPosition).toHaveBeenCalledTimes(1);
 });
