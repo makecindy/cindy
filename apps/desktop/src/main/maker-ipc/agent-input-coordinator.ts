@@ -2395,7 +2395,7 @@ export class AgentInputCoordinator {
       || (liveQuotaSendPending && !!item.sourcePlugin && !isManualSchedulerContinuation(item));
     const queuesBehindQuotaReopen = state.activeTurn?.quotaReopenDispatching === true
       && this.isSharedReconnectPending(sessionId) && !isUiContinuationItem(item);
-    const preservesSharedReconnect = (liveQuotaSendPending && automaticOrigin) || queuesBehindQuotaReopen;
+    const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
     if (!automaticOrigin) state.orcaReportsStopped = false;
     const recoveringReport = state.pendingQueue[0];
@@ -2414,7 +2414,7 @@ export class AgentInputCoordinator {
       && state.pendingQueue[0]?.clientId === state.remoteStartupLease.clientId;
     const preservesExistingRecovery =
       schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery || preservesRemoteStartupRecovery;
-    const preservesAutoResume = preservesSharedReconnect || preservesExistingRecovery;
+    const preservesAutoResume = preservesSharedReconnect || preservesExistingRecovery || queuesBehindQuotaReopen;
     if (!preservesAutoResume) {
       this.cancelPreparedAutoResume(sessionId, state);
     }
@@ -2423,7 +2423,7 @@ export class AgentInputCoordinator {
         this.deps.onUiRetry?.(sessionId, item.clientId, opts?.[startupInterruptedContinuation] ? 'auto' : 'manual');
       }
     } else if ((automaticOrigin || item.silent === true) && !preservesExistingRecovery) {
-      if (preservesSharedReconnect) this.deps.onAutomaticEnqueue?.(sessionId, item, true);
+      if (preservesSharedReconnect || queuesBehindQuotaReopen) this.deps.onAutomaticEnqueue?.(sessionId, item, true);
       else this.deps.onAutomaticEnqueue?.(sessionId, item);
     } else if (!automaticOrigin && item.silent !== true) {
       this.deps.onUserEnqueue?.(sessionId);
