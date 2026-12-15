@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   readTextFilePreview,
   TEXT_PREVIEW_INLINE_LIMIT_MB,
+  TEXT_PREVIEW_INLINE_MAX_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
+  TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES,
   textFilePreviewResult,
 } from '../text-file-preview';
 
@@ -87,6 +89,44 @@ describe('readTextFilePreview fd & capability guards', () => {
         expect(fifoRes).toMatchObject({ success: false, reason: 'read_failed', size: 0 });
       }
     }
+  });
+
+  it('aligns no-transfer limitMb with the enforced inline byte cap', async () => {
+    expect(TEXT_PREVIEW_INLINE_MAX_BYTES).toBe(TEXT_PREVIEW_INLINE_LIMIT_MB * 1024 * 1024);
+    expect(TEXT_PREVIEW_INLINE_MAX_BYTES).toBeLessThanOrEqual(TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES);
+
+    const dir = makeTmpDir();
+    const atLimitFile = path.join(dir, 'at-inline-limit.txt');
+    const atLimitContent = 'a'.repeat(TEXT_PREVIEW_INLINE_MAX_BYTES);
+    fs.writeFileSync(atLimitFile, atLimitContent);
+
+    const okRes = await readTextFilePreview(
+      { filePath: atLimitFile, allowFileTransfer: true },
+      { canServeFileTransfer: false },
+    );
+    expect(okRes).toEqual({
+      success: true,
+      data: atLimitContent,
+      size: TEXT_PREVIEW_INLINE_MAX_BYTES,
+      limitMb: TEXT_PREVIEW_INLINE_LIMIT_MB,
+    });
+
+    const overLimitFile = path.join(dir, 'over-inline-limit.txt');
+    const overSize = TEXT_PREVIEW_INLINE_MAX_BYTES + 1;
+    fs.writeFileSync(overLimitFile, 'a'.repeat(overSize));
+
+    const overRes = await readTextFilePreview(
+      { filePath: overLimitFile, allowFileTransfer: true },
+      { canServeFileTransfer: false },
+    );
+    expect(overRes).toEqual({
+      success: false,
+      reason: 'oversize',
+      size: overSize,
+      limitMb: TEXT_PREVIEW_INLINE_LIMIT_MB,
+    });
+    expect(overRes.size).toBeGreaterThan((overRes.limitMb ?? 0) * 1024 * 1024);
+    expect('transferRequired' in overRes).toBe(false);
   });
 
   it('returns oversize instead of transferRequired when canServeFileTransfer is false', async () => {

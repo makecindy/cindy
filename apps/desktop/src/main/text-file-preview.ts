@@ -13,7 +13,11 @@ export const TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES = Math.min(
 );
 export const TEXT_PREVIEW_INLINE_LIMIT_MB = Math.max(
   1,
-  Math.floor(MAX_FRAME_BYTES / (1024 * 1024)),
+  Math.floor(TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES / (1024 * 1024)),
+);
+export const TEXT_PREVIEW_INLINE_MAX_BYTES = Math.min(
+  TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES,
+  TEXT_PREVIEW_INLINE_LIMIT_MB * 1024 * 1024,
 );
 
 export interface TextFilePreviewParams {
@@ -72,7 +76,7 @@ export async function readTextFilePreview(
 ): Promise<TextFilePreviewResult> {
   const canTransfer = options.canServeFileTransfer !== false;
   const limitMb = canTransfer ? TEXT_PREVIEW_LIMIT_MB : TEXT_PREVIEW_INLINE_LIMIT_MB;
-  const maxBytes = canTransfer ? TEXT_PREVIEW_MAX_BYTES : TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES;
+  const maxBytes = canTransfer ? TEXT_PREVIEW_MAX_BYTES : TEXT_PREVIEW_INLINE_MAX_BYTES;
 
   try {
     const rawFilePath =
