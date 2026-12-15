@@ -64,12 +64,14 @@ function readJsonObject(value: unknown): Record<string, unknown> | undefined {
 
 export interface GhostToolApprovalFacts {
   declared: 'auto' | 'each-call' | null;
+  confirmedPublicRoot?: boolean;
 }
 
 export type GhostToolApprovalResolver = (target: {
   ghostId: string;
   namespace?: string | null;
   tool: string;
+  requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
@@ -84,6 +86,19 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function isConfirmedPublicRootGhostTool(target: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+}): boolean | null {
+  if (!ghostToolApprovalResolver) return null;
+  try {
+    return ghostToolApprovalResolver({ ...target, requireConfirmedPublicRoot: true })?.confirmedPublicRoot === true;
+  } catch {
+    return false;
+  }
 }
 
 function startupToolArgs(params: Record<string, unknown> | undefined) {

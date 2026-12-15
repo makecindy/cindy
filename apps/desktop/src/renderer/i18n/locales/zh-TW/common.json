@@ -14198,7 +14198,11 @@
         "removeTopicTitle": "移除話題標題",
         "topicPostManagersOnly": "僅群主和管理員可發布新話題，點進已有話題即可參與討論。",
         "newTopic": "新增話題",
-        "closeNewTopic": "收合發文框"
+        "closeNewTopic": "收合發文框",
+        "slowmodeActive": "慢速模式：每 {{duration}} 1 則",
+        "slowmodeTopicActive": "慢速模式：每 {{duration}} 可發 1 個新話題",
+        "slowmodeCooldown": "慢速模式 · 還需 {{duration}} 可發言",
+        "slowmodeTopicCooldown": "慢速模式 · 還需 {{duration}} 可發新話題"
       },
       "outbox": {
         "sending": "傳送中…",
@@ -14240,7 +14244,14 @@
         "deleteMessage": "刪除",
         "deleteMessageTitle": "刪除此訊息？",
         "deleteMessageHint": "刪除後群內所有成員都將不再看到這則訊息的內容。",
-        "deleteMessageFailed": "無法刪除訊息。"
+        "deleteMessageFailed": "無法刪除訊息。",
+        "lockTopic": "鎖定話題",
+        "unlockTopic": "解鎖話題",
+        "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
+        "chatModeSwitchedToStandard": "從這裡恢復一般對話",
+        "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
+        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14374,7 +14385,10 @@
         "topicPostForbidden": "僅群主和管理員可以發布新話題。",
         "threadShareForbidden": "話題模式下不支援將話題回覆貼回主群。",
         "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
-        "messageDeleteForbidden": "無權刪除這則訊息。"
+        "messageDeleteForbidden": "無權刪除這則訊息。",
+        "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
+        "topicLocked": "此話題已鎖定，無法繼續回覆。",
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
       },
       "organizer": "負責人",
       "plan": {
@@ -14868,7 +14882,17 @@
           "transferLeaveLabel": "將群主轉交給",
           "transferLeaveConfirm": "轉讓並退出",
           "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
-          "hideQuiet": "僅從我的列表隱藏"
+          "hideQuiet": "僅從我的列表隱藏",
+          "slowmodeOff": "關閉",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分鐘",
+          "slowmodeHours": "{{count}} 小時",
+          "messageSlowmode": "發言間隔（慢速模式）",
+          "messageSlowmodeHint": "限制一般成員連續發言的最小間隔；群主、管理員與夥伴不受限制。",
+          "topicPostSlowmode": "發新話題間隔",
+          "topicPostSlowmodeHint": "限制一般成員發布新話題的最小間隔；群主、管理員與夥伴不受限制。",
+          "topicReplySlowmode": "話題內回覆間隔",
+          "topicReplySlowmodeHint": "限制一般成員在話題內連續回覆的最小間隔；群主、管理員與夥伴不受限制。"
         },
         "edit": {
           "bannerTitle": "編輯訊息",
@@ -14930,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "回覆話題",
         "expand": "展開",
-        "collapse": "收合"
+        "collapse": "收合",
+        "lockedBadge": "已鎖定",
+        "viewTopic": "查看話題"
       }
     },
     "joined": {
@@ -18725,6 +18751,7 @@
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+      "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
@@ -21626,6 +21653,12 @@
       "infoGit": "僅清理已合併或已推送且無改動的閒置副本，不會動未歸檔或有本機改動的任務。",
       "infoMacOsNote": "macOS APFS 共享區塊下空間為上限估算。",
       "loadingTip": "正在統計 worktree 空間…",
+      "notChecked": "未檢查",
+      "nextBatch": "下一批",
+      "cleanBatch": "清理本批",
+      "retryScanLater": "這批檢查暫未推進，請稍後重試。",
+      "measurementProgress": "本批已統計 {{measured}}/{{total}}",
+      "notCounted": "未統計",
       "notMeasured": "未估算",
       "lastMeasured": "上次估算時間 {{time}}",
       "diskLowSummary": "所在磁碟剩餘 {{free}}（{{percent}}%）",

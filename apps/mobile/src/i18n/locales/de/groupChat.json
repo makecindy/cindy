@@ -100,7 +100,11 @@
     "removeTitle": "Titel entfernen",
     "managersOnlyTopicNotice": "Nur der Gruppeninhaber und Admins können neue Themen starten. Öffne ein bestehendes Thema, um zu antworten.",
     "newTopic": "Neues Thema",
-    "closeNewTopic": "Eingabefeld schließen"
+    "closeNewTopic": "Eingabefeld schließen",
+    "slowmodeActive": "Langsammodus: 1 Nachricht alle {{duration}}",
+    "slowmodeTopicActive": "Langsammodus: 1 neues Thema alle {{duration}}",
+    "slowmodeCooldown": "Langsammodus · noch {{duration}} bis zum Senden",
+    "slowmodeTopicCooldown": "Langsammodus · noch {{duration}} bis zum nächsten Thema"
   },
   "timeline": {
     "newMessages_one": "{{count}} neue Nachricht",
@@ -389,7 +393,18 @@
     "topicPostPermission": "Wer darf neue Themen starten",
     "topicPostPermissionAll": "Alle Mitglieder",
     "topicPostPermissionManagers": "Nur Gruppeninhaber und Admins",
-    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
+    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat.",
+    "slowmodeSection": "Langsammodus",
+    "slowmodeOff": "Aus",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} Min.",
+    "slowmodeHours": "{{count}} Std.",
+    "messageSlowmode": "Nachrichtenintervall",
+    "messageSlowmodeHint": "Mindestwartezeit zwischen Nachrichten für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+    "topicPostSlowmode": "Intervall für neue Themen",
+    "topicPostSlowmodeHint": "Mindestwartezeit für neue Themen und Antworten. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+    "topicReplySlowmode": "Intervall für Themenantworten",
+    "topicReplySlowmodeHint": "Mindestwartezeit zwischen Antworten in Themen. Gruppeninhaber, Admins und Freunde sind ausgenommen."
   },
   "errors": {
     "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -423,7 +438,10 @@
     "topicPostForbidden": "Nur der Gruppeninhaber und Admins können neue Themen starten.",
     "threadShareForbidden": "Das Teilen von Antworten in den Haupt-Feed ist im Themenmodus nicht verfügbar.",
     "topicRootDeleted": "Dieses Thema wurde gelöscht und akzeptiert keine Antworten mehr.",
-    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen."
+    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen.",
+    "slowmodeLimited": "Der Langsammodus ist aktiv. Warte die Abkühlzeit ab, bevor du erneut sendest.",
+    "topicLocked": "Dieses Thema ist gesperrt und nimmt keine Antworten mehr an.",
+    "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
   },
   "followUp": {
     "next": "Plan · Nächster Schritt",
@@ -554,7 +572,14 @@
     "deleteMessageBody": "Diese Nachricht wird für alle Gruppenmitglieder dauerhaft entfernt.",
     "deleteTopicTitle": "Dieses Thema löschen?",
     "deleteTopicMessage": "Das ursprüngliche Thema wird dauerhaft entfernt. Vorhandene Antworten bleiben schreibgeschützt.",
-    "deleteMessageConfirm": "Löschen"
+    "deleteMessageConfirm": "Löschen",
+    "lockTopic": "Thema sperren",
+    "unlockTopic": "Thema entsperren",
+    "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+    "chatModeSwitchedToTopic": "Themenmodus beginnt hier",
+    "chatModeSwitchedToStandard": "Standardchat wird hier fortgesetzt",
+    "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
+    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -820,6 +845,8 @@
   "topicCard": {
     "replyTopic": "Auf Thema antworten",
     "expand": "Erweitern",
-    "collapse": "Einklappen"
+    "collapse": "Einklappen",
+    "lockedBadge": "Gesperrt",
+    "viewTopic": "Thema ansehen"
   }
 }
