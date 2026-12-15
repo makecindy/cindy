@@ -1722,7 +1722,7 @@ describe('CreateWorkerPopover', () => {
       .getByText('orca.teamView.favorites.modified')).toBeTruthy();
     expect(within(await screen.findByRole('button', { name: 'Parked favorite' }))
       .getByText('orca.teamView.favorites.modified')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.restoreDraft' }));
     expect((await selectReviewerTask()).value).toBe('Parked blank task');
     await pickNewTaskFavorite('Parked favorite');
     expect((await selectReviewerTask()).value).toBe('Parked favorite task');
@@ -1782,7 +1782,7 @@ describe('CreateWorkerPopover', () => {
     await pickNewTaskFavorite('Favorite A');
     selectReviewer();
     expect(screen.getByDisplayValue('Keep this with Favorite A')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.restoreDraft' }));
     selectDeveloper();
     expect(screen.getByDisplayValue('Keep this with the unsaved team')).toBeTruthy();
     await pickNewTaskFavorite('Favorite B');
@@ -2071,7 +2071,7 @@ describe('CreateWorkerPopover', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
     fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
-    const blank = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.blank' });
+    const blank = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.restoreDraft' });
     await waitFor(() => expect(blank.disabled).toBe(false));
     fireEvent.click(blank);
     expect(within(screen.getByTestId('worker-team-canvas')).getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeTruthy();
@@ -2855,7 +2855,7 @@ describe('CreateWorkerPopover', () => {
         selectReviewer();
         expect(screen.getByDisplayValue('Keep this task with the saved review')).toBeTruthy();
       }
-      const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }) as HTMLButtonElement;
+      const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.restoreDraft' }) as HTMLButtonElement;
       await waitFor(() => expect(parked.disabled).toBe(false));
       fireEvent.click(parked);
       fireEvent.click(developer());

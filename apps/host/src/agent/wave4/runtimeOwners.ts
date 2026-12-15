@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
-import { createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
+import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
+import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
 import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
@@ -919,6 +920,7 @@ type Publisher = ReturnType<typeof createHostPluginContribRuntime>;
 type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>>[0];
 
 export interface BatchThreePorts {
+  dbMaintenance?: DbMaintenanceSources;
   captureMaintenance(): { assertCurrent(): void; deliver(): void } | null;
   maintenance: Omit<MaintenanceRuntimePorts, 'profile' | 'lease' | 'documentRole'>;
   imports: Omit<Imports, 'admission'>;
@@ -1066,16 +1068,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     windows.set(registration, sender);
     return sender;
   }
+  function documentRole(key: string) {
+    const registration = registrations.get(key);
+    return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
+  }
   function maintain() {
-    if (maintenance) return maintenance;
-    const instance = createWave4MaintenanceRuntime({ ...input.maintenance, profile, lease: admission,
-      documentRole(key) {
-        const registration = registrations.get(key);
-        return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
-      },
-    });
-    maintenance = instance;
-    return instance;
+    return maintenance ??= createWave4MaintenanceRuntime({ ...input.maintenance, profile, lease: admission, documentRole });
   }
   let scheduled = false;
   function schedule() {
@@ -1210,7 +1208,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       }
     }
     if (area === 'maintenance') {
-      const call = () => {
+      const access = () => {
         const service = input.captureMaintenance() ?? retired();
         service.assertCurrent();
         req.registerReplyCheck!(() => { try { service.deliver(); return true; } catch { return false; } });
@@ -1222,10 +1220,32 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
             if (registrations.get(registration.document) === registration) registrations.delete(registration.document);
           }, { once: true });
         }
+        return service;
+      };
+      const call = () => {
+        access();
         schedule();
         return maintain().forCall(ctx);
       };
+      function workspace(bot?: { id: unknown }) {
+        const service = access();
+        const { getMaker, queueBusy, taskWriteAdmission, captureHome } = input.dbMaintenance ?? retired();
+        const home = bot && captureHome(bot.id, ctx);
+        const deliver = () => { grant.assertCurrent(); service.deliver(); home?.deliver(); };
+        const writer = {
+          ...lease, profile: lease.profile, assertDeliveryCurrent: deliver,
+          assertCurrent() { grant.assertBeforeCommit(); service.assertCurrent(); home?.assertCurrent(); },
+        };
+        return createDbWorkspaceMaintenancePorts({
+          profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
+          homes: () => home?.homes ?? null,
+        });
+      }
       switch (name) {
+        case 'worktree:cleanup-idle': return raw => workspace().cleanupIdle(ctx, raw);
+        case 'local-db:maintenance:last-result': return () => workspace().lastResult(ctx);
+        case 'local-db:bots:workspace-migration:status': return id => workspace({ id }).status(ctx, id);
+        case 'local-db:bots:workspace-migration:cancel': return id => workspace({ id }).cancel(ctx, id);
         case 'worktree:get-auto-cleanup-policy': return async () => call().getPolicy();
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();

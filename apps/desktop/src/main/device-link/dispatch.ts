@@ -1,3 +1,4 @@
+import type { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
 import { captureTemplatePeer, templateCreateChannel } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
 import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
@@ -109,6 +110,7 @@ import {
   DL_VOICE_DICTIONARY_LEARNING_CHANNEL,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
+  MOBILE_BOUND_BYOK_PICKER_CAPABILITY,
   type ProviderPickerModel,
   DL_VOICE_DICTIONARY_GET_CHANNEL,
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
@@ -450,6 +452,7 @@ export interface DaemonInboundBridge {
 }
 
 export interface InboundDispatchPorts {
+  mobileBoundByok?: { project: typeof projectMobileBoundByokCatalog; admit: typeof admitMobileBoundByokSelection };
   captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
   captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
   sameAccountCapabilities?: () => string[];
@@ -7772,6 +7775,17 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const listingCapabilities = payload.channel === 'maker:provider:list'
       ? invokeControllerCapabilities(payload)
       : [];
+    const mobileBoundByokWrite = payload.channel === 'maker:create-session'
+      || payload.channel === 'maker:session:create-and-enqueue'
+      || payload.channel === 'maker:set-model'
+      || payload.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT;
+    const mobileBoundByokList = listingCapabilities.includes(MOBILE_BOUND_BYOK_PICKER_CAPABILITY);
+    const mobileBoundByokLinkCurrent = ports.mobileBoundByok && (mobileBoundByokWrite || mobileBoundByokList)
+      ? captureInboundController(src) : undefined;
+    const mobileBoundByokController = () => isSameAccountController(src) && !getDeviceLinkInvokeContext()?.sharedTask
+      && isMobilePlatform(getControllerPlatform(src)) && mobileBoundByokLinkCurrent?.() === true;
+    const supportsMobileBoundByok = () => subscriptions.controllerSupports(src, MOBILE_BOUND_BYOK_PICKER_CAPABILITY)
+      && mobileBoundByokController();
     const supportsUnsentInputs = controllerSupportsUnsentInputs(src);
     remoteCommandToken = remoteExecutionTracker.beginCommand(src, payload.channel, args);
     const result = await timing.measure('handler', () => runDeviceLinkInvokeContext(
@@ -7799,6 +7813,13 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         } } : {}),
         controllerPlatform: getControllerPlatform(src),
         controllerName: resolveControllerName(src, undefined),
+        ...(ports.mobileBoundByok && mobileBoundByokWrite ? { admitMobileBoundByokSelection: ports.mobileBoundByok.admit } : {}),
+        ...(mobileBoundByokWrite && mobileBoundByokLinkCurrent && supportsMobileBoundByok() ? { assertMobileBoundByokSelection: () => {
+          if (!supportsMobileBoundByok() || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
+              || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+            throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
+          }
+        } } : {}),
         historyView,
         ...(supportsUnsentInputs ? { supportsUnsentInputs: true } : {}),
         ...(supportsUnsentInputs && payload.channel === MAKER_INVOKE.INPUT_REMOVE ? { assertInputDeliveryAccess: () => {
@@ -7807,26 +7828,29 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
             throw new Error('[PERMISSION_DENIED] Retained input access changed');
         } } : {}),
       },
-      () =>
-          isTurnChangeAction
-            ? (() => {
-                if (!remoteTurnChangeAction) throw new Error('[UNSUPPORTED_CAPABILITY] Turn restore is unavailable');
-                return remoteTurnChangeAction(args[0], args[1], args[2], async () => {
-                  await assertRemoteBotInvocationAllowed(args, payload.channel);
-                  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) {
-                    throw new Error('[NOT_FOUND] Session does not exist');
-                  }
-                  if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
-                    throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
-                  }
-                });
-              })()
-            : isTaskTagsAction
-            ? executeTaskTags(args[0] as TaskTagRequest)
-            : dispatchLocalInvoke(
-        payload.channel,
-        payload.channel === 'maker:provider:list' ? [] : args,
-      ),
+      () => {
+        if (payload.channel === 'maker:create-session' || payload.channel === 'maker:session:create-and-enqueue') {
+          const options = args[0] as Parameters<typeof admitMobileBoundByokSelection>[0] | undefined;
+          if (options && typeof options === 'object' && !Array.isArray(options)) {
+            const effort = ports.mobileBoundByok?.admit(options);
+            if (effort !== undefined) args = [{ ...options, effort }, ...args.slice(1)];
+          }
+        }
+        if (isTurnChangeAction) {
+          if (!remoteTurnChangeAction) throw new Error('[UNSUPPORTED_CAPABILITY] Turn restore is unavailable');
+          return remoteTurnChangeAction(args[0], args[1], args[2], async () => {
+            await assertRemoteBotInvocationAllowed(args, payload.channel);
+            if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) {
+              throw new Error('[NOT_FOUND] Session does not exist');
+            }
+            if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+              throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
+            }
+          });
+        }
+        if (isTaskTagsAction) return executeTaskTags(args[0] as TaskTagRequest);
+        return dispatchLocalInvoke(payload.channel, payload.channel === 'maker:provider:list' ? [] : args);
+      },
     ));
     handlerCompleted = true;
     if (remoteCommandToken) {
@@ -7854,6 +7878,15 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const decorated = ownList && providerGroupRemoteHandler
       ? await providerGroupRemoteHandler.decorateProviderList(projected)
       : projected;
+    if (ports.mobileBoundByok && ownList && mobileBoundByokList
+        && mobileBoundByokController() && decorated && typeof decorated === 'object'
+        && 'providers' in decorated && Array.isArray(decorated.providers)
+        && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src)
+        && broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) {
+      const providerIds = new Set<string>(decorated.providers.flatMap(provider =>
+        typeof provider?.id === 'string' ? [provider.id] : []));
+      return { ok: true, result: { ...decorated, mobileBoundByok: ports.mobileBoundByok.project(providerIds) } };
+    }
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
     if (catalogLinkCurrent?.() && activeClient && canUsePeerDataPath(activeClient, src)
       && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && decorated && typeof decorated === 'object'
