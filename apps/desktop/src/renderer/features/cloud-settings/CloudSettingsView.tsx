@@ -44,6 +44,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
+  type CloudSettingsCapabilities,
   type CloudSettingsDomain,
   type CloudSettingsState,
   type CloudSettingsTab,
@@ -145,7 +146,9 @@ export function CloudSettingsPanel({
   const pluginPage = tab === 'ghosts' && !!plugins;
   const fills = tab === 'providers' || pluginPage;
   const [deviceId, setDeviceId] = useState('');
-  const [isHostRuntime, setIsHostRuntime] = useState(false);
+  const [runtimeKind, setRuntimeKind] = useState<CloudSettingsCapabilities['runtimeKind']>();
+  const isHostRuntime = runtimeKind === 'host';
+  const modelsReadOnly = target === 'device' && !trial && runtimeKind === 'desktop';
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -202,7 +205,7 @@ export function CloudSettingsPanel({
   const [loadedTab, setLoadedTab] = useState<string>();
   const imDisplays = useCloudImDisplays(
     deviceId,
-    online && !trial && tab === 'im-bot' && loadedTab === tab && !loading,
+    online && !trial && tab === 'im-bot' && loadedTab === tab,
     states,
   );
   const [result, setResult] = useState<string>();
@@ -252,7 +255,7 @@ export function CloudSettingsPanel({
         setDomains(cap.domains);
         setCpuCount(cap.cpuCount);
         setDeviceId(cap.deviceId);
-        setIsHostRuntime(cap.runtimeKind === 'host');
+        setRuntimeKind(cap.runtimeKind);
         setProviderAuthorization(cap.providerAuthorization === 1);
         setMcpAuthorization(cap.mcpAuthorization === 1);
         setBotAuthorization(cap.botAuthorization === 1);
@@ -302,8 +305,11 @@ export function CloudSettingsPanel({
     while (alive.current && (pending.current || sync.busy())) await wait(500);
     if (!alive.current || !onlineRef.current) throw new Error('CLOUD_SETTINGS_NOT_READY');
     fresh.current = false;
-    await client.reconnect();
-    if (alive.current) setEpoch((value) => value + 1);
+    const cap = await client.reconnect();
+    if (alive.current) {
+      setRuntimeKind(cap.runtimeKind);
+      setEpoch((value) => value + 1);
+    }
   };
   const recover = async (code: string) => {
     const state = recovery.current;
@@ -834,6 +840,8 @@ export function CloudSettingsPanel({
                           >
                             <NativeCloudSections
                               tab={group}
+                              modelsReadOnly={modelsReadOnly}
+                              active={tab === group}
                               deviceId={deviceId}
                               name={name}
                               states={statesOf(group)}

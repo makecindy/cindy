@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { Platform, StyleSheet, View, useWindowDimensions, type ViewProps } from 'react-native';
+import { Dimensions, Platform, StyleSheet, View, useWindowDimensions, type ViewProps } from 'react-native';
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { WindowGeometry } from './windowGeometry';
+import { withPadWindowControls, type WindowGeometry } from './windowGeometry';
 
 import { GeometryContext } from './AdaptiveWindowContext';
 type GeometrySnapshot = Pick<WindowGeometry, 'width' | 'height' | 'regions' | 'reservedRegionsSupported'> & Partial<WindowGeometry>;
@@ -18,7 +18,7 @@ export function AdaptiveWindowProvider({ children }: { children: ReactNode }) {
   const [geometry, setGeometry] = useState<GeometrySnapshot | null>(null);
   const current = geometry && Math.abs(geometry.width - window.width) < 1 && Math.abs(geometry.height - window.height) < 1
     ? geometry : null;
-  const value = useMemo<WindowGeometry>(() => {
+  const snapshot = useMemo<WindowGeometry>(() => {
     if (Platform.OS === 'ios' && geometry?.insets
       && geometry.regularWidth !== undefined && geometry.regularHeight !== undefined
       && geometry.barEdge !== undefined) return geometry as WindowGeometry;
@@ -29,6 +29,9 @@ export function AdaptiveWindowProvider({ children }: { children: ReactNode }) {
       ...current,
     };
   }, [geometry, current, window.width, window.height, insets]);
+  const screen = Platform.OS === 'ios' && Platform.isPad && Number.parseInt(String(Platform.Version), 10) >= 26
+    ? Dimensions.get('screen') : null;
+  const value = useMemo(() => screen ? withPadWindowControls(snapshot, screen) : snapshot, [snapshot, screen]);
   return <GeometryContext.Provider value={value}>
     <View style={styles.root}>
       {children}

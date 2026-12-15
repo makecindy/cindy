@@ -1215,4 +1215,29 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect(existsSync(path.join(coldStorageDir, 'project_first.md'))).toBe(true);
     expect(existsSync(userStorageDir)).toBe(false);
   });
+
+  it('evicts least-recently-used SQLite memory stores beyond maxOpenStores and closes their handles', async () => {
+    const tracker = trackingSqlite();
+    const bounded = new MakerMemoryManager({
+      basePath: rootB,
+      sqliteFactory: tracker.factory,
+      agents: {},
+      logger: noopLogger,
+      initialEnabled: true,
+      maxOpenStores: 2,
+    });
+    try {
+      const dir1 = path.join(rootB, 'proj-1');
+      const dir2 = path.join(rootB, 'proj-2');
+      const dir3 = path.join(rootB, 'proj-3');
+      await bounded.getStore(dir1);
+      await bounded.getStore(dir2);
+      expect(tracker.closes).toHaveLength(0);
+      await bounded.getStore(dir1);
+      await bounded.getStore(dir3);
+      expect(tracker.closes).toHaveLength(1);
+    } finally {
+      bounded.dispose();
+    }
+  });
 });

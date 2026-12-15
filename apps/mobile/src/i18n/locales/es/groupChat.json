@@ -102,7 +102,11 @@
     "removeTitle": "Quitar título",
     "managersOnlyTopicNotice": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos. Abre un tema existente para responder.",
     "newTopic": "Nuevo tema",
-    "closeNewTopic": "Cerrar cuadro de tema"
+    "closeNewTopic": "Cerrar cuadro de tema",
+    "slowmodeActive": "Modo lento: 1 mensaje cada {{duration}}",
+    "slowmodeTopicActive": "Modo lento: 1 tema nuevo cada {{duration}}",
+    "slowmodeCooldown": "Modo lento · espera {{duration}} para enviar",
+    "slowmodeTopicCooldown": "Modo lento · espera {{duration}} para crear un tema"
   },
   "timeline": {
     "newMessages_one": "{{count}} nuevo mensaje",
@@ -385,6 +389,8 @@
       "saving": "Guardando…",
       "saveFailed": "No se pudieron guardar las notificaciones. Inténtalo de nuevo."
     },
+    "botReplyInThread": "Respuestas de bots en hilos",
+    "botReplyInThreadHint": "Cindy del grupo y los amigos responden en el hilo del mensaje original. Los hilos existentes no cambian.",
     "topicModeSection": "Modo temas",
     "topicMode": "Modo temas",
     "topicModeHint": "Organiza el canal principal en temas. Las respuestas permanecen dentro de cada tema y no pueden compartirse en el canal principal.",
@@ -394,7 +400,18 @@
     "topicPostPermission": "Quién puede iniciar nuevos temas",
     "topicPostPermissionAll": "Todos los miembros",
     "topicPostPermissionManagers": "Solo dueño del grupo y administradores",
-    "replyModeTopicAllNote": "En modo temas, la respuesta automática solo aplica a temas nuevos del canal principal. Las respuestas dentro de un tema requieren una @mención o cita."
+    "replyModeTopicAllNote": "En modo temas, la respuesta automática solo aplica a temas nuevos del canal principal. Las respuestas dentro de un tema requieren una @mención o cita.",
+    "slowmodeSection": "Modo lento",
+    "slowmodeOff": "Desactivado",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} min",
+    "slowmodeHours": "{{count}} h",
+    "messageSlowmode": "Intervalo de mensajes",
+    "messageSlowmodeHint": "Espera mínima entre mensajes para miembros. El propietario, los administradores y los amigos están exentos.",
+    "topicPostSlowmode": "Intervalo de temas nuevos",
+    "topicPostSlowmodeHint": "Espera mínima para temas nuevos y respuestas. El propietario, los administradores y los amigos están exentos.",
+    "topicReplySlowmode": "Intervalo de respuestas en temas",
+    "topicReplySlowmodeHint": "Espera mínima entre respuestas dentro de un tema. El propietario, los administradores y los amigos están exentos."
   },
   "errors": {
     "memberLimit": "Un chat grupal necesita de 2 a 6 amigos",
@@ -428,7 +445,10 @@
     "topicPostForbidden": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos.",
     "threadShareForbidden": "No se pueden compartir respuestas al canal principal en modo temas.",
     "topicRootDeleted": "Este tema fue eliminado y ya no acepta respuestas.",
-    "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
+    "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
+    "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa antes de volver a enviar.",
+    "topicLocked": "Este tema está bloqueado y ya no acepta respuestas.",
+    "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
   },
   "followUp": {
     "next": "Plan · Siguiente paso",
@@ -562,11 +582,19 @@
     "deleteMessageBody": "Este mensaje se eliminará de forma permanente para todos los miembros del grupo.",
     "deleteTopicTitle": "¿Eliminar este tema?",
     "deleteTopicMessage": "El tema original se eliminará de forma permanente. Las respuestas existentes quedarán en solo lectura.",
-    "deleteMessageConfirm": "Eliminar"
+    "deleteMessageConfirm": "Eliminar",
+    "lockTopic": "Bloquear tema",
+    "unlockTopic": "Desbloquear tema",
+    "lockTopicFailed": "No se pudo actualizar el estado de bloqueo del tema.",
+    "chatModeSwitchedToTopic": "El modo tema comienza aquí",
+    "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
+    "chatModeSwitchedToTopicBy": "{{name}} activó el modo tema · los mensajes nuevos aparecen como temas",
+    "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar"
   },
   "mask": {
     "toolAccess": "Acceso a herramientas",
     "catchup": {
+      "mentionedYou": "Te mencionaron",
       "title": "Menciones de mí",
       "me": "Yo",
       "markAll": "Marcar todo como leído",
@@ -828,6 +856,8 @@
   "topicCard": {
     "replyTopic": "Responder al tema",
     "expand": "Expandir",
-    "collapse": "Contraer"
+    "collapse": "Contraer",
+    "lockedBadge": "Bloqueado",
+    "viewTopic": "Ver tema"
   }
 }

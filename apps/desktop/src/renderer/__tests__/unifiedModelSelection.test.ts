@@ -1056,9 +1056,10 @@ describe('档位绝对色', () => {
     expect(effortTierColor(cappedTop)).not.toBe(EFFORT_TIER_COLORS.max);
   });
 
-  it('minimal 与 low 同绿、ultra 与 max 同紫(规格 §1.3)', () => {
+  it('minimal 与 low 同绿、ultra/persistent 与 max 同紫(规格 §1.3)', () => {
     expect(effortTierColor('minimal')).toBe(effortTierColor('low'));
     expect(effortTierColor('ultra')).toBe(effortTierColor('max'));
+    expect(effortTierColor('persistent')).toBe(EFFORT_TIER_COLORS.ultra);
   });
 
   it('未知档位回落中间档色,不谎报顶档', () => {

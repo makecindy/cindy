@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
-import { hookTaskCardHeading, ImIcon } from './HookTaskCard';
+import { hookTaskCardHeading, ImIcon, usePluginRelayPlatform } from './HookTaskCard';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { MessageSourceLabels, QueueSourceDeviceTag } from './MessageSourceLabels';
 import { cn } from '@/lib/utils';
@@ -68,6 +68,8 @@ export interface MessageNavRailProps {
 function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?: string }) {
   const { t } = useTranslation();
   const { sourceDevice, sourcePlugin, automationOrigin, sharedAuthorName, hookSource, createdAt } = entry.sender;
+  const authorName = entry.responderName ?? sharedAuthorName;
+  const { name: relayPlatformName } = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const time = formatAbsolute(createdAt);
   let author;
   if (entry.isOwn) {
@@ -79,11 +81,11 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
     );
     author = (
       <>
-        {sharedAuthorName && <span className="truncate">{sharedAuthorName}</span>}
+        {authorName && <span className="truncate">{authorName}</span>}
         {entry.orcaSource ? (
           <>{labels(automationOrigin)}<OrcaMessageHeading source={entry.orcaSource} origin={automationOrigin} /></>
         ) : hookSource ? (
-          <>{labels()}<ImIcon im={hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t).label}</span></>
+          <>{labels()}<ImIcon im={relayPlatformName ? '' : hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t, relayPlatformName).label}</span></>
         ) : labels(automationOrigin)}
       </>
     );
@@ -91,6 +93,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
   return (
     <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
       <SessionNavigationModeProvider mode="sidebar-embedded">{author}</SessionNavigationModeProvider>
+      {entry.isAnswer && <span className="shrink-0 text-[var(--text-tertiary)]">{t('chat.messageNavRail.answeredQuestion')}</span>}
       {time && <time dateTime={createdAt} title={time} className="shrink-0 text-[var(--text-tertiary)]">· {time.slice(11, 16)}</time>}
     </div>
   );
@@ -781,7 +784,6 @@ export const MessageNavRail = memo(function MessageNavRail({
               distance: interactionDistance,
               isActive,
               inView,
-              isAutomation: entry.isAutomation,
             });
             const tickOpacity = dimmed ? NAV_RAIL_TICK_OPACITY * NAV_RAIL_IDLE_OPACITY
               : interactionDistance === 0 ? 1
@@ -795,13 +797,14 @@ export const MessageNavRail = memo(function MessageNavRail({
                 type="button"
                 aria-label={t('chat.messageNavRail.jumpAria', {
                   index: plan.startIndex + i + 1,
-                  preview: preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
+                  preview: entry.isAnswer
+                    ? `${t('chat.messageNavRail.answeredQuestion')} · ${preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS)}`
+                    : preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
                 })}
                 aria-describedby={descriptionId}
                 tabIndex={dimmed ? -1 : undefined}
                 aria-hidden={dimmed || undefined}
                 aria-current={isActive ? 'true' : undefined}
-                data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
                 data-message-nav-index={fullIdx}
                 onClick={() => {
                   const target = entries[resolveTargetIndex(fullIdx)];

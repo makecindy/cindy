@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { writeFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -220,6 +221,52 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       expect((await backend.call({ ...request, recipeCommand: { method: 'Cindy.end', sessionId } })).ok).toBe(true);
       expect(listeners.size).toBeLessThan(before);
     } finally { await backend.dispose(); }
+  });
+
+  it('reclaims active recipe sessions and debugger listeners when closing a tab', async () => {
+    const wc = fakeWc();
+    const listeners = new Set<unknown>();
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: {
+        isAttached: () => true,
+        sendCommand: vi.fn(async () => ({ root: { nodeId: 1 } })),
+        on: (_event: string, listener: unknown) => { listeners.add(listener); },
+        removeListener: (_event: string, listener: unknown) => { listeners.delete(listener); },
+      },
+    });
+    const hostWc = { id: 99, isDestroyed: () => false } as unknown as WebContents;
+    dispatchTabOpSpy.mockResolvedValue({ reqId: 'close-1', ok: true, tabId: 't-close' });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't-close', webContentsId: 1 }], new Map([['t-close', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => hostWc, logger: logger() },
+      logger: logger(),
+    });
+    try {
+      const begin = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      expect(begin.ok).toBe(true);
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const beforeCloseListeners = listeners.size;
+      expect(beforeCloseListeners).toBeGreaterThan(0);
+
+      const closed = await backend.call({ action: 'close', targetId: 't-close' });
+      expect(closed.ok).toBe(true);
+      expect(listeners.size).toBeLessThan(beforeCloseListeners);
+
+      const afterClose = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'DOM.getDocument', sessionId },
+      });
+      expect(afterClose.ok).toBe(false);
+    } finally {
+      await backend.dispose();
+    }
   });
 
   it('carries the agent cdp action through to the owning guest and releases the session', async () => {
@@ -1257,20 +1304,14 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
   });
 
   it('screenshot and pdf abort immediately on webContents destroyed or backend dispose and unpin the tab', async () => {
-    const listeners = new Map<string, Array<() => void>>();
+    const events = new EventEmitter();
     const wc = fakeWc();
     wc.capturePageMock.mockImplementation(() => new Promise(() => {}));
     wc.printToPDFMock.mockImplementation(() => new Promise(() => {}));
     Object.assign(wc, {
-      once: (event: string, fn: () => void) => {
-        const list = listeners.get(event) ?? [];
-        list.push(fn);
-        listeners.set(event, list);
-      },
-      removeListener: (event: string, fn: () => void) => {
-        const list = listeners.get(event);
-        if (list) listeners.set(event, list.filter((f) => f !== fn));
-      },
+      on: events.on.bind(events),
+      once: events.once.bind(events),
+      removeListener: events.removeListener.bind(events),
     });
     const registry = fakeRegistry(
       [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
@@ -1287,10 +1328,12 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
 
     const screenshotPending = backend.call({ action: 'screenshot', targetId: 't1' } as never);
     await vi.waitFor(() => expect(registry.isPinned('t1')).toBe(true));
-    for (const fn of listeners.get('destroyed') ?? []) fn();
+    expect(events.emit('destroyed')).toBe(true);
     const screenshotRes = await screenshotPending;
     expect(screenshotRes.ok).toBe(false);
     expect(screenshotRes.message).toContain('destroyed');
+    expect(events.listenerCount('destroyed')).toBe(0);
+    expect(events.listenerCount('render-process-gone')).toBe(0);
     expect(registry.isPinned('t1')).toBe(false);
 
     const pdfPending = backend.call({ action: 'pdf', targetId: 't1' } as never);

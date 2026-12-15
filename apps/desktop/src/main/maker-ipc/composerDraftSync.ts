@@ -164,6 +164,7 @@ function getComposerDraftStore() {
 function getDesktopRemoteOutboxStore() {
   if (!desktopRemoteOutboxStoreInstance) {
     desktopRemoteOutboxStoreInstance = createDesktopRemoteOutboxStore({
+      resolveProfileRoot: getUserDataDir,
       resolveOwnerScope: activeOwnerScopeKey,
       resolveFilePath: () => {
         if (!activeDataOwnerId()) throwIpcError('PRECONDITION_FAILED', 'Outbox requires an account');
@@ -197,6 +198,10 @@ function assertDraftCallerAuthorized(event: Electron.IpcMainInvokeEvent | null) 
   }
   if (event) assertTrustedAppRendererEvent(event);
   return { caller: 'local' as const, sourceDeviceId: undefined };
+}
+
+export function getDesktopComposerDraft(sessionKey: string) {
+  return getComposerDraftStore().get(sessionKey, true);
 }
 
 export function registerComposerDraftIpc(deps: {

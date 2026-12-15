@@ -50,6 +50,10 @@ const DEDICATED_ENTRIES: Record<string, string> = {
   planModeEnabled: '/api/sessions/set-plan-mode (maker:set-plan-mode)',
 };
 
+export function publishDeletedSideChat(sessionId: string, publish: (event: Record<string, unknown>) => void): void {
+  publish({ type: 'session_changed', action: 'update', sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+}
+
 export function createHostSessionUpdate(deps: {
   isBusyForArchive(sessionId: string): boolean;
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
@@ -138,7 +142,7 @@ export function createHostSessionUpdate(deps: {
       workingDir: patch.workingDir,
       workspaceKind: patch.workspaceKind,
       snoozedUntil: patch.status !== undefined ? undefined : patch.snoozedUntil,
-      inboxHandled: patch.inboxHandled as string | null | undefined,
+      inboxHandled: patch.inboxHandled as string | null | { reopen: string } | undefined,
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
     if (preserveSshProjectDir) delete setObj.projectDir;
@@ -171,7 +175,7 @@ export function createHostSessionUpdate(deps: {
     if (patch.inboxHandled !== undefined) {
       assertWriteAllowed();
       const statement = db.update(sessionTable).set(update)
-        .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null));
+        .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null | { reopen: string }));
       onWriteDispatched?.();
       const result = await statement.run();
       if (result.changes === 0) throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
@@ -191,7 +195,7 @@ export function createHostSessionUpdate(deps: {
         catch (error) { logDeleteCleanupFailure(id, error); }
       }
       for (const child of deletedSideChats) {
-        deps.publish({ type: 'session_changed', action: 'update', sessionId: child.sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+        publishDeletedSideChat(child.sessionId, deps.publish);
       }
     } else {
       cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);

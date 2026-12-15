@@ -333,6 +333,32 @@ describe('persistent history integration', () => {
     }
   });
 
+  it('skips background disk flush on resume transition background -> inactive -> active', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('resume-no-flush');
+    const beginWork = vi.fn(async () => ({ budgetMs: 10_000, end: vi.fn() }));
+    const extraFlushed = vi.fn();
+    const unregisterExtra = registerBackgroundCacheFlusher('resume-extra', extraFlushed);
+    const stop = startHistoryDiskBackgroundFlush({ beginWork });
+    try {
+      for (const listener of [...appState]) listener('background');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(extraFlushed).toHaveBeenCalledTimes(1);
+      extraFlushed.mockClear();
+      beginWork.mockClear();
+      for (const listener of [...appState]) listener('inactive');
+      await vi.advanceTimersByTimeAsync(50);
+      for (const listener of [...appState]) listener('active');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(extraFlushed).not.toHaveBeenCalled();
+      expect(beginWork).not.toHaveBeenCalled();
+    } finally {
+      unregisterExtra();
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('persists active snapshots on the max-wait ceiling even when continuous loading refreshes reset debounce', async () => {
     vi.useFakeTimers();
     try {
@@ -370,6 +396,30 @@ describe('persistent history integration', () => {
       expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'parked-0')))).toContain('body-0');
       expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'parked-1')))).toContain('body-1');
     }, { timeout: 500 });
+  });
+
+  it('invalidates prior authorities on device-only and session-only partial clears', async () => {
+    setMobileAuthOwner('partial-clear');
+    const authDev1 = historyDiskAuthority('dev-1', 's-1');
+    const authDev2 = historyDiskAuthority('dev-2', 's-1');
+    const authOther = historyDiskAuthority('dev-2', 's-2');
+    expect(authDev1.current()).toBe(true);
+    expect(authDev2.current()).toBe(true);
+    expect(authOther.current()).toBe(true);
+
+    await clearHistoryDisk('dev-1');
+    expect(authDev1.current()).toBe(false);
+    expect(authDev2.current()).toBe(true);
+    expect(authOther.current()).toBe(true);
+    expect(await writeHistoryDisk(authDev1, snapshot('stale-after-device-clear'))).toBe(false);
+    expect(await readHistoryDisk(historyDiskAuthority('dev-1', 's-1'))).toBeNull();
+
+    await clearHistoryDisk(undefined, 's-1');
+    expect(authDev2.current()).toBe(false);
+    expect(authOther.current()).toBe(true);
+    expect(await writeHistoryDisk(authDev2, snapshot('stale-after-session-clear'))).toBe(false);
+    expect(await readHistoryDisk(historyDiskAuthority('dev-2', 's-1'))).toBeNull();
+    expect(await writeHistoryDisk(authOther, snapshot('unaffected'))).toBe(true);
   });
   it('restores items, pagination and expansion while separating account ownership', async () => {
     setMobileAuthOwner('a');
@@ -843,5 +893,30 @@ describe('persistent history integration', () => {
     await nextEventLoopTurn();
     forceGc!();
     expect(refs.filter(ref => ref.deref() !== undefined).length).toBe(0);
+  });
+
+  it('caps background disk cache flush within granted iOS budget and always ends background work', async () => {
+    vi.useFakeTimers();
+    const { flushBackgroundDiskCaches } = await import('@/session/historyDiskBackgroundFlush');
+    const events: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => events.push({ level, scope, args }));
+    const ended = vi.fn();
+    const unregisterStalled = registerBackgroundCacheFlusher('stalled-test-flusher', () => new Promise<void>(() => {}));
+    try {
+      const pending = flushBackgroundDiskCaches({
+        beginWork: async () => ({ budgetMs: 3_000, end: ended }),
+        trigger: 'background',
+      });
+      await vi.advanceTimersByTimeAsync(2_600);
+      await pending;
+      expect(ended).toHaveBeenCalledTimes(1);
+      const flushLog = events.find((e) => e.args[0] === 'background cache flush');
+      expect(flushLog).toBeDefined();
+      expect((flushLog!.args[1] as { timedOut?: boolean }).timedOut).toBe(true);
+    } finally {
+      unregisterStalled();
+      setMobileDebugSink(undefined);
+      vi.useRealTimers();
+    }
   });
 });

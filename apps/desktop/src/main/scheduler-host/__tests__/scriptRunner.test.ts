@@ -284,24 +284,26 @@ describe('ScriptScheduleRunner', () => {
     expect(pause).not.toHaveBeenCalled();
   });
 
-  it('skips without restoring files or pausing when a managed script owner becomes archived while acquiring its route lock', async () => {
+  it('restores an owner archived during script preparation before invoking the hook', async () => {
     const workingDir = '/repo/.cindy-worktrees/task';
     const owner = { status: 'active', workingDir };
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
-    getSessionRowSnapshotStrict.mockResolvedValue({ status: 'archived', workingDir });
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'archived', workingDir, archivedAt: 500 })
+      .mockResolvedValue(owner);
+    const onTargetRestoredFromArchive = vi.fn();
+    executePreRunHookMock.mockResolvedValue({ decision: 'skip', exitCode: 2 });
     const pause = vi.fn();
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
       getDb: () => db as never, scheduler: { pause } as never });
     await expect(runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'idle' } }, {
-      runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
-    })).resolves.toEqual({
-      sessionId: 'owner',
-      skipped: true,
-      resultText: 'Scheduled target archived during preparation',
-    });
+      runId: 'run-owner', firedAt: 1, signal: new AbortController().signal, onTargetRestoredFromArchive,
+    })).resolves.toMatchObject({ skipped: true });
     expect(pause).not.toHaveBeenCalled();
-    expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
-    expect(executePreRunHookMock).not.toHaveBeenCalled();
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+    expect(onTargetRestoredFromArchive).toHaveBeenCalledExactlyOnceWith('owner', 500);
+    expect(getManagedWorktreeReadinessForSession).toHaveBeenCalledWith('owner', workingDir);
+    expect(executePreRunHookMock).toHaveBeenCalledOnce();
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledBefore(executePreRunHookMock);
     expect(spawnMock).not.toHaveBeenCalled();
   });
 

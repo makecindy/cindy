@@ -44,7 +44,8 @@ import {
   type PluginPageFetchResult,
 } from "@cindy/device-link";
 import { Text, TextInput } from "@/components/AppText";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkStatus } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -365,7 +366,8 @@ function CardControls({
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
   const [countdownNow, setCountdownNow] = useState(Date.now);
   const [historyExpanded, setHistoryExpanded] = useState(false);
-  const { invoke, status } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const status = useDeviceLinkStatus();
   const focused = useIsFocused(),
     focusedRef = useRef(focused);
   focusedRef.current = focused;

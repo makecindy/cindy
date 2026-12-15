@@ -8,15 +8,20 @@ import { Select } from '@/components/ui/select';
 import { SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { creditsBackupText } from '@/features/model-groups/creditsBackup';
+import { sourceCreditsAmountText } from '@/features/model-groups/creditsBackup';
+import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import { sourceQuotaTone } from '@/features/model-groups/sourceQuotaTone';
-import type { sourceCreditsStatus } from '@/features/model-groups/sourceAvailability';
+import type { sourceQuotaStatus } from '@/features/model-groups/sourceAvailability';
+import type { CreditsBackup } from '@/features/model-groups/creditsBackup';
 
 import {
   MODEL_GROUP_LIMITS,
+  MODEL_GROUP_RESERVE_PERCENTS,
   MODEL_GROUP_TIERS,
+  RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT,
   modelGroupWeight,
   sanitizeModelGroupNote,
+  sanitizeModelGroupReservePercent,
   type ModelGroupTier,
 } from '../../../shared/modelGroups';
 import { SettingsTextInput } from './SettingsTextInput';
@@ -36,22 +41,37 @@ export function sourceRowHint(hint: ReactNode, reason: string | false | null | u
   );
 }
 
+export function SourceQuotaBalance({ left, credits, usingCredits, creditsDisabled = false, className }: {
+  left: number | null;
+  credits: CreditsBackup | null;
+  usingCredits: boolean;
+  creditsDisabled?: boolean;
+  className?: string;
+}) {
+  const { t, i18n } = useTranslation();
+  return (
+    <span data-source-quota-balance className={cn('tabular-nums', className)}>
+      {left !== null && <span data-source-quota-percent className={sourceQuotaTone(left)}>{left}%</span>}
+      {credits && <>
+        {left !== null && ' · '}
+        <span data-source-credits-balance className={usingCredits ? QUOTA_TEXT_COLOR_CLASSES.warn : 'text-[var(--text-secondary)]'}>
+          {sourceCreditsAmountText(credits, t, i18n?.resolvedLanguage ?? i18n?.language, creditsDisabled)}
+        </span>
+      </>}
+    </span>
+  );
+}
+
 export function SourceCreditsControl({ status, checked, onChange }: {
-  status: NonNullable<ReturnType<typeof sourceCreditsStatus>>;
+  status: NonNullable<ReturnType<typeof sourceQuotaStatus>>;
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n?.resolvedLanguage ?? i18n?.language;
-  const { credits, left } = status;
-  const balance = left !== null ? creditsBackupText(credits, left, t, locale)
-    : credits.unlimited ? t('todaySpend.codex.balanceUnlimited')
-      : t('todaySpend.codex.creditsLine', {
-        credits: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(credits.balance),
-      });
+  const { t } = useTranslation();
+  if (!status.credits) return <SourceQuotaBalance {...status} />;
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 align-middle">
-      <span data-source-credits-balance className={cn('min-w-28 tabular-nums', sourceQuotaTone(left, credits))}>{balance}</span>
+      <SourceQuotaBalance {...status} />
       <label className="inline-flex cursor-pointer items-center gap-1.5">
         <Checkbox data-settings-search-action="Allows this route to use this source's credits after its subscription quota runs out"
           className="size-3" checked={checked} onChange={(event) => onChange(event.currentTarget.checked)} />
@@ -435,6 +455,51 @@ export function TierSelect({ value, label, onChange }: {
       options={options}
       width="xs"
       onValueChange={(next) => onChange(next as ModelGroupTier)}
+    />
+  );
+}
+
+const NO_RESERVE_VALUE = '0';
+
+export function ReservePercentRow({ value, onChange }: {
+  value: number | undefined;
+  onChange(next: number | undefined): void;
+}) {
+  const { t } = useTranslation();
+  const normalized = sanitizeModelGroupReservePercent(value);
+  const options = useMemo(() => {
+    const presets: number[] = [...MODEL_GROUP_RESERVE_PERCENTS];
+    if (normalized !== undefined && !presets.includes(normalized)) {
+      presets.push(normalized);
+      presets.sort((a, b) => a - b);
+    }
+    return [
+      { value: NO_RESERVE_VALUE, label: t('modelGroups.settings.reservePercent.off') },
+      ...presets.map((percent) => ({
+        value: String(percent),
+        label: percent === RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT
+          ? t('modelGroups.settings.reservePercent.optionRecommended', { percent })
+          : t('modelGroups.settings.reservePercent.option', { percent }),
+      })),
+    ];
+  }, [normalized, t]);
+  return (
+    <SettingsRow
+      title={t('modelGroups.settings.reservePercent.title')}
+      hint={t('modelGroups.settings.reservePercent.hint')}
+      wrap
+      trailing={
+        <Select
+          data-setting-id={modelGroupsSettings.routes.id}
+          data-model-group-reserve-percent
+          data-settings-search-action="Sets the minimum remaining quota percentage that stops this route from using a source"
+          label={t('modelGroups.settings.reservePercent.title')}
+          value={normalized !== undefined ? String(normalized) : NO_RESERVE_VALUE}
+          options={options}
+          width="sm"
+          onValueChange={(next) => onChange(sanitizeModelGroupReservePercent(Number(next)))}
+        />
+      }
     />
   );
 }

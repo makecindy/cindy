@@ -94,7 +94,7 @@ import {
 } from '@/features/cc-agent/embeddedSessionNavigation';
 import { RewindPreviewDialog } from './RewindPreviewDialog';
 import { UserMessageEditBox } from './UserMessageEditBox';
-import HookTaskCard from './HookTaskCard';
+import HookTaskCard, { usePluginRelayPlatform } from './HookTaskCard';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { UserAttachmentChip } from './UserAttachmentChip';
 import { UserMessageImageLink } from './UserMessageImageLink';
@@ -710,6 +710,7 @@ export function UserMessage({
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
+  const relayPlatform = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
@@ -1140,6 +1141,9 @@ export function UserMessage({
     <div
       {...(messageClientId ? { 'data-user-msg-id': messageClientId } : {})}
       data-selection-quote-scope=""
+      data-automation-summary={collapsedAutomationRequest && !automationExpanded && !simplifiedBotConversation
+        && !hasImages && !hasFiles && !historyNotice && !pendingIndicator && !sharedAuthorName
+        && !(dispatchRoute?.selected && messageDispatchRouteMismatch(dispatchRoute)) ? '' : undefined}
       className={cn(
         'flex w-full',
         orcaCommunication || hookSource || botLetter || collapsedAutomationRequest ? 'justify-start' : 'justify-end',
@@ -1205,6 +1209,7 @@ export function UserMessage({
           <UserAgentMessage
             sender={orcaSender}
             text={displayContent}
+            followUpEvent={automationOrigin?.kind === 'session' && automationOrigin.orcaFollowUpEvent}
             hostSessionId={sessionId}
             allowPrivilegedLinks={allowPrivilegedLinks}
             footer={historyNotice}
@@ -1263,14 +1268,17 @@ export function UserMessage({
           </>
         ) : botLetter ? (
           <>
-            <BotTaskLetterPill
-              senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
-              senderTitle={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionTitle ?? null : null}
-              hostSessionId={sessionId}
-              preview={letterPreview}
-              expanded={letterExpanded}
-              onToggle={() => setLetterExpanded((value) => !value)}
-            />
+            <div className="flex w-full items-center gap-2">
+              <BotTaskLetterPill
+                senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
+                senderTitle={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionTitle ?? null : null}
+                hostSessionId={sessionId}
+                preview={letterPreview}
+                expanded={letterExpanded}
+                onToggle={() => setLetterExpanded((value) => !value)}
+              />
+              {pendingActions && <div className="shrink-0">{pendingActions}</div>}
+            </div>
             {letterExpanded && (
               <div className="flex w-full flex-col items-start gap-1.5 border-l-2 border-[var(--border-default)] pl-3">
                 <div className="chat-content-text w-full select-text whitespace-pre-wrap text-13 leading-5 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
@@ -1286,7 +1294,7 @@ export function UserMessage({
             {imageAttachmentNodes}
             {fileAttachmentNodes}
             {historyNotice}
-            {letterExpanded && (
+            {letterExpanded && !pendingActions && (
               <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                 {messageActions}
               </div>
@@ -1348,6 +1356,8 @@ export function UserMessage({
             {fileAttachmentNodes}
             <HookTaskCard
               im={hookSource.im}
+              platformName={relayPlatform.name}
+              platformIcon={relayPlatform.icon}
               origin={hookSource.origin}
               userText={displayContent}
               collapseUserText={hookSource.contentFormat === 'user-text'}

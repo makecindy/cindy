@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -11,8 +12,14 @@ const UNSUPPORTED_RETRY_AFTER_MS = 15 * 60_000;
 const MOUNT_REUSE_MS = 60_000;
 const isVisible = () => document.visibilityState !== 'hidden'
   && !document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
+function mirrorTarget(deviceId: string | null): string | null {
+  return isSharedTaskPeer(deviceId) ? null : deviceId;
+}
 function isSnapshotShape(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+function isControlDisabledError(error: unknown): boolean {
+  return extractIpcError(error)?.code === 'DEVICE_LINK_CONTROL_DISABLED';
 }
 
 export interface RemoteDeviceUsageMirror<T> {
@@ -43,6 +50,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
   providerPushChannel?: string;
 }): RemoteDeviceUsageMirror<T> {
   type Entry = {
+    deviceId: string;
+    providerId?: string;
     snapshot: T | null;
     revision: number;
     unsupportedUntil: number;
@@ -65,6 +74,33 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
   };
   const entries = new Map<string, Entry>();
   let cacheOwner = getDataOwnerGeneration();
+  const controlDisabledDevices = new Set<string>();
+  const controlRevisions = new Map<string, number>();
+  let controlApi: unknown = null;
+  let stopControl: (() => void) | undefined;
+  function watchControl(): void {
+    const api = window.electronAPI?.deviceLink;
+    if (!api || api === controlApi) return;
+    stopControl?.();
+    controlApi = api;
+    stopControl = api.onControlTargetChanged?.(({ deviceId, enabled }) => {
+      controlRevisions.set(deviceId, (controlRevisions.get(deviceId) ?? 0) + 1);
+      if (!enabled) {
+        controlDisabledDevices.add(deviceId);
+        return;
+      }
+      if (!controlDisabledDevices.delete(deviceId)) return;
+      for (const entry of entries.values()) {
+        if (entry.deviceId !== deviceId) continue;
+        entry.failures = 0;
+        entry.retryAt = 0;
+        entry.requestedAt = 0;
+        if (!isDataOwnerGenerationCurrent(entry.owner) || entry.listeners.size === 0) continue;
+        if (cfg.refreshIntervalMs && !isVisible()) entry.refreshQueued = true;
+        else request(entry.deviceId, entry.providerId, true);
+      }
+    });
+  }
   function entryFor(deviceId: string, providerId?: string): Entry {
     if (!isDataOwnerGenerationCurrent(cacheOwner)) {
       cacheOwner = getDataOwnerGeneration();
@@ -75,6 +111,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     let entry = entries.get(key);
     if (!entry) {
       entry = {
+        deviceId,
+        providerId,
         snapshot: null,
         revision: 0,
         unsupportedUntil: 0,
@@ -106,7 +144,9 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     for (const notify of entry.stateListeners) notify();
   }
   function request(deviceId: string, providerId?: string, queueIfPending = false, scheduling?: { background?: boolean }, retryUnsupported = false): void {
-    if (!cfg.invokeChannel && !cfg.read) return;
+    if ((!cfg.invokeChannel && !cfg.read) || !mirrorTarget(deviceId)) return;
+    watchControl();
+    if (controlDisabledDevices.has(deviceId)) return;
     const entry = entryFor(deviceId, providerId);
     if (entry.pending) {
       if (queueIfPending) {
@@ -121,6 +161,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     if (!retryUnsupported && Date.now() < entry.retryAt) return;
     if (entry.requestedAt > 0 && Date.now() - entry.requestedAt < (cfg.minimumRequestIntervalMs ?? 0)) return;
     const revision = entry.revision;
+    const controlRevisionAtStart = controlRevisions.get(deviceId) ?? 0;
     const args = [...(cfg.invokeArgs ?? [])];
     if (providerId && providerId !== cfg.defaultProviderId) args.push(providerId);
     entry.pending = true;
@@ -153,6 +194,10 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       .catch((error: unknown) => {
         if (!isDataOwnerGenerationCurrent(entry.owner) || entry.revision !== revision) return;
         entry.failed = true;
+        if (isControlDisabledError(error)) {
+          if ((controlRevisions.get(deviceId) ?? 0) === controlRevisionAtStart) controlDisabledDevices.add(deviceId);
+          return;
+        }
         entry.failures++;
         if (cfg.failureBackoffMs) entry.retryAt = Date.now() + Math.min(5, 2 ** (entry.failures - 1)) * cfg.failureBackoffMs;
         if (
@@ -182,7 +227,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       if (isDataOwnerGenerationCurrent(entry.owner) && entry.listeners.size > 0) request(deviceId, providerId, false, queuedScheduling, retrySupport);
     }
   }
-  function useMirror(deviceId: string | null, providerId?: string, options: { live?: boolean; refreshEpoch?: number; poll?: boolean } = {}): T | null {
+  function useMirror(requestedDeviceId: string | null, providerId?: string, options: { live?: boolean; refreshEpoch?: number; poll?: boolean } = {}): T | null {
+    const deviceId = mirrorTarget(requestedDeviceId);
     const entry = deviceId ? entryFor(deviceId, providerId) : null;
     const live = options.live === true;
     const polling = options.poll !== false;
@@ -191,6 +237,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     const [, rerender] = useState(0);
     useEffect(() => {
       if (!deviceId || !entry) return;
+      if (cfg.invokeChannel || cfg.read) watchControl();
       const notify = () => rerender((value) => value + 1);
       const settled =
         entry.listeners.size > 0 &&
@@ -303,7 +350,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
   }
   return {
     useMirror,
-    useReadState(deviceId, providerId) {
+    useReadState(requestedDeviceId, providerId) {
+      const deviceId = mirrorTarget(requestedDeviceId);
       const entry = deviceId ? entryFor(deviceId, providerId) : null;
       const [, rerender] = useState(0);
       useEffect(() => {
@@ -319,6 +367,11 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       for (const entry of entries.values()) entry.stopReconnect?.();
       entries.clear();
       cacheOwner = getDataOwnerGeneration();
+      stopControl?.();
+      stopControl = undefined;
+      controlApi = null;
+      controlDisabledDevices.clear();
+      controlRevisions.clear();
     },
   };
 }

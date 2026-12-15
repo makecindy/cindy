@@ -50,7 +50,8 @@
       "high": "High",
       "xhigh": "Extra High",
       "max": "Maximum",
-      "ultra": "Ultra"
+      "ultra": "Ultra",
+      "persistent": "Persistent"
     }
   },
   "contextWindowSwitch": {
@@ -174,6 +175,8 @@
       "off": "Off in this route",
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
+      "belowReserve": "Reached the minimum quota reserve",
+      "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "noVision": "The message has images and it cannot see images",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
@@ -196,13 +199,13 @@
       "exceptionImageFallback": "The message has images, but no source can see images, so it picked as usual",
       "exceptionHours": "During this time, it uses “{{name}}” instead",
       "separator": "; ",
-      "usageHabit": "Picked first based on your usual usage",
-      "usageHabitQuota": "Picked first based on your usual usage ({{left}}% quota left)",
-      "autoBalance": "Taking load while other sources are tight or busy",
-      "autoBalanceQuota": "Balanced by quota headroom and load ({{left}}% quota left)",
+      "usageHabit": "Your previous choice broke a close tie",
+      "usageHabitQuota": "Your previous choice broke a close tie ({{left}}% quota left)",
+      "autoBalance": "Selected based on your requirements, quota, load and recent performance",
+      "autoBalanceQuota": "Selected based on your requirements, quota, load and recent performance ({{left}}% quota left)",
       "lessBusy": "Other sources are running sessions, so this idle one goes first",
       "paygFallback": "Primary and backup sources are unavailable, using a pay-as-you-go fallback",
-      "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
+      "secondaryFallback": "No primary source is available, so a backup was selected",
       "tierFallback": "Primary and backup sources are unavailable, using fallback source"
     },
     "picker": {

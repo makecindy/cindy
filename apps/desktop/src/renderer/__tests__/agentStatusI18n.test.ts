@@ -64,6 +64,8 @@ describe('localizeAgentStatus', () => {
 
   it('keeps the command or tool name while localizing the running suffix', () => {
     expect(localizeAgentStatus('powershell running...', i18n.t)).toBe('powershell 运行中…');
+    expect(localizeAgentStatus('Running bash…', i18n.t)).toBe('bash 运行中…');
+    expect(localizeAgentStatus('Running cindy_subagent…', i18n.t)).toBe('cindy_subagent 运行中…');
     expect(localizeAgentStatus('mcp__cindy__tool running…', i18n.t)).toBe(
       'mcp__cindy__tool 运行中…',
     );
@@ -76,6 +78,16 @@ describe('localizeAgentStatus', () => {
     expect(localizeAgentStatus('Alice,试试 /issue 给我们提反馈或建议', i18n.t)).toBe(
       'Alice，试试用 /issue 给我们提反馈或建议',
     );
+  });
+
+  it('localizes background tool waiting statuses while preserving the tool label and count', () => {
+    expect(localizeAgentStatus('Waiting for background tool: grep -rn "foo"…', i18n.t)).toBe(
+      '等待后台工具：grep -rn "foo"…',
+    );
+    expect(localizeAgentStatus('Waiting for 2 background tools: npm test', i18n.t)).toBe(
+      '等待 2 个后台工具：npm test',
+    );
+    expect(localizeAgentStatus('Waiting for background tool', i18n.t)).toBe('等待后台工具完成…');
   });
 
   it('preserves arbitrary vendor status text verbatim', () => {

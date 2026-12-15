@@ -1,22 +1,98 @@
 import { VideoSitePreview } from '../VideoSitePreview';
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, string>) =>
+  key === 'richAnswer.rejection.line' ? `Line ${values?.line}` :
+  key === 'richAnswer.rejection.missing' ? `Missing ${values?.field}` :
   key === 'richAnswer.requestImageAgainMessage' ? `Show the existing image ${values?.name} (${values?.source}) again without generating a new image.` : key,
 }) }));
 import { RichAnswer } from '../RichAnswer';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
-afterEach(cleanup);
+const resizeCallbacks = new Map<Element, () => void>();
+afterEach(() => {
+  cleanup();
+  resizeCallbacks.clear();
+  vi.useRealTimers();
+});
 vi.stubGlobal(
   'ResizeObserver',
   class {
-    observe() {}
-    disconnect() {}
+    constructor(private readonly notify: () => void) {}
+    observe(element: Element) {
+      resizeCallbacks.set(element, this.notify);
+    }
+    unobserve(element: Element) {
+      if (resizeCallbacks.get(element) === this.notify) resizeCallbacks.delete(element);
+    }
+    disconnect() {
+      for (const [element, notify] of resizeCallbacks) {
+        if (notify === this.notify) resizeCallbacks.delete(element);
+      }
+    }
   },
 );
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
+it('locates a rejected create between readable components without enabling actions', () => {
+  const source =
+    line(1, { op: 'create', id: 'a', kind: 'text', props: { text: 'Visible first' } }) +
+    line(2, { op: 'create', id: 'bad', props: { text: 'Dropped' } }) +
+    line(3, { op: 'create', id: 'b', kind: 'text', props: { text: 'Visible last' } });
+  render(<RichAnswer source={source} stateKey="line-diagnostic" complete renderMarkdown={text => text} />);
+  expect(screen.getByText('Visible first')).toBeTruthy();
+  expect(screen.getByText('Visible last')).toBeTruthy();
+  expect(screen.queryByText('Dropped')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('Line 2 · seq=2 · id=bad · Missing kind');
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('renders CSS-wrapped choices once and still measures their folding previews', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'intro', kind: 'markdown', props: { text: 'Weekend' } }) +
+    line(2, { op: 'create', id: 'options', kind: 'grid', props: { columns: 2 } }) +
+    line(3, { op: 'create', id: 'walk', parent: 'options', kind: 'button', props: {
+      label: '按街区安排两天的步行路线，并列出沿途可以休息的地方', send: '按街区安排步行路线。',
+    } }) +
+    line(4, { op: 'create', id: 'map', parent: 'options', kind: 'button', props: { label: '只看地图', send: '显示路线地图。' } });
+  const renderMarkdown = vi.fn((text: string) => <span>{text}</span>);
+  const { container } = render(<RichAnswer source={source} complete stateKey="choices" renderMarkdown={renderMarkdown} />);
+  expect(renderMarkdown).toHaveBeenCalledTimes(1);
+  expect(resizeCallbacks.has(container.querySelector('[data-rich-answer]')!)).toBe(false);
+  const preview = screen.getByText('按街区安排步行路线。');
+  Object.defineProperty(preview, 'scrollHeight', { value: 80 });
+  act(() => {
+    resizeCallbacks.get(preview)!();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByRole('button', { name: 'richAnswer.showMore' })).toBeTruthy();
+  expect(renderMarkdown).toHaveBeenCalledTimes(1);
+});
+
+it.each(['$width', '\\u0024width'])('tracks %s when a stream adds a width expression', (ref) => {
+  vi.useFakeTimers();
+  const source = line(1, { op: 'create', id: 'size', kind: 'text', props: { text: 'Size' } });
+  const props = { stateKey: 'width', renderMarkdown: () => null };
+  const view = render(<RichAnswer {...props} source={source} complete={false} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  expect(resizeCallbacks.has(root)).toBe(false);
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { get: () => width });
+  const patch = line(2, { op: 'patch', id: 'size', props: { value: { ref: '$width' } } });
+  view.rerender(<RichAnswer {...props} source={source + patch.replace('$width', ref)} complete />);
+  expect(screen.getByText('320')).toBeTruthy();
+  width = 720;
+  act(() => {
+    resizeCallbacks.get(root)!();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByText('720')).toBeTruthy();
+  view.rerender(<RichAnswer {...props} source={source} complete />);
+  expect(screen.getByText('Size')).toBeTruthy();
+  expect(resizeCallbacks.has(root)).toBe(false);
+});
+
 it('preserves edited controls through patches, finalization and remount', () => {
   const source =
     line(1, {
@@ -259,6 +335,19 @@ it('renders model styling and vector geometry and applies a local visual patch',
   view.rerender(<RichAnswer {...props} source={updated} complete />);
   expect(screen.getByText('自由排版').style.fontSize).toBe('24px');
   expect(screen.getByText('自由排版').style.color).toBe('var(--error-fg)');
+});
+
+it('keeps range styling and updates the displayed value and suffix with the keyboard', () => {
+  const source = line(1, {
+    op: 'create', id: 'volume', kind: 'range',
+    props: { label: 'Volume', min: 10, step: 5, suffix: '%', style: { fontSize: 18 } },
+  });
+  render(<RichAnswer source={source} complete stateKey="volume" renderMarkdown={(text) => <span>{text}</span>} />);
+
+  const slider = screen.getByRole('slider', { name: 'Volume' });
+  expect(screen.getByText('10%').closest<HTMLElement>('[style*="font-size"]')?.style.fontSize).toBe('18px');
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(screen.getByText('15%')).toBeTruthy();
 });
 
 it('renders markdown with an empty style string without reporting incomplete content', () => {
