@@ -9,6 +9,7 @@ import type { TaskChangeEvent } from '../localDb/taskEvents.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import type { GhostSubscriptionGateway } from './subscriptionGateway.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { isToolExecutionEvent, projectToolExecutionEvent } from './toolExecutionEvents.js';
 
 const log = createLogger('ghost-task-events');
@@ -69,12 +70,13 @@ export class GhostTaskEventIndex {
   }
 
   publish(event: TaskChangeEvent, owner: DataOwnerPushStamp, gateway: () => GhostSubscriptionGateway,
-    pendingRecipients?: InstalledGhost[]): void {
+    pendingRecipients?: InstalledGhost[], sharedGuest = false): void {
     if (!this.owner || owner.dataOwnerId !== this.owner.dataOwnerId || owner.ownerGeneration !== this.owner.ownerGeneration) return;
     const topic = event.kind === 'message' ? 'message' : 'task-state';
     const subscribed = this.topics.get(topic);
     if (!subscribed?.length) return;
     const ghosts = pendingRecipients ?? subscribed;
+    const isSharedGuest = sharedGuest || isSharedGuestTurnActive(event.sessionId);
     let data: GhostTaskEventData;
     if (event.kind === 'message') {
       const msg = event.message;
@@ -86,7 +88,7 @@ export class GhostTaskEventIndex {
           'SELECT rowid FROM messages WHERE id = ? AND session_id = ? AND rewind_at IS NULL', [msg.id, event.sessionId],
         ).then(row => {
           if (!row || !Number.isSafeInteger(row.rowid) || row.rowid < 1 || db !== tryGetDbClient()) return;
-          this.publish({ ...event, message: { ...msg, rowid: row.rowid } }, owner, gateway, ghosts);
+          this.publish({ ...event, message: { ...msg, rowid: row.rowid } }, owner, gateway, ghosts, isSharedGuest);
         }).catch(() => log.warn('committed message cursor lookup failed'));
         return;
       }
@@ -96,7 +98,13 @@ export class GhostTaskEventIndex {
     } else {
       data = { sessionId: event.sessionId, state: taskState(event.state) };
     }
-    gateway().publishIndexed(ghosts, topic, event.kind === 'message' ? 'did-message-created' : 'did-task-state-changed', data);
+    gateway().publishIndexed(
+      ghosts,
+      topic,
+      event.kind === 'message' ? 'did-message-created' : 'did-task-state-changed',
+      data,
+      isSharedGuest,
+    );
   }
 }
 

@@ -750,7 +750,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     onStateChanged: (id, state) => {
       cardDelivery.stateChanged(id, state);
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
-      dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
+      dispatcher?.onRuntimeState(id, state);
+      taskPlugins?.onRuntimeState(id, state);
+      publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });
   const runtimeProbe = (id: string) => {
     if (!current()) return false;

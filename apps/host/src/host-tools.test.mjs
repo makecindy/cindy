@@ -789,7 +789,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
           ...ghost.manifest,
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
           node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' },
-          subscribe: { hooks: ['will-tool-call'] },
+          subscribe: { hooks: ['will-tool-call'], topics: ['tool-execution'] },
         },
       };
       const rpcInbox = [];
@@ -818,10 +818,15 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
       });
       let nodeBroker;
       const deliveredHooks = [];
+      let hostHookRunning = true;
+      let hostHookWakeGate = null;
       const hookGateway = new GhostSubscriptionGateway({
         listGhosts: () => [nodeGhost],
-        isRunning: () => true,
-        wake: async () => undefined,
+        isRunning: () => hostHookRunning,
+        wake: async () => {
+          if (hostHookWakeGate) await hostHookWakeGate;
+          hostHookRunning = true;
+        },
         sendToGhost: (_id, event) => { deliveredHooks.push(event); },
         now: () => Date.now(),
       });
@@ -970,6 +975,28 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
         assert.equal(body(await callFromWorker('host-hook-allowed', 'after guest hook')).ok, true);
         assert.equal(writes.length, 8);
+
+        let finishHostWake;
+        hostHookWakeGate = new Promise(resolve => { finishHostWake = resolve; });
+        hostHookRunning = false;
+        const releaseQueuedHostGuest = markSharedGuestSteer({ id: 'host-queued-event', instanceId: 'inst-host-queued' });
+        hookGateway.publishIndexed([nodeGhost], 'tool-execution', 'did-tool-execution', {
+          sessionId: 'host-queued-event',
+          phase: 'call',
+          toolName: 'Bash',
+          toolCallId: 'tool-host-1',
+        });
+        releaseQueuedHostGuest();
+        finishHostWake();
+        hostHookWakeGate = null;
+        while (deliveredHooks.length < 2) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-queued-denied', 'from queued guest event')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 8);
+        hookGateway.onRuntimeState('tavern', 'crashed');
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(body(await callFromWorker('host-queued-cleared', 'after runtime crash')).ok, true);
+        assert.equal(writes.length, 9);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

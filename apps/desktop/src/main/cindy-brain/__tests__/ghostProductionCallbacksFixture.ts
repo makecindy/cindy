@@ -65,6 +65,8 @@ const productionIdentityDeps = {
   isPluginHostToolSharedGuestCaller,
   getPendingGhostCallLookup: () => null,
   isSharedGuestTurnActive: () => false,
+  runtimePluginHost: { onRuntimeState: () => {} },
+  taskPlugins: { onRuntimeState: () => {} },
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

@@ -2919,6 +2919,7 @@ export function getGhostRuntime(): GhostRuntime {
           releasePluginAppearance(storagePart);
         }
         getGhostPipeDispatcher().onRuntimeState(storagePart, state);
+        runtimePluginHost.onRuntimeState(storagePart, state);
         if (state !== 'running') {
           if (state !== 'starting') disposePluginRuntimeHostServices(storagePart);
           modelPickerSingleton?.cancel(storagePart);

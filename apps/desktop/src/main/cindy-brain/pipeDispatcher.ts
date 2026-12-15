@@ -600,7 +600,7 @@ export class GhostPipeDispatcher {
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
     if (state === 'running' || state === 'starting') return;
-    this.unacknowledgedSharedGuestCalls.delete(ghostId);
+    if (state !== 'stopping') this.unacknowledgedSharedGuestCalls.delete(ghostId);
     const isCrash = state === 'crashed' || state === 'fused';
     for (const [callId, entry] of [...this.pending]) {
       if (entry.ghostId !== ghostId) continue;

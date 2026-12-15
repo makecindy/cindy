@@ -14,6 +14,7 @@ import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePlu
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
 import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
@@ -86,6 +87,7 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
   return {
     getGhostSubscriptionGateway,
     dropGhost: (id: string) => subscriptionGatewaySingleton?.dropGhost(id),
+    onRuntimeState: (id: string, state: GhostRuntimeState) => subscriptionGatewaySingleton?.onRuntimeState(id, state),
     hasPendingSharedGuestHookFor: (id: string, isGuestSession?: (sessionId: string) => boolean) =>
       subscriptionGatewaySingleton?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false,
   };
@@ -114,7 +116,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   } catch (error) {
     log.warn('runtime plugin defaults unavailable at startup', error);
   }
-  const { getGhostSubscriptionGateway, dropGhost, hasPendingSharedGuestHookFor } = createSubscriptionGatewayReader(ports);
+  const { getGhostSubscriptionGateway, dropGhost, onRuntimeState, hasPendingSharedGuestHookFor } = createSubscriptionGatewayReader(ports);
   async function isGhostEligibleSession(
     sessionId: string,
     scope: 'default' | 'session-switch' = 'default',
@@ -378,7 +380,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return facts ? { ...facts, ...installedGhostLogicalIdentity(ghost), tool: tool.name } : null;
   }
 
-  return { getGhostSubscriptionGateway, dropGhost, hasPendingSharedGuestHookFor, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
+  return { getGhostSubscriptionGateway, dropGhost, onRuntimeState, hasPendingSharedGuestHookFor, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
     screenGhostUserMessage, getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext,
     ghostTaskSystemPrompt, searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin,
     isPluginModelRouteAvailableNow, resolveToolApproval, resolveStartupToolApproval };
