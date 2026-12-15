@@ -9,6 +9,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { ForkRequest } from '@cindy/maker-shared/fork-request';
 import { useSessionListActions } from '@/session/useSessionListActions';
+import { RenameSessionModal } from '@/session/RenameSessionModal';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } from '@/session/scheduleIndex';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
@@ -46,7 +47,28 @@ vi.mock('@react-native-async-storage/async-storage', () => {
     removeItem: async (key: string) => { values.delete(key); },
   } };
 });
+type RenameInput = {
+  onChangeText(text: string): void;
+  onSubmitEditing(event: { nativeEvent: { text: string } }): void;
+};
+let renameInput: RenameInput;
+let saveTitle: () => void;
+vi.mock('@/platform/ModalContentArea', () => ({ ModalContentArea: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
+vi.mock('@/components/AppText', () => ({
+  Text: () => null,
+  TextInput: (props: RenameInput) => { renameInput = props; return null; },
+}));
+vi.mock('@/components/MobilePrimitives', () => ({
+  MainWindowActionButton: () => null,
+  MainWindowActionGroup: ({ primaryActions }: { primaryActions: Array<{ onPress(): void }> }) => {
+    saveTitle = primaryActions[0]!.onPress;
+    return null;
+  },
+}));
 vi.mock('react-native', () => ({
+  Modal: ({ children, visible }: { children: React.ReactNode; visible: boolean }) => visible ? children : null,
+  View: ({ children }: { children: React.ReactNode }) => children,
   Alert: { alert: vi.fn() }, Platform: { OS: 'ios' },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
 }));
@@ -272,6 +294,52 @@ describe('home AI rename', () => {
     act(() => actions.handleSessionSheetAction(action));
     act(() => actions.handleSessionSheetClosed());
   }
+  function openEditor() {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    function Editor() {
+      actions = useSessionListActions();
+      return <RenameSessionModal draft={actions.renameSessionDraft} onChangeDraft={actions.setRenameSessionDraft}
+        onCancel={actions.closeRenameSession} onConfirm={actions.confirmRenameSession}
+        generating={actions.aiRenameBusy} saving={false} visible={actions.renameSessionTarget !== null} />;
+    }
+    act(() => root.render(<Editor />));
+    choose('rename');
+    act(() => renameInput.onChangeText('Partial'));
+  }
+
+  it.each([
+    ['button', '  Final title  '], ['keyboard', '  Final title  '],
+    ['button', '   '], ['keyboard', '   '],
+  ])('confirms the last list title from the %s (%j)', async (source, text) => {
+    openEditor();
+    mocks.invoke.mockResolvedValue({ ...row, title: text.trim() });
+    await act(async () => {
+      if (source === 'keyboard') renameInput.onSubmitEditing({ nativeEvent: { text } });
+      else { renameInput.onChangeText(text); saveTitle(); }
+    });
+    expect(mocks.invoke.mock.calls.map(call => call.slice(0, 3))).toEqual(text.trim()
+      ? [['host', 'local-db:sessions:patch-meta', [row.id, { title: text.trim() }]]]
+      : []);
+    expect(actions.renameSessionTarget?.id).toBe(text.trim() ? undefined : row.id);
+    expect(actions.renameSessionDraft).toBe(text);
+  });
+
+  it('ignores stale input and submission after closing and reopening the same rename dialog', async () => {
+    openEditor();
+    const stale = renameInput;
+    act(() => actions.closeRenameSession());
+    choose('rename');
+    await act(async () => {
+      renameInput.onChangeText('Current');
+      stale.onChangeText('Late');
+      stale.onSubmitEditing({ nativeEvent: { text: 'Late' } });
+    });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    expect(actions.renameSessionDraft).toBe('Current');
+  });
+
   it.each([false, true])('generates once and only fills a still-open draft (cancel=%s)', async cancel => {
     let finish!: (value: { title: string }) => void;
     mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
