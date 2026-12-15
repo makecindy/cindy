@@ -135,7 +135,7 @@ function TeamChat({ viewId }: { viewId: string }) {
   </OrcaTeamProgressViewContext.Provider>;
 }
 
-function makeV5ComparisonRun(scenario: string, viewId: string) {
+function makeV5ComparisonRun(scenario: string, viewId: string, translate: (key: string) => string) {
   const leadSessionId = 'fixture-lead';
   const singleDevice = scenario === 'single-progress';
   const longTitle = scenario === 'v5-new-progress-long-title';
@@ -203,6 +203,7 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
       return { status: 'created', leadSessionId, label, workerId, workerSessionId, dispatched: false } as const;
     };
     const run = orcaTeamEnableRuns.start({
+      translate,
       leadSessionId, members,
       readActiveTeamState: async () => ({ teamId: workers.length ? 'motion-team' : null, workers, hardLimit: 8 }),
       enableFirst: showCreation, append: showCreation,
@@ -212,6 +213,7 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
   }
   const pausedFixture = Promise.withResolvers<null>();
   const run = orcaTeamEnableRuns.start({
+    translate,
     leadSessionId, members, readActiveTeamState: () => pausedFixture.promise,
     enableFirst: forbid('v5 fixture enable'), append: forbid('v5 fixture append'),
   }, draft, () => {}, { canvas, leadTitle: title, viewId: newTask ? undefined : viewId });
@@ -249,14 +251,14 @@ function V5ComparisonFixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const viewId = 'v5-comparison';
   const motion = scenario === 'progress-motion' || scenario === 'progress-motion-reduced';
-  const [title, setTitle] = useState(() => motion ? '' : makeV5ComparisonRun(scenario, viewId));
+  const [title, setTitle] = useState(() => motion ? '' : makeV5ComparisonRun(scenario, viewId, t));
   const [enableFirst] = useState(createOrcaEnableRequest);
   const isSummary = scenario === 'v5-summary';
   return <div className="min-h-screen">
     {motion && !title ? (
       <div className="grid min-h-screen place-items-center">
         <button type="button" data-ui-page-control className="rounded-lg border border-[var(--border-default)] px-4 py-2"
-          onClick={() => setTitle(makeV5ComparisonRun(scenario, viewId))}>开始创建团队</button>
+          onClick={() => setTitle(makeV5ComparisonRun(scenario, viewId, t))}>开始创建团队</button>
       </div>
     ) : <span data-ui-page-control className="absolute size-px" />}
     {isSummary && <div className="mx-auto grid w-full max-w-[880px] gap-3 px-5 pt-16">

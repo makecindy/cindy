@@ -6,6 +6,7 @@ import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } f
 import { createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
 import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
+import type { createRoomGrantSource } from './roomGrantSource.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
 import { createHelpAskRuntime } from './helpAskRuntime.js';
@@ -149,7 +150,7 @@ type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' |
   'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
 interface WindowBinding {
   send?(channel: string, payload: unknown): void;
-  captureRoom?: Rooms['capture'];
+  captureRoom?: ReturnType<typeof createRoomGrantSource>;
   role: 'main' | 'secondary';
   progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
   openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
@@ -1038,7 +1039,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
   const prepared = new Map<string, DocumentRegistration>();
-  const roomCalls = new AsyncLocalStorage<{ grant: Wave4Scope; identity?: ChatReadsIdentity }>();
+  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture'] };
+  const roomCalls = new AsyncLocalStorage<RoomCall>();
   const registrations = new Map<string, DocumentRegistration>();
   function window(grant: Wave4Scope) {
     grant.assertCurrent();
@@ -1112,7 +1114,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   };
   const captureRoom: Rooms['capture'] = (ctx, room) => {
     const grant = rooms();
-    const proof = (window(grant).captureRoom ?? retired())(ctx, room);
+    const proof = (roomCalls.getStore()?.capture ?? retired())(ctx, room);
     const check = () => { grant.assertCurrent(); proof.assertGrantCurrent(); };
     check();
     return { ...proof, assertGrantCurrent: check, authority: { ...proof.authority,
@@ -1163,10 +1165,21 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
-      const channel = roomCommands.find(key => key === name);
-      if (channel) return payload => roomCalls.run({ grant }, () => commands()(channel, Array.isArray(payload) ? payload : [payload], ctx));
+      const command = roomCommands.find(key => key === name);
       const method = reads.find(key => name === 'maker:chat-server:' + key);
-      if (method) return payload => roomCalls.run({ grant }, () => readChat(method, ctx, payload));
+      if (!command && !method) return null;
+      return payload => {
+        const state: RoomCall = { grant };
+        return roomCalls.run(state, async () => {
+          const prefetch = window(grant).captureRoom ?? retired();
+          const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
+          const channel = command ?? `maker:chat-server:${method ?? retired()}` as const;
+          const prepared = await prefetch(ctx, grant, channel, args[0]);
+          grant.assertBeforeCommit();
+          state.capture = prepared.capture;
+          return prepared.run(() => command ? commands()(command, args, ctx) : readChat(method ?? retired(), ctx, args[0]));
+        });
+      };
     }
     if (area === 'plugins') return bindContribution(() => plugin ??= createHostPluginContribRuntime(input.plugin(life)),
       name, grant, () => requester(grant, req), prepared,

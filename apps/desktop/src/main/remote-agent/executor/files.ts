@@ -410,9 +410,10 @@ async function readLineRange(absPath: string, start: number, limit: number): Pro
 }
 
 async function readImage(absPath: string, displayPath = absPath): Promise<ToolResult> {
+  const resizer = getDefaultImageResizer();
   let target = absPath;
   try {
-    target = await getDefaultImageResizer().process(absPath);
+    target = await resizer.process(absPath);
   } catch {
     target = absPath;
   }
@@ -446,6 +447,9 @@ async function readImage(absPath: string, displayPath = absPath): Promise<ToolRe
       `Image file ${displayPath} is not a valid PNG, JPEG, GIF, or WebP image (unrecognized file header).`,
       true,
     );
+  }
+  if (!(await resizer.validateBuffer(data))) {
+    return textResult(`Image file ${displayPath} could not be decoded.`, true);
   }
   return { content: [{ type: 'image', data: data.toString('base64'), mimeType: mime }] };
 }
