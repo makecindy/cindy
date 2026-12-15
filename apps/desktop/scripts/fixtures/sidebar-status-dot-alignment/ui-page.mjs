@@ -43,6 +43,10 @@ export default {
     },
   },
   cases: {
+    'project-indent-narrow': { about: 'Project children in a narrow text sidebar', viewport: { width: 180, height: 324 } },
+    'project-indent-list-narrow': { about: 'Project previews in a narrow sidebar', viewport: { width: 180, height: 470 } },
+    'project-indent': { about: 'Project children and a standalone dialogue in text mode', viewport: { width: 260, height: 324 } },
+    'project-indent-list': { about: 'Project children with previews in list mode', viewport: { width: 260, height: 470 } },
     default: { about: 'Text mode: top nav, collapsed groups, project, automation group and task dots share one vertical column and swap on hover' },
     list: { about: 'List mode: collapsed groups, project, automation group and list task card dots share one vertical column' },
     devices: { about: 'Device grouping (text mode): each device header leads with its hardware icon (Mac Studio / Mac mini / MacBook); remote task rows end with the same icon; collapsed device dots align with nested group/project/task dots and swap on hover' },
@@ -50,10 +54,37 @@ export default {
     'devices-list': { about: 'Device grouping (list mode): collapsed device dots align with list cards and folder rows' },
   },
   async ready(page) {
-    await page.locator('[data-sidebar-right-status="done"]').first().waitFor();
+    await page.locator('[data-sidebar-right-status="done"], [data-session-id="local-plan"]').first().waitFor();
   },
   async check(page, ui) {
     await page.mouse.move(4, 4);
+
+    if (ui.case.startsWith('project-indent')) {
+      const rows = await page.locator('[data-sidebar-session-row]').evaluateAll((elements) =>
+        elements.map((row) => {
+          const content = row.querySelector('p')?.parentElement ?? row;
+          const box = row.getBoundingClientRect();
+          return {
+            id: row.dataset.sessionId,
+            left: box.left,
+            right: box.right,
+            inset: content.getBoundingClientRect().left + parseFloat(getComputedStyle(content).paddingLeft) - box.left,
+          };
+        }),
+      );
+      const standalone = rows.find((row) => row.id === 'dialogue-done');
+      const indent = ui.role === 'after' ? 16 : 0;
+      if (!standalone || rows.length !== 5 || rows.some((row) =>
+        row.left !== standalone.left || row.right !== standalone.right ||
+        row.inset !== 12 + (row === standalone ? 0 : indent)
+      )) {
+        throw new Error(`Unexpected project task layout: ${JSON.stringify(rows)}`);
+      }
+      await ui.capture('projects');
+      await page.locator('[data-session-id="local-long"]').hover();
+      await ui.capture('hover-long-title');
+      return;
+    }
 
     const measureDoneDots = async () =>
       page.evaluate(() => {

@@ -64,6 +64,7 @@ const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
 
 export interface ProjectNodeProps {
   project: ProjectNodeData;
+  indentSessions?: boolean;
   displaySessions?: ProjectNodeData['sessions'];
   inboxMode?: boolean;
   hideInboxActions?: boolean;
@@ -101,6 +102,7 @@ export interface ProjectNodeProps {
 
 export const ProjectNode = memo(function ProjectNode({
   project,
+  indentSessions = false,
   displaySessions,
   inboxMode = false,
   hideInboxActions = false,
@@ -160,7 +162,12 @@ export const ProjectNode = memo(function ProjectNode({
       />
 
       <SectionCollapse collapsed={isCollapsed} data-no-drag>
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div
+          className={cn(
+            'flex flex-col gap-0.5 pt-0.5',
+            indentSessions && '[--project-task-indent:16px]',
+          )}
+        >
           <SessionEntryList
             sessions={displaySessions ?? project.sessions}
             inboxMode={inboxMode}

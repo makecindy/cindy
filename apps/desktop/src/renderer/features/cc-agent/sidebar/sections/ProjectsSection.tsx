@@ -909,6 +909,7 @@ export function ProjectsSection({
     <ProjectNode
       key={project.projectKey}
       project={project}
+      indentSessions
       statusFilter={filter.status}
       isCollapsed={collapsed.has(project.projectKey)}
       collapsedAttentionTone={
