@@ -344,7 +344,7 @@ export interface CapturedSharedReconnectRecovery {
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
-  close(signal?: AbortSignal): Promise<boolean>;
+  close(options: { signal: AbortSignal; reopenQuota: boolean }): Promise<boolean>;
   releaseBeforeWriteGuard?(): void;
   captureOffer<T>(send: () => Promise<T>, evidence?: SharedReconnectSendEvidence, replacement?: boolean): Promise<T>;
   takeOffer(error: unknown): (() => void) | undefined;
@@ -408,7 +408,7 @@ export interface MakerSendTransactionDeps {
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }>;
-  captureSharedReconnectRecovery?(session: MakerSendTransactionSession, reopenQuota?: true): CapturedSharedReconnectRecovery | undefined;
+  captureSharedReconnectRecovery?(session: MakerSendTransactionSession, watchReclaimedPermissions?: true): CapturedSharedReconnectRecovery | undefined;
   onSharedReconnectClaimed?(sessionId: string, clientId: string): void;
   onSharedReconnectFailed?(sessionId: string, runId: string, error: unknown, stopped?: true): void;
   onSharedReconnectFinished?(sessionId: string, clientId: string): void;
@@ -2782,7 +2782,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   ...(schedulerRunSignal ? [schedulerRunSignal] : []),
                   ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
                 ]);
-                const closed = await reconnect.close(signal).catch((error: unknown) => {
+                const closed = await reconnect.close({ signal, reopenQuota: !!reopenOffer }).catch((error: unknown) => {
                   deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-failed' });
                   throw error;
                 });
@@ -2791,7 +2791,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   const replacementOpts = guardReplacement ? { ...so, signal }
                     : schedulerRunSignal ? { ...so, signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal } : so;
                   if (guardReplacement) replacementEvidence.captureLiveQuota = 'replacement';
-                  if (quotaReopen) replacementEvidence.onRequestWritten = reconnect.releaseBeforeWriteGuard;
+                  if (reopenOffer) replacementEvidence.onRequestWritten = reconnect.releaseBeforeWriteGuard;
                   const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
                     {
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
