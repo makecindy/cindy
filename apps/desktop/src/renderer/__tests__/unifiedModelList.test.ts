@@ -19,6 +19,7 @@ import { __resetForTest, setModelVisibilityOwner } from '@/state/modelVisibility
 
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } from '@cindy/model-providers';
+import { isGroupedPresentationProvider, selectEffectiveModels } from '../../shared/providerModelPresentation';
 
 function model(id: string, contextWindow = 100_000): CatalogModel {
   return { id, name: id, contextWindow, efforts: [], defaultEffort: null } as CatalogModel;
@@ -456,4 +457,83 @@ it('shows decision and rerank rows with the saved disable state and no chat memb
   expect(rows.every(row => isCapabilityRow(row, false))).toBe(true);
   expect(isRowDisabled(rows[1])).toBe(true);
   expect(view.models).toEqual({});
+});
+
+it('exposes all 5 Magpie model kinds in UnifiedModelList rows and grouped presentation sections', () => {
+  const discovered = parseModelsListResponse({
+    object: 'list',
+    data: [
+      { id: 'auto/default', display_name: 'Auto Default', kind: 'chat', owned_by: 'magpie', magpie_label: 'Auto Default · Magpie' },
+      { id: 'openai/gpt-5', display_name: 'GPT-5', kind: 'chat', owned_by: 'openai', magpie_label: 'GPT-5 · OpenAI' },
+      { id: 'openai/gpt-image-1', display_name: 'GPT Image 1', kind: 'image', owned_by: 'openai', magpie_label: 'GPT Image 1 · OpenAI' },
+      { id: 'openai/sora-2', display_name: 'Sora 2', kind: 'video', owned_by: 'openai', magpie_label: 'Sora 2 · OpenAI' },
+      { id: 'openai/tts-1', display_name: 'TTS 1', kind: 'speech', owned_by: 'openai', magpie_label: 'TTS 1 · OpenAI' },
+      { id: 'openai/whisper-1', display_name: 'Whisper 1', kind: 'transcription', owned_by: 'openai', magpie_label: 'Whisper 1 · OpenAI' },
+    ],
+  }, 'http://127.0.0.1:3425/v1/models?kind=all')!;
+
+  const chatOnly = discovered.filter((item) => !item.discoveredMetadata?.mode || item.discoveredMetadata.mode === 'chat');
+  const projected = buildUserProvider(
+    {
+      id: 'magpie',
+      name: 'Magpie',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'http://127.0.0.1:3425',
+          modelsUrl: 'http://127.0.0.1:3425/v1/models?kind=all',
+          wireProtocol: 'anthropic-messages',
+          catalogPresetId: 'magpie',
+          models: mergeDiscoveredRuntimeModels([], chatOnly),
+        },
+        codex: {
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          modelsUrl: 'http://127.0.0.1:3425/v1/models?kind=all',
+          wireProtocol: 'openai-responses',
+          catalogPresetId: 'magpie',
+          models: mergeDiscoveredRuntimeModels([], chatOnly),
+        },
+        pi: {
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          modelsUrl: 'http://127.0.0.1:3425/v1/models?kind=all',
+          wireProtocol: 'openai-chat',
+          imageApi: 'openai-images',
+          videoApi: 'openai-videos',
+          catalogPresetId: 'magpie',
+          models: mergeDiscoveredRuntimeModels([], discovered),
+        },
+      },
+    },
+    { presets: BUNDLED_CATALOG.presets },
+  );
+
+  const view = { ...projected, connected: true } as ProviderView;
+  expect(isGroupedPresentationProvider(view)).toBe(true);
+  const rows = buildUnionRows(view);
+  expect(rows.map((row) => row.id)).toEqual([
+    'auto/default',
+    'openai/gpt-5',
+    'openai/gpt-image-1',
+    'openai/sora-2',
+    'openai/tts-1',
+    'openai/whisper-1',
+  ]);
+  expect(managementKindsOfRow(rows.find((row) => row.id === 'openai/gpt-5')!, true)).toEqual(['chat']);
+  expect(managementKindsOfRow(rows.find((row) => row.id === 'openai/gpt-image-1')!, true)).toEqual(['image']);
+  expect(managementKindsOfRow(rows.find((row) => row.id === 'openai/sora-2')!, true)).toEqual(['video']);
+  expect(managementKindsOfRow(rows.find((row) => row.id === 'openai/tts-1')!, true)).toEqual(['tts']);
+  expect(managementKindsOfRow(rows.find((row) => row.id === 'openai/whisper-1')!, true)).toEqual(['stt']);
+
+  const effective = selectEffectiveModels({
+    items: rows,
+    getModel: (row) => row.byokOnlyModel ?? row.byAgent[row.avail[0]]!,
+  });
+  expect(effective.orderedModels.map((row) => row.id)).toEqual([
+    'auto/default',
+    'openai/gpt-5',
+    'openai/gpt-image-1',
+    'openai/sora-2',
+    'openai/tts-1',
+    'openai/whisper-1',
+  ]);
 });

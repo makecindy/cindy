@@ -7,6 +7,7 @@ import {
   isDefaultMagpieEndpoint,
   isLegacyMagpieProviderId,
   isMagpieProviderConfig,
+  normalizeMagpiePiModelsUrl,
 } from '../../shared/magpieIdentity.js';
 
 const AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
@@ -236,6 +237,7 @@ export interface MigrateLegacyMagpieProviderDeps {
   ownerRoot: string;
   listProviders: () => Promise<readonly CustomProviderConfig[]>;
   saveProvider: (config: CustomProviderConfig) => Promise<void>;
+  updateProvider?: (config: CustomProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   readSecret?: (providerId: string, agent: AgentKind) => Promise<string | null>;
   writeSecret?: (providerId: string, agent: AgentKind, secret: string) => Promise<void>;
@@ -260,8 +262,26 @@ export async function migrateLegacyMagpieProviderId(
   );
 
   if (canonical) {
+    let canonicalUpdated = false;
+    const piRuntime = canonical.runtimes.pi;
+    if (piRuntime && deps.updateProvider) {
+      const upgradedModelsUrl = normalizeMagpiePiModelsUrl(piRuntime.modelsUrl, piRuntime.baseUrl);
+      if (upgradedModelsUrl && upgradedModelsUrl !== piRuntime.modelsUrl) {
+        await deps.updateProvider({
+          ...canonical,
+          runtimes: {
+            ...canonical.runtimes,
+            pi: {
+              ...piRuntime,
+              modelsUrl: upgradedModelsUrl,
+            },
+          },
+        });
+        canonicalUpdated = true;
+      }
+    }
     if (orphanIds.length === 0) {
-      return { migrated: false, toId: CANONICAL_MAGPIE_PROVIDER_ID, remappedFiles: [] };
+      return { migrated: canonicalUpdated, toId: CANONICAL_MAGPIE_PROVIDER_ID, remappedFiles: [] };
     }
     const remappedFiles = remapOwnerPrefFiles(
       deps.ownerRoot,
@@ -269,7 +289,7 @@ export async function migrateLegacyMagpieProviderId(
       CANONICAL_MAGPIE_PROVIDER_ID,
     );
     return {
-      migrated: remappedFiles.length > 0,
+      migrated: canonicalUpdated || remappedFiles.length > 0,
       toId: CANONICAL_MAGPIE_PROVIDER_ID,
       remappedFiles,
     };
@@ -300,9 +320,12 @@ export async function migrateLegacyMagpieProviderId(
   for (const agent of AGENTS) {
     const rt = legacy.runtimes[agent];
     if (!rt) continue;
+    const upgradedPiModelsUrl =
+      agent === 'pi' ? normalizeMagpiePiModelsUrl(rt.modelsUrl, rt.baseUrl) : undefined;
     canonicalRuntimes[agent] = {
       ...rt,
       catalogPresetId: rt.catalogPresetId ?? CANONICAL_MAGPIE_PROVIDER_ID,
+      ...(upgradedPiModelsUrl ? { modelsUrl: upgradedPiModelsUrl } : {}),
     };
   }
 

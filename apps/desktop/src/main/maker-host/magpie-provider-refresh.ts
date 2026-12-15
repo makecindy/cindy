@@ -4,7 +4,11 @@ import {
   type CustomProviderConfig,
 } from '@cindy/model-providers';
 
-import { isMagpieProviderConfig } from '../../shared/magpieIdentity.js';
+import {
+  filterMagpieDiscoveredModelsForAgent,
+  isMagpieProviderConfig,
+  normalizeMagpiePiModelsUrl,
+} from '../../shared/magpieIdentity.js';
 import type { ProviderModelsFetchResult, ProviderModelsFetchSpec } from './provider-model-fetch.js';
 
 const AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
@@ -63,9 +67,14 @@ export async function refreshLocalMagpieProviderModels(
         ? { ...storedHeaders, ...(runtime.headers ?? {}) }
         : runtime.headers;
 
+    const effectiveModelsUrl =
+      agent === 'pi'
+        ? (normalizeMagpiePiModelsUrl(runtime.modelsUrl, runtime.baseUrl) ?? runtime.modelsUrl)
+        : runtime.modelsUrl;
+
     const signature = JSON.stringify([
       runtime.baseUrl,
-      runtime.modelsUrl ?? null,
+      effectiveModelsUrl ?? null,
       runtime.catalogPresetId ?? null,
       runtime.wireProtocol ?? null,
       authMethod,
@@ -80,7 +89,7 @@ export async function refreshLocalMagpieProviderModels(
         baseUrl: runtime.baseUrl,
         authMethod,
         wireProtocol: runtime.wireProtocol,
-        modelsUrl: runtime.modelsUrl ?? null,
+        modelsUrl: effectiveModelsUrl ?? null,
         catalogPresetId: runtime.catalogPresetId,
         apiKey,
         headers,
@@ -99,7 +108,23 @@ export async function refreshLocalMagpieProviderModels(
     }
 
     anySuccess = true;
-    const merged = deps.mergeDiscoveredModelsIntoConfig(nextConfig, agent, result.models);
+    if (agent === 'pi' && effectiveModelsUrl && effectiveModelsUrl !== runtime.modelsUrl) {
+      const currentPi = nextConfig.runtimes.pi;
+      if (currentPi && currentPi.modelsUrl !== effectiveModelsUrl) {
+        nextConfig = {
+          ...nextConfig,
+          runtimes: {
+            ...nextConfig.runtimes,
+            pi: {
+              ...currentPi,
+              modelsUrl: effectiveModelsUrl,
+            },
+          },
+        };
+      }
+    }
+    const agentModels = filterMagpieDiscoveredModelsForAgent(agent, result.models);
+    const merged = deps.mergeDiscoveredModelsIntoConfig(nextConfig, agent, agentModels);
     if (merged) {
       nextConfig = merged;
     }

@@ -10,6 +10,7 @@ import {
   createCustomProvider,
   deleteCustomProvider,
   listCustomProviders,
+  updateCustomProvider,
 } from './custom-provider-store.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
@@ -29,6 +30,9 @@ export async function runLegacyMagpieProviderMigrationForCurrentOwner(
       listProviders: listCustomProviders,
       saveProvider: async (config) => {
         await createCustomProvider(config, Date.now(), assertWritable ? { assertWritable } : undefined);
+      },
+      updateProvider: async (config) => {
+        await updateCustomProvider(config.id, config, Date.now(), assertWritable ? { assertWritable } : undefined);
       },
       deleteProvider: async (providerId) => {
         await deleteCustomProvider(providerId, assertWritable ? { assertWritable } : undefined);

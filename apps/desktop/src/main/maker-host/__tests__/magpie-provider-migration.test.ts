@@ -350,4 +350,50 @@ describe('Magpie M1 migration, reconnect, and authoritative order', () => {
     );
     expect(secondPreview).toMatchObject({ action: 'update', providerId: 'magpie' });
   });
+
+  it('upgrades legacy pi.modelsUrl without ?kind=all on already-canonical magpie provider', async () => {
+    const ownerRoot = makeTempDir();
+    let stored: CustomProviderConfig = {
+      id: 'magpie',
+      name: 'Magpie',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          catalogPresetId: 'magpie',
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          modelsUrl: 'http://127.0.0.1:3425/v1/models',
+          wireProtocol: 'openai-chat',
+          imageApi: 'openai-images',
+          videoApi: 'openai-videos',
+          models: [],
+        },
+      },
+    };
+    const updateProvider = vi.fn(async (next: CustomProviderConfig) => {
+      stored = next;
+    });
+
+    const first = await migrateLegacyMagpieProviderId({
+      ownerRoot,
+      listProviders: async () => [stored],
+      saveProvider: async () => {},
+      updateProvider,
+      deleteProvider: async () => {},
+    });
+
+    expect(first).toEqual({ migrated: true, toId: 'magpie', remappedFiles: [] });
+    expect(updateProvider).toHaveBeenCalledTimes(1);
+    expect(stored.runtimes.pi?.modelsUrl).toBe('http://127.0.0.1:3425/v1/models?kind=all');
+
+    const second = await migrateLegacyMagpieProviderId({
+      ownerRoot,
+      listProviders: async () => [stored],
+      saveProvider: async () => {},
+      updateProvider,
+      deleteProvider: async () => {},
+    });
+
+    expect(second).toEqual({ migrated: false, toId: 'magpie', remappedFiles: [] });
+    expect(updateProvider).toHaveBeenCalledTimes(1);
+  });
 });

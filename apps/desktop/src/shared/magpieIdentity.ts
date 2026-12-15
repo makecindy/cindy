@@ -1,4 +1,4 @@
-import type { CustomProviderConfig, ProviderView } from '@cindy/model-providers';
+import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 
 export const CANONICAL_MAGPIE_PROVIDER_ID = 'magpie';
 
@@ -24,6 +24,62 @@ export function normalizeMagpieOrigin(rawUrl: string | undefined): string | null
 
 export function isDefaultMagpieEndpoint(rawUrl: string | undefined): boolean {
   return normalizeMagpieOrigin(rawUrl) === 'http://127.0.0.1:3425';
+}
+
+export function normalizeMagpiePiModelsUrl(
+  modelsUrl: string | undefined,
+  baseUrl: string | undefined,
+): string | undefined {
+  const raw = modelsUrl?.trim();
+  if (raw) {
+    try {
+      const url = new URL(raw);
+      if (
+        (url.protocol === 'http:' || url.protocol === 'https:') &&
+        !url.username &&
+        !url.password &&
+        url.pathname.replace(/\/+$/, '').endsWith('/v1/models')
+      ) {
+        if (url.searchParams.get('kind') !== 'all') {
+          url.pathname = url.pathname.replace(/\/+$/, '');
+          url.searchParams.set('kind', 'all');
+          return url.toString();
+        }
+      }
+    } catch {
+      return raw;
+    }
+    return raw;
+  }
+  const trimmedBase = baseUrl?.trim();
+  if (!trimmedBase) return undefined;
+  try {
+    const base = new URL(trimmedBase);
+    if (
+      (base.protocol !== 'http:' && base.protocol !== 'https:') ||
+      base.username ||
+      base.password
+    ) {
+      return undefined;
+    }
+    const cleanPath = base.pathname.replace(/\/+$/, '');
+    base.pathname = cleanPath.endsWith('/v1') ? `${cleanPath}/models` : `${cleanPath}/v1/models`;
+    base.search = '';
+    base.hash = '';
+    base.searchParams.set('kind', 'all');
+    return base.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function filterMagpieDiscoveredModelsForAgent<
+  T extends { discoveredMetadata?: { mode?: string } },
+>(agent: AgentKind, models: readonly T[]): T[] {
+  if (agent === 'pi') return [...models];
+  return models.filter(
+    (model) => !model.discoveredMetadata?.mode || model.discoveredMetadata.mode === 'chat',
+  );
 }
 
 export function isMagpieProviderView(provider: ProviderView): boolean {
