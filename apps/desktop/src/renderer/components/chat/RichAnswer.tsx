@@ -94,6 +94,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import './rich-answer.css';
 
@@ -541,15 +542,16 @@ function RichAnswerDocument({
       case 'range': {
         const range = richRange(node, values[bind]);
         return (
-          <div className="rich-answer-control">
-            <div className="rich-answer-control-label">
-              <span>{label}</span>
-              <output>
-                {range.value}
-                {richString(node, 'suffix')}
+          <TrackbarRow
+            label={label}
+            value={
+              <output className="w-[min(10ch,30cqi)] min-w-0 text-right tabular-nums">
+                {range.value}{richString(node, 'suffix')}
               </output>
-            </div>
+            }
+          >
             <Slider
+              data-chat-copy-exclude
               aria-label={label}
               min={range.min}
               max={range.max}
@@ -557,7 +559,7 @@ function RichAnswerDocument({
               value={[range.value]}
               onValueChange={(v) => change(bind, v[0])}
             />
-          </div>
+          </TrackbarRow>
         );
       }
       case 'input': {

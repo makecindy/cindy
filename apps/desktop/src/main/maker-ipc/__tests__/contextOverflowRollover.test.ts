@@ -829,6 +829,19 @@ describe('createContextOverflowRollover', () => {
       expect.stringContaining('exact-interrupted-input'), expect.anything(), expect.any(AbortSignal));
   });
 
+  it('commits the same account retry and full history that it hands to the running session', async () => {
+    const deps = makeDeps([msg('user', 'earlier goal', 'prior', 1),
+      msg('user', 'failed head', 'first', 2), msg('user', 'failed follower', 'second', 3)]);
+    await createContextOverflowRollover(deps).prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(),
+      undefined, { accountSelection: true, replay: { retryClientId: 'attempt', sourceClientIds: ['first', 'second'] } });
+    const [, full, , replay] = deps.setPendingHandoff.mock.calls[0]!;
+    expect(full).toContain('failed follower');
+    expect(replay).toEqual({ userClientId: 'attempt', text: expect.stringContaining('earlier goal') });
+    expect(replay.text).not.toContain('failed');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', full,
+      expect.objectContaining({ accountReplay: replay }), expect.any(AbortSignal));
+  });
+
   it('can restart a Bot before a native handle was ever created', async () => {
     const deps = makeDeps([]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', sdkSessionId: null, contextTokens: 0 });
@@ -2243,6 +2256,78 @@ describe('createContextOverflowRollover', () => {
     expect(deps.closeSession).toHaveBeenCalledWith('s1');
     expect(deps.commitRebuild).toHaveBeenCalled();
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'HTTP 413 request_too_large: request body exceeds 16777216 bytes',
+    '413 {"error":{"type":"request_too_large"}}',
+    '413 length limit exceeded',
+    '413 Upstream rejected this request as too large.',
+  ])('keeps the failed request in a cold Pi handoff only for a fresh input after %s', async sdkError => {
+    const deps = makeDeps([
+      msg('user', 'Compare the remaining diagrams', 'failed'),
+      msg('error', JSON.stringify({ sdkError }), 'e1'),
+    ]);
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Compare the remaining diagrams'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('excludes the already persisted next input and ignores a rejection behind a rebuild boundary', async () => {
+    const source = [
+      msg('user', 'Compare diagrams', 'failed'),
+      msg('error', { sdkError: '413 Payload Too Large' }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('Compare diagrams');
+    expect(handoff).not.toContain('Finish now');
+    source.push(msg('context_rebuild', {}, 'rebuilt'));
+    await expect(rollover.prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
+    { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
+    { sdkError: '429 request_too_large' }, { message: 'HTTP 413 request_too_large' },
+    { sdkError: '413 Payload Too Large', diagnosticOnly: true },
+  ])('ignores unrelated Pi errors before a new input: %j', async error => {
+    const deps = makeDeps([msg('user', 'HTTP 413 request_too_large', 'u'), msg('error', error, 'e')]);
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+  });
+
+  it.each(['ssh', 'external', 'bot', 'codex', 'answered', 'newer-error', 'busy'])(
+    'does not take over or reuse a stale Pi body rejection: %s', async mode => {
+      const source = [msg('user', 'Read', 'u'), msg('error', { sdkError: '413 Payload Too Large' }, 'e')];
+      if (mode === 'answered') source.push(msg('assistant', 'Done', 'a'));
+      if (mode === 'newer-error') source.push(msg('error', { sdkError: '500' }, 'new'));
+      const deps = makeDeps(source, mode === 'codex' ? 'codex' : 'pi');
+      if (mode === 'ssh') deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), remoteHostId: 'ssh' });
+      if (mode === 'bot') deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot' });
+      if (mode === 'external') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+      if (mode === 'busy') deps.getLiveSession.mockReturnValue({ isTurnRunning: () => true });
+      await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('serializes Pi byte recovery and honors cancellation before the rebuild commits', async () => {
+    const deps = makeDeps([msg('user', 'Read', 'u'), msg('error', { sdkError: '413 Payload Too Large' }, 'e')]);
+    const rollover = createContextOverflowRollover(deps);
+    deps.closeSession.mockImplementationOnce(async () => {
+      await expect(rollover.prepareUnhealthySession('s1', 'another')).resolves.toBe(false);
+      rollover.cancelRecovery('s1');
+    });
+    await expect(rollover.prepareUnhealthySession('s1', 'next')).rejects.toThrow();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
   it.each(['pi compact failed: 413', 'pi rpc timeout after 1000ms: compact', 'pi compact failed: upstream connection closed'])(

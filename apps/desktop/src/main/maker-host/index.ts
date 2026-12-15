@@ -1560,7 +1560,10 @@ export function getMaker(): Maker {
           writeCcAppliedFingerprint(sessionId, appliedFingerprintToWrite);
         }
 
-        const disposeWithMcpCleanup = async (): Promise<void> => {
+        let mcpCleanedUp = false;
+        const cleanupMcpOnce = (): void => {
+          if (mcpCleanedUp) return;
+          mcpCleanedUp = true;
           try {
             mcpCleanup();
           } catch (err) {
@@ -1569,11 +1572,18 @@ export function getMaker(): Maker {
               message: err instanceof Error ? err.message : String(err),
             });
           }
+        };
+        const disposeWithMcpCleanup = async (): Promise<void> => {
+          cleanupMcpOnce();
           await dispose();
+        };
+        const detachWithMcpCleanup = async (): Promise<void> => {
+          cleanupMcpOnce();
+          await detach();
         };
         const remoteQueryWithDispose = Object.assign(remoteQuery, {
           close: disposeWithMcpCleanup,
-          detach,
+          detach: detachWithMcpCleanup,
         });
         return remoteQueryWithDispose as unknown as RemoteCcQuery;
       },

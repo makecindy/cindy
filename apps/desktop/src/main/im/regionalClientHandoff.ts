@@ -1,3 +1,4 @@
+import { finishRegionalSessions, type createRegionalTeammateDrain } from './regionalTeammateDrainCore.js';
 import { createRegionalOwnership, type RegionalControl, type RegionalEvidence, type RegionalGuard,
   type RegionalIdentity, type RegionalReceipt } from './regionalOwnershipCore.js';
 
@@ -10,7 +11,8 @@ export function regionalPlatformOf(name: string): RegionalPlatform | null {
 }
 
 export async function quiesceRegionalSessions(sessions: readonly { channel: string; disposeAllSessions(): Promise<void> }[]) {
-  await Promise.all(sessions.filter(session => regionalPlatformOf(session.channel)).map(session => session.disposeAllSessions()));
+  const results = await Promise.allSettled(sessions.filter(session => regionalPlatformOf(session.channel)).map(finishRegionalSessions));
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
 }
 
 export interface RegionalTransport {
@@ -34,6 +36,7 @@ export interface RegionalClientPorts {
   control: RegionalControl;
   personal: readonly RegionalTransport[];
   proxy?: RegionalProxy;
+  teammates?: ReturnType<typeof createRegionalTeammateDrain> & { start(): Promise<void> };
   imStarted(): boolean;
   serialize<T>(operation: () => Promise<T>): Promise<T>;
   quiesce(): Promise<void>;
@@ -49,7 +52,7 @@ interface Entry {
   claims: Map<string, ReturnType<Lease['reserveCredential']> & { confirmClosed(): void }>;
   closing?: Promise<void>;
 }
-interface Pending { op: string; epoch: number; finish: 'drained' | 'abort'; resume: Phase; job?: Promise<RegionalReceipt> }
+interface Pending { closed?: Set<Entry>; op: string; epoch: number; finish: 'drained' | 'abort'; resume: Phase; job?: Promise<RegionalReceipt> }
 interface TeammateTransport { im: { init(): Promise<void>; dispose(strict?: boolean): Promise<void> } }
 
 function refuse(code = 'REGIONAL_IM_NOT_HELD'): never { throw new Error(`[PRECONDITION_FAILED] ${code}`); }
@@ -78,7 +81,8 @@ export function createRegionalClientGate() {
       const covered = new Set(ports!.personal.map(transport => transport.platform));
       if (covered.size !== PLATFORMS.length || ports!.personal.length !== PLATFORMS.length) refuse('REGIONAL_TRANSPORT_UNAVAILABLE');
     },
-    assertDrained() {
+    assertDrained(receipt) {
+      ports?.teammates?.assertDrained(receipt);
       if (phase !== 'draining' || inflight.size || [...entries].some(entry => entry.live || entry.claims.size || entry.closing))
         refuse('REGIONAL_IM_NOT_DRAINED');
     },
@@ -113,8 +117,8 @@ export function createRegionalClientGate() {
     return track(operation(capture()));
   }
 
-  function runInbound<T>(channel: string, operation: (check?: Check) => T): T | undefined {
-    if (!ports || !regionalPlatformOf(channel)) return operation();
+  function runInbound<T>(channel: string, operation: (check?: Check) => T, source?: 'personal' | 'teammate'): T | undefined {
+    if (!ports || (!regionalPlatformOf(channel) && (!ports.teammates || source === 'personal'))) return operation();
     let check: Check;
     try { check = capture(); } catch { return; }
     return track(operation(check));
@@ -212,13 +216,24 @@ export function createRegionalClientGate() {
   async function settle(job: Pending): Promise<RegionalReceipt> {
     const { ports: p, ownership: o } = required();
     phase = 'draining';
-    try {
+    const finish = async () => {
       await p.quiesce();
       while (inflight.size) await Promise.allSettled([...inflight]);
       await p.serialize(async () => undefined);
-      const closed = await Promise.allSettled([...entries].map(closeEntry));
+      const confirmed = job.closed ??= new Set<Entry>();
+      const closed = await Promise.allSettled([...entries].map(async entry => {
+        if (confirmed.has(entry)) return;
+        await closeEntry(entry);
+        confirmed.add(entry);
+      }));
       if (closed.some(result => result.status === 'rejected')) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
       await p.quiesce();
+      if (inflight.size || [...entries].some(entry => entry.live || entry.claims.size || entry.closing))
+        refuse('REGIONAL_IM_NOT_DRAINED');
+    };
+    try {
+      if (p.teammates) await p.teammates.drain({ operationId: job.op, epoch: job.epoch, generation: p.identity.ownerGeneration }, finish, () => [...inflight]);
+      else await finish();
       return await p.serialize(async () => {
         const receipt = o[job.finish](p.control, job.op, job.epoch);
         phase = job.resume;
@@ -268,6 +283,10 @@ export function createRegionalClientGate() {
         if (p.imStarted()) for (const entry of entries) await startEntry(entry, true);
         const receipt = o.active(p.control, op, result.receipt.epoch);
         phase = 'local';
+        if (p.teammates) {
+          p.teammates.resume();
+          if (p.imStarted()) await p.teammates.start();
+        }
         return receipt;
       } catch (error) {
         generation += 1;
@@ -295,6 +314,7 @@ export function createRegionalClientGate() {
     enable(next: RegionalClientPorts) {
       if (ports) refuse('REGIONAL_HANDOFF_ENABLED');
       ownership = createRegionalOwnership('desktop', next.identity, next.lifetime, evidence);
+      next.teammates?.enable(() => { capture(); });
       ports = next;
       for (const transport of next.personal) personal.set(transport.platform, register(transport));
     },

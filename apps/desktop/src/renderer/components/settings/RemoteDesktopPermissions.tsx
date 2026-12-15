@@ -67,10 +67,11 @@ export function RemoteDesktopPermissions() {
     }
   };
   const bundle = status?.appBundlePath;
+  const app = status?.permissionAppName ?? window.electronAPI.macPermissionAppName ?? 'Cindy';
   return (
     <div className="flex flex-col gap-1.5 border-t border-[var(--border-default)] pt-3">
       <p role="status" className="text-12 text-[var(--settings-section-desc)]">
-        {t(ready ? 'remoteDesktop.permissionsReady' : 'remoteDesktop.permissionsIntro')}
+        {ready ? t('remoteDesktop.permissionsReady') : t('remoteDesktop.permissionsIntro', { app })}
       </p>
       {(['screenRecording', 'accessibility'] as const).map((permission) => {
         const value = status?.[permission];
@@ -103,9 +104,9 @@ export function RemoteDesktopPermissions() {
                       status?.accessibilityChosenAppsOnly
                         ? 'macControlPermission.chosenAppsOnly'
                         : 'macControlPermission.reviewWholeMac',
-                      { app: window.electronAPI.macPermissionAppName ?? 'Cindy' },
+                      { app },
                     )
-                  : t(`remoteDesktop.${permission}Help`)}
+                  : t(`remoteDesktop.${permission}Help`, { app })}
               </p>
             )}
           </div>

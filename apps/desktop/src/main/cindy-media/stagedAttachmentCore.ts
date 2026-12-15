@@ -12,15 +12,16 @@ export async function stagePinnedAttachment(profile: string, directory: string, 
   if (!name || path.basename(name) !== name) throw new Error('Invalid attachment name');
   const relative = path.relative(profile, directory);
   if (!relative || path.isAbsolute(relative) || relative.split(path.sep).includes('..')) throw new Error('Invalid attachment root');
-  const pins = [pinDirectory(profile, profile)];
+  const parts = relative.split(path.sep);
+  const pins = [pinDirectory(profile, profile, { allowChildChanges: true })];
   try {
     let current = profile;
-    for (const part of relative.split(path.sep)) {
+    for (const [index, part] of parts.entries()) {
       input.assertWritable?.();
       try { fs.mkdirSync(path.join(pins.at(-1)!.path, part), { mode: 0o700 }); }
       catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
       current = path.join(current, part);
-      pins.push(pinDirectory(profile, current));
+      pins.push(pinDirectory(profile, current, index < parts.length - 1 ? { allowChildChanges: true } : undefined));
     }
     const parent = pins.at(-1)!;
     const leaf = randomUUID() + '-' + name + '.bin';

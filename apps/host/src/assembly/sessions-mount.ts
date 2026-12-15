@@ -52,6 +52,17 @@ declare module './family-ports.js' {
 
 type Admitted = (ports: SessionMount, args: readonly unknown[], owner: HostIpcOwnerStamp) => Promise<unknown>;
 
+function captureGoalWriter(ctx: HostAssemblyContext, ports: SessionMount) {
+  if (ports.writer() !== null) return captureMountedSessionWriter(ports.admission, ports.writer);
+  const checkStandalone = () => {
+    if (ports.writer() !== null || ports.admission() !== undefined || ctx.currentAdmission() !== null) {
+      throwIpcError('PRECONDITION_FAILED', 'Goal profile admission changed');
+    }
+  };
+  checkStandalone();
+  return { deliver: checkStandalone };
+}
+
 function bind(ctx: HostAssemblyContext, operation: Admitted): HostIpcBinding {
   return (args, request) => {
     const ports = ctx.sessionMount;
@@ -60,7 +71,7 @@ function bind(ctx: HostAssemblyContext, operation: Admitted): HostIpcBinding {
     const checkOwner = captureHostTaskWriteAdmission(ctx.localDbAdmission, request);
     checkOwner();
     request.assertCallerAuthorized?.();
-    const writer = captureMountedSessionWriter(ports.admission, ports.writer);
+    const writer = captureGoalWriter(ctx, ports);
     request.registerReplyCheck?.(() => {
       request.signal.throwIfAborted();
       request.assertCallerAuthorized?.();

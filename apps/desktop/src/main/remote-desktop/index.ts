@@ -18,6 +18,7 @@ import {
 } from 'electron';
 import { macPermissionAppPath } from '../../shared/macControlPermission.js';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
@@ -27,6 +28,7 @@ import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
 import {
+  desktopPermissionReady,
   isDesktopAttemptId,
   isDesktopIceRegion,
   isDesktopPermission,
@@ -46,6 +48,7 @@ import {
   type DesktopVideoIceConfig,
   selectDesktopAnswerIce,
 } from '@cindy/device-link';
+import { createStandbyRemoteDesktopRouter } from './standbyRouting';
 import {
   DESKTOP_LOCAL,
   DESKTOP_AUDIO_RETRY_MS,
@@ -186,6 +189,11 @@ const permissions = new RemoteDesktopPermissionsService({
     return access.status;
   },
   request: async (permission, isCurrent, signal) => {
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (!isCurrent() || signal.aborted || !access || !access.capture || !access.control) return false;
+    }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
     await enumerateDesktopSources(
       () =>
@@ -392,6 +400,7 @@ const controlledOverlay = new ControlledOverlay(
     await controllerDirectory.revoke(peer);
   },
   (peer) => {
+    cancelPendingRemoteDesktopStart();
     if (remoteDesktop.state?.peer === peer) remoteDesktop.stopByUser();
   },
 );
@@ -405,7 +414,8 @@ let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 let privacyRequested = false;
 export function syncControlledOverlay(): void {
   const bridge = getActiveRemoteDaemonBridge();
-  if (bridge?.isConnected) {
+  if (bridge?.isConnected && !remoteDesktop.state) {
+    controllerDirectory?.notifyRemoteDesktopSessionChanged?.(null);
     const active = bridge.currentRemoteDesktop;
     controlledOverlay.update(active ? {
       displayId: active.displayId,
@@ -1331,6 +1341,56 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
   return reply;
 }
 
+const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
+  platform: () => process.platform,
+  isAuthorized: (peer) => {
+    const settings = readDeviceLinkSettings();
+    return (
+      settings.remoteControlEnabled &&
+      settings.remoteDesktopEnabled &&
+      !settings.revokedControllers.includes(peer)
+    );
+  },
+  getStandbyService: () => getActiveRemoteDaemonBridge(),
+  hasEmbeddedState: () => Boolean(remoteDesktop.state),
+  embeddedPeer: () => remoteDesktop.state?.peer ?? null,
+  hasEmbeddedLease: (lease) => Boolean(remoteDesktop.state) && remoteDesktop.hasLease(lease),
+  requestEmbedded: (peer, value, source) => remoteDesktop.request(peer, value, source),
+  stopEmbeddedForTakeover: async () => {
+    await remoteDesktop.stop(undefined, false, 'takeover');
+  },
+  stopEmbeddedForCancel: async (peer) => {
+    await remoteDesktop.stop(peer, false, 'peer-closed');
+  },
+  preflightHandoff: async (requestId) => {
+    if (process.platform !== 'darwin') throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
+    const status = await permissions.read();
+    if (!desktopPermissionReady(status.screenRecording)) {
+      throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+    }
+    if (!getInputHandoffService()?.isCurrent(requestId)) {
+      throw new Error('DESKTOP_HANDOFF_ENDED');
+    }
+  },
+  preflightScreen: async (target) => {
+    const listed = (await liveScreenSource().list()).find(
+      (item) =>
+        item.plugin === target.plugin &&
+        item.id === target.id &&
+        (target.pluginIdentity === undefined || item.pluginIdentity === target.pluginIdentity),
+    );
+    if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
+    if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
+  },
+  onOverlaySync: () => {
+    syncControlledOverlay();
+  },
+});
+
+export function cancelPendingRemoteDesktopStart(peer?: string): void {
+  standbyRemoteDesktopRouter.cancel(peer);
+}
+
 export async function requestRemoteDesktop(
   peer: string,
   value: unknown,
@@ -1357,35 +1417,33 @@ export async function requestRemoteDesktop(
     }
     throw new Error('DESKTOP_UNAVAILABLE');
   }
-  if (
-    (process.platform === 'darwin' || process.platform === 'linux') &&
-    value !== null &&
-    typeof value === 'object' &&
-    'op' in value &&
-    value.op === 'credential' &&
-    'version' in value &&
-    value.version === 1 &&
-    'kind' in value
-  ) {
-    if (value.kind === 'status') return { version: 1, state: await readDesktopLockState() };
-    if (value.kind === 'prepare') {
-      const credentials = remoteCredentialHost.currentIdentity?.();
-      if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
-      const descriptor = await remoteCredentialHost.configure(
-        credentials.realm,
-        credentials.membership,
-        credentials.authDevice,
-      );
-      return { version: 1, ready: true, descriptor };
+  const isObjectRequest = value !== null && typeof value === 'object' && !Array.isArray(value);
+  const requestOp = isObjectRequest ? (value as { op?: unknown }).op : undefined;
+  if (requestOp === 'credential') {
+    if (
+      (process.platform === 'darwin' || process.platform === 'linux') &&
+      'version' in (value as object) &&
+      (value as { version?: unknown }).version === 1 &&
+      'kind' in (value as object)
+    ) {
+      const kind = (value as { kind?: unknown }).kind;
+      if (kind === 'status') return { version: 1, state: await readDesktopLockState() };
+      if (kind === 'prepare') {
+        const credentials = remoteCredentialHost.currentIdentity?.();
+        if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
+        const descriptor = await remoteCredentialHost.configure(
+          credentials.realm,
+          credentials.membership,
+          credentials.authDevice,
+        );
+        return { version: 1, ready: true, descriptor };
+      }
     }
+    return process.platform === 'darwin' || process.platform === 'linux'
+      ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
+      : remoteDesktop.request(peer, value, source);
   }
-  return (process.platform === 'darwin' || process.platform === 'linux') &&
-    value !== null &&
-    typeof value === 'object' &&
-    'op' in value &&
-    value.op === 'credential'
-    ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
-    : remoteDesktop.request(peer, value, source);
+  return standbyRemoteDesktopRouter.route(peer, value, source);
 }
 
 function handoffWindowDeps(): Pick<
@@ -1929,6 +1987,7 @@ export function registerRemoteDesktopIpc(
     disposeRemoteDesktopPowerListeners?.();
     disposeRemoteDesktopPowerListeners = null;
     permissions.dismiss();
+    standbyRemoteDesktopRouter.cancel();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
     flushPendingCaptureDestroys();
   });
@@ -2207,6 +2266,7 @@ export function registerRemoteDesktopIpc(
     return {
       enabled,
       permissionGuide: permissions.guideOpen,
+      ...(bridge?.isDesktopStandby ? { backgroundService: true } : {}),
       ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
       ...(enabled && checkWindowsSupport === true
         ? { windowsSupport: await readWindowsDesktopSupport() }
@@ -2238,14 +2298,35 @@ export function registerRemoteDesktopIpc(
     await writeDeviceLinkSetting('remoteDesktopEnabled', enabled);
     controllerDirectory?.notifyRemoteDesktopEnabled?.(enabled);
     if (!enabled) {
+      standbyRemoteDesktopRouter.cancel();
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();
     } else {
-      await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      const service = getActiveRemoteDaemonBridge();
+      const daemonReady =
+        process.platform === 'darwin' && service?.isDesktopStandby
+          ? await service.desktopPermissions().then((access) => access.capture && access.control, () => false)
+          : false;
+      if (!daemonReady) {
+        await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      }
     }
   });
   ipcMain.handle(DESKTOP_LOCAL.PERMISSIONS, async (event) => {
     assertTrustedAppRendererEvent(event);
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (access) {
+        return {
+          screenRecording: access.capture ? 'granted' : 'missing',
+          accessibility: access.control ? 'granted' : 'missing',
+          appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
+          permissionAppName: 'Cindy Remote Daemon',
+          separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
+        };
+      }
+    }
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);
     return {
@@ -2267,8 +2348,9 @@ export function registerRemoteDesktopIpc(
   });
   ipcMain.handle(DESKTOP_LOCAL.STOP, async (event) => {
     assertTrustedAppRendererEvent(event);
+    standbyRemoteDesktopRouter.cancel();
     const bridge = getActiveRemoteDaemonBridge();
-    if (bridge?.isConnected) {
+    if (bridge?.isConnected && !remoteDesktop.state) {
       const lease = bridge.currentRemoteDesktop?.lease;
       if (lease) await bridge.stopRemoteDesktopLease(lease);
       return;
