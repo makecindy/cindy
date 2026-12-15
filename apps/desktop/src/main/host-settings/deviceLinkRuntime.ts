@@ -115,7 +115,7 @@ export function createDesktopDeviceRemoteSettingsHandler(): DeviceRemoteSettings
     executeCore: isManagedCloudInstance()
       ? executeHostSettingsCoreCommand
       : (caller, command, assertCurrent) => executeHostSettingsCoreCommand(
-        { ...caller, readDesktopModel: readModelSettings }, command, assertCurrent,
+        { ...caller, readDesktopModel: domain => readModelSettings(domain, { desktopReadOnly: true }) }, command, assertCurrent,
       ),
     executeManage: (controllerDeviceId, command, assertCurrent) =>
       executeDeviceManagement(controllerDeviceId, command, assertCurrent),

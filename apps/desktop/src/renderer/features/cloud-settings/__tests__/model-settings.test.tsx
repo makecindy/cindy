@@ -38,6 +38,36 @@ describe('cloud model settings', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(cleanup);
 
+  it('uses the remote Claude Code route name or the missing route label without showing its internal ID', () => {
+    const selected = { providerId: null, modelId: 'route:coding' };
+    const readOnly = (choices: unknown[]) => (
+      <CloudSubagentSettings
+        state={state('subagentModel', { claudeCode: selected }, { choices: { claudeCode: choices } })}
+        deviceId="peer" disabled attempt={undefined}
+      />
+    );
+    const { rerender } = render(readOnly([{ value: selected, label: 'Coding' }]));
+    expect(screen.getByText('Coding')).toBeTruthy();
+    rerender(readOnly([]));
+    expect(screen.getByText('settings.auxiliaryModels.missingRoute')).toBeTruthy();
+    expect(screen.queryByText(/route:/)).toBeNull();
+    expect(views.subagent).not.toHaveBeenCalled();
+  });
+
+  it('does not report a route as deleted when an older desktop only supplies provider choices', () => {
+    render(
+      <CloudSubagentSettings
+        state={state('subagentModel', { claudeCode: { providerId: null, modelId: 'route:old' } }, {
+          choices: { claudeCode: [{ value: { providerId: 'provider', modelId: 'model' }, label: 'Model' }] },
+        })}
+        deviceId="peer" disabled attempt={undefined}
+      />,
+    );
+    expect(screen.getByText('modelGroups.title')).toBeTruthy();
+    expect(screen.queryByText('settings.auxiliaryModels.missingRoute')).toBeNull();
+    expect(screen.queryByText(/route:/)).toBeNull();
+  });
+
   it('saves the Claude Subagent route and restores each field independently', async () => {
     const attempt = vi.fn(async () => true);
     render(

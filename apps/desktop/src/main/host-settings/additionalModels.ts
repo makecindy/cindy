@@ -2,6 +2,7 @@ import { inspectModelPreferences, commitModelPreferences } from './additionalMod
 import { isModelPresentationDomain, readModelPresentationDomain, commitModelPresentationDomain } from './modelPresentationDomains.js';
 import { inspectImSettings, commitImSettings } from './additionalIm.js';
 import { app } from 'electron';
+import { auxiliaryRouteRefId } from '../../shared/auxiliaryModelChain.js';
 import { SETTINGS_WEB_MAX_CHOICES } from '../../shared/settingsWeb.js';
 import { isModelSelectableForNewRoute, isModelVisible } from '@cindy/model-providers';
 import { additionalSettingsSchema, settingsValuesEqual, isImSettingsDomain, isModelPreferenceDomain, type ModelSettingsDomain, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
@@ -164,12 +165,21 @@ export async function commitModelSettings(domain: ModelSettingsDomain, change: {
   return project(domain, result as State) as State & { status: 'ready' };
 }
 
-export async function readModelSettings(domain: ModelSettingsDomain) {
+function desktopSubagentRouteChoices(value: SettingsEditableValue | undefined): Record<string, SettingsChoice[]> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.providerId !== null || typeof value.modelId !== 'string') return null;
+  const id = auxiliaryRouteRefId(value.modelId);
+  if (!id) return null;
+  const route = readModelGroupsConfig().routes.find(item => item.id === id && !item.parent);
+  return { claudeCode: route?.name ? [{ value, label: route.name }] : [] };
+}
+
+export async function readModelSettings(domain: ModelSettingsDomain, options?: { desktopReadOnly: boolean }) {
   if (domain === 'botModelChain' || domain === 'visionBridge') return { status: 'unavailable' as const, revision: null };
   const before = await currentModelSettings(domain);
   if (before.status !== 'ready') return before;
-  const choices = await modelSettingsChoices(domain);
   const value = before.value, defaults = before.defaults;
+  const selected = options?.desktopReadOnly && domain === 'subagentModel' ? desktopSubagentRouteChoices(value.claudeCode) : null;
+  const choices = selected ?? await modelSettingsChoices(domain);
   if (domain === 'auxiliaryModel') {
     const native = inspectAuxiliaryModelSettings({ ownerId: currentSettingsOwner()!.dataOwnerId!, ownerRoot: ownerScopedUserDataPath(), userDataPath: app.getPath('userData') });
     if (native.status !== 'ready') throw new HostSettingsError('UNREADABLE');
