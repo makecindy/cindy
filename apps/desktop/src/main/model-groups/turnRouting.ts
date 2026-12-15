@@ -31,7 +31,7 @@ import {
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
-import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
+import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
 import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
@@ -387,7 +387,7 @@ export async function evaluateModelGroupBeforeSend(
     const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
     const candidate = route.candidates[index];
     const fact = facts[index];
-    if (candidate && (route.strategy === 'rotate' || route.strategy === 'weighted')
+    if (candidate && !modelGroupAlignmentExpired(alignment, now) && (route.strategy === 'rotate' || route.strategy === 'weighted')
       && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
       && !currentLocation && !sshHostId && !current.readOnlyLocal
       && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)

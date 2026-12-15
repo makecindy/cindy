@@ -38,6 +38,7 @@ import {
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
   DL_VOICE_CALL_EVENT_CHANNEL,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   isBestEffortTeardownInvoke,
   isProviderSharePeer,
   isScopedPeer,
@@ -1458,10 +1459,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     try { await serverApiFetch('/api/device-link/notification-dismissals', {
       baseUrl: officialDeviceLinkApiBase(), token, body: { ids }, method: 'POST', signal,
       timeoutMs: 8_000, skipAutoRefresh: true, skipSessionInvalidation: true, redactErrorDetails: true,
-      expectedErrors: [{ status: 404 }, { status: 405 }],
+      expectedErrors: [{ status: 403 }, { status: 404 }, { status: 405 }],
     });
     } catch (error) {
-      if (!signal.aborted && error instanceof ServerApiError && [404, 405].includes(error.statusCode)) dismissalUnsupportedScope = scope;
+      if (!signal.aborted && error instanceof ServerApiError && [403, 404, 405].includes(error.statusCode)) dismissalUnsupportedScope = scope;
       throw error;
     }
     if (!signal.aborted && generation === mobileNotifyGeneration && owner === authManager.getCurrentUserId()) acknowledgeMobileNotificationDismissals(ids);
@@ -1472,24 +1473,35 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   onQuit('device-link-traffic', () => flushLinkTraffic(), 'post-async');
   const deviceNameReady = initializeDeviceName();
   const deviceModelReady = warmDeviceModelLabel();
-  let activityEndpointUnsupported = false;
+  let activityEndpointUnsupportedScope: string | null = null;
+  let activityRejectedAuthToken: string | null = null;
   let lastActivityUpload: { key: string; at: number } | undefined;
   const taskActivityPublisher = createTaskActivityPublisher(async signal => {
-    if (activityEndpointUnsupported || activeSelfHostedRelay() || isAppSessionBoundaryPending()) return;
+    if (activeSelfHostedRelay() || isAppSessionBoundaryPending()) return;
     const island = options.taskActivity;
+    const userId = authManager.getCurrentUserId();
     const token = authManager.getAccessToken();
-    if (!island || !token || !authManager.getCurrentUserId()) return;
+    if (!island || !token || !userId) return;
     const baseUrl = officialDeviceLinkApiBase();
+    const scope = `${baseUrl}:${userId}:${authManager.getDeviceId() ?? ''}`;
+    if (activityEndpointUnsupportedScope === scope) return;
+    if (activityRejectedAuthToken === token) return;
     const body = projectHostTaskActivity(readDeviceLinkSettings().remoteControlEnabled ? island.getLocalTaskOverview() : []);
-    const key = JSON.stringify([baseUrl, authManager.getCurrentUserId(), body]);
+    const key = JSON.stringify([baseUrl, userId, body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
     try {
       await serverApiFetch('/api/device-link/task-activity', { baseUrl, token, body, method: 'PUT', signal,
         timeoutMs: 8_000, skipAutoRefresh: true, skipSessionInvalidation: true, redactErrorDetails: true,
-        expectedErrors: [{ status: 404 }, { status: 405 }] });
-      if (!signal.aborted) lastActivityUpload = { key, at: Date.now() };
+        expectedErrors: [{ status: 403 }, { status: 404 }, { status: 405 }] });
+      if (!signal.aborted) {
+        activityRejectedAuthToken = null;
+        lastActivityUpload = { key, at: Date.now() };
+      }
     } catch (error) {
-      if (!signal.aborted && error instanceof ServerApiError && [404, 405].includes(error.statusCode)) activityEndpointUnsupported = true;
+      if (!signal.aborted && error instanceof ServerApiError) {
+        if ([403, 404, 405].includes(error.statusCode)) activityEndpointUnsupportedScope = scope;
+        else if (error.statusCode === 401) activityRejectedAuthToken = token;
+      }
     }
   });
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
@@ -1916,7 +1928,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
 
   client.onStatusChange((status) => {
-    activityEndpointUnsupported = false;
     lastActivityUpload = undefined;
     taskActivityPublisher.setOnline(status === 'online');
     if (status !== 'online') {
@@ -3475,6 +3486,14 @@ async function remoteInvokeLive(
       }
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) {
+      const linkClient = client;
+      await ensureInvokeLinkReady(
+        () => !linkClient.isLinkReady(deviceId) || linkClient.needsLinkRecovery(deviceId),
+        () => openRemoteLink(deviceId, { observed: false, preSend }),
+        preSend,
+      );
+    }
     if (!isScopedPeer(deviceId)) {
       const accelerated = await tryPeerInvoke(deviceId, channel, args, async (peer, nextChannel, nextArgs) => {
         preSend();

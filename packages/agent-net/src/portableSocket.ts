@@ -879,9 +879,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
           this.options.onRelayConnectFailed?.(message, attempt, 0);
           if (this.options.verifyUpgradeRefusal) {
-            const revoked = this.confirmRevocation();
-            this.closeWithCode(revoked.then(confirmed => confirmed ? this.identityRefusalCode('AGENT_NET_CLOSED_4410') : 1006));
-            if (await revoked) throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
+            const refusal = this.confirmRevocation();
+            this.closeWithCode(refusal.then(code => {
+              if (code === 'DEVICE_REVOKED') return this.identityRefusalCode('AGENT_NET_CLOSED_4410');
+              if (code !== null) return this.identityRefusalCode(message);
+              return 1006;
+            }));
+            const confirmedCode = await refusal;
+            if (confirmedCode === 'DEVICE_REVOKED') throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
+            if (confirmedCode !== null) throw Object.assign(new Error(confirmedCode), { code: confirmedCode });
             throw new Error('AGENT_NET_UPGRADE_UNCONFIRMED', { cause: error });
           }
           this.closeOnIdentityRefusal(message);
@@ -1479,10 +1485,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private identityRefusalCode(reason: string): number {
     return this.options.onIdentityRefused?.(reason) === true ? 1006 : 4410;
   }
-  private async confirmRevocation(): Promise<boolean> {
+  private async confirmRevocation(): Promise<'DEVICE_REVOKED' | 'PROOF_INVALID' | 'CERTIFICATE_INVALID' | 'DEVICE_UNKNOWN' | null> {
     try { await this.options.client.directory?.(AbortSignal.timeout(3_000)); }
-    catch (error) { return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED'; }
-    return false;
+    catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'DEVICE_REVOKED' || code === 'PROOF_INVALID' || code === 'CERTIFICATE_INVALID' || code === 'DEVICE_UNKNOWN') {
+        return code;
+      }
+      return null;
+    }
+    return null;
   }
   close(code = 1000): void { this.closeWithCode(code); }
   private closeWithCode(code: number | Promise<number>): void {

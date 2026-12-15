@@ -298,13 +298,13 @@ async function readLocalPersonalSkills(
   if (typeof botsApi?.listSkills !== 'function' || typeof botsApi?.skills?.read !== 'function') {
     return { skills: [], skillsComplete: false, unreadablePersonalSkills: [] };
   }
-  const summaries = await botsApi.listSkills(botId);
+  const summaries = await botsApi.listSkills(botId, 'config-sync');
   assertCurrent();
   const skills: CompanionProfileConfigSkill[] = [];
   const unreadablePersonalSkills: UnreadablePersonalSkill[] = [];
   for (const summary of summaries) {
     try {
-      const detail = await botsApi.skills.read(botId, summary.slug);
+      const detail = summary.unreadable ? null : await botsApi.skills.read(botId, summary.slug);
       assertCurrent();
       if (!detail || !detail.body.trim()) {
         unreadablePersonalSkills.push({ slug: summary.slug, label: summary.name || summary.slug });
@@ -323,7 +323,7 @@ async function readLocalPersonalSkills(
       unreadablePersonalSkills.push({ slug: summary.slug, label: summary.name || summary.slug });
     }
   }
-  return { skills, skillsComplete: true, unreadablePersonalSkills };
+  return { skills, skillsComplete: unreadablePersonalSkills.length === 0, unreadablePersonalSkills };
 }
 
 async function readRemoteAvatarBase64(avatar: string | null | undefined, deviceId: string): Promise<string | undefined> {

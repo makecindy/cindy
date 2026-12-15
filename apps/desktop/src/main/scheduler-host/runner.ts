@@ -1,3 +1,4 @@
+import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { effectiveScheduledTargetModel, hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
@@ -279,9 +280,10 @@ export interface SchedulerQueueDeps {
     sessionId: string;
     text: string;
     persistedContent: string;
+    explicitModelRoute?: boolean;
     inheritTargetPlanMode?: boolean;
     origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string; replyRequest?: ChannelReplyRequest };
-    onPreparing?: () => Promise<void>;
+    onPreparing?: (reason?: 'model-switched') => Promise<void>;
     onPreparationFailed?: (error: unknown) => void;
     onPersistedFailure?: (message: string, recovering: boolean) => void;
     onAccepted: (queuedPermissions?: {
@@ -295,7 +297,7 @@ export interface SchedulerQueueDeps {
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   releasePrompt?(sessionId: string, clientId: string): void;
   isPromptTracked(sessionId: string, clientId: string): boolean;
-  isAutoResumePending?: (sessionId: string, runId: string) => boolean;
+  isAutoResumePending?: (sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }) => boolean;
   isSharedReconnectPending?: (sessionId: string, runId: string) => boolean;
   onAutoResumeFailed?: (
     sessionId: string, runId: string, listener: (error?: string, stopped?: true) => void,
@@ -508,6 +510,7 @@ interface TurnCompletionWaiterOptions {
   requireTurnOrigin?: boolean;
   skipStoppedDispatch?: boolean;
   onTurnSettled?: () => void;
+  onCompletedTurn: (session: Session, generation: number) => void;
 }
 
 interface SchedulerRunContextOwner {
@@ -1005,19 +1008,58 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return questions.some(question => question.status === 'answer_in_flight') ? 'in_flight' : 'pending';
   }
 
-  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
-    const session = this.deps.maker.getSession(sessionId);
-    if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
+  private isCurrentEphemeralSession(holder: EphemeralSessionHolder, session: Session): boolean {
+    if (holder.ownerScope && !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) return false;
+    try {
+      holder.assertOwner?.();
+    } catch {
+      return false;
+    }
+    return this.deps.maker.getSession(session.id) === session && !session.hasStartedClosing()
+      && session.getStatus() !== 'closed' && session.getStatus() !== 'error';
+  }
+
+  private async closeEphemeralSession(holder: EphemeralSessionHolder, sessionId: string): Promise<void> {
+    if (holder.closeOnAbort) return this.deps.maker.closeSession(sessionId);
+    const turn = holder.completedTurn;
+    const canClose = (afterSnapshot = false) => {
+      if (!turn) return !this.deferEphemeralClose(holder, sessionId)
+        && !this.runtime.isSessionInTurn(sessionId)
+        && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId);
+      const { session, generation } = turn;
+      if (!this.isCurrentEphemeralSession(holder, session)) return false;
+      const needsIdleCheck = session.getTurnGeneration() !== generation || session.getStatus() !== 'active'
+        || session.isTurnRunning() || this.runtime.isSessionInTurn(sessionId)
+        || (afterSnapshot && !!pendingTurnEndSnapshot(session, generation));
+      return !this.deferEphemeralClose(holder, sessionId, needsIdleCheck);
+    };
+    if (!canClose()) return;
+    const pending = turn && pendingTurnEndSnapshot(turn.session, turn.generation);
+    if (!turn || !pending) return this.deps.maker.closeSession(sessionId);
+
+    void pending.then(() => {
+      if (canClose(true)) return this.deps.maker.closeSession(sessionId);
+    }).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
+  }
+
+  private warnEphemeralCloseFailure(sessionId: string, error: unknown): void {
+    this.deps.logger.warn?.('[runner] ephemeral session close failed (non-fatal)', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string, needsIdleCheck = false): boolean {
+    const session = holder.completedTurn?.session ?? this.deps.maker.getSession(sessionId);
+    if (!session || (!needsIdleCheck && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       && this.getEphemeralAsyncQuestionState(session) === 'none')) return false;
     const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
     const ASYNC_ONLY_POLL_MS = 30_000;
     const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
     let asyncOnlySinceMs: number | null = null;
-    const current = () => {
-      const status = session.getStatus();
-      return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
-    };
+    const current = () => this.isCurrentEphemeralSession(holder, session);
     const coreBusy = () => session.getStatus() !== 'active'
+      || (holder.completedTurn && session.isTurnRunning())
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
@@ -1032,7 +1074,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const poll = async (): Promise<void> => {
       let nextDelayMs = 1_000;
       try {
-        holder.assertOwner?.();
         if (!current()) return;
         const isCoreBusy = coreBusy();
         const qState = isCoreBusy ? 'none' : this.getEphemeralAsyncQuestionState(session);
@@ -1047,10 +1088,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (!busy()) {
           const generation = session.getTurnGeneration();
+          const pending = holder.completedTurn && pendingTurnEndSnapshot(session, generation);
+          if (pending) {
+            await pending;
+            if (!current()) return;
+            if (session.getTurnGeneration() !== generation || busy()) return arm(nextDelayMs);
+          }
           const backgroundWork = await session.hasLiveBackgroundWork();
-          holder.assertOwner?.();
           if (!current()) return;
-          if (!backgroundWork && session.getTurnGeneration() === generation && !busy()) {
+          if (!backgroundWork && session.getTurnGeneration() === generation && !busy()
+            && !(holder.completedTurn && pendingTurnEndSnapshot(session, generation))) {
             const result = await this.deps.maker.closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true });
             if (result === 'closed') return;
           }
@@ -1158,6 +1205,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
         () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
+    } catch (error) {
+      holder.completedTurn = undefined;
+      throw error;
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -1169,23 +1219,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.headlessGhostSetupTurn?.close();
       holder.releaseUnattendedTurn?.();
       holder.releaseUnattendedTurn = undefined;
-      if (
-        holder.sessionId &&
-        !holder.keepAlive &&
-        (holder.closeOnAbort || (
-          !this.deferEphemeralClose(holder, holder.sessionId) &&
-          !this.runtime.isSessionInTurn(holder.sessionId) &&
-          !this.deps.schedulerQueue?.hasPendingInput?.(holder.sessionId)
-        ))
-      ) {
-        try {
-          await this.deps.maker.closeSession(holder.sessionId);
-        } catch (err) {
-          this.deps.logger.warn?.('[runner] ephemeral session close failed (non-fatal)', {
-            sessionId: holder.sessionId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+      if (holder.sessionId && !holder.keepAlive) {
+        if (ctx.signal.aborted) holder.completedTurn = undefined;
+        const sessionId = holder.sessionId;
+        await this.closeEphemeralSession(holder, sessionId).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
       }
       if (holder.worktreeSessionId && !holder.sessionId) {
         await this.runtime.releaseWorktree(holder.worktreeSessionId).catch((err) => {
@@ -1570,6 +1607,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             holder.boundModelGroupAccountId = undefined;
           } else if (boundResolution?.kind === 'route') {
             schedule = this.applyResolvedModelGroupRoute(schedule, boundResolution.route);
+            holder.resolvedBoundModelGroupRoute = true;
             holder.boundModelGroupId = boundGroupId;
             holder.boundModelGroupDecisionId = boundResolution.decisionId;
             holder.boundModelGroupAccountId = !boundResolution.route.agentDeviceId
@@ -2803,6 +2841,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const waiter = this.createTurnCompletionWaiter(session, {
       onProgress: ctx.onProgress, onQueueWaitStart: ctx.onQueueWaitStart, endQueueWait: ctx.endQueueWait, origin,
       onTurnSettled: () => holder.releaseUnattendedTurn?.(),
+      onCompletedTurn: (session, generation) => { holder.completedTurn = { session, generation }; },
     });
     const turnFinished = waiter.turnFinished;
 
@@ -3458,13 +3497,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
       signal: ctx.signal,
       sessionId,
       text: promptToSend,
+      explicitModelRoute: !holder.modelGroupStart && !holder.resolvedBoundModelGroupRoute && Boolean(
+        schedule.modelAgentKind || schedule.modelAgentDeviceId !== undefined || hasScheduledRouteOverride(schedule),
+      ),
       inheritTargetPlanMode: true,
       persistedContent:
         schedule.source === 'bot'
           ? `${UI_ACTION_TRIGGER_PREFIX}${schedule.prompt}`
           : schedule.prompt,
       origin: { ...origin, ...(replyRequest ? { replyRequest } : {}) },
-      onPreparing: async () => {
+      onPreparing: async reason => {
         const preparingMoveBlock = this.readTaskMoveBlock(schedule);
         if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
         let appliedDeferredSelection = false;
@@ -3556,12 +3598,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         } else if (live) {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
-        if (!appliedDeferredSelection && schedule.targetSessionId && this.deps.prepareModelPreferences) {
+        if (!appliedDeferredSelection && schedule.targetSessionId && (this.deps.prepareModelPreferences || schedule.modelGroup || reason === 'model-switched')) {
           const hasOverride = hasScheduledModelOverride(schedule, routingBaseline.agentKind);
           if (hasOverride && holder.boundModelGroupId) {
-            await this.deps.prepareModelPreferences(sessionId, true, holder.boundModelGroupId);
+            await this.deps.prepareModelPreferences?.(sessionId, true, holder.boundModelGroupId);
           } else {
-            await this.deps.prepareModelPreferences(sessionId, hasOverride);
+            await this.deps.prepareModelPreferences?.(sessionId, hasOverride);
           }
           const meta = await this.deps.maker.getSessionMeta(sessionId);
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
@@ -3786,6 +3828,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             requireTurnOrigin: true,
             skipStoppedDispatch: schedule.source !== 'bot',
             onTurnSettled: () => holder.releaseUnattendedTurn?.(),
+            onCompletedTurn: (session, generation) => { holder.completedTurn = { session, generation }; },
           });
         }
         if (acceptingReplacement) return;
@@ -4650,7 +4693,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let stopped = false;
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
-      let interruptedTurn: { generation: number | undefined; timer: NodeJS.Timeout } | undefined;
+      let interruptedTurn: { owner: Session; instanceId?: string; generation: number | undefined; timer: NodeJS.Timeout } | undefined;
       let pendingSettleUnsub: (() => void) | undefined;
       let pendingContinuationUnsub: (() => void) | undefined;
       let autoResumeFailureUnsub: (() => void) | undefined;
@@ -4666,8 +4709,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         clearTimeout(interruptedTurn.timer);
         interruptedTurn = undefined;
       };
-      const isCurrentAutoResumePending = (): boolean =>
-        this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId) === true;
+      const isCurrentAutoResumePending = (owner?: Session, event?: AgentEvent): boolean =>
+        this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId, event && {
+          sessionInstanceId: event.sessionInstanceId ?? owner?.instanceId, turnGeneration: event.sessionTurnGeneration,
+        }) === true;
       const isSharedReconnectPending = (): boolean =>
         this.deps.schedulerQueue?.isSharedReconnectPending?.(sessionId, options.origin.runId) === true;
       const clearSessionListeners = (): void => {
@@ -4786,12 +4831,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (ev.type === 'done') {
           if (owner === initialSession && isSharedReconnectPending()) return;
           if (interruptedTurn) {
-            const resumedTurn = interruptedTurn.generation !== undefined &&
+            const resumedTurn = interruptedTurn.owner !== owner ||
+              interruptedTurn.instanceId !== (ev.sessionInstanceId ?? owner.instanceId) ||
+              interruptedTurn.generation !== undefined &&
               ev.sessionTurnGeneration !== undefined && ev.sessionTurnGeneration > interruptedTurn.generation;
             clearInterruptedTurn();
             if (!resumedTurn) return;
           }
-          if (isCurrentAutoResumePending()) return;
+          if (isCurrentAutoResumePending(owner, ev)) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
           const terminalStatus = terminalOutcome?.cancelled === true ? 'cancelled' : terminalOutcome?.status;
           if (['cancelled', 'aborted', 'interrupted', 'failed'].includes(String(terminalStatus))) {
@@ -4831,6 +4878,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
+          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
+          if (generation !== undefined) options.onCompletedTurn(owner, generation);
           silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {
             this.deps.logger.info?.(
@@ -4879,6 +4928,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           lastTerminalError = error;
           clearInterruptedTurn();
           interruptedTurn = {
+            owner, instanceId: ev.sessionInstanceId ?? owner.instanceId,
             generation: ev.sessionTurnGeneration,
             timer: setTimeout(clearInterruptedTurn, INTERRUPTED_ERROR_DONE_FALLBACK_MS),
           };
@@ -4889,7 +4939,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               clearInterruptedTurn();
               return;
             }
-            if (!isCurrentAutoResumePending()) fail(new Error(error));
+            if (!isCurrentAutoResumePending(owner, ev)) fail(new Error(error));
           });
         }
       };
@@ -5179,6 +5229,7 @@ interface EphemeralSessionHolder {
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;
+  resolvedBoundModelGroupRoute?: true;
   boundModelGroupId?: string;
   boundModelGroupDecisionId?: string;
   boundModelGroupAccountId?: string;
@@ -5186,6 +5237,7 @@ interface EphemeralSessionHolder {
   preRunHookResult?: ScheduleRun['preRunHookResult'];
   sessionId?: string;
   headlessGhostSetupTurn?: HeadlessGhostSetupTurnGuard;
+  completedTurn?: { session: Session; generation: number };
   closeOnAbort?: boolean;
   worktreeSessionId?: string;
   keepAlive?: boolean;
