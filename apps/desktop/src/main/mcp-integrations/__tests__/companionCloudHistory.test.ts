@@ -241,7 +241,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
     searchOtherRooms?: ReturnType<typeof vi.fn>;
     readOwnRoomHistory?: ReturnType<typeof vi.fn>;
     readLocalMessages?: typeof getMessagesForHistory;
-    runtimeNull?: boolean;
+    runtimeState?: () => 'available' | 'unavailable' | 'disabled';
   } = {}) => {
     const searchOwnRoom = overrides.searchOwnRoom ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
     const searchOtherRooms = overrides.searchOtherRooms ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
@@ -254,7 +254,10 @@ describe('createCompanionCloudHistoryCallbacks', () => {
     const callbacks = createCompanionCloudHistoryCallbacks({
       getDb: () => h.client,
       isScopeCurrent: () => (overrides.scopeCurrent ? overrides.scopeCurrent() : true),
-      getRuntime: () => (overrides.runtimeNull ? null : runtime),
+      getRuntime: () => {
+        const state = overrides.runtimeState?.() ?? 'available';
+        return state === 'available' ? runtime : state === 'unavailable' ? 'unavailable' : null;
+      },
       isCallerBlocked: (id) => overrides.callerBlocked?.(id) ?? false,
       authorizeGroupOwner: overrides.authorizeGroupOwner,
       readLocalMessages: overrides.readLocalMessages ?? getMessagesForHistory,
@@ -667,6 +670,40 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(readOwnRoomHistory).not.toHaveBeenCalled();
     });
 
+    it.each(['asc', 'desc'] as const)('keeps %s base ordering when group authorization recovers between pages', async (order) => {
+      insertLocalMessage({ id: 'row-first', clientId: 'cloud-history:z', sessionId: 'bot-a-main', role: 'user', text: 'first', createdAt: 1_000 });
+      insertLocalMessage({ id: 'row-second', clientId: 'cloud-history:a', sessionId: 'bot-a-main', role: 'user', text: 'second', createdAt: 1_000 });
+      const authorizeGroupOwner = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ assertCurrent() {} });
+      const { getMessages, readOwnRoomHistory } = makeHarness({ authorizeGroupOwner });
+      const args = baseArgs({ callerSessionId: 'bot-a-group', order, limit: 1 });
+      const [firstId, secondId] = order === 'asc' ? ['row-first', 'row-second'] : ['row-second', 'row-first'];
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: secondId }], hasMore: false, nextCursor: null },
+      });
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+      await getMessages(args);
+      expect(readOwnRoomHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['unavailable', 'disabled'] as const)('reports the %s cloud state consistently in search and reads', async runtimeState => {
+      const { callbacks, getMessages, searchOwnRoom, readOwnRoomHistory } = makeHarness({ runtimeState: () => runtimeState });
+      const search = {
+        query: 'cloud-only', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user', 'assistant'] as Array<'user' | 'assistant'>, fromMs: null, toMs: null,
+      };
+      const result = { ok: true, page: { items: [], hasMore: false, nextCursor: null } };
+      await expect(getMessages(baseArgs())).resolves.toEqual(runtimeState === 'unavailable' ? { ...result, cloudIncomplete: true } : result);
+      await expect(callbacks.searchCompanionRooms(search)).resolves.toEqual(runtimeState === 'unavailable'
+        ? { hits: [], failed: [], incomplete: true } : null);
+      await expect(callbacks.searchCompanionRooms({ ...search, scopedSessionIds: [] })).resolves.toBeNull();
+      expect(searchOwnRoom).not.toHaveBeenCalled();
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
     it('merges sandwiched local+cloud gaps and same-millisecond ties across multi-page desc and asc pagination without skips or duplicates', async () => {
       insertLocalMessage({ id: 'l-1', sessionId: 'bot-a-main', role: 'user', text: 'local 1', createdAt: 1_000 });
       insertLocalMessage({ id: 'l-2', sessionId: 'bot-a-main', role: 'assistant', text: 'local 2', createdAt: 2_000 });
@@ -756,13 +793,19 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '3' })
         .mockResolvedValueOnce({ messages: [], incomplete: true, failed: failure })
         .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '3' });
-      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      let unavailable = false;
+      const { getMessages } = makeHarness({ readOwnRoomHistory, runtimeState: () => unavailable ? 'unavailable' : 'available' });
       const args = baseArgs({ order, limit: 1 });
       const [firstId, lastId] = order === 'asc' ? ['row-z', 'row-a'] : ['row-a', 'row-z'];
       const first = await getMessages(args);
       expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
       if (!first.ok) throw new Error('Expected the first page');
       const next = { ...args, cursor: first.page.nextCursor };
+      unavailable = true;
+      await expect(getMessages(next)).resolves.toEqual({
+        ok: true, page: { items: [], hasMore: true, nextCursor: next.cursor }, cloudIncomplete: true,
+      });
+      unavailable = false;
       await expect(getMessages(next)).resolves.toEqual({
         ok: true, page: { items: [], hasMore: true, nextCursor: next.cursor },
         cloudIncomplete: true, cloudFailed: [failure],
@@ -788,7 +831,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'row-a' }], hasMore: true } });
       if (!first.ok) throw new Error('Expected the first page');
       await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
-        ok: true, page: { items: [{ id: 'row-z' }], hasMore: false },
+        ok: true, page: { items: [{ id: 'row-z' }], hasMore: false }, cloudIncomplete: true,
       });
       expect(readOwnRoomHistory).toHaveBeenCalledTimes(1);
     });

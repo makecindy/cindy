@@ -332,10 +332,12 @@ function selectOwnRoom(
   };
 }
 
+export type CompanionHistoryRuntime = Pick<CompanionCloudRuntime, 'searchOtherRooms' | 'searchOwnRoom' | 'readOwnRoomHistory'>;
+
 export interface CompanionCloudHistoryDeps {
   getDb(): DbClient | null;
   isScopeCurrent(db: DbClient): boolean;
-  getRuntime(): Pick<CompanionCloudRuntime, 'searchOtherRooms' | 'searchOwnRoom' | 'readOwnRoomHistory'> | null;
+  getRuntime(botId?: string): CompanionHistoryRuntime | 'unavailable' | null;
   isCallerBlocked(callerSessionId: string): boolean;
   authorizeGroupOwner?: (callerSessionId: string, botId: string) => Promise<{ assertCurrent: () => void } | null>;
   readLocalMessages(args: GetMessagesParams, db: DbClient): Promise<HistoryPage<HistoryMessage>>;
@@ -350,7 +352,8 @@ type GetMessagesResult = ControlResult<{
 const accountChanged = { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' } as const;
 const restartHistory = { ok: false, errorCode: 'INVALID_ARGS', message: '当前查询无法沿用伙伴历史游标，请从首页重新读取。' } as const;
 const ROOM_CURSOR_PREFIX = 'room-order:';
-const LOCAL_CURSOR_PREFIX = 'local-order:';
+const INCOMPLETE_BASE_CURSOR_PREFIX = 'cloud-incomplete:';
+const incompleteSearch = { hits: [], failed: [], incomplete: true };
 
 function tagHistoryCursor(page: HistoryPage<HistoryMessage>, prefix: string): HistoryPage<HistoryMessage> {
   return page.nextCursor
@@ -396,8 +399,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
     }) {
       if (requestedSessionIds?.length === 0 || scopedSessionIds?.length === 0 || deps.isCallerBlocked(callerSessionId)) return null;
       const db = deps.getDb();
-      const runtime = deps.getRuntime();
-      if (!db || !runtime || !deps.isScopeCurrent(db)) return null;
+      if (!db || !deps.isScopeCurrent(db)) return null;
 
       const caller = await resolveCompanionCallerContext(db, callerSessionId, callerMemoryScopeKey);
       if (!deps.isScopeCurrent(db)) return null;
@@ -423,17 +425,24 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       if (!ownRoom && !shouldQueryOthers) return null;
 
+      const ownBotId = ownRoom && caller.kind === 'bot' ? caller.context.botId : undefined;
+      const runtimeScope = shouldQueryOthers ? undefined : ownBotId;
+      if (deps.isCallerBlocked(callerSessionId)) return null;
+      const runtime = deps.getRuntime(runtimeScope);
+      if (runtime === 'unavailable') return incompleteSearch;
+      if (!runtime) return null;
+
       const filter = { roles, fromMs, toMs };
       const [ownResult, otherResult] = await Promise.all([
-        ownRoom && caller.kind === 'bot'
-          ? runtime.searchOwnRoom(caller.context.botId, query, filter)
+        ownBotId && deps.getRuntime(ownBotId) === runtime
+          ? runtime.searchOwnRoom(ownBotId, query, filter).catch(() => incompleteSearch)
           : Promise.resolve(null),
         shouldQueryOthers
           ? runtime.searchOtherRooms(query, {
             filter,
             ...(teammateId ? { teammateId } : {}),
             ...(caller.kind === 'bot' ? { excludeBotId: caller.context.botId } : {}),
-          })
+          }).catch(() => incompleteSearch)
           : Promise.resolve(null),
       ]);
 
@@ -469,45 +478,55 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       } catch {
         return null;
       }
-      if (deps.getRuntime() !== runtime || deps.isCallerBlocked(callerSessionId)) return null;
+      if (deps.isCallerBlocked(callerSessionId)) return null;
+      const currentRuntime = deps.getRuntime(runtimeScope);
+      if (currentRuntime !== runtime) return currentRuntime ? incompleteSearch : null;
 
-      const hits = [...ownHits, ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
-      const failed = [...(ownResult?.failed ?? []), ...(otherResult?.failed ?? [])];
-      const incomplete = Boolean(ownResult?.incomplete || otherResult?.incomplete);
-      if (!ownResult && !otherResult) return null;
+      const useOwnRoom = ownBotId !== undefined && deps.getRuntime(ownBotId) === runtime;
+      if ((!useOwnRoom || !ownResult) && !otherResult) return null;
+      const hits = [...(useOwnRoom ? ownHits : []), ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+      const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
+      const incomplete = Boolean((useOwnRoom && ownResult?.incomplete) || otherResult?.incomplete);
       return { hits, failed, incomplete };
     },
 
     wrapGetMessages(baseGetMessages) {
       return async (args) => {
         const { callerSessionId } = args;
-        if (!callerSessionId || args.sessionIds?.some((id) => id.includes('::'))) return baseGetMessages(args);
-
         const originalCursor = args.cursor;
-        const roomCursor = originalCursor?.id.startsWith(ROOM_CURSOR_PREFIX) ?? false;
-        const localCursor = originalCursor?.id.startsWith(LOCAL_CURSOR_PREFIX) ?? false;
+        const cursorId = originalCursor?.id ?? '';
+        const roomCursor = cursorId.startsWith(ROOM_CURSOR_PREFIX);
+        const incompleteBaseCursor = cursorId.startsWith(INCOMPLETE_BASE_CURSOR_PREFIX);
+        if (cursorId.startsWith('local-order:')) return restartHistory;
+        if (!callerSessionId || args.sessionIds?.some((id) => id.includes('::'))) {
+          return roomCursor || incompleteBaseCursor ? restartHistory : baseGetMessages(args);
+        }
         const roomSnapshot = roomCursor
-          ? /^(\d{1,21}):([a-f0-9]{64}):([\s\S]+)$/.exec(originalCursor!.id.slice(ROOM_CURSOR_PREFIX.length))
+          ? /^(\d{1,21}):([a-f0-9]{64}):([\s\S]+)$/.exec(cursorId.slice(ROOM_CURSOR_PREFIX.length))
           : null;
         if (roomCursor && !roomSnapshot) return restartHistory;
         const cursor = !originalCursor ? null : {
           ...originalCursor,
-          id: roomSnapshot?.[3] ?? (localCursor ? originalCursor.id.slice(LOCAL_CURSOR_PREFIX.length) : originalCursor.id),
+          id: roomSnapshot?.[3] ?? (incompleteBaseCursor ? cursorId.slice(INCOMPLETE_BASE_CURSOR_PREFIX.length) : cursorId),
         };
-        const pauseRoomPage = (failure?: CompanionCloudHistoryFailure | null): GetMessagesResult => ({
-          ok: true,
-          page: { items: [], hasMore: true, nextCursor: originalCursor },
-          cloudIncomplete: true,
-          ...(failure ? { cloudFailed: [failure] } : {}),
-        });
         const db = deps.getDb();
         if (!db || !deps.isScopeCurrent(db)) return accountChanged;
-        const readBase = async (): Promise<GetMessagesResult> => {
+        const readBase = async (incomplete = false, failure?: CompanionCloudHistoryFailure): Promise<GetMessagesResult> => {
           if (!deps.isScopeCurrent(db)) return accountChanged;
-          if (roomCursor || localCursor) return restartHistory;
-          const result = await baseGetMessages({ ...args, cursor });
-          return deps.isScopeCurrent(db) ? result : accountChanged;
+          if (roomCursor && !incomplete) return restartHistory;
+          const result = roomCursor
+            ? { ok: true as const, page: { items: [], hasMore: true, nextCursor: originalCursor } }
+            : await baseGetMessages({ ...args, cursor });
+          if (!deps.isScopeCurrent(db)) return accountChanged;
+          if (!result.ok || (!incomplete && !incompleteBaseCursor)) return result;
+          return {
+            ok: true,
+            page: roomCursor ? result.page : tagHistoryCursor(result.page, INCOMPLETE_BASE_CURSOR_PREFIX),
+            cloudIncomplete: true,
+            ...(failure ? { cloudFailed: [failure] } : {}),
+          };
         };
+        if (originalCursor && !roomCursor) return readBase();
 
         const hasRoleMatch = args.roles === null || args.roles.some((role) => role === 'user' || role === 'assistant');
         const deniedScope = args.sessionIds?.length === 0 || (args.scopeUnrestricted === false && !args.sessionIds);
@@ -538,31 +557,26 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!ownRoom) return readBase();
 
         try {
-          const runtime = deps.getRuntime();
-          const canUseRoom = () => {
+          const botId = caller.context.botId;
+          const currentRoom = () => {
             try {
               groupAuth.assertCurrent();
-              return deps.getRuntime() === runtime && !deps.isCallerBlocked(callerSessionId);
             } catch {
-              return false;
+              return null;
             }
+            return deps.isCallerBlocked(callerSessionId) ? null : deps.getRuntime(botId);
           };
-          const localArgs = { ...args, cursor, tieBreaker: 'cloud-id' as const };
-          const readLocalPage = async (failure?: CompanionCloudHistoryFailure | null): Promise<GetMessagesResult> => {
-            if (roomCursor) return pauseRoomPage(failure);
-            const page = await deps.readLocalMessages(localArgs, db);
-            if (!deps.isScopeCurrent(db)) return accountChanged;
-            return {
-              ok: true,
-              page: tagHistoryCursor(page, LOCAL_CURSOR_PREFIX),
-              ...(failure ? { cloudFailed: [failure] } : {}),
-            };
-          };
-          if (localCursor) return await readLocalPage();
+          const runtime = currentRoom();
+          if (runtime === 'unavailable') return await readBase(true);
+          if (!runtime) return await readBase();
 
-          const cloudResult = await runtime?.readOwnRoomHistory(caller.context.botId, roomSnapshot?.[1]).catch(() => null);
+          const cloudResult = await runtime.readOwnRoomHistory(botId, roomSnapshot?.[1]).catch(() => 'unavailable' as const);
           if (!deps.isScopeCurrent(db)) return accountChanged;
-          if (!cloudResult || !canUseRoom() || cloudResult.failed) return await readLocalPage(cloudResult?.failed);
+          const afterCloud = currentRoom();
+          if (afterCloud !== runtime) return await readBase(afterCloud !== null);
+          if (cloudResult === 'unavailable') return await readBase(true);
+          if (!cloudResult) return await readBase();
+          if (cloudResult.failed) return await readBase(true, cloudResult.failed);
 
           const matchesWindow = historyWindowMatcher(args);
           const windowMessages = cloudResult.messages.filter(matchesWindow);
@@ -587,7 +601,9 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             if (!existing || row.id < existing.id) localLinkBySource.set(sourceId, { id: row.id, position });
           }
           const localPage = await deps.readLocalMessages({
-            ...localArgs,
+            ...args,
+            cursor,
+            tieBreaker: 'cloud-id',
             roomOrder: {
               sessionIds: ownRoom.dedupSessionIds,
               sourceIds: [...sourcePositions.keys()],
@@ -595,7 +611,8 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             },
           }, db);
           if (!deps.isScopeCurrent(db)) return accountChanged;
-          if (!canUseRoom()) return await readLocalPage();
+          const afterLocal = currentRoom();
+          if (afterLocal !== runtime) return await readBase(afterLocal !== null);
 
           const dedupSessions = new Set(ownRoom.dedupSessionIds);
           for (const item of localPage.items) {

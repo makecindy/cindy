@@ -566,7 +566,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       confirmations: createHostConfirmations({ current: ownerCurrent }), t: key => key,
       taskActions: { input: () => ({ key: 'fixture-input', ownerInput: !guest, boundary: 'input' }) },
       companionHistory: {
-        getRuntime: () => assembly.runtime()?.historyRuntime() ?? null,
+        getRuntime: botId => assembly.runtime()?.historyRuntime(botId) ?? null,
         isCallerBlocked: () => guest,
       },
     });
@@ -584,9 +584,27 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       assert.equal(page.ok, true, JSON.stringify(page));
       assert.deepEqual(page.messages.map(row => row.id), [`cloud:${message.id}`]);
 
+      homeClock += 60_001;
+      assert.equal(runtime.canRun(actor.externalId), false);
+      const staleSearch = await call('search_chat_history', search);
+      assert.equal(staleSearch.cloud_incomplete, true);
+      assert.equal(staleSearch.cloud_hits, undefined);
+      const staleRead = await call('get_chat_history', get);
+      assert.equal(staleRead.cloud_incomplete, true);
+      assert.deepEqual(staleRead.messages, []);
+
       guest = true;
-      assert.equal((await call('search_chat_history', search)).cloud_hits, undefined);
-      assert.deepEqual((await call('get_chat_history', get)).messages, []);
+      const guestSearch = await call('search_chat_history', search);
+      assert.equal(guestSearch.cloud_hits, undefined);
+      assert.equal(guestSearch.cloud_incomplete, undefined);
+      const guestRead = await call('get_chat_history', get);
+      assert.deepEqual(guestRead.messages, []);
+      assert.equal(guestRead.cloud_incomplete, undefined);
+      guest = false;
+      await runtime.refresh();
+      const refreshedRead = await call('get_chat_history', get);
+      assert.deepEqual(refreshedRead.messages.map(row => row.id), [`cloud:${message.id}`]);
+      assert.equal(refreshedRead.cloud_incomplete, undefined);
     } finally {
       roomHistory = [];
       await mcp.close();

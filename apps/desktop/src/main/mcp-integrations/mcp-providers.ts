@@ -2695,7 +2695,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           companionCloud: {
             getDb: () => (isAppSessionBoundaryPending() ? null : tryGetDbClient()),
             isScopeCurrent: (db) => !isAppSessionBoundaryPending() && db === tryGetDbClient(),
-            getRuntime: activeCompanionCloud,
+            getRuntime: (botId) => {
+              const runtime = activeCompanionCloud();
+              return botId && runtime?.isLocalOnly(botId) ? null : runtime;
+            },
             isCallerBlocked: (callerSessionId) => {
               if (isSessionSharedTaskActive(callerSessionId) || isSharedGuestTurnActive(callerSessionId)) return true;
               const lane = readChannelToolScope({
