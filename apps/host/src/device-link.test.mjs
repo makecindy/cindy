@@ -5783,6 +5783,29 @@ async function oldDeviceFixture(t, owner) {
   };
 }
 
+test('Host forwards recovered device control to the current Orca runtime only once per transition', async t => {
+  const fixture = await oldDeviceFixture(t, 'orca-owner');
+  const available = [];
+  const orca = { register() {}, remoteWorkers: { runtime: { deviceOnline: id => available.push(id) } } };
+  await fixture.start({ getOrca: () => orca });
+  const presence = (online, remoteControlEnabled = true) => fixture.wire().push({
+    kind: 'presence-changed', payload: { deviceId: 'peer', platform: 'linux', online, remoteControlEnabled },
+  });
+  presence(false);
+  presence(true, false);
+  assert.deepEqual(available, []);
+  presence(true);
+  presence(true);
+  assert.deepEqual(available, ['peer']);
+  presence(false);
+  presence(true);
+  assert.deepEqual(available, ['peer', 'peer']);
+  commitVolatileAppSession('cloud', 'another-owner');
+  presence(false);
+  presence(true);
+  assert.deepEqual(available, ['peer', 'peer']);
+});
+
 test('an old phone is re-authorized on every reconnect, and after A→B→A the old generation gets no write, push or control', async t => {
   const f = await oldDeviceFixture(t, 'account-a');
   const first = await f.start();
