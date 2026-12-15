@@ -2291,7 +2291,30 @@ describe('cindy-bridge extension source', () => {
     expect(wire).not.toContain('call_bad');
   });
 
-  it('keeps recovery feedback when a Google sibling result only carries a screenshot (codex P2)', () => {
+  it('keeps recovery feedback when a Gemini 3+ sibling nests its screenshot in the response (codex P2)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const google = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [
+          { functionCall: { id: 'call_bad', name: 'codemode', args: {} } },
+          { functionCall: { id: 'call_ok', name: 'screenshot', args: {} } },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'call_bad', name: 'codemode', response: { error: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' } } },
+          { functionResponse: { id: 'call_ok', name: 'screenshot', response: { output: 'captured' },
+            parts: [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] } },
+        ] },
+      ],
+    };
+    const out = filter(google, new Set(['call_bad']));
+    const wire = JSON.stringify(out);
+    expect(wire).toContain('aW1hZ2U=');
+    expect(wire).toContain('The previous codemode call was rejected');
+    expect(wire).not.toContain('call_bad');
+  });
+
+  it('keeps recovery feedback when a pre-Gemini-3 sibling ships a marked image turn (codex P2)', () => {
     const filter = loadRejectedToolCallFilter();
     const google = {
       contents: [
@@ -2303,6 +2326,9 @@ describe('cindy-bridge extension source', () => {
         { role: 'user', parts: [
           { functionResponse: { id: 'call_bad', name: 'codemode', response: { error: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' } } },
           { functionResponse: { id: 'call_ok', name: 'screenshot', response: { output: 'captured' } } },
+        ] },
+        { role: 'user', parts: [
+          { text: 'Tool result image:' },
           { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
         ] },
       ],
@@ -2311,6 +2337,27 @@ describe('cindy-bridge extension source', () => {
     const wire = JSON.stringify(out);
     expect(wire).toContain('aW1hZ2U=');
     expect(wire).toContain('The previous codemode call was rejected');
+    expect(wire).not.toContain('call_bad');
+  });
+
+  it('treats a coalesced image-only user steer as resolving input (codex P2)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const google = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [
+          { functionCall: { id: 'call_bad', name: 'codemode', args: {} } },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'call_bad', name: 'codemode', response: { error: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' } } },
+          { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
+        ] },
+      ],
+    };
+    const out = filter(google, new Set(['call_bad']));
+    const wire = JSON.stringify(out);
+    expect(wire).toContain('aW1hZ2U=');
+    expect(wire).not.toContain('The previous');
     expect(wire).not.toContain('call_bad');
   });
 

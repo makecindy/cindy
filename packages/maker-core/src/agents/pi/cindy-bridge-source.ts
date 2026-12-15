@@ -5733,6 +5733,17 @@ export default async function cindyBridge(piApi: any) {
       const kept = keptEntries(message.parts);
       return kept.length > 0 && kept.every((part: any) => part?.functionResponse);
     };
+    const googleToolImageEntry = (message: any): boolean => {
+      if (message?.role !== 'user' || !Array.isArray(message.parts)) return false;
+      const kept = keptEntries(message.parts);
+      if (!kept.length) return false;
+      const marked = kept.some((part: any) =>
+        typeof part?.text === 'string' && part.text.startsWith('Tool result image:'));
+      if (!marked) return false;
+      return kept.every((part: any) =>
+        part?.functionResponse || part?.inlineData || part?.fileData
+        || (typeof part?.text === 'string' && part.text.startsWith('Tool result image:')));
+    };
     const toolImageUserMessage = (message: any): boolean => {
       if (message?.role !== 'user' || !Array.isArray(message.content)) return false;
       const marked = message.content.some((block: any) =>
@@ -5750,9 +5761,9 @@ export default async function cindyBridge(piApi: any) {
       if (!message || typeof message !== 'object') return false;
       if (key === 'contents') {
         if (message.role !== 'user' || !Array.isArray(message.parts)) return false;
-        return keptEntries(message.parts).some((part: any) =>
-          !part?.functionResponse && !part?.inlineData && !part?.fileData
-          && typeof part?.text === 'string' && part.text.trim().length > 0);
+        return keptEntries(message.parts).some((part: any) => !part?.functionResponse
+          && ((typeof part?.text === 'string' && part.text.trim().length > 0)
+            || part?.inlineData || part?.fileData));
       }
       if (key === 'messages') {
         if (message.role !== 'user') return false;
@@ -5775,6 +5786,7 @@ export default async function cindyBridge(piApi: any) {
         }
         if (key === 'contents') {
           if (message.role === 'user' && onlyGoogleResults(message)) continue;
+          if (message.role === 'user' && googleToolImageEntry(message)) continue;
           return true;
         }
         if (message.role === 'tool') continue;
