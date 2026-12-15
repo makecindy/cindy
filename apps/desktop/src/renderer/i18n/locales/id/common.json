@@ -432,6 +432,7 @@
     "joinedTab": "Yang kamu ikuti",
     "reconnecting": "Menyambung ulang…",
     "ownedLoadFailed": "Tidak bisa memuat",
+    "statusUnconfirmed": "Status berbagi belum dapat dikonfirmasi. Muat ulang.",
     "loadingOwned": "Sedang memuat…",
     "retryAction": "Muat ulang",
     "invitationCopyFailed": "Gagal menyalin tautan undangan. Coba lagi.",
@@ -9912,7 +9913,6 @@
         "chatAria": "Obrolan dengan {{name}}",
         "manageAction": "Kelola",
         "manageAria": "Kelola {{name}}",
-        "agentInvoked": "Dipanggil otomatis oleh Agent",
         "oauthAuthorizationExpired": "Otorisasi sudah tidak berlaku, perlu menghubungkan ulang",
         "installAria": "Pasang {{name}}"
       },
@@ -15936,6 +15936,7 @@
         "remoteUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk menyalin konfigurasi.",
         "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
+        "remoteMainTaskUnavailable": "Tugas utama rekan tujuan tidak tersedia. Buka {{target}} di {{device}}, lalu coba lagi.",
         "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
         "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
@@ -24316,7 +24317,9 @@
     "newTaskTeam": {
       "plannerTitle": "Tugas baru · Susun tim",
       "lead": "Lead",
-      "writeToLead": "Tulis ke Lead",
+      "writeToLead": "Tulis pesan pertama",
+      "cancelTeam": "Batalkan tim dan kembali ke pesan",
+      "reviewChanges": "Konfirmasi perubahan tim sebelum mengirim.",
       "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
       "recheckTeam": "Periksa pengaturan tim sebelum mengirim dari komputer baru.",
       "recheckMember": "Periksa pengaturan anggota ini untuk komputer baru.",
@@ -24438,7 +24441,9 @@
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Tim kosong",
+        "restoreDraft": "Pulihkan draf sebelumnya",
         "modified": "Belum disimpan",
+        "adjustedForThisRun": "Hanya kali ini",
         "restore": "Pulihkan tim tersimpan",
         "removeConfirmTitle": "Hapus tim tersimpan?",
         "removeConfirmBody": "“{{name}}” akan dihapus dari daftar tim tersimpan. Tim dan anggota yang sudah dibuat tidak akan terpengaruh.",
@@ -24479,9 +24484,9 @@
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
       "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
-      "hardLimitWithResolution": "Tim memiliki {{active}} anggota dengan batas {{limit}} anggota. Arsipkan anggota atau naikkan batas di Pengaturan.",
-      "reachesHardLimit": "Penambahan ini akan mencapai batas {{count}} anggota.",
-      "overHardLimit": "Anda dapat menambahkan {{available}} lagi. Kurangi {{excess}} dari draf ini. Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "hardLimitWithResolution": "Batas {{limit}} anggota telah tercapai. Tim saat ini memiliki {{active}} anggota. Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "reachesHardLimit": "Penambahan ini akan mencapai batas {{count}} anggota. Untuk menambahkan lebih banyak anggota, naikkan batas di Pengaturan.",
+      "overHardLimit": "Penambahan ini akan melampaui batas {{limit}} anggota. Anda masih dapat menambahkan {{available}} anggota. Kurangi {{excess}} dari draf, arsipkan anggota, atau naikkan batas di Pengaturan.",
       "submitDeviceOffline": "{{name}} sedang offline",
       "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
@@ -24644,7 +24649,7 @@
       "from": "Branch dari",
       "fromSuffix": "(bisa diganti)",
       "splitWarning": "Branch baru akan dimulai dari commit terbaru di {{branch}}. Perubahan Lead yang belum di-commit tidak ikut terbawa. Setelah itu perubahan kedua pihak tidak saling terlihat sampai digabungkan.",
-      "dialogue": "Tugas saat ini tidak terhubung ke proyek, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
+      "dialogue": "Tugas saat ini tidak terhubung ke proyek, jadi worktree tidak bisa dibuat.",
       "notGit": "Direktori ini bukan repositori Git, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "emptyRepo": "Repositori ini belum punya commit, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27586,6 +27591,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Sesuaikan tugas dengan pengaturan baru",
+      "activityWindow": "Tugas yang digunakan dalam",
+      "activityDays_other": "{{count}} hari",
       "entry_other": "Tugas yang dapat disesuaikan dengan pengaturan baru: {{count}} · Lihat",
       "title_other": "Sesuaikan tugas dengan pengaturan baru ({{count}})",
       "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan tetap di sumber semula.",
@@ -27789,7 +27797,7 @@
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
       "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
-      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1–1000.",
+      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1\u2060–\u20601000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",
@@ -27805,6 +27813,8 @@
       "allowCredits": "Lanjutkan dengan credits saat kuota habis",
       "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
       "useSource": "Biarkan mode ini memakai {{name}}",
+      "sourceOffAlignmentHint": "Tugas baru melewati sumber ini. Tugas yang sudah ada tetap menggunakannya sampai penyelarasan diterapkan, kecuali jika sumber tidak tersedia.",
+      "sourceOffAlignmentManualHint": "Tugas baru melewati sumber ini. Selama sumber masih tersedia, tugas yang sudah menggunakannya akan tetap memakainya hingga Anda menerapkan penyelarasan.",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
       "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {
@@ -27882,9 +27892,12 @@
         "off": "Tidak dipakai",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} kredit",
+        "creditsAmount": "{{credits}} kredit",
         "creditsDisabled": "{{left}}% · {{credits}} credits belum diaktifkan",
+        "creditsAmountDisabled": "{{credits}} credits belum diaktifkan",
         "creditsDisabledHint": "Perutean pintar tidak akan menggunakan credits ini. Aktifkan di pengaturan rute.",
-        "creditsUnlimited": "{{left}}% · kredit tanpa batas"
+        "creditsUnlimited": "{{left}}% · kredit tanpa batas",
+        "creditsAmountUnlimited": "kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
       "recentEmpty": "Belum ada tugas yang memakai mode.",
@@ -28421,5 +28434,31 @@
         "countPrefix": "Ulangi tindakan N kali"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Layar virtual AI",
+    "description": "Jalankan Otomasi peramban dan pekerjaan desktop Agent di layar terisolasi tanpa merebut fokus dari layar utama Anda.",
+    "statusRunning": "Berjalan",
+    "statusIdle": "Mati",
+    "statusUnsupported": "Tidak tersedia",
+    "start": "Mulai layar virtual",
+    "stop": "Hentikan",
+    "routeBrowser": "Pindahkan peramban Agent ke sini",
+    "backend": {
+      "macos-cg-virtual-display": "Layar ekstensi macOS CoreGraphics",
+      "linux-hyprland-headless": "Layar headless Linux Hyprland",
+      "linux-xvfb": "Layar headless Linux Xvfb",
+      "windows-unsupported": "Windows (belum didukung)",
+      "unsupported": "Tidak tersedia"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows memerlukan driver tampilan virtual bertanda tangan dan direncanakan untuk pembaruan terpisah.",
+    "linuxDependencyHint": "Pasang Xvfb (misalnya xvfb atau xorg-server-xvfb) atau jalankan Cindy di Hyprland untuk mengaktifkan layar virtual AI.",
+    "errorGeneric": "Tidak dapat memperbarui layar virtual AI. Periksa izin sistem atau dependensi lalu coba lagi.",
+    "routeBrowserSuccess": "Peramban Agent dipindahkan ke layar virtual AI tanpa merebut fokus.",
+    "routeBrowserXvfbHint": "Gunakan DISPLAY {{display}} untuk menjalankan sesi peramban headless di layar virtual ini.",
+    "routeBrowserMissing": "Tidak ada peramban terkelola Cindy yang berjalan. Mulai Otomasi peramban terlebih dahulu.",
+    "permissionRequired": "Berikan izin Aksesibilitas di Pengaturan Sistem untuk memindahkan jendela tanpa merebut fokus."
   }
 }

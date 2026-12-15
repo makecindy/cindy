@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
+import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { sessionsStore } from '../../../src/renderer/lib/sessionsStore';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
-import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupAlignmentPlanView, type ModelGroupAlignmentTaskView, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
+import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupAlignmentActivityWindow, type ModelGroupAlignmentPlanView, type ModelGroupAlignmentTaskView, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
 import { evaluateModelGroupBeforeSend } from '../../../src/main/model-groups/turnRouting';
 import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccounts';
@@ -276,8 +277,8 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, coverage, disabledShare }: {
-  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; coverage: boolean; disabledShare: boolean;
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, retiring, allClosed, coverage, disabledShare }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; retiring: boolean; allClosed: boolean; coverage: boolean; disabledShare: boolean;
 }) {
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare));
   const { options, localProvidersLoaded } = useSourceOptions();
@@ -289,11 +290,19 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
   const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
     ...route, sources: [
-      { providerId: 'openai', accountId: 'default', weight: 1 },
-      { providerId: 'openai', accountId: 'second', weight: 3 },
+      { providerId: 'openai', accountId: 'default', weight: 1, ...(retiring || allClosed ? { off: true } : {}) },
+      { providerId: 'openai', accountId: 'second', weight: 3, ...(allClosed ? { off: true } : {}) },
     ],
   }))[0];
-  const visibleRoute = alignment ? alignmentRoute : persistedSources ? { ...route, sources: persistedSources } : route;
+  const [alternate, setAlternate] = useState(false);
+  useEffect(() => {
+    if (!alignment) return;
+    const update = () => setAlternate(location.hash === '#alternate');
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, [alignment]);
+  const visibleRoute = alignment ? (alternate ? { ...alignmentRoute, id: 'alignment-alternate' } : alignmentRoute)
+    : persistedSources ? { ...route, sources: persistedSources } : route;
   if (creditsDemo) {
     creditsRoute = {
       ...config.routes[0],
@@ -424,8 +433,11 @@ void mountPage({
       ],
     });
     let applied = false;
-    const alignmentPlan = async (): Promise<ModelGroupAlignmentPlanView> => {
-      const blocked = ctx.data.alignmentState === 'blocked';
+    const alignmentPlan = async ({ activityWindow = '1' }: { activityWindow?: ModelGroupAlignmentActivityWindow } = {}): Promise<ModelGroupAlignmentPlanView> => {
+      const extra = ctx.data.alignmentState === 'activity-window' ? { '1': 0, '3': 1, '7': 2 }[activityWindow] ?? 0 : 0;
+      const balanced = ctx.data.alignmentState === 'activity-window' && activityWindow === '1';
+      const blocked = ['blocked', 'all-closed', 'running'].includes(ctx.data.alignmentState);
+      const retiring = ctx.data.alignmentState === 'retiring';
       const first = modelGroupSourceKey({ providerId: 'openai', accountId: 'default' });
       const second = modelGroupSourceKey({ providerId: 'openai', accountId: 'second' });
       const model = 'gpt-6.2-sol';
@@ -434,7 +446,7 @@ void mountPage({
         sessionId: `fixture-align-${i}`, title, model, providerId: 'openai', agentKind: 'codex',
         activeAt: Date.now() - (i + 1) * 10 * 60_000, running: false,
       });
-      const proposed: ModelGroupAlignmentTaskView[] = blocked ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明'].map((title, i) => ({
+      const proposed: ModelGroupAlignmentTaskView[] = blocked || balanced ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明', '汇总评审反馈', '核对迁移进度'].slice(0, retiring ? 2 : 3 + extra).map((title, i) => ({
         ...view(title, i), destination: { source: second, providerId: 'openai', model },
         reasons: i === 0 ? ['cache-expired', 'shorter'] : i === 1 ? ['cache-expired'] : ['shorter'],
       }));
@@ -447,16 +459,24 @@ void mountPage({
         ...view(title, i), stayReason: 'context' as const,
       })));
       const planId = 'fixture-plan';
-      const sources = [
-        { key: first, actual: applied ? 3 : 6, projected: blocked ? 6 : 3, target: 2 },
-        { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5, target: 6 },
+      const sources = balanced ? [
+        { key: first, actual: 1, projected: 1, target: 1 },
+        { key: second, actual: 2, projected: 2, target: 2 },
+      ] : retiring ? [
+        { key: first, actual: 2, projected: 0, target: 0 },
+        { key: second, actual: 6, projected: 8, target: 8 },
+      ] : [
+        { key: first, actual: applied ? 3 : 6 + extra, projected: blocked ? 6 : 3, target: 2 },
+        { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5 + extra, target: 6 },
       ];
       const moves = proposed.map(task => ({ sessionId: task.sessionId, title: task.title, from: first, to: second, targetKey }));
       requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(window, { alignmentFixtureReady: true })));
-      return { planId, total: 8, unassigned: 0, sources, aligned: applied, moves: applied ? [] : moves,
+      return { planId, total: balanced ? 3 : 8 + extra, unassigned: 0, sources, aligned: applied || balanced, moves: applied ? [] : moves,
         blocked: blocked ? ['running', 'context'] : [], details: {
-          older: 4, actualRatio: applied ? [3, 5] : [3, 1], targetRatio: [1, 3],
-          sources: sources.map((source, i) => ({ ...source, actual: i ? 2 : 6 })),
+          older: 4, otherComputers: 2,
+          ...(ctx.data.alignmentState === 'retiring' ? { retiringSources: [{ key: first, count: 2 }] } : {}),
+          actualRatio: applied ? [3, 5] : [3, 1], targetRatio: [1, 3],
+          sources: retiring || balanced ? sources : sources.map((source, i) => ({ ...source, actual: i ? 2 : 6 + extra })),
           pending: applied ? proposed.map(task => ({ ...task, planId })) : [], proposed: applied ? [] : proposed,
           unchanged, unchangedCounts: [{ reason: 'running', count: 2 }, { reason: 'at-target', count: 3 }, ...(blocked ? [{ reason: 'context' as const, count: 3 }] : [])],
         } };
@@ -491,7 +511,14 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} mixedTier={ctx.data.mode === 'mixed-tier'}
+  render: (ctx) => ctx.data.mode === 'alignment-note' ? (
+    <main className="mx-auto max-w-[680px] px-8 py-10">
+      <SystemCard cardType="plugin-model-route" data={{
+        pluginName: 'OpenAI', outcome: 'routed', modelName: 'GPT-6.2-Sol', source: 'model-group',
+        reason: '按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅',
+      }} />
+    </main>
+  ) : <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} retiring={ctx.data.alignmentState === 'retiring'} allClosed={ctx.data.alignmentState === 'all-closed'} mixedTier={ctx.data.mode === 'mixed-tier'}
     showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || ctx.data.mode === 'next-turn-source-changes'}
     creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} disabledShare={ctx.data.mode === 'next-turn-source-changes'} />,
 });

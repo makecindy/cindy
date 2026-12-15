@@ -1,4 +1,4 @@
-export const DESKTOP_DEV_MAX_OLD_SPACE = 8192;
+export const DESKTOP_DEV_MAX_OLD_SPACE = 12288;
 
 const MAX_OLD_SPACE_OPTION = /(?:^|\s)--max[-_]old[-_]space[-_]size(?:=|\s)/;
 

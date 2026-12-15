@@ -68,6 +68,7 @@ export interface MobilePluginEngine {
   availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };
   hidden?: true;
   defaultModelAllowed?: false;
+  boundByok?: { pluginOwnLogin: boolean };
   remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
   deviceId?: string;
   deviceName?: string;

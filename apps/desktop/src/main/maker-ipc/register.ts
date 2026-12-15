@@ -387,6 +387,7 @@ import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../m
 import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
 import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
+import { admitMobileBoundByokSelection } from './mobileBoundByok.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
@@ -704,6 +705,7 @@ import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot
 import { registerAtContextListIpc } from './atContextListIpc.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
 import { readAtContextUsage, scanAtResourceCatalog, withManagedWorktreeAtResourceRoots } from './atResourcesCore.js';
+import { withAtResourceRequest } from './atResourceRequests.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
@@ -3645,8 +3647,21 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     authorizationEpoch: (sessionId, token, peer) => {
       const saved = savedNetworkRecoveryWaits.get(sessionId);
       if (saved?.token !== token) return null;
-      const read = saved.record.remoteRead ?? saved.record.endedRemoteRun;
-      if (!read?.shareIdentity || read.target !== peer) return null;
+      const { record } = saved;
+      const read = record.remoteRead ?? record.endedRemoteRun;
+      if (!read) {
+        if (record.kind !== 'queue-head' || record.reason !== 'remote-device' ||
+          record.undispatchedQueueHead !== true || record.startupInterruptedAt !== undefined ||
+          record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
+        const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
+        const target = parseProviderSharePeer(peer);
+        if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
+        const share = findReceivedShareForExecution(shareId);
+        return share?.status === 'active' && share.hostDeviceId === target.deviceId
+          ? providerShareAccessEpoch(shareId)
+          : null;
+      }
+      if (!read.shareIdentity || read.target !== peer) return null;
       const shareId = parseProviderShareAgentDeviceId(read.deviceId);
       const target = parseProviderSharePeer(peer);
       if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
@@ -3908,6 +3923,7 @@ export async function hasRestoredCodexQuota(sessionId: string, expectedProvider:
 onCodexAutoResetRestored(providerId => usageLimitAutoResume.resumeRestored(id => hasRestoredCodexQuota(id, providerId)));
 
 interface SchedulerAutoResumePending {
+  dispatchedTurn?: { sessionInstanceId: string; turnGeneration: number };
   runId: string;
   attemptToken: number;
   usageLimitToken?: number;
@@ -3931,6 +3947,20 @@ function beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken
   pendingSchedulerAutoResumeRunBySession.set(sessionId, {
     runId, attemptToken, error: error ? schedulerFailureDetail(error) : undefined,
   });
+}
+
+function bindSchedulerRetryDispatch(
+  sessionId: string, runId: string, attemptToken: number, clientId: string,
+  autoResume: boolean, turn: NonNullable<SchedulerAutoResumePending['dispatchedTurn']>,
+): (() => void) | undefined {
+  const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+  if (!pending || pending.runId !== runId || pending.attemptToken !== attemptToken ||
+    pending.usageLimitToken !== undefined || pending.networkRecoveryToken !== undefined ||
+    (!autoResume && pending.retryClientId !== clientId)) return undefined;
+  pending.dispatchedTurn = turn;
+  return () => {
+    if (pending.dispatchedTurn === turn) delete pending.dispatchedTurn;
+  };
 }
 
 function clearSchedulerAutoResumePending(
@@ -4043,8 +4073,14 @@ function waitForUsageLimitAfterGroup(
   });
 }
 
-export function isSchedulerAutoResumePending(sessionId: string, runId: string): boolean {
-  return pendingSchedulerAutoResumeRunBySession.get(sessionId)?.runId === runId;
+export function isSchedulerAutoResumePending(
+  sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number },
+): boolean {
+  const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+  if (!pending || pending.runId !== runId) return false;
+  const dispatched = pending.dispatchedTurn;
+  return !dispatched || dispatched.sessionInstanceId !== turn?.sessionInstanceId ||
+    dispatched.turnGeneration !== turn?.turnGeneration;
 }
 
 export function isSchedulerSharedReconnectPending(sessionId: string, runId: string): boolean {
@@ -8598,6 +8634,7 @@ export interface RegisterMakerIpcOptions {
   builtinApiKeyDeps: BuiltinApiKeyBridgeDeps;
   onAnySessionTurnKeepaliveChange?: (isRunning: boolean) => void;
   refreshXdGatewayModels(): Promise<void>;
+  requestByokPickerRefresh(): void;
   waitForAccountProviderModelsReady(): Promise<void>;
   onProviderModelAutoRefreshConfigured(): void;
 }
@@ -9768,6 +9805,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
+    requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
     scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
     setModelsDisabled: (providerId, modelIds, disabled) =>
       setModelsDisabled(providerId, modelIds, disabled),
@@ -10521,7 +10559,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(
     MAKER_INVOKE.SCAN_AT_RESOURCES,
-    (event, kind: unknown, params: unknown) => {
+    (event, kind: unknown, params: unknown, source?: unknown) => {
       const remote = isDeviceLinkInvoke();
       if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
@@ -10546,9 +10584,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         })
         : listAtResourceProjectRoots;
-      return scanAtResourceCatalog(kind, params, registeredRoots, check,
+      return withAtResourceRequest(remote ? undefined : event.sender, source, signal => scanAtResourceCatalog(kind, params, registeredRoots, check,
         remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
-          warning => log.warn('shared project skill link warning', { warning })));
+          warning => log.warn('shared project skill link warning', { warning })), undefined, signal));
     },
   );
 
@@ -11169,10 +11207,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
     reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false): Promise<{
     session: Awaited<ReturnType<typeof maker.createSession>>;
+    didCreateSessionRow: boolean;
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }> {
     let session: Awaited<ReturnType<typeof maker.createSession>> | undefined;
+    let insertedSession: Session | undefined;
+    const creationObserver = {
+      assertStartCurrent() { assertAccess?.(); },
+      onMetadataCreated(created: Session) { insertedSession = created; },
+    };
     let claimedReconnectToken: string | undefined;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
@@ -11338,11 +11382,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         o.vendorOptions = vendorOptions;
         const start = () => {
           assertResumeRecoveryCurrent();
+          const channel = getDeviceLinkInvokeContext()?.channel;
+          if (channel === 'maker:create-session' || channel === CREATE_SESSION_AND_ENQUEUE_CHANNEL) {
+            const effort = admitMobileBoundByokSelection(o);
+            if (effort !== undefined) o.effort = effort || undefined;
+          }
           o.readPluginEngineRoleBriefing = o.agentDeviceId ? undefined : promotedLeadBriefing;
           if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
             getPluginHarnessRegistry().list();
           }
-          return createSessionWithRuntimePlugins(o, creationSignal, assertAccess);
+          return createSessionWithRuntimePlugins(o, creationSignal, creationObserver);
         };
         if (reconnect) {
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) {
@@ -11680,7 +11729,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAccess?.();
     startTimer.lap('finalize');
     startOutcome = 'started';
-    return { session, didInjectOrcaInstructions, didInjectProjectContext };
+    return { session, didCreateSessionRow: insertedSession === session, didInjectOrcaInstructions, didInjectProjectContext };
     } catch (error) {
       releaseDeferredGuestSwitch?.();
       if (reconnectHandoff?.to !== undefined && !reconnectHandoff.published && reconnectId) {
@@ -12544,6 +12593,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       remoteBackgroundInvoke(deviceId, channel, args, { preSend: assertOwner }),
   });
   makerSessionRegistry.handle(CONTROLLED_MODEL_CATALOG_CHANNEL, (_event, request) => readControlledCatalog(request));
+  const notifyPluginSessionCreated = (input: { sessionId: string; workdir?: string }) => notifyGhostSessionEvent('created', input);
   registerMakerSessionCreateHandler<Session>(makerSessionRegistry, {
     prepareSession: async (o) => {
       assertSessionCreationCurrent();
@@ -12571,7 +12621,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
         senderId: 0,
         userDataDir: app.getPath('userData'),
-        notifyPluginSessionCreated: (input) => notifyGhostSessionEvent('created', input),
+        notifyPluginSessionCreated,
       });
       assertSessionCreationCurrent();
       return {
@@ -12628,6 +12678,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
       );
     },
+    notifyPluginSessionCreated,
     broadcastSessionCreated,
     logCreateSession: (fields) => log.info('create-session invoked', fields),
     warnStderr: (agentKind, line) => log.warn(`[${agentKind}/stderr] ${line}`),
@@ -12727,7 +12778,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
             senderId: 0,
             userDataDir: app.getPath('userData'),
-            notifyPluginSessionCreated: (input) => notifyGhostSessionEvent('created', input),
+            notifyPluginSessionCreated,
           });
           assertOwnerCurrent();
           markKnownNonOrcaIfApplicable(row.id, o);
@@ -24048,6 +24099,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingContinuationOnlyAutoResumeRebuilds,
     pendingRuntimeRebuildAutoResumes,
     closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
+    rearmScheduledModelPreparation: (sessionId, item) => schedulerQueueBridgeHolder?.rearmModelPreparation(sessionId, item),
     maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
@@ -25201,6 +25253,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || classifyNetworkRecoveryReason({ ...signals, isOffline: true }) === 'network'
         || (mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts))
           && providerGroupService?.mayHandleTurnError(sessionId, signals) === true)),
+    onScheduledStartupRejected: (id, item, message) => schedulerQueueBridgeHolder?.rejectStartup(id, item, message),
+    scheduledModelFallbackAllowed: (sessionId, item) => schedulerQueueBridgeHolder?.modelFallbackAllowed(sessionId, item) === true,
     isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts),
     providerGroupSwitchCandidate: (sessionId, signals, item) =>
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)
@@ -25493,7 +25547,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onUserMessagePersistenceFailed: (sessionId, item, opts) => {
       settleQueuedAttachmentPersistenceFailure(sessionId, item.clientId, opts.retainForRetry);
     },
-    onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt): Promise<void> => {
+    bindSchedulerRetryDispatch,
+    onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -25503,12 +25558,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       welcomeDispatchReceipts.settle(sessionId, item.clientId, true);
       const attemptToken = autoResumeAttemptToken(item);
-      const quotaClaim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
-      if (
-        (quotaClaim?.usageLimitToken !== undefined || quotaClaim?.networkRecoveryToken !== undefined) &&
-        quotaClaim.retryClientId === item.clientId
-      ) {
-        clearSchedulerAutoResumePending(sessionId, quotaClaim.runId, quotaClaim.attemptToken);
+      const claim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+      if (claim && claim.retryClientId === item.clientId) {
+        if (queueHeadAttemptToken === undefined && (claim.usageLimitToken !== undefined || claim.networkRecoveryToken !== undefined)) {
+          clearSchedulerAutoResumePending(sessionId, claim.runId, claim.attemptToken);
+        } else if (queueHeadAttemptToken !== undefined && claim.usageLimitToken === undefined && claim.networkRecoveryToken === undefined && item.origin?.kind === 'scheduler' && item.origin.runId) {
+          clearSchedulerAutoResumePending(sessionId, item.origin.runId, queueHeadAttemptToken);
+        }
       }
       if (
         attemptToken !== null &&
@@ -25535,11 +25591,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       networkRecoveryAutoResume.noteUserAction(sessionId);
       turnNotificationRegistry.onUserAction(sessionId);
     },
-    onSchedulerQueueHeadRetryClaim: (sessionId, clientId, runId) => {
+    onSchedulerQueueHeadRetryClaim: (sessionId, clientId, runId, attemptToken) => {
       const quotaClaim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
       if (
         quotaClaim?.runId === runId &&
-        (quotaClaim.usageLimitToken !== undefined || quotaClaim.networkRecoveryToken !== undefined)
+        (attemptToken === undefined
+          ? quotaClaim.usageLimitToken !== undefined || quotaClaim.networkRecoveryToken !== undefined
+          : quotaClaim.attemptToken === attemptToken && quotaClaim.usageLimitToken === undefined && quotaClaim.networkRecoveryToken === undefined)
       ) {
         quotaClaim.retryClientId = clientId;
       }

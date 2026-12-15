@@ -190,6 +190,7 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,
+  useAgentIslandActivitiesFor: () => h.islandMap,
   useAgentIslandActivity: (sessionId: string) => h.islandMap.get(sessionId),
   useLocalTurnInboxPolicies: () => new Map(),
 }));
@@ -1926,6 +1927,45 @@ describe('BotSidebarNestedTasks', () => {
 
     const groupIds = (byGroup.get('group-1') ?? []).map((item) => item.id).sort();
     expect(groupIds).toEqual(['g-child-hop', 'g-child-tag', 'g-main']);
+  });
+
+  it.each([5, 10])('toggles all %i partner tasks inline without navigating or opening the overview', (count) => {
+    const tasks = Array.from({ length: count }, (_, index) =>
+      makeSession({
+        id: `partner-${index}`,
+        title: `Partner task ${index}`,
+        userSendAt: `2026-12-06T09:${10 + index}:00Z`,
+      }),
+    );
+    const summary = classifyBotWorkspaceTasks(tasks, new Set(), new Map(), new Map(), () => null);
+    render(
+      <BotSidebarNestedTasks
+        bot={{ id: 'bot-2', name: 'Partner', sessionId: 'root-s2' }}
+        partnerRoute="/bots/bot-2/session/root-s2"
+        partnerSelected={false}
+        cloudHome={false}
+        summary={summary}
+        expanded
+        activeTaskId={null}
+      />,
+    );
+
+    const toggle = screen.getByRole('button', { name: `bots.workspace.viewAllTasks:${count}` });
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(3);
+    fireEvent.click(toggle);
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(count);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.showLess' }));
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(3);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByText('Partner task 0'));
+    expect(h.openBotGlanceTab).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'root-s2', selectedTaskId: 'partner-0' }),
+    );
   });
 
   it('supports inline expand/collapse capped at 8 rows and direct main open for group nested tasks when bot is null', () => {
