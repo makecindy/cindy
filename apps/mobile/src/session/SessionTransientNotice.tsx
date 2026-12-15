@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, Animated, Dimensions, Easing, Platform, StyleSheet, View } from 'react-native';
 
 import { Text } from '@/components/AppText';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -15,6 +15,27 @@ import {
 } from '@/theme/tokens';
 
 const SESSION_TRANSIENT_NOTICE_MS = 1500;
+
+function scheduleTabletDismiss(onDismiss: () => void) {
+  const startedAt = performance.now();
+  let active = true;
+  const dismiss = () => {
+    if (!active) return;
+    active = false;
+    onDismiss();
+  };
+  let timer = setTimeout(dismiss, SESSION_TRANSIENT_NOTICE_MS);
+  void AccessibilityInfo.getRecommendedTimeoutMillis(SESSION_TRANSIENT_NOTICE_MS).then((ms) => {
+    if (!active || !Number.isFinite(ms) || ms <= SESSION_TRANSIENT_NOTICE_MS) return;
+    clearTimeout(timer);
+    const remaining = ms - (performance.now() - startedAt);
+    timer = setTimeout(dismiss, Math.max(0, Math.ceil(remaining)));
+  }, () => undefined);
+  return () => {
+    active = false;
+    clearTimeout(timer);
+  };
+}
 
 export interface SessionTransientNoticeValue {
   id: number;
@@ -33,6 +54,8 @@ export function SessionTransientNotice({
   const styles = useThemedStyles(makeStyles);
   const reduceMotion = useReduceMotionEnabled();
   const animate = reduceMotion === false;
+  const screen = notice && Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const androidTablet = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const opacity = useRef(new Animated.Value(0)).current;
   const [rendered, setRendered] = useState<SessionTransientNoticeValue | null>(notice);
   const onDismissRef = useRef(onDismiss);
@@ -52,9 +75,15 @@ export function SessionTransientNotice({
     } else {
       opacity.setValue(1);
     }
+    if (androidTablet) return;
     const timer = setTimeout(() => onDismissRef.current(), SESSION_TRANSIENT_NOTICE_MS);
     return () => clearTimeout(timer);
-  }, [animate, notice, opacity]);
+  }, [androidTablet, animate, notice, opacity]);
+
+  useEffect(() => {
+    if (!notice || !androidTablet) return;
+    return scheduleTabletDismiss(() => onDismissRef.current());
+  }, [androidTablet, notice]);
 
   useEffect(() => {
     if (notice || !rendered) return;
