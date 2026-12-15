@@ -1,3 +1,5 @@
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
+import { setTurnChangeSetWindowBroadcast } from '../../../desktop/src/main/turn-change-set/store.js';
 import type { WorktreeRecycleStatus } from '../../../desktop/src/shared/worktreeRecycle.js';
 import type { ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -69,6 +71,9 @@ export const wave4MaintenanceAssembly = {
     'worktree:set-auto-cleanup-policy': policy,
   },
   bind(ctx) {
+    setTurnChangeSetWindowBroadcast((payload, ownerStamp) => {
+      ctx.publish({ type: 'plugin_push', channel: MAKER_PUSH.TURN_CHANGE_SET_UPDATED, payload, ownerStamp });
+    });
     return {
       'local-db:bots:workspace-migration:cancel': ([id], req) =>
         ctx.maintenanceOperation(req, 'local-db:bots:workspace-migration:cancel', id),

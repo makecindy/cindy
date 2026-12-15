@@ -131,6 +131,25 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
   });
+
+  it('refreshes a task change card in every trusted window only on the producing owner generation', () => {
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const event = {
+      channel: 'maker:turn-change-set:updated',
+      payload: { sessionId: 'task-fixture', summary: { id: 'change-fixture', sessionId: 'task-fixture', workspaceState: 'undone' } },
+    };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(2);
+    expect(main.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(secondary.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('deliverHostSkillhubRefresh', () => {

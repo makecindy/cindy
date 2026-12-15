@@ -802,10 +802,17 @@ import {
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
+  isAgentCapabilitiesSupersededError,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
-import { useSessionCapabilitiesRefreshNonce } from '@/session/sessionCapabilitiesRecovery';
+import {
+  getCachedHostCapabilitiesForDevice,
+  loadHostCapabilitiesWithFallback,
+  resolveHostCapabilityProbeAgents,
+  useSessionCapabilitiesRefreshNonce,
+} from '@/session/sessionCapabilitiesRecovery';
 import {
   insertVoiceTranscriptDraftWithRange,
   isMobileVoiceMicPermissionError,
@@ -2026,12 +2033,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setCodexResetRetryKey(null);
   }, [sessionId]);
   const initialCapabilityAgentKind = currentSession ? agentKindForSession(currentSession) : null;
-  const [hostCapabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(() => (
-    deviceId && initialCapabilityAgentKind
-      ? getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, initialCapabilityAgentKind))
-      : null
-  ));
   const pluginEngineTask = isPluginEngineSessionKind(currentSession?.agentKind);
+  const [hostCapabilitiesState, setHostCapabilitiesState] = useState<{
+    capabilities: MobileAgentCapabilities | null;
+    agentKind: MobileSessionAgentKind | null;
+  }>(() => {
+    if (!deviceId || !initialCapabilityAgentKind) {
+      return { capabilities: null, agentKind: null };
+    }
+    const cached = getCachedHostCapabilitiesForDevice(
+      deviceId,
+      initialCapabilityAgentKind,
+      pluginEngineTask,
+    );
+    return cached
+      ? { capabilities: cached.capabilities, agentKind: cached.agentKind }
+      : { capabilities: null, agentKind: null };
+  });
+  const hostCapabilities = hostCapabilitiesState.capabilities;
+  const hostCapabilitiesAgentKind = hostCapabilitiesState.agentKind;
   const pluginEngineSwitchIntent = currentSession?.pluginEngineSwitchIntent ?? null;
   const currentPluginEngineIsRemote = !!currentSession?.agentDeviceId && currentSession.agentDeviceId !== deviceId;
   const pluginEngineTargetId = pluginEngineExecutionDeviceId(currentSession?.agentDeviceId, pluginEngineSwitchIntent);
@@ -3050,10 +3070,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerDisplayCapabilities = !agentSwitchIntent
     ? capabilities
     : agentSwitchIntent.targetAgentKind === sessionAgentKind
-    ? (pluginEngineTask ? hostCapabilities : capabilities)
-    : alternateCapabilitiesAgentKind === agentSwitchIntent.targetAgentKind
-      ? alternateCapabilities
-      : null;
+      ? (pluginEngineTask
+          ? (hostCapabilitiesAgentKind === sessionAgentKind ? hostCapabilities : null)
+          : capabilities)
+      : alternateCapabilitiesAgentKind === agentSwitchIntent.targetAgentKind
+        ? alternateCapabilities
+        : null;
   const composerDisplayRuntimeOptions = useMemo(
     () => composerDisplaySession
       ? buildSessionRuntimeOptions(composerDisplaySession, composerDisplayCapabilities)
@@ -3115,7 +3137,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const modelSheetIntent = modelSheetUsesIntent ? agentSwitchIntent : null;
   const modelSheetCapabilities = modelSheetAgentKind === sessionAgentKind
-    ? (pluginEngineTask ? hostCapabilities : capabilities)
+    ? (pluginEngineTask
+        ? (hostCapabilitiesAgentKind === sessionAgentKind ? hostCapabilities : null)
+        : capabilities)
     : alternateCapabilitiesAgentKind === modelSheetAgentKind
       ? alternateCapabilities
       : null;
@@ -3679,10 +3703,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       snapshot.initialSelection.end,
       [{ type: 'text', text: merged.insertion.text }],
     );
-    holdToTalkDraftSnapshotRef.current = {
+    const result = {
       ...snapshot,
       insertedRange: merged.insertion,
     };
+    holdToTalkDraftSnapshotRef.current = result;
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (action.type === 'send') {
@@ -3691,13 +3716,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (action.type !== 'edit') return;
     const input = composerInputRef.current;
-    const targetSelection = merged.insertion.end;
+    const isCurrent = () => composerInputRef.current === input
+      && holdToTalkDraftSnapshotRef.current === result
+      && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
     requestAnimationFrame(() => {
-      if (input && composerInputRef.current === input) {
-        input.applyDocumentAndFocusSelection(composerDocumentRef.current, targetSelection);
+      if (input && isCurrent()) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
       }
     });
-  }, [applyTypedComposerChange, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, navigation, sessionId, voiceDictationMarks, voiceDictationScope]);
   const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
@@ -3760,12 +3787,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           [{ type: 'text', text: refinedText }],
         );
         const nextEnd = inserted.start + refinedText.length;
-        holdToTalkDraftSnapshotRef.current = {
-          ...snapshot,
-          insertedRange: { start: inserted.start, end: nextEnd, text: refinedText },
-        };
-        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        snapshot.insertedRange = { start: inserted.start, end: nextEnd, text: refinedText };
         const input = composerInputRef.current;
+        if (Platform.OS === 'android') {
+          input?.applyDocumentAndSetSelection(nextDocument, nextEnd, { continuingVoiceEdit: true });
+        }
+        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        if (Platform.OS === 'android') return;
         requestAnimationFrame(() => {
           if (input && composerInputRef.current === input) {
             input.applyDocumentAndSetSelection(composerDocumentRef.current, nextEnd);
@@ -4024,80 +4052,126 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (!currentAgentKind || !deviceId) {
       capabilitiesLoadSeqRef.current += 1;
-      setCapabilities(null);
+      setHostCapabilitiesState({ capabilities: null, agentKind: null });
       setCapabilitiesLoading(false);
       setCapabilitiesError(null);
       return;
     }
     const seq = ++capabilitiesLoadSeqRef.current;
     let cancelled = false;
-    const capabilitiesCacheKey = buildAgentCapabilitiesCacheKey(deviceId, currentAgentKind);
-    const generation = getAgentCapabilitiesGeneration(deviceId);
-    const unsubscribe = subscribeAgentCapabilities(deviceId, currentAgentKind, (next) => {
+    const probeAgents = resolveHostCapabilityProbeAgents(currentAgentKind, pluginEngineTask);
+    let attemptGeneration = getAgentCapabilitiesGeneration(deviceId);
+    const unsubscribes = probeAgents.map((agentKind) => subscribeAgentCapabilities(deviceId, agentKind, (next) => {
       if (cancelled) return;
-      setCapabilities(next);
+      if (next) {
+        setHostCapabilitiesState((current) => {
+          if (
+            current.capabilities
+            && current.agentKind === currentAgentKind
+            && agentKind !== currentAgentKind
+          ) {
+            return current;
+          }
+          return { capabilities: next, agentKind };
+        });
+        setCapabilitiesLoading(false);
+        setCapabilitiesError(null);
+        return;
+      }
+      const fallback = getCachedHostCapabilitiesForDevice(deviceId, currentAgentKind, pluginEngineTask);
+      setHostCapabilitiesState(
+        fallback
+          ? { capabilities: fallback.capabilities, agentKind: fallback.agentKind }
+          : { capabilities: null, agentKind: null },
+      );
       setCapabilitiesLoading(false);
       setCapabilitiesError(null);
-    });
-    const cachedCapabilities = getCachedAgentCapabilities(capabilitiesCacheKey);
-    if (cachedCapabilities) {
-      setCapabilities(cachedCapabilities);
+    }));
+    const cachedMatch = getCachedHostCapabilitiesForDevice(deviceId, currentAgentKind, pluginEngineTask);
+    if (cachedMatch) {
+      setHostCapabilitiesState({
+        capabilities: cachedMatch.capabilities,
+        agentKind: cachedMatch.agentKind,
+      });
       setCapabilitiesLoading(false);
-      if (capabilitiesRefreshNonce === 0 && isAgentCapabilitiesFresh(capabilitiesCacheKey)) {
+      if (capabilitiesRefreshNonce === 0 && cachedMatch.fresh) {
         setCapabilitiesError(null);
         return () => {
           cancelled = true;
-          unsubscribe();
+          for (const unsubscribe of unsubscribes) unsubscribe();
         };
       }
     } else {
-      setCapabilities(null);
+      setHostCapabilitiesState({ capabilities: null, agentKind: null });
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void withTransientRemoteRetry(async () => {
-      await openLink(deviceId);
-      return maker.getCapabilities(currentAgentKind);
+    void loadHostCapabilitiesWithFallback({
+      preferredAgentKind: currentAgentKind,
+      pluginEngineTask,
+      fetchCapabilities: (agentKind) => {
+        let unwrappedError: unknown;
+        return withTransientRemoteRetry(async () => {
+          unwrappedError = undefined;
+          await openLink(deviceId);
+          attemptGeneration = getAgentCapabilitiesGeneration(deviceId);
+          try {
+            return await maker.getCapabilities(agentKind);
+          } catch (error) {
+            if (isAgentCapabilitiesSupersededError(error) && capabilitiesLoadSeqRef.current === seq) {
+              unwrappedError = error;
+              throw new Error('LINK_NOT_OPEN');
+            }
+            throw error;
+          }
+        }, { shouldRetry: () => !cancelled && capabilitiesLoadSeqRef.current === seq })
+          .catch((error) => {
+            throw unwrappedError ?? error;
+          });
+      },
+      normalize: normalizeMobileAgentCapabilities,
+      isCancelled: () => cancelled || capabilitiesLoadSeqRef.current !== seq,
+      shouldStopOnError: isTransientRemoteError,
     })
-      .then((result) => {
+      .then((outcome) => {
         if (capabilitiesLoadSeqRef.current !== seq) return;
-        const normalized = normalizeMobileAgentCapabilities(result);
-        if (normalized) {
-          commitAgentCapabilities(deviceId, currentAgentKind, generation, normalized, result);
-        } else {
-          if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
-          if (!cachedCapabilities) setCapabilities(null);
+        if (outcome.result) {
+          commitAgentCapabilities(
+            deviceId,
+            outcome.result.agentKind,
+            attemptGeneration,
+            outcome.result.capabilities,
+            outcome.result.raw,
+          );
+          return;
+        }
+        if (!isAgentCapabilitiesGenerationCurrent(deviceId, attemptGeneration)) return;
+        if (!cachedMatch) setHostCapabilitiesState({ capabilities: null, agentKind: null });
+        if (outcome.lastError) {
+          setCapabilitiesError(formatRemoteError(outcome.lastError));
+        } else if (outcome.unsupported) {
           setCapabilitiesError(t('session.common.capabilitiesUnsupported'));
         }
       })
-      .catch((err) => {
-        if (capabilitiesLoadSeqRef.current !== seq) return;
-        if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
-        if (!cachedCapabilities) setCapabilities(null);
-        setCapabilitiesError(formatRemoteError(err));
-      })
       .finally(() => {
-        if (
-          capabilitiesLoadSeqRef.current === seq
-          && isAgentCapabilitiesGenerationCurrent(deviceId, generation)
-        ) setCapabilitiesLoading(false);
+        if (capabilitiesLoadSeqRef.current === seq) setCapabilitiesLoading(false);
       });
     return () => {
       cancelled = true;
-      unsubscribe();
+      for (const unsubscribe of unsubscribes) unsubscribe();
     };
-  }, [capabilitiesRefreshNonce, currentAgentKind, deviceId, maker, openLink]);
+  }, [capabilitiesRefreshNonce, currentAgentKind, deviceId, maker, openLink, pluginEngineTask]);
 
   useEffect(() => {
     if (
       !deviceId
       || !currentSession
-      || !capabilities
+      || !hostCapabilities
       || agentSwitchIntent === null
       || supportsMobileSessionAgentSwitch(currentSession, capabilities)
     ) return;
     remoteSessionStore.applySessionPatch(deviceId, sessionId, { agentSwitchIntent: null });
-  }, [agentSwitchIntent, capabilities, currentSession, deviceId, sessionId]);
+  }, [agentSwitchIntent, capabilities, currentSession, deviceId, hostCapabilities, sessionId]);
 
   useEffect(() => {
     if (!deviceId || !sessionAgentSwitchSupported) {
@@ -4125,7 +4199,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let cancelled = false;
     setAlternateCapabilitiesAgentKind(targetAgentKind);
     const cacheKey = buildAgentCapabilitiesCacheKey(modelCapabilitiesDeviceId, targetAgentKind);
-    const generation = getAgentCapabilitiesGeneration(modelCapabilitiesDeviceId);
     const unsubscribe = subscribeAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, (next) => {
       if (cancelled) return;
       setAlternateCapabilitiesAgentKind(targetAgentKind);
@@ -4149,32 +4222,44 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setAlternateCapabilitiesLoading(true);
     }
     setAlternateCapabilitiesError(null);
+    let attemptGeneration = getAgentCapabilitiesGeneration(modelCapabilitiesDeviceId);
+    let unwrappedError: unknown;
     void withTransientRemoteRetry(async () => {
+      unwrappedError = undefined;
       await openLink(modelCapabilitiesDeviceId);
-      return loadComposerAgentCapabilities(targetAgentKind);
-    })
+      attemptGeneration = getAgentCapabilitiesGeneration(modelCapabilitiesDeviceId);
+      try {
+        return await loadComposerAgentCapabilities(targetAgentKind);
+      } catch (error) {
+        if (isAgentCapabilitiesSupersededError(error) && alternateCapabilitiesLoadSeqRef.current === seq) {
+          unwrappedError = error;
+          throw new Error('LINK_NOT_OPEN');
+        }
+        throw error;
+      }
+    }, { shouldRetry: () => alternateCapabilitiesLoadSeqRef.current === seq })
+      .catch((error) => {
+        throw unwrappedError ?? error;
+      })
       .then((result) => {
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, generation, normalized, result);
+          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, attemptGeneration, normalized, result);
         } else {
-          if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, generation)) return;
+          if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, attemptGeneration)) return;
           if (!cached) setAlternateCapabilities(null);
           setAlternateCapabilitiesError(t('session.common.capabilitiesUnsupported'));
         }
       })
       .catch((err) => {
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
-        if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, generation)) return;
+        if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, attemptGeneration)) return;
         if (!cached) setAlternateCapabilities(null);
         setAlternateCapabilitiesError(formatRemoteError(err));
       })
       .finally(() => {
-        if (
-          alternateCapabilitiesLoadSeqRef.current === seq
-          && isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, generation)
-        ) setAlternateCapabilitiesLoading(false);
+        if (alternateCapabilitiesLoadSeqRef.current === seq) setAlternateCapabilitiesLoading(false);
       });
     return () => {
       cancelled = true;
@@ -13533,26 +13618,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 scope: JSON.stringify([auth.user?.id, deviceId, 'pending-creation-recovery']),
                 catalogDeviceLabel: controlledComputerName || null,
                 agents: forkPickerAgents,
-                loadCapabilities: async (agent) => {
-                  const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agent) : null;
-                  const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
-                  if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
-                  const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
-                  if (deviceId) await openLink(deviceId);
-                  const raw = await maker.getCapabilities(agent);
-                  const result = normalizeMobileAgentCapabilities(raw);
-                  if (!result) throw new Error('Capabilities unavailable');
-                  if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
-                  return result;
-                },
+                loadCapabilities: (agent) => loadMobileAgentCapabilities({
+                  deviceId,
+                  agentKind: agent,
+                  openLink,
+                  getCapabilities: (kind) => maker.getCapabilities(kind as MobileSessionAgentKind),
+                }),
                 onSelect: async (config, source) => {
                   const remoteDeviceId = source?.deviceId ?? null;
+                  const targetCapDeviceId = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
+                    ? remoteDeviceId
+                    : deviceId;
                   const capabilitiesMaker = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
                     ? createMobileMakerTransport({ deviceId: remoteDeviceId, invoke })
                     : maker;
-                  const targetCapabilities = normalizeMobileAgentCapabilities(
-                    await capabilitiesMaker.getCapabilities(config.agent).catch(() => null),
-                  );
+                  const targetCapabilities = await loadMobileAgentCapabilities({
+                    deviceId: targetCapDeviceId,
+                    agentKind: config.agent,
+                    openLink,
+                    getCapabilities: (kind) => capabilitiesMaker.getCapabilities(kind as MobileSessionAgentKind),
+                  }).catch(() => null);
                   return applyPendingCreationModelUpdate((record) => {
                     const baseDraft = applyPluginEnginePick(record.creation!.draft, null);
                     const currentPermission = record.creation!.draft.pluginEngine?.permissionMode
@@ -13680,18 +13765,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               scope: JSON.stringify([auth.user?.id, deviceId, 'fork-history-handoff']),
               catalogDeviceLabel: controlledComputerName || null,
               agents: forkPickerAgents,
-              loadCapabilities: async agent => {
-                const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agent) : null;
-                const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
-                if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
-                const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
-                if (deviceId) await openLink(deviceId);
-                const raw = await maker.getCapabilities(agent);
-                const result = normalizeMobileAgentCapabilities(raw);
-                if (!result) throw new Error('Capabilities unavailable');
-                if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
-                return result;
-              },
+              loadCapabilities: (agent) => loadMobileAgentCapabilities({
+                deviceId,
+                agentKind: agent,
+                openLink,
+                getCapabilities: (kind) => maker.getCapabilities(kind as MobileSessionAgentKind),
+              }),
               onSelect: async (config, source) => forkRecovery.pick({
                 agentKind: config.agent, model: config.modelId, providerId: config.providerId,
                 agentDeviceId: source?.deviceId ?? null, effort: config.effort ?? '', fastMode: config.fast,
@@ -13732,19 +13811,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               warningNotice: boundByokNeedsReselection ? t('session.common.boundByokReselect')
                 : composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
               agents: sessionPickerAgents,
-              loadCapabilities: async (agent) => {
-                const targetDeviceId = modelCapabilitiesDeviceId;
-                const cacheKey = targetDeviceId ? buildAgentCapabilitiesCacheKey(targetDeviceId, agent) : null;
-                const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
-                if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
-                const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-                await openLink(targetDeviceId);
-                const raw = await loadComposerAgentCapabilities(agent);
-                const result = normalizeMobileAgentCapabilities(raw);
-                if (!result) throw new Error('Capabilities unavailable');
-                commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
-                return result;
-              },
+              loadCapabilities: (agent) => loadMobileAgentCapabilities({
+                deviceId: modelCapabilitiesDeviceId,
+                agentKind: agent,
+                openLink,
+                getCapabilities: (kind) => loadComposerAgentCapabilities(kind as MobileSessionAgentKind),
+              }),
               onSelect: (config, source) => selectUnifiedComposerModel(config, source, composerPickerCapabilities),
               ...(composerPluginEngineOptions ? { pluginEngines: composerPluginEngineOptions } : {}),
               ...(composerModelGroupOptions ? { modelGroups: composerModelGroupOptions } : {}),
@@ -13821,24 +13893,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               } : undefined,
               scope: JSON.stringify([auth.user?.id, collabWorkerDeviceId, 'orca-worker']),
               agents: collab.workerForm.pickerAgents,
-              loadCapabilities: async (agent) => {
-                const targetDeviceId = collabWorkerDeviceId;
-                if (targetDeviceId) {
-                  const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
-                  const cached = getCachedAgentCapabilities(cacheKey);
-                  if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
-                  const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-                  await openLink(targetDeviceId);
-                  const raw = await collab.workerForm.maker.getCapabilities(agent);
-                  const result = normalizeMobileAgentCapabilities(raw);
-                  if (!result) throw new Error('Capabilities unavailable');
-                  commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
-                  return result;
-                }
-                const result = normalizeMobileAgentCapabilities(await collab.workerForm.maker.getCapabilities(agent));
-                if (!result) throw new Error('Capabilities unavailable');
-                return result;
-              },
+              loadCapabilities: (agent) => loadMobileAgentCapabilities({
+                deviceId: collabWorkerDeviceId,
+                agentKind: agent,
+                openLink,
+                getCapabilities: (kind) => collab.workerForm.maker.getCapabilities(kind as MobileSessionAgentKind),
+              }),
               onSelect: collab.workerForm.modelPicker.select,
               ...(collab.workerForm.modelPicker.pluginEngines
                 ? { pluginEngines: collab.workerForm.modelPicker.pluginEngines }

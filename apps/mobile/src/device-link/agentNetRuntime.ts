@@ -151,7 +151,8 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
   resetMobileAgentNetMediaRoutes();
   currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
-  if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
+  if (options?.routeChanged) socket?.replaceRelayConnection();
+  else socket?.networkChanged({ resetWebRtcBackoff: false });
 }
 export function resetMobileAgentNetAfterSuspend(): void {
   mobileWebRtc?.suspend();

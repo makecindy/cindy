@@ -72,6 +72,30 @@ describe('model list pagination', () => {
     expect(result.complete).toBe(complete);
   });
 
+  const openRouter = 'https://openrouter.ai/api/v1/models';
+  const batch = { id: 'fast:batch', endpoints: ['/api/v1/batches'] };
+
+  it('counts filtered OpenRouter IDs towards the upstream total without offering batch models', async () => {
+    const page = { data: [{ id: 'fast' }, batch], total_count: 2, links: { next: null } };
+    const result = await collectModelDiscoveryPagesWithStatus(page, openRouter, async () => ({ data: [] }));
+    expect(result.models?.map(model => model.id)).toEqual(['fast']);
+    expect(result.complete).toBe(true);
+  });
+
+  it.each([
+    ['distinct IDs across pages', { id: 'other' }, 3, true, ['fast', 'other']],
+    ['a missing model', { id: 'other' }, 4, false, ['fast', 'other']],
+    ['a repeated batch ID', batch, 3, false, ['fast']],
+    ['an ID also listed for chat', { id: batch.id }, 3, false, ['fast', batch.id]],
+    ['an invalid record', { endpoints: batch.endpoints }, 3, false, ['fast']],
+  ] as const)('checks the OpenRouter total against unique catalog IDs: %s', async (_name, entry, total, complete, ids) => {
+    const first = { data: [{ id: 'fast' }, batch], next_cursor: 'page-two' };
+    const result = await collectModelDiscoveryPagesWithStatus(first, openRouter, async url =>
+      new URL(url).searchParams.has('cursor') ? { data: [entry], total_count: total } : { data: [] });
+    expect(result.complete).toBe(complete);
+    expect(result.models?.map(model => model.id)).toEqual(ids);
+  });
+
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {
     const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'] },
       'https://openrouter.ai/api/v1/models', async () => { throw new Error('offline'); });
