@@ -7717,6 +7717,188 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "task_inbox_observations": {
+      "name": "task_inbox_observations",
+      "columns": {
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "wait_id": {
+          "name": "wait_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "cleared_at": {
+          "name": "cleared_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "executor_id": {
+          "name": "executor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event_type": {
+          "name": "event_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "result": {
+          "name": "result",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "task_inbox_observations_session_id_sessions_id_fk": {
+          "name": "task_inbox_observations_session_id_sessions_id_fk",
+          "tableFrom": "task_inbox_observations",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "task_inbox_observations_session_id_wait_id_event_id_pk": {
+          "columns": [
+            "session_id",
+            "wait_id",
+            "event_id"
+          ],
+          "name": "task_inbox_observations_session_id_wait_id_event_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "task_inbox_waits": {
+      "name": "task_inbox_waits",
+      "columns": {
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "wait_id": {
+          "name": "wait_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "cleared_at": {
+          "name": "cleared_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "executor_id": {
+          "name": "executor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event_type": {
+          "name": "event_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "matched_event_id": {
+          "name": "matched_event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "task_inbox_waits_session_id_sessions_id_fk": {
+          "name": "task_inbox_waits_session_id_sessions_id_fk",
+          "tableFrom": "task_inbox_waits",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "task_inbox_waits_session_id_wait_id_pk": {
+          "columns": [
+            "session_id",
+            "wait_id"
+          ],
+          "name": "task_inbox_waits_session_id_wait_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "task_inbox_wait_state_check": {
+          "name": "task_inbox_wait_state_check",
+          "value": "(\"task_inbox_waits\".\"state\" = 'waiting' AND \"task_inbox_waits\".\"matched_event_id\" IS NULL) OR (\"task_inbox_waits\".\"state\" = 'matched' AND \"task_inbox_waits\".\"matched_event_id\" IS NOT NULL) OR \"task_inbox_waits\".\"state\" = 'cancelled'"
+        }
+      }
+    },
     "task_tags": {
       "name": "task_tags",
       "columns": {
