@@ -40,8 +40,8 @@ export function WinterCatArt({ skin }: { skin?: CatSkin | null }) {
   const belly = skin?.belly ?? white;
   const earFill = pattern === 'siamese' ? accent : fur;
   const pawFill = pattern === 'socks' ? belly : pattern === 'siamese' ? accent : fur;
-  const tuckedFill = pattern === 'socks' ? belly : pattern === 'siamese' ? accent : fur;
-  const hindFill = pattern === 'socks' ? belly : pattern === 'siamese' ? accent : fur;
+  const tuckedFill = pattern === 'siamese' ? accent : fur;
+  const hindFill = pattern === 'siamese' ? accent : fur;
   const pupilFill = skin ? '#1c1b21' : fur;
   const lightFur = Boolean(skin && isLightColor(skin.fur));
   const eyeStroke = lightFur ? '#5b535a' : white;
@@ -68,7 +68,7 @@ export function WinterCatArt({ skin }: { skin?: CatSkin | null }) {
       <g className="winter-cat-perched">
         <path className="winter-cat-flank" fill={fur} d={FLANK} />
         {pattern ? <g className="winter-skin-markings" clipPath={`url(#${flankClip})`} pointerEvents="none">
-          {pattern === 'tuxedo' || pattern === 'socks' ? <ellipse cx="44" cy="79" rx="11" ry="8" fill={belly} /> : null}
+          {pattern === 'tuxedo' ? <ellipse cx="44" cy="79" rx="11" ry="8" fill={belly} /> : null}
           {pattern === 'calico' ? <>
             <ellipse cx="44" cy="79" rx="10.5" ry="7.5" fill={belly} opacity=".95" />
             <path d="M14 76 C18 64 28 60 35 67 C40 73 36 84 26 85 C19 85 14 82 14 76 Z" fill={accent} opacity=".92" />
