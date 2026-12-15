@@ -176,8 +176,9 @@ interface OverloadProbationEntry {
 }
 
 interface CoolingScopeMeta {
-  recordedAt: number;
-  explicitReset: boolean;
+  recordedAt?: number;
+  explicitReset?: boolean;
+  dedicatedBucket?: string;
 }
 
 interface ReconcileUsageWindow {
@@ -594,12 +595,21 @@ function isFreshUsageTimestamp(updatedAt: unknown, now: number): updatedAt is nu
     && now - updatedAt <= PROVIDER_GROUP_USAGE_MAX_AGE_MS
     && updatedAt - now <= 60_000;
 }
+function dedicatedCodexBucketForScope(
+  usage: Usage | undefined,
+  scope: string,
+  now: number,
+): string | undefined {
+  if (!scope.startsWith('model:')) return undefined;
+  const entry = matchCodexBucketEntryForModel(usage?.codexUsage?.appServerBuckets, scope.slice('model:'.length), now);
+  return entry && !GENERIC_BUCKET_KEYS.has(entry[0]) ? entry[0] : undefined;
+}
 function liveCoolingUsageForScope(
   provider: SubscriptionProvider,
   usage: Usage | undefined,
-  previousUsage: Usage | undefined,
   scope: string,
   now: number,
+  requiredDedicatedBucket?: string,
 ): { updatedAt: number; liveWindows: ReconcileUsageWindow[] } | null {
   if (provider === 'anthropic') {
     const claudeUsage = usage?.claudeUsage;
@@ -639,10 +649,7 @@ function liveCoolingUsageForScope(
   if (!entry) return null;
   const [bucketKey, bucket] = entry;
   if (!isFreshUsageTimestamp(bucket.updatedAt, now)) return null;
-  const previousEntry = matchCodexBucketEntryForModel(previousUsage?.codexUsage?.appServerBuckets, modelId, now);
-  if (previousEntry && !GENERIC_BUCKET_KEYS.has(previousEntry[0]) && GENERIC_BUCKET_KEYS.has(bucketKey)) {
-    return null;
-  }
+  if (requiredDedicatedBucket && bucketKey !== requiredDedicatedBucket) return null;
   const liveWindows: ReconcileUsageWindow[] = [];
   for (const window of [bucket.primary, bucket.secondary]) {
     if (!window || typeof window.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) continue;
@@ -670,16 +677,28 @@ function reconcileCoolingWithUsage(
     const scopes = currentCooling(state.quotaCooling.get(key), now);
     const entries = Object.entries(scopes);
     if (!entries.length) continue;
-    const metaByScope = state.quotaCoolingMeta.get(key);
+    let metaByScope = state.quotaCoolingMeta.get(key);
     const cleared: string[] = [];
     for (const [scope, until] of entries) {
       if (!scope) continue;
-      const meta = metaByScope?.[scope];
-      if (meta && !meta.explicitReset) continue;
-      const resolved = liveCoolingUsageForScope(provider, usage, previousUsage, scope, now);
+      let meta = metaByScope?.[scope];
+      if (provider === 'openai') {
+        const observedDedicatedBucket = dedicatedCodexBucketForScope(usage, scope, now)
+          ?? dedicatedCodexBucketForScope(previousUsage, scope, now);
+        if (observedDedicatedBucket && meta?.dedicatedBucket !== observedDedicatedBucket) {
+          const nextMetaByScope = metaByScope ?? {};
+          meta = { ...meta, dedicatedBucket: observedDedicatedBucket };
+          nextMetaByScope[scope] = meta;
+          metaByScope = nextMetaByScope;
+          state.quotaCoolingMeta.set(key, nextMetaByScope);
+        }
+      }
+      const inSession = meta?.recordedAt !== undefined;
+      if (inSession && !meta?.explicitReset) continue;
+      const resolved = liveCoolingUsageForScope(provider, usage, scope, now, meta?.dedicatedBucket);
       if (!resolved || resolved.liveWindows.length === 0) continue;
-      const fresher = meta
-        ? usageReadStartedAt > meta.recordedAt && resolved.updatedAt > meta.recordedAt
+      const fresher = inSession
+        ? usageReadStartedAt > meta!.recordedAt! && resolved.updatedAt > meta!.recordedAt!
         : usageReadStartedAt >= state.quotaCoolingLoadedAt && resolved.updatedAt >= state.quotaCoolingLoadedAt;
       if (!fresher) continue;
       if (!resolved.liveWindows.every(window => 100 - window.usedPercent >= USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT)) {
@@ -690,12 +709,14 @@ function reconcileCoolingWithUsage(
       const matchedWindow = resolved.liveWindows.some(window =>
         window.resetAtMs !== null && Math.abs(until - window.resetAtMs) <= COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS,
       );
-      const windowAnchored = meta ? (longCooldown || matchedWindow) : longCooldown;
+      const windowAnchored = inSession ? (longCooldown || matchedWindow) : longCooldown;
       if (!windowAnchored) continue;
-      const expectsLongWindow = until - baseAt > FIVE_HOURS_MS + COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS;
-      if (!matchedWindow && !resolved.liveWindows.some(window => window.longWindow === expectsLongWindow)) {
-        continue;
-      }
+      const hasShortWindow = resolved.liveWindows.some(window => !window.longWindow);
+      const hasLongWindow = resolved.liveWindows.some(window => window.longWindow);
+      const hasCoveringWindows = until - baseAt > FIVE_HOURS_MS + COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS
+        ? hasLongWindow
+        : hasShortWindow && hasLongWindow;
+      if (!matchedWindow && !hasCoveringWindows) continue;
       cleared.push(scope);
     }
     if (!cleared.length) continue;
@@ -3964,10 +3985,14 @@ export async function acquireSubscriptionAccount(
       state.quotaCooling.set(key, trimmed);
       const prevMeta = state.quotaCoolingMeta.get(key) ?? {};
       const nextMeta: Record<string, CoolingScopeMeta> = {};
+      const cachedDedicatedBucket = provider === 'openai'
+        ? dedicatedCodexBucketForScope(state.cache.get(key)?.usage, scope, now)
+        : undefined;
       for (const keptScope of Object.keys(trimmed)) {
         if (keptScope === scope) {
           const previousExplicit = prevMeta[keptScope]?.explicitReset
             ?? previous > state.quotaCoolingLoadedAt + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+          const dedicatedBucket = cachedDedicatedBucket ?? prevMeta[keptScope]?.dedicatedBucket;
           nextMeta[keptScope] = {
             recordedAt: now,
             explicitReset: until > previous
@@ -3975,6 +4000,7 @@ export async function acquireSubscriptionAccount(
               : until === previous
                 ? hasExplicitReset || previousExplicit
                 : previousExplicit,
+            ...(dedicatedBucket ? { dedicatedBucket } : {}),
           };
         } else if (prevMeta[keptScope] !== undefined) {
           nextMeta[keptScope] = prevMeta[keptScope];

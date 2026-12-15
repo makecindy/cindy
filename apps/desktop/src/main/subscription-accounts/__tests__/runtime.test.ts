@@ -11750,12 +11750,11 @@ describe('subscription bindings at smart route source changes', () => {
       mode = 'five-hour-only';
       vi.advanceTimersByTime(1_000);
       await refreshSubscriptionPool('anthropic', true);
-      expect(h.clearCooling).toHaveBeenCalledWith('anthropic', 'default', ['claude:opus']);
+      expect(h.clearCooling).not.toHaveBeenCalled();
       expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:fable', sevenDayResetMs);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:opus', twoHourResetMs);
       expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:sonnet');
 
-      h.clearCooling.mockClear();
-      expect(lease!.observeFailure({ sdkError: 'rate_limit', usageResetAt: twoHourResetMs }, 'claude-opus-5-5', 'run')).toBe(true);
       mode = 'seven-day-only';
       vi.advanceTimersByTime(1_000);
       await refreshSubscriptionPool('anthropic', true);
@@ -11777,7 +11776,7 @@ describe('subscription bindings at smart route source changes', () => {
     }
   });
 
-  it('reconciles Codex cooling across profile peers while isolating exhausted and omitted model-specific buckets', async () => {
+  it('reconciles Codex cooling across profile peers while isolating exhausted and repeatedly omitted model-specific buckets', async () => {
     vi.useFakeTimers();
     try {
       const now = Date.now();
@@ -11804,7 +11803,7 @@ describe('subscription bindings at smart route source changes', () => {
           },
         },
       };
-      let includeSparkBucket = true;
+      let sparkState: 'exhausted' | 'omitted' | 'recovered' = 'exhausted';
       h.usage.mockImplementation(async () => ({
         codexUsage: {
           appServerBuckets: {
@@ -11815,12 +11814,12 @@ describe('subscription bindings at smart route source changes', () => {
               primary: { usedPercent: 15, windowMinutes: 300, resetsAt: fiveHourResetSec },
               secondary: { usedPercent: 20, windowMinutes: 10080, resetsAt: weekResetSec },
             },
-            ...(includeSparkBucket ? {
+            ...(sparkState !== 'omitted' ? {
               codex_spark: {
                 limitId: 'codex_spark',
                 limitName: 'gpt-6-spark',
                 updatedAt: Date.now(),
-                primary: { usedPercent: 100, windowMinutes: 300, resetsAt: fiveHourResetSec },
+                primary: { usedPercent: sparkState === 'exhausted' ? 100 : 10, windowMinutes: 300, resetsAt: fiveHourResetSec },
                 secondary: { usedPercent: 20, windowMinutes: 10080, resetsAt: weekResetSec },
               },
             } : {}),
@@ -11839,13 +11838,22 @@ describe('subscription bindings at smart route source changes', () => {
       expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6-spark')).toBe(true);
 
       h.clearCooling.mockClear();
-      includeSparkBucket = false;
+      sparkState = 'omitted';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        vi.advanceTimersByTime(1_000);
+        await refreshSubscriptionPool('openai', true);
+        expect(h.clearCooling).not.toHaveBeenCalled();
+        expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({
+          'model:gpt-6-spark': weekResetMs,
+        });
+      }
+
+      sparkState = 'recovered';
       vi.advanceTimersByTime(1_000);
       await refreshSubscriptionPool('openai', true);
-      expect(h.clearCooling).not.toHaveBeenCalled();
-      expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({
-        'model:gpt-6-spark': weekResetMs,
-      });
+      expect(h.clearCooling).toHaveBeenCalledWith('openai', 'alias', ['model:gpt-6-spark']);
+      expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toBeUndefined();
+      expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6-spark')).toBe(false);
     } finally {
       vi.useRealTimers();
     }
