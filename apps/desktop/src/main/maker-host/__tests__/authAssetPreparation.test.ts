@@ -3,6 +3,8 @@ import { PreparationCache } from '../preparation-cache.js';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { configureUserDataDir } from '../../userDataPath.js';
+import { createSharedGlobalSkillsPreparation } from '../sharedGlobalSkillsPreparationCore.js';
 
 const state = vi.hoisted(() => ({
   owner: { dataOwnerId: 'a', generation: 1, mode: 'cloud' },
@@ -79,6 +81,36 @@ beforeEach(() => {
 });
 
 describe('asset preparation boundaries', () => {
+  it('invalidates isolated preparation from the private manifest rather than the formal manifest', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-private-skill-fingerprint-'));
+    const profile = path.join(root, 'isolated-profile');
+    const privateManifest = path.join(profile, 'system-skills', '.cindy-system-skills.json');
+    const formalManifest = path.join(root, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+    mkdirSync(path.dirname(privateManifest), { recursive: true });
+    mkdirSync(path.dirname(formalManifest), { recursive: true });
+    writeFileSync(privateManifest, 'private-1');
+    writeFileSync(formalManifest, 'formal-1');
+    configureUserDataDir(profile, { isolated: true });
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    const preparation = createSharedGlobalSkillsPreparation({
+      preparationScope: () => ({ key: 'isolated', ownerId: 'a', current: () => true }),
+      bundledSystemSkillsRoot: () => 'unused-bundle', userDataDir: () => profile, appDataDir: () => root,
+    });
+    try {
+      await preparation.ensureSharedGlobalSkills();
+      expect(state.builtIns).toHaveBeenCalledTimes(1);
+      writeFileSync(formalManifest, 'formal-2-longer');
+      await preparation.ensureSharedGlobalSkills();
+      expect(state.builtIns).toHaveBeenCalledTimes(1);
+      writeFileSync(privateManifest, 'private-2-longer');
+      await preparation.ensureSharedGlobalSkills();
+      expect(state.builtIns).toHaveBeenCalledTimes(2);
+    } finally {
+      configureUserDataDir(path.join(root, 'inactive'));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('projects skills and instructions from each linked profile to its own private home', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-linked-codex-assets-'));
     const { prepareCodexGlobalSkillsLinks } = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');

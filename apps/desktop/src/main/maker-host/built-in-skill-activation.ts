@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills';
+import { isIsolatedUserDataDir } from '../userDataPath.js';
 const ACTIVE_BUNDLE_LINK = '.active';
 const VERSIONS_DIRECTORY = '.versions';
 function normalizeForCompare(value: string): string {
@@ -26,6 +27,12 @@ export function sharedBuiltInSkillsRoot(appDataDir: string): string {
   return path.join(appDataDir, 'Cindy', 'shared-system-skills');
 }
 
+export function resolveBuiltInSkillsRoot(userDataDir: string, appDataDir?: string): string {
+  return appDataDir && !isIsolatedUserDataDir(userDataDir)
+    ? sharedBuiltInSkillsRoot(appDataDir)
+    : builtInSkillsRoot(userDataDir);
+}
+
 export function canonicalBuiltInSkillActivationPath(
   source: string,
   userDataDir: string,
@@ -36,7 +43,7 @@ export function canonicalBuiltInSkillActivationPath(
   const bundleRoot = path.dirname(source);
   const managedRoots = [
     builtInSkillsRoot(userDataDir),
-    ...(appDataDir ? [sharedBuiltInSkillsRoot(appDataDir)] : []),
+    resolveBuiltInSkillsRoot(userDataDir, appDataDir),
   ];
   if (
     path.basename(bundleRoot) === ACTIVE_BUNDLE_LINK

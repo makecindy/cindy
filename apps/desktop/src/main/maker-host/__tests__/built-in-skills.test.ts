@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 import { scanAllSkills } from '../../skillhub/scanner';
 import { FORGE_GUIDE } from '../../cindy-brain/forgeGuide';
+import { configureUserDataDir } from '../../userDataPath';
 
 vi.mock('../../skillhub/customizationScanHost', async () => {
   const { buildSkillList } = await import('../../skillhub/skillListProjection');
@@ -104,10 +105,58 @@ async function prepareAndProjectBuiltInSkills(
 
 afterEach(() => {
   vi.restoreAllMocks();
+  configureUserDataDir(path.join(os.tmpdir(), 'cindy-built-in-skills-unconfigured'));
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
 describe('built-in Skills', () => {
+  it('keeps an isolated newer bundle private while formal profiles continue sharing', async () => {
+    const input = fixture();
+    const formal = await prepareBuiltInSkills({ ...input, bundleVersion: 402 });
+    const manifestPath = path.join(input.appDataDir, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+    const formalManifest = fs.readFileSync(manifestPath, 'utf8');
+    const formalBytes = fs.readFileSync(path.join(formal.descriptors[0]!.absolutePath, 'SKILL.md'), 'utf8');
+    const isolatedUserData = path.join(input.appDataDir, 'Cindy-dev2-review');
+    await prepareBuiltInSkills({ ...input, userDataDir: isolatedUserData, bundleVersion: 402 });
+    configureUserDataDir(isolatedUserData, { isolated: true });
+    fs.appendFileSync(path.join(input.source, 'SKILL.md'), '\nPrivate development bytes\n');
+    const isolated = await prepareBuiltInSkills({ ...input, userDataDir: isolatedUserData, bundleVersion: 406 });
+    expect(isolated.projectionSafe).toBe(true);
+    expect(isolated.warnings).toEqual([]);
+    expect(fs.readFileSync(manifestPath, 'utf8')).toBe(formalManifest);
+    expect(builtInSkillDescriptors(isolatedUserData, input.appDataDir)).toEqual(isolated.descriptors);
+    await expect(builtInSkillDescriptorsAsync(isolatedUserData, input.appDataDir)).resolves.toEqual(isolated.descriptors);
+    for (const descriptor of isolated.descriptors) {
+      expect(descriptor.absolutePath.startsWith(path.join(isolatedUserData, 'system-skills') + path.sep)).toBe(true);
+      expect(fs.realpathSync(descriptor.nativeClaudePath)).toBe(fs.realpathSync(descriptor.absolutePath));
+    }
+    expect(fs.readFileSync(path.join(isolated.descriptors[0]!.absolutePath, 'SKILL.md'), 'utf8')).toContain('Private development bytes');
+    const older = await prepareBuiltInSkills({ ...input, userDataDir: isolatedUserData, bundleVersion: 402 });
+    expect(older.warnings).toContain('kept built-in Skill bundle 406; this build only carries older bundle 402');
+    configureUserDataDir(input.userDataDir);
+    fs.writeFileSync(path.join(input.source, 'SKILL.md'), formalBytes);
+    const resumed = await prepareBuiltInSkills({ ...input, bundleVersion: 402 });
+    expect(resumed.warnings).toEqual([]);
+    expect(resumed.descriptors).toEqual(formal.descriptors);
+    const otherProfile = path.join(input.appDataDir, 'CindyGlobal');
+    const shared = await prepareBuiltInSkills({ ...input, userDataDir: otherProfile, bundleVersion: 402 });
+    expect(shared.descriptors.map(d => d.absolutePath)).toEqual(formal.descriptors.map(d => d.absolutePath));
+    expect(fs.readFileSync(manifestPath, 'utf8')).toBe(formalManifest);
+  });
+
+  it('does not migrate global formal links from an isolated runtime', async () => {
+    const input = fixture();
+    const formal = await prepareBuiltInSkills({ ...input, bundleVersion: 402 });
+    const globalLink = path.join(input.homeDir, '.agents', 'skills', formal.descriptors[0]!.name);
+    fs.mkdirSync(path.dirname(globalLink), { recursive: true });
+    fs.symlinkSync(formal.descriptors[0]!.absolutePath, globalLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const target = fs.readlinkSync(globalLink);
+    const isolatedUserData = path.join(input.appDataDir, 'Cindy-dev2-links');
+    configureUserDataDir(isolatedUserData, { isolated: true });
+    await expect(migrateBuiltInGlobalSkillLinks({ ...input, userDataDir: isolatedUserData })).resolves.toEqual([]);
+    expect(fs.readlinkSync(globalLink)).toBe(target);
+  });
+
   it('ships the theme creator and its verification resources through the managed bundle', async () => {
     const input = fixture();
     const result = await prepareBuiltInSkills({

@@ -1,4 +1,4 @@
-import { builtInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { builtInSkillsRoot, resolveBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -94,7 +94,7 @@ export function isCindyLearnSkillEnabledForListing(descriptors: readonly { name:
   const disabled = readDisabledSkillPathsForListing();
   return ![
     path.join(builtInSkillsRoot(getUserDataDir()), BUILT_IN_LEARN_SKILL_NAME),
-    path.join(sharedBuiltInSkillsRoot(getAppDataDir()), BUILT_IN_LEARN_SKILL_NAME),
+    path.join(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()), BUILT_IN_LEARN_SKILL_NAME),
   ].some((value) => disabled.includes(process.platform === 'win32' ? value.toLowerCase() : value));
 }
 
@@ -110,7 +110,7 @@ export function isCindyLearnSkillEnabled(): boolean {
 }
 
 export function isCindyLearnSkillEnabledForCommandListing(): boolean {
-  const source = path.join(sharedBuiltInSkillsRoot(getAppDataDir()), '.active', BUILT_IN_LEARN_SKILL_NAME);
+  const source = path.join(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()), '.active', BUILT_IN_LEARN_SKILL_NAME);
   return !readDisabledSkillPathsForListing().includes(skillActivationKey(source));
 }
 

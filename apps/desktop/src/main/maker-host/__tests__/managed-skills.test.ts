@@ -28,7 +28,6 @@ vi.mock('../../authBoundaryQuarantine.js', () => ({
     work(),
 }));
 vi.mock('../built-in-skills.js', () => ({
-  sharedBuiltInSkillsRoot: (root: string) => path.join(root, 'shared-system-skills'),
   builtInSkillDescriptorsAsync: async () => [
     { name: 'learn', absolutePath: path.join(state.root, 'shared-system-skills', 'skills', 'learn') },
   ],
@@ -69,6 +68,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   ],
 }));
 import {
+  cindyManagedSkillRoots,
   listCindyManagedSkills,
   prepareCindyCodexSkills,
   markCindyOfficialSkills,
@@ -111,6 +111,13 @@ afterEach(async () => {
 });
 
 describe('Cindy managed skill catalog', () => {
+  it('uses the private root for isolated managed projections without trusting the formal root', async () => {
+    configureUserDataDir(state.root, { isolated: true });
+    await expect(cindyManagedSkillRoots()).resolves.toEqual([state.root, path.join(state.root, 'system-skills')]);
+    configureUserDataDir(state.root);
+    await expect(cindyManagedSkillRoots()).resolves.toEqual([state.root, path.join(state.root, 'Cindy', 'shared-system-skills')]);
+  });
+
   it('attests official sources by resolved path, never a skill name or supplied flag', async () => {
     let skills = await listCindyManagedSkills();
     expect(skills.map(skill => skill.cindyOfficial)).toEqual([true, false]);

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-preferences-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-preferences-')));
 configureAppDataDir(root);
 configureUserDataDir(root);
 vi.mock('electron', () => ({ app: { getPath: () => root } }));
@@ -27,6 +27,32 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
+  it('keeps isolated Learn activation attached to its private bundle', async () => {
+    const profile = path.join(root, 'isolated-profile');
+    configureUserDataDir(profile, { isolated: true });
+    const builtIns = await import('../../maker-host/built-in-skills');
+    const prefs = await import('../activationPreferences');
+    try {
+      const prepared = await builtIns.prepareBuiltInSkills({
+        userDataDir: profile, appDataDir: root, homeDir: path.join(root, 'fixture-home'), bundledRoot: path.join(root, 'bundled'),
+        withSharedMutation: async (_names, operation) => operation(),
+      });
+      expect(prepared.projectionSafe).toBe(true);
+      const learn = prepared.descriptors.find(d => d.name === 'learn')!;
+      expect(prefs.skillActivationKey(learn.absolutePath)).toBe(prefs.skillActivationKey(path.join(profile, 'system-skills', 'learn')));
+      await prefs.setCindySkillEnabled(learn.absolutePath, false);
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(false);
+      expect(prefs.isCindyLearnSkillEnabledForListing(prepared.descriptors)).toBe(false);
+      expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(false);
+      expect(prefs.readDisabledSkillPaths(prepared.descriptors)).toContain(learn.nativeClaudePath);
+      await prefs.setCindySkillEnabled(learn.absolutePath, true);
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
+      expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(true);
+    } finally {
+      configureUserDataDir(root);
+    }
+  });
+
   it('uses a verified listing snapshot while still reading current activation preferences', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);

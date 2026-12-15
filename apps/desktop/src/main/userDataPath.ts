@@ -2,11 +2,22 @@ import path from 'node:path';
 import { recordApprovedUserDataRoot } from './utils/approvedUserDataRoot.js';
 
 let configuredUserDataDir: string | null = null;
+let configuredUserDataIsolated = false;
 
-export function configureUserDataDir(dir: string): void {
+export function configureUserDataDir(dir: string, options: { isolated?: boolean } = {}): void {
   if (!dir) throw new Error('userData directory must not be empty');
   configuredUserDataDir = dir;
+  configuredUserDataIsolated = options.isolated === true;
   recordApprovedUserDataRoot(dir);
+}
+
+export function isIsolatedUserDataDir(dir: string): boolean {
+  if (!configuredUserDataIsolated || !configuredUserDataDir) return false;
+  const normalize = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(dir) === normalize(configuredUserDataDir);
 }
 
 export function getUserDataDir(): string {
