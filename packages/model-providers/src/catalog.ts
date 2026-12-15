@@ -4,7 +4,7 @@ import { mimoPresetName } from './mimoPresentation.js';
 import { validModelMetadata } from './modelMetadataLayers.js';
 import { parseModelRegistry } from './modelAccessValidator.js';
 
-import { PI_MODEL_APIS, PI_REASONING_EFFORTS } from './types.js';
+import { isProviderVideoApi, PI_MODEL_APIS, PI_REASONING_EFFORTS } from './types.js';
 import type {
   Catalog,
   Provider,
@@ -527,6 +527,8 @@ function isValidPreset(v: unknown): v is ProviderPreset {
       return false;
     }
     if (r.supportsImageGeneration === true && agent !== 'codex') return false;
+    if (r.imageApi !== undefined && r.imageApi !== 'openai-images') return false;
+    if (r.videoApi !== undefined && !isProviderVideoApi(r.videoApi)) return false;
     const defaultWireProtocol = r.wireProtocol ?? (agent === 'codex' ? 'openai-responses' : undefined);
     const hasResponsesRoute =
       defaultWireProtocol === 'openai-responses' ||

@@ -1,5 +1,6 @@
 import { pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
 import {
+  isAuthoritativeOrderRuntime,
   mergeDiscoveredRuntimeModels,
   validModelMetadata,
   type DiscoveredModel,
@@ -773,7 +774,8 @@ export function mergeDiscoveredModelsIntoConfig(
 ): CustomProviderConfig | null {
   const rt = config.runtimes[agent];
   if (!rt) return null;
-  const models = mergeDiscoveredRuntimeModels(rt.models, discovered);
+  const authoritativeOrder = isAuthoritativeOrderRuntime(rt, config.id, discovered);
+  const models = mergeDiscoveredRuntimeModels(rt.models, discovered, false, { authoritativeOrder });
   return JSON.stringify(models) === JSON.stringify(rt.models)
     ? null
     : {

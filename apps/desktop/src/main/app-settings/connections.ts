@@ -1,12 +1,14 @@
 import { clearGlmFlashDiscovery, hasGlmFlashDiscovery } from '../../shared/glmRealtimeDiscovery.js';
 import { randomUUID } from 'node:crypto';
 import {
+  isAuthoritativeOrderRuntime,
   isLoopbackProviderUrl,
   mergeDiscoveredRuntimeModels,
   runtimeCustomProviderId,
   type AgentKind,
   type CustomProviderConfig,
 } from '@cindy/model-providers';
+import { CANONICAL_MAGPIE_PROVIDER_ID } from '../../shared/magpieIdentity.js';
 import type { AppModelsRequest } from '@cindy/mcps';
 import type { registerProviderHandlers } from '../maker-ipc/providerHandlers.js';
 import { validateCustomProviderConfig } from '../maker-host/custom-provider-store.js';
@@ -107,19 +109,37 @@ export async function manageProviderConnection(
         })),
       };
     }
+    const existingMagpie = preset?.id === CANONICAL_MAGPIE_PROVIDER_ID
+      ? await api.get(CANONICAL_MAGPIE_PROVIDER_ID)
+      : null;
+    await guard();
+    const id = existingMagpie?.id ?? (
+      preset?.id === CANONICAL_MAGPIE_PROVIDER_ID
+        ? CANONICAL_MAGPIE_PROVIDER_ID
+        : `api-${randomUUID().slice(0, 32)}`
+    );
+    const mergedRuntimes: CustomProviderConfig['runtimes'] = existingMagpie
+      ? Object.fromEntries(
+          Object.entries({ ...existingMagpie.runtimes, ...runtimes }).map(([agent, rt]) => {
+            if (!rt) return [agent, rt];
+            const prev = existingMagpie.runtimes[agent as AgentKind];
+            return [agent, { ...prev, ...rt, models: rt.models.length > 0 ? rt.models : (prev?.models ?? []) }];
+          }),
+        )
+      : runtimes;
     const config: CustomProviderConfig = {
-      id: `api-${randomUUID().slice(0, 32)}`,
+      id,
       name: change.name,
       auth: { method: authMethod },
-      runtimes,
+      runtimes: mergedRuntimes,
     };
     if (!validateCustomProviderConfig(config).ok) throw new Error('Invalid connection');
-    const busy = api.checkHostChange(config, null);
+    const busy = api.checkHostChange(config, existingMagpie);
     if (busy && !interrupt) return busyReceipt(busy);
     const keys: Partial<Record<AgentKind, string>> = {};
     try {
       const groups = new Map<string, AgentKind[]>();
-      for (const [agent, runtime] of Object.entries(runtimes)) {
+      for (const [agent, runtime] of Object.entries(mergedRuntimes)) {
         if (!runtime) continue;
         const endpoints = [
           ...new Set([runtime.baseUrl, runtime.modelsUrl].filter((url): url is string => !!url)),
@@ -140,7 +160,9 @@ export async function manageProviderConnection(
         for (const agent of agents) keys[agent] = value;
       }
       await guard();
-      const result = await api.create(config, keys, guard, interrupt);
+      const result = existingMagpie
+        ? await api.update(existingMagpie, keys, guard, () => config, interrupt)
+        : await api.create(config, keys, guard, interrupt);
       await guard();
       return {
         ...result,
@@ -261,6 +283,8 @@ export async function manageProviderConnection(
         : mergeDiscoveredRuntimeModels(
           fetched?.glmFlashProbe === 'unavailable' ? runtime.models.map(clearGlmFlashDiscovery) : runtime.models,
           fetched?.models ?? [],
+          false,
+          { authoritativeOrder: isAuthoritativeOrderRuntime(runtime, current.id, fetched?.models) },
         );
     return {
       ...current,

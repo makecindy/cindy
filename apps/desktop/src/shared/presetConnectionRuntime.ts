@@ -25,6 +25,8 @@ export function presetConnectionRuntime(
     ...(agent === 'codex' && rt.supportsImageGeneration === true
       ? { supportsImageGeneration: true }
       : {}),
+    ...(rt.imageApi ? { imageApi: rt.imageApi } : {}),
+    ...(rt.videoApi ? { videoApi: rt.videoApi } : {}),
     ...(rt.headers ? { headers: rt.headers } : {}),
     ...(rt.modelsUrl ? { modelsUrl: rt.modelsUrl } : {}),
     ...(rt.piCatalogProviderId ? { piCatalogProviderId: rt.piCatalogProviderId } : {}),

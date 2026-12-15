@@ -31,6 +31,11 @@ import {
   configuredPresetAgents,
 } from '../../shared/piRuntimeInitialization.js';
 import { presetConnectionRuntime } from '../../shared/presetConnectionRuntime.js';
+import {
+  CANONICAL_MAGPIE_PROVIDER_ID,
+  findExistingMagpieProvider,
+  isMagpieProviderConfig,
+} from '../../shared/magpieIdentity.js';
 import type {
   LocalProviderImportItem,
   LocalProviderSource,
@@ -887,6 +892,19 @@ function resolveDraft(
     if (!provider || !canUpdate(draft, provider)) fail('selected connection is not compatible');
     return { action: 'update', providerId: provider.id, existingProviderName: provider.name };
   }
+  if (isMagpieProviderConfig(draft.config)) {
+    const existingMagpie = findExistingMagpieProvider(
+      providers,
+      Object.values(draft.config.runtimes).map((rt) => rt?.baseUrl),
+    );
+    if (existingMagpie && canUpdate(draft, existingMagpie)) {
+      return {
+        action: 'update',
+        providerId: existingMagpie.id,
+        existingProviderName: existingMagpie.name,
+      };
+    }
+  }
   if (providers.some((provider) => provider.id === draft.config.id))
     fail('new connection ID is already in use');
   return { action: 'create', providerId: draft.config.id };
@@ -917,7 +935,10 @@ function materializePreset(record: DraftRecord, presets: readonly ProviderPreset
     draft.keys[agent] = draft.presetApiKey!;
   }
   if (!Object.keys(runtimes).length) fail('preset has no supported runtimes');
-  draft.config = { id: draft.config.id, name: preset.name, runtimes };
+  const nextId = preset.id === CANONICAL_MAGPIE_PROVIDER_ID
+    ? CANONICAL_MAGPIE_PROVIDER_ID
+    : draft.config.id;
+  draft.config = { id: nextId, name: preset.name, runtimes };
   delete draft.presetId;
   delete draft.presetApiKey;
 }

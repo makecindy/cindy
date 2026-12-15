@@ -480,13 +480,33 @@ export interface DiscoveredModel {
   discoveredCost?: import("./types.js").ModelCost;
   discoveredMetadata?: ModelMetadata;
 }
+export interface MergeDiscoveredRuntimeModelsOptions {
+  authoritativeOrder?: boolean;
+}
+
+export function isAuthoritativeOrderRuntime(
+  runtime: Pick<import("./types.js").CustomProviderRuntimeConfig, "catalogPresetId" | "models">,
+  providerId?: string,
+  discovered?: readonly DiscoveredModel[],
+): boolean {
+  if (providerId === "magpie" || runtime.catalogPresetId === "magpie") return true;
+  if (discovered?.some((model) => model.discoveredSource?.kind === "magpie")) return true;
+  return (
+    runtime.models.length > 0 &&
+    runtime.models.every((model) => model.discoveredSource?.kind === "magpie")
+  );
+}
+
 export function mergeDiscoveredRuntimeModels(
   existing: readonly import("./types.js").ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   hideNew = false,
+  options?: MergeDiscoveredRuntimeModelsOptions,
 ) {
   const models = existing.map((model) => ({ ...model }));
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
+  const reconciled: import("./types.js").ProviderRuntimeModelConfig[] = [];
+  const authoritativeOrder = options?.authoritativeOrder === true;
   const seen = new Set<string>();
   for (const model of discovered) {
     if (!model.id || !model.name || seen.has(model.id)) continue;
@@ -512,8 +532,8 @@ export function mergeDiscoveredRuntimeModels(
         discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
       delete discoveredMetadata.contextWindowMax;
     }
-    if (index < 0)
-      added.push({
+    if (index < 0) {
+      const created: import("./types.js").ProviderRuntimeModelConfig = {
         id: model.id,
         name: model.name,
         ...accountCapabilities,
@@ -523,10 +543,12 @@ export function mergeDiscoveredRuntimeModels(
         discoveredMetadata,
         ...(model.discoveredCost ? { discoveredCost: model.discoveredCost } : {}),
         ...(hideNew ? { defaultEnabled: false } : {}),
-      });
-    else {
+      };
+      if (authoritativeOrder) reconciled.push(created);
+      else added.push(created);
+    } else {
       const { discoveredCost: _staleCost, ...existingModel } = models[index];
-      models[index] = {
+      const updated: import("./types.js").ProviderRuntimeModelConfig = {
         ...existingModel,
         ...accountCapabilities,
         discoveredSource: model.discoveredSource,
@@ -536,9 +558,11 @@ export function mergeDiscoveredRuntimeModels(
         discoveredMetadata,
         ...(model.discoveredCost ? { discoveredCost: model.discoveredCost } : {}),
       };
+      models[index] = updated;
+      if (authoritativeOrder) reconciled.push(updated);
     }
   }
-  return [...added, ...models];
+  return authoritativeOrder ? reconciled : [...added, ...models];
 }
 
 export function runtimeUserModelMetadata(
