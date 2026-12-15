@@ -329,6 +329,23 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.setXCompanion).not.toHaveBeenCalled();
   });
 
+  it('never leaks shared projects or pointer into companion mode even when official bots are enabled', async () => {
+    ipc.get.mockResolvedValue({
+      hook: {
+        ...BASE_HOOK,
+        enabled: true,
+        status: 'connected',
+        workspaces: { cindy: '/code/cindy' },
+        feishu: { ...BASE_HOOK.feishu, enabled: true, status: 'connected' },
+        x: { ...BASE_HOOK.x, url: 'wss://x.example.test', enabled: true, status: 'connected', companionBotId: null },
+      },
+    });
+    render(<HookConnectionsSection companion={{ id: 'bot-fixture', name: 'Fixture' }} />);
+    await screen.findByRole('button', { name: 'bots.channels.officialX.bind' });
+    expect(screen.queryByText('settings.remoteControl.hook.form.workspacesCardTitle')).toBeNull();
+    expect(screen.queryByText('settings.remoteControl.hook.form.sharedSettingsPointer')).toBeNull();
+  });
+
   it('项目与模型区块整页只有一处, 不随开启的机器人数量重复', async () => {
     ipc.get.mockResolvedValue({
       hook: {

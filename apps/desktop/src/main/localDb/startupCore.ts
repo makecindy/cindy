@@ -62,6 +62,7 @@ function applyPragmas(db: Database.Database): void {
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
+  db.pragma('analysis_limit = 1000');
 }
 
 export async function openOwnerDatabase(

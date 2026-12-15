@@ -28,6 +28,7 @@ const m = vi.hoisted(() => {
   return {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
     offlineEnabled: false, offlineReady: false,
+    localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
@@ -94,7 +95,13 @@ vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
-  getLocalAsrService: () => ({ supported: true, isReady: () => m.offlineReady, cancelDownload: m.cancelOfflineDownload, releaseEngine: m.releaseOfflineEngine }),
+  getLocalAsrService: () => ({
+    supported: true,
+    isReady: () => m.offlineReady,
+    cancelDownload: m.cancelOfflineDownload,
+    releaseEngine: m.releaseOfflineEngine,
+    ...(m.localEngine ? { getEngine: () => m.localEngine } : {}),
+  }),
 }));
 vi.mock('../../windowsTaskbarNative.js', () => ({
   getSystemOutputMuted: async () => m.muted,
@@ -160,6 +167,7 @@ beforeEach(() => {
   m.boundary = false;
   m.offlineEnabled = false;
   m.offlineReady = false;
+  m.localEngine = null;
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
@@ -221,6 +229,31 @@ describe('registered main dictation lifecycle (#6656)', () => {
     warmup.connect.resolve();
     expect((await starting).ok).toBe(true);
     expect(m.providers).toHaveLength(1);
+  });
+  it('runs ready local SenseVoice in parallel with a claimed prewarmed cloud chain', async () => {
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    m.localEngine = {
+      warm: vi.fn(async () => {}),
+      transcribe: vi.fn(async () => '本地实时兜底文本'),
+    };
+    const warmup = plan();
+    warmup.disposed.resolve();
+    await prewarmVoiceInputProvider({ pressTriggered: true, refinementEnabled: false });
+    await warmup.started.promise;
+    expect(m.providers[0]?.candidates?.map((candidate) => candidate.kind)).toEqual([
+      'litellm-volcengine-sauc-asr',
+    ]);
+
+    const event = windowEvent();
+    const result = await start(event);
+    expect(result.ok).toBe(true);
+    expect(m.providers).toHaveLength(1);
+    expect(m.localEngine.warm).toHaveBeenCalledOnce();
+
+    warmup.connect.resolve();
+    await invoke('cancel', event);
+    expect(m.providers[0]?.dispose).toHaveBeenCalledOnce();
   });
   it.each([false, true])('dispatches refinement after delayed flush only when not cancelled (%s)', async cancelled => {
     const refine = vi.spyOn(DictationRefiner.prototype, 'refine').mockResolvedValue({

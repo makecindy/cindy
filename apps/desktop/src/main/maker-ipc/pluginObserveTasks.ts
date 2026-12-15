@@ -1,11 +1,11 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getSessionListActivityAt, type SessionRightStatus } from '@cindy/maker-shared/session-activity';
 import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
-import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { botSessionLinks, orcaTeams, orcaWorkers, recentWorkdirs, sessions } from '../localDb/schema.js';
 import { pluginObservableSessionFilter, pluginSessionStatusFilter, selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
-import { listRecentWorkdirs } from '../localDb/ipc/recentWorkdirsCore.js';
+import { dirExists, listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import type { PluginObserveTask, PluginObserveTaskStatus, PluginSessionStatus } from '../../shared/pluginObserve.js';
 import { createCanonicalSessionRightStatusBatchReader, type PersistedSidebarActivityFacts, type ReadSessionActivityFlags } from './sessionActivityProjection.js';
@@ -42,11 +42,41 @@ function captureObserveRead() {
   return { snapshot, db: snapshot.client.drizzle, assertCurrent };
 }
 
-async function registeredProjectKey(snapshot: CurrentDbClientSnapshot, project: string): Promise<string> {
+async function registeredProjectKey(
+  { db, snapshot, assertCurrent }: ReturnType<typeof captureObserveRead>,
+  project: string,
+): Promise<string> {
   const key = projectKey(project);
-  const registered = (await listRecentWorkdirs(snapshot.client)).some((row) => row.exists && projectKey(row.path) === key);
-  if (!key || !registered) throw new Error('TARGET_UNAVAILABLE');
-  return key;
+  if (!key) throw new Error('TARGET_UNAVAILABLE');
+  const [exact] = await db.select({ path: recentWorkdirs.path })
+    .from(recentWorkdirs).where(eq(recentWorkdirs.path, project)).limit(1);
+  assertCurrent();
+  if (exact && await dirExists(exact.path)) return key;
+  assertCurrent();
+  const paths = await listRegisteredProjectPaths(snapshot.client);
+  assertCurrent();
+  for (const path of paths) {
+    if (path === exact?.path || projectKey(path) !== key) continue;
+    if (await dirExists(path)) return key;
+    assertCurrent();
+  }
+  throw new Error('TARGET_UNAVAILABLE');
+}
+
+async function projectWorkingDirs({ snapshot, assertCurrent }: ReturnType<typeof captureObserveRead>, key: string) {
+  const root = key.slice('local:'.length);
+  const prefixes = /^\/[^/]/.test(root) ? [root, '\\\\?\\' + root] : [''];
+  const dirs = await snapshot.client.query<{ path: string }>(`
+    WITH RECURSIVE dirs(prefix, path) AS (
+      SELECT value, (SELECT min(working_dir) FROM sessions WHERE working_dir >= prefixes.value)
+      FROM json_each(?) AS prefixes
+      UNION ALL
+      SELECT prefix, (SELECT min(working_dir) FROM sessions WHERE working_dir > dirs.path)
+      FROM dirs WHERE instr(path, prefix) = 1
+    )
+    SELECT path FROM dirs WHERE instr(path, prefix) = 1`, [JSON.stringify(prefixes)]);
+  assertCurrent();
+  return dirs.filter(row => projectKey(row.path) === key).map(row => row.path);
 }
 
 function withWorkerAttention(own: SessionRightStatus, workers: SessionRightStatus[]): SessionRightStatus {
@@ -97,27 +127,29 @@ async function readObserveStatuses(
 
 export async function listPluginObserveTasks(project: string): Promise<PluginObserveTask[]> {
   const read = captureObserveRead();
-  const { snapshot, db, assertCurrent } = read;
-  const key = await registeredProjectKey(snapshot, project);
+  const { db, assertCurrent } = read;
+  const key = await registeredProjectKey(read, project);
   assertCurrent();
-  const rows = await db
+  const directories = await projectWorkingDirs(read, key);
+  assertCurrent();
+  if (directories.length === 0) return [];
+  const matched = await db
     .select({
       ...activityFacts,
       id: sessions.id,
       agentKind: sessions.agentKind,
       orcaRole: sessions.orcaRole,
-      workingDir: sessions.workingDir,
       lastActivityAt: sessions.lastActivityAt,
       userSendAt: sessions.userSendAt,
       updatedAt: sessions.updatedAt,
     })
     .from(sessions)
     .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
-    .where(visibleTask);
-  const matched = rows
-    .filter((row) => row.workingDir !== null && projectKey(row.workingDir) === key)
-    .sort((a, b) => getSessionListActivityAt(b) - getSessionListActivityAt(a))
-    .slice(0, MAX_PROJECT_TASKS);
+    .where(and(visibleTask, sql`${sessions}.rowid IN (
+      SELECT rowid FROM sessions WHERE working_dir IN (SELECT value FROM json_each(${JSON.stringify(directories)}))
+    )`))
+    .orderBy(desc(sql`COALESCE(${sessions.lastActivityAt}, ${sessions.userSendAt}, ${sessions.updatedAt})`), sql`${sessions}.rowid`)
+    .limit(MAX_PROJECT_TASKS);
   const statuses = await readObserveStatuses(read, matched);
   assertCurrent();
   return matched.map(row => ({
@@ -155,15 +187,15 @@ export async function listPluginSessionStatuses(
 }
 
 export async function assertPluginObservableTask(taskId: string): Promise<void> {
-  const snapshot = getCurrentDbClientSnapshot();
-  if (!snapshot) throw new Error('HOST_NOT_READY');
-  const [row] = await snapshot.client.drizzle
+  const read = captureObserveRead();
+  const [row] = await read.db
     .select({ workingDir: sessions.workingDir })
     .from(sessions)
     .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
     .where(and(eq(sessions.id, taskId), visibleTask))
     .limit(1);
+  read.assertCurrent();
   if (!row?.workingDir) throw new Error('TARGET_UNAVAILABLE');
-  await registeredProjectKey(snapshot, row.workingDir);
-  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  await registeredProjectKey(read, row.workingDir);
+  read.assertCurrent();
 }
