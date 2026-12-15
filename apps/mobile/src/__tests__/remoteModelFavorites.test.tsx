@@ -209,6 +209,66 @@ it("passes deviceId to useDeviceLink so retained direct links work while relay i
   expect(h.view.items).toEqual([]);
 });
 
+it.each(["pending", "failed", "newer"])(
+  "keeps the latest confirmed favorites when a change notification starts a %s read before apply returns",
+  async (read) => {
+    await act(async () => root.render(createElement(Probe, {})));
+    const newer = [{ ...item, effort: "low" }];
+    const failure = new Error("refresh unavailable");
+    let apply!: (items: unknown) => void;
+    let pending!: (items: unknown) => void;
+    h.invoke.mockImplementationOnce(() => new Promise((resolve) => { apply = resolve; }));
+    if (read === "pending") {
+      h.invoke.mockImplementationOnce(() => new Promise((resolve) => { pending = resolve; }));
+    } else if (read === "failed") {
+      h.invoke.mockRejectedValueOnce(failure);
+    } else {
+      h.invoke.mockResolvedValueOnce(newer);
+    }
+    h.invoke.mockRejectedValue(failure);
+
+    const saving = h.view.save([]);
+    await act(async () => h.push?.("a"));
+    await act(async () => {
+      apply([]);
+      await saving;
+    });
+    if (read === "pending") await act(async () => pending([item]));
+    const expected = read === "newer" ? newer.map(mobileFavorite) : [];
+    expect(h.view.items).toEqual(expected);
+    expect(h.view.error).toBe(failure);
+    expect(h.view.ready).toBe(true);
+
+    act(() => root.unmount());
+    root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(Probe, {})));
+    expect(h.view.items).toEqual(expected);
+    expect(h.view.ready).toBe(true);
+  },
+);
+
+it.each(["save", "rebind"])("does not restore an older apply across a later %s", async (action) => {
+  await act(async () => root.render(createElement(Probe, {})));
+  let finish!: (items: unknown) => void;
+  h.invoke.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const removing = h.view.save([]);
+  const latest = { ...item, effort: "low" };
+  h.invoke.mockRejectedValue(new Error("refresh unavailable"));
+  if (action === "save") {
+    h.invoke.mockResolvedValueOnce([latest]);
+    await act(async () => h.view.save([mobileFavorite(latest)]));
+  } else {
+    await act(async () => root.render(createElement(Probe, { device: "b" })));
+    await act(async () => root.render(createElement(Probe, { device: "a" })));
+  }
+
+  await act(async () => {
+    finish([]);
+    await removing;
+  });
+  expect(h.view.items).toEqual([mobileFavorite(action === "save" ? latest : item)]);
+});
+
 it("commits apply result when follow-up refresh fails, rejects if apply omits snapshot, and clears stale error on binding change", async () => {
   await act(async () => root.render(createElement(Probe, { device: "a" })));
   const updated = { ...item, effort: "low" };
