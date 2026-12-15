@@ -1053,12 +1053,33 @@ export function mergeVisibleManualSessionOrder(
 export function retainStoredSessionKeys(
   merged: readonly string[],
   stored: readonly string[],
+  groupKeyOf?: (key: string) => string | null,
 ): string[] {
   const result = [...merged];
   const present = new Set(result);
   let lastHiddenIndex = -1;
   stored.forEach((key, index) => {
     if (present.has(key)) return;
+    const groupKey = groupKeyOf?.(key) ?? null;
+    if (groupKey) {
+      let groupAnchor = -1;
+      for (let probe = result.length - 1; probe >= 0; probe -= 1) {
+        if ((groupKeyOf?.(result[probe] as string) ?? null) === groupKey) {
+          groupAnchor = probe;
+          break;
+        }
+      }
+      if (groupAnchor >= 0) {
+        const target =
+          lastHiddenIndex >= 0 && groupAnchor + 1 <= lastHiddenIndex
+            ? lastHiddenIndex + 1
+            : groupAnchor + 1;
+        result.splice(target, 0, key);
+        present.add(key);
+        lastHiddenIndex = target;
+        return;
+      }
+    }
     let insertAt = -1;
     for (let probe = index - 1; probe >= 0; probe -= 1) {
       const anchorIndex = result.indexOf(stored[probe] as string);

@@ -256,6 +256,7 @@ import {
 } from './lib/sessionRemovalNavigation';
 import { onRequestSessionSwitch, pickAdjacentSessionId } from './lib/sessionSwitchCommands';
 import {
+  getAutomationSidebarGroupInfo,
   unreadSuccessScheduleRunIds,
   type AutomationScheduleAction,
   type AutomationScheduleSessionInfo,
@@ -2171,6 +2172,17 @@ function ExpandedView({
     (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
       ? projectPriorityContext
       : undefined;
+  const manualSessionGroupKeys = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of visibleProjects) {
+      for (const session of project.sessions) {
+        const info = getAutomationSidebarGroupInfo(session, automationGroupingIndex);
+        if (info) map.set(sessionRowKey(session), info.key);
+      }
+    }
+    return map;
+  }, [visibleProjects, automationGroupingIndex]);
+
   const sortedPinnedEntries = useMemo(
     () =>
       sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) => {
@@ -4076,8 +4088,14 @@ function ExpandedView({
                       onBrowseFiles={handleBrowseFiles}
                       onArchiveAll={handleArchiveAllInProject}
                       sessionOrderEnabled={filter.sortBy === 'manual'}
+                      sessionGroupKeys={manualSessionGroupKeys}
                       onReorderSessions={(projectKey, visibleOrder, activeKeys) =>
-                        filter.setManualSessionOrder(projectKey, visibleOrder, activeKeys)
+                        filter.setManualSessionOrder(
+                          projectKey,
+                          visibleOrder,
+                          activeKeys,
+                          manualSessionGroupKeys,
+                        )
                       }
                     />
                   )}
@@ -4095,6 +4113,7 @@ function ExpandedView({
                   onReorder={handlePinnedReorder}
                 />
                 <ProjectsSection
+                  sessionGroupKeys={manualSessionGroupKeys}
                   scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}

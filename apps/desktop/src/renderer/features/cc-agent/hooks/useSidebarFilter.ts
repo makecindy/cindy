@@ -185,6 +185,7 @@ export interface UseSidebarFilterReturn {
     projectKey: string,
     visibleSessionOrder: readonly string[],
     activeSessionKeys: readonly string[],
+    sessionGroupKeys?: ReadonlyMap<string, string>,
   ) => void;
   setManualPinnedOrder: (
     order: readonly string[],
@@ -713,6 +714,7 @@ export function useSidebarFilter(
       projectKey: string,
       visibleSessionOrder: readonly string[],
       activeSessionKeys: readonly string[],
+      sessionGroupKeys?: ReadonlyMap<string, string>,
     ) => {
       const key = normalizeProjectKey(projectKey);
       if (!key || activeSessionKeys.length === 0) return;
@@ -720,7 +722,11 @@ export function useSidebarFilter(
         const entry = resolveManualSessionOrderEntry(prev, key, projectKeyScope);
         const stored = entry.order;
         const ordered = filterManualSessionOrder(visibleSessionOrder, activeSessionKeys);
-        const next = stored.length > 0 ? retainStoredSessionKeys(ordered, stored) : ordered;
+        const groupKeyOf = sessionGroupKeys
+          ? (key: string) => sessionGroupKeys.get(key) ?? null
+          : undefined;
+        const next =
+          stored.length > 0 ? retainStoredSessionKeys(ordered, stored, groupKeyOf) : ordered;
         if (stored.length === 0 && sameStringArray(next, activeSessionKeys)) return prev;
         if (stored.length > 0 && sameStringArray(stored, next)) return prev;
         const updated: Record<string, string[]> = { ...prev };

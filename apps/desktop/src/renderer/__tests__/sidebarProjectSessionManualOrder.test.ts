@@ -305,6 +305,13 @@ describe('retainStoredSessionKeys', () => {
 });
 
 describe('retainStoredSessionKeys hidden subsequence', () => {
+  it('reinserts a hidden automation member beside its moved group', () => {
+    const groups: Record<string, string> = { g1: 'g', g2: 'g', g3: 'g' };
+    expect(
+      retainStoredSessionKeys(['a', 'b', 'g2', 'g3'], ['a', 'g1', 'g2', 'g3', 'b'], (key) => groups[key] ?? null),
+    ).toEqual(['a', 'b', 'g2', 'g3', 'g1']);
+  });
+
   it('keeps filtered-out rows in their stored relative order', () => {
     expect(retainStoredSessionKeys(['b', 'a', 'c'], ['a', 'x', 'b', 'y', 'c'])).toEqual([
       'b',

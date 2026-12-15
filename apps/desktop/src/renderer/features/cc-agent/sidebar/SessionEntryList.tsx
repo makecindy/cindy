@@ -76,7 +76,9 @@ export interface SessionEntryListProps {
   manualReorder?: (
     visibleSessionOrder: readonly string[],
     activeSessionKeys: readonly string[],
+    sessionGroupKeys?: ReadonlyMap<string, string>,
   ) => void;
+  sessionGroupKeys?: ReadonlyMap<string, string>;
 }
 
 export interface SessionEntryRowsProps extends Omit<
@@ -210,6 +212,7 @@ export function SessionEntryList({
   sectionCollapsed = false,
   foldExemptSessionIds,
   manualReorder,
+  sessionGroupKeys,
   ...props
 }: SessionEntryListProps) {
   const { t } = useTranslation();
@@ -225,9 +228,13 @@ export function SessionEntryList({
       if (!manualReorder) return;
       const orderedSessionKeys = mergedSessionOrderFromEntryIds(entries, newOrderIds);
       if (orderedSessionKeys.length === 0) return;
-      manualReorder(orderedSessionKeys, activeSessionKeys);
+      if (sessionGroupKeys) {
+        manualReorder(orderedSessionKeys, activeSessionKeys, sessionGroupKeys);
+      } else {
+        manualReorder(orderedSessionKeys, activeSessionKeys);
+      }
     },
-    [activeSessionKeys, entries, manualReorder],
+    [activeSessionKeys, entries, manualReorder, sessionGroupKeys],
   );
   const renderRows = (rows: readonly SidebarSessionEntry[]) => (
     <SessionEntryRows
