@@ -91,14 +91,21 @@ export async function collectModelDiscoveryPagesWithStatus(
     current = next;
   }
   if (isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password) {
-    const speech = new URL(origin);
-    speech.searchParams.set('output_modalities', 'speech');
-    try {
-      const parsed = parseModelsListResponse(await fetchPage(speech.toString()), speech.toString());
-      if (!parsed) complete = false;
-      append((parsed ?? []).filter(model => model.discoveredMetadata?.mode === 'audio_speech'));
-    } catch {
-      complete = false;
+    const supplements = [
+      { modality: 'speech', matches: (model: DiscoveredModel) => model.discoveredMetadata?.mode === 'audio_speech' },
+      { modality: 'image', matches: (model: DiscoveredModel) => model.discoveredMetadata?.mode === 'image_generation'
+        || model.discoveredMetadata?.modalities?.output.includes('image') === true },
+    ] as const;
+    for (const supplement of supplements) {
+      const url = new URL(origin);
+      url.searchParams.set('output_modalities', supplement.modality);
+      try {
+        const parsed = parseModelsListResponse(await fetchPage(url.toString()), url.toString());
+        if (!parsed) complete = false;
+        append(parsed?.filter(supplement.matches) ?? []);
+      } catch {
+        complete = false;
+      }
     }
   }
   return { models: [...models.values()], complete };
