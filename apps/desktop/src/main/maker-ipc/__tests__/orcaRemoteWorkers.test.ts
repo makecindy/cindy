@@ -2024,6 +2024,45 @@ describe('remote open recovery', () => {
 });
 
 describe('remote Worker-owned worktrees', () => {
+  it('matches only the same Worker checkout across path separator formats', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-windows-path-'));
+    try {
+      const checkoutPath = 'C:\\repo\\.cindy-worktrees\\owned';
+      const sameDirectory = 'C:/repo/.cindy-worktrees/owned';
+      const differentDirectory = 'C:/repo/.cindy-worktrees/other';
+      const request = { action: 'open', sessionId: 'remote-1', workerId: 'w-1', teamId: 'team-1', leadSessionId: 'lead-1',
+        agentKind: 'codex', workingDir: 'C:\\repo', permissionMode: 'auto', title: 'Worker',
+        lead: { leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'Worker' } };
+      const open = (workerPath: string, file: string) => {
+        let started = false;
+        const ledger = createOwnedWorkerLedger(path.join(root, file), () => {});
+        const receive = createOwnedWorkerReceiver({
+          ledger,
+          assertAccess: () => {},
+          admitWrite: () => () => {},
+          withSessionLock: withSendToSessionLock,
+          prepare: async () => ({ baseRepo: 'C:\\repo', commit: 'abc', repoStamp: 'repo', gitStamp: 'git' }),
+          inspect: async () => started ? 'bound' : 'none',
+          create: async () => ({ path: checkoutPath, branch: 'cindy/owned', generation: 'original' }),
+          start: async entry => {
+            started = true;
+            return { sessionId: entry.sessionId, workingDir: workerPath, model: 'test-model', agentKind: 'codex' };
+          },
+          settle: async () => 'settled',
+        });
+        return { ledger, receive: () => receive('lead-device', request) };
+      };
+      const matching = open(sameDirectory, 'target-match.json');
+      await expect(matching.receive()).resolves.toMatchObject({
+        state: 'ready', worker: { workingDir: sameDirectory },
+      });
+      expect(matching.ledger.read().target['remote-1']).toMatchObject({ phase: 'ready', checkout: { path: checkoutPath } });
+      await expect(open(differentDirectory, 'target-different.json').receive()).rejects.toThrow('Worker worktree identity changed');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { firstTitle: 'Original Lead', retriedTitle: 'Renamed Lead' },
     { firstTitle: undefined, retriedTitle: 'Recovered Lead title' },
