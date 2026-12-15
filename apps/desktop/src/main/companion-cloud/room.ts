@@ -1,5 +1,5 @@
 import type { CompanionTranscriptMessage, CompanionTranscriptPage } from '../../shared/companionCloud.js';
-import { errorCode, type CompanionApi } from './types.js';
+import { errorCode, type CompanionApi, type CompanionLog } from './types.js';
 
 export interface CompanionRoomMessage {
   id: string;
@@ -130,9 +130,37 @@ const ROOM_SEARCH_QUERY_MAX = 200;
 const ROOM_SEARCH_PAGE = 50;
 const ROOM_SEARCH_PAGES = 10;
 const ROOM_SEARCH_TIMEOUT_MS = 8_000;
+const ROOM_SCAN_WARNING_INTERVAL_MS = 60_000;
+
+type RoomScanFailureCode = 'TIMEOUT' | 'ROOM_HISTORY_STALLED';
+type RoomScanFailureReporter = (operation: 'search' | 'read', code: RoomScanFailureCode) => void;
+
+class RoomScanFailure extends Error {
+  constructor(readonly code: RoomScanFailureCode) {
+    super(code);
+  }
+}
+
+export function createRoomScanFailureReporter(log: CompanionLog | undefined): RoomScanFailureReporter {
+  const lastWarning = new Map<string, number>();
+  return (operation, code) => {
+    if (!log) return;
+    const key = `${operation}:${code}`;
+    const now = Date.now();
+    const last = lastWarning.get(key);
+    if (last !== undefined && now - last < ROOM_SCAN_WARNING_INTERVAL_MS) return;
+    lastWarning.set(key, now);
+    log.warn('Companion room scan failed', { operation, code });
+  };
+}
+
+interface RoomScanOptions {
+  timeoutMs?: number;
+  reportFailure?: RoomScanFailureReporter;
+}
 
 export async function searchCompanionRooms(api: CompanionApi, companions: Array<{ id: string; externalId: string; name: string; room: () => Promise<string> }>,
-  query: string, filter: CompanionRoomSearchFilter = {}, timeoutMs = ROOM_SEARCH_TIMEOUT_MS): Promise<CompanionRoomSearchResult> {
+  query: string, filter: CompanionRoomSearchFilter = {}, options: RoomScanOptions = {}): Promise<CompanionRoomSearchResult> {
   const result: CompanionRoomSearchResult = { hits: [], failed: [], incomplete: false };
   const keeps = (view: CompanionTranscriptMessage) => !!view.text && (!filter.roles || filter.roles.includes(view.role))
     && (filter.fromMs == null || view.createdAt >= filter.fromMs) && (filter.toMs == null || view.createdAt < filter.toMs);
@@ -159,9 +187,10 @@ export async function searchCompanionRooms(api: CompanionApi, companions: Array<
     };
     try {
       await Promise.race([search(), new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('TIMEOUT')), timeoutMs);
+        timer = setTimeout(() => reject(new RoomScanFailure('TIMEOUT')), options.timeoutMs ?? ROOM_SEARCH_TIMEOUT_MS);
       })]);
     } catch (error) {
+      if (error instanceof RoomScanFailure) options.reportFailure?.('search', error.code);
       result.failed.push({ teammateId: companion.externalId, teammateName: companion.name, code: errorCode(error) });
     } finally { done = true; clearTimeout(timer); }
   }));
@@ -183,7 +212,7 @@ export type CompanionRoomHistoryResult = {
 export async function readCompanionRoomHistory(
   api: CompanionApi,
   companion: { id: string; externalId: string; name: string; room: () => Promise<string> },
-  options: { maxPages?: number; timeoutMs?: number; before?: string } = {},
+  options: RoomScanOptions & { maxPages?: number; before?: string } = {},
 ): Promise<CompanionRoomHistoryResult> {
   const maxPages = options.maxPages ?? ROOM_HISTORY_READ_MAX_PAGES;
   const timeoutMs = options.timeoutMs ?? ROOM_HISTORY_READ_TIMEOUT_MS;
@@ -212,7 +241,7 @@ export async function readCompanionRoomHistory(
         const message = roomMessageView(row, companion.id);
         if (message) collected.push(message);
       }
-      if (before !== undefined && newest !== undefined && newest >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
+      if (before !== undefined && newest !== undefined && newest >= BigInt(before)) throw new RoomScanFailure('ROOM_HISTORY_STALLED');
       snapshotBefore ??= newest === undefined ? '0' : String(newest + 1n);
       if (rows.length < PAGE || oldest === undefined) return;
       before = String(oldest);
@@ -222,12 +251,13 @@ export async function readCompanionRoomHistory(
     await Promise.race([
       read(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('TIMEOUT')), timeoutMs);
+        timer = setTimeout(() => reject(new RoomScanFailure('TIMEOUT')), timeoutMs);
       }),
     ]);
     collected.sort(byMessageTime);
     return { messages: collected, incomplete, failed: null, snapshotBefore: snapshotBefore ?? '0' };
   } catch (error) {
+    if (error instanceof RoomScanFailure) options.reportFailure?.('read', error.code);
     return {
       messages: [],
       incomplete: false,

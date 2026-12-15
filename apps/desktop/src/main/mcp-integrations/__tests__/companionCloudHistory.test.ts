@@ -632,6 +632,37 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       });
     });
 
+    it.each(['asc', 'desc'] as const)('keeps the same %s cloud messages across page sizes when showing a projected rewind', async (order) => {
+      insertLocalMessage({
+        id: 'receipt', clientId: 'chat-direct:exec:sent', sessionId: 'bot-a-main',
+        role: 'user', text: 'sent', createdAt: 3_000, rewindAt: 4_000,
+      });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'earlier', seq: '1', role: 'assistant', text: 'earlier', createdAt: 1_000 },
+            { id: 'sent', seq: '2', role: 'user', text: 'sent', createdAt: 1_000 },
+            { id: 'removed', seq: '3', role: 'assistant', text: 'removed', createdAt: 3_000 },
+          ],
+          incomplete: false, failed: null, snapshotBefore: '4',
+        })),
+      });
+      const args = baseArgs({ order, includeRewound: true });
+      const ids = order === 'asc' ? ['cloud:earlier', 'receipt'] : ['receipt', 'cloud:earlier'];
+      const first = await getMessages({ ...args, limit: 1 });
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: ids[0] }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, limit: 1, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: ids[1] }], hasMore: false },
+      });
+      await expect(getMessages(args)).resolves.toMatchObject({
+        ok: true, page: { items: ids.map((id) => ({ id, createdAt: 1_000 })), hasMore: false },
+      });
+      await expect(getMessages({ ...args, includeRewound: false })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: 'cloud:earlier' }], hasMore: false },
+      });
+    });
+
     it('requires a fresh query when a source in the active room window is removed', async () => {
       insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
       const messages = [{ id: 'sent', seq: '1', role: 'user', text: 'sent', createdAt: 1_000 }];

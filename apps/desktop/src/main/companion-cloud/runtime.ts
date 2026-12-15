@@ -35,6 +35,7 @@ import type { CompanionArrivalNotice } from './capabilities.js';
 import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlockedError, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import {
+  createRoomScanFailureReporter,
   createCompanionTranscriptCache,
   readAllRoomMessages,
   readCompanionRoomHistory,
@@ -531,6 +532,7 @@ export function startCompanionCloud(input: {
   };
 
   const transcripts = createCompanionTranscriptCache();
+  const reportRoomScanFailure = createRoomScanFailureReporter(input.log);
   const ROOM_HISTORY_CACHE_MS = 30_000;
   const roomHistoryCache = new Map<string, {
     at: number;
@@ -1498,7 +1500,7 @@ export function startCompanionCloud(input: {
         && actor.homeDeviceId !== input.selfDeviceId && (!excludeBotId || actor.externalId !== excludeBotId)
         && (!teammateId || actor.externalId === teammateId));
       return searchCompanionRooms(input.api, others.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
-        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter);
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter, { reportFailure: reportRoomScanFailure });
     },
 
     async searchOwnRoom(botId, query, filter) {
@@ -1506,7 +1508,7 @@ export function startCompanionCloud(input: {
       const actor = actorOf(botId);
       if (!actor) return null;
       const result = await searchCompanionRooms(input.api, [{ id: actor.id, externalId: actor.externalId, name: actor.name,
-        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) }], query, filter);
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) }], query, filter, { reportFailure: reportRoomScanFailure });
       return live() && !localOnly(botId) ? result : null;
     },
 
@@ -1525,7 +1527,7 @@ export function startCompanionCloud(input: {
         externalId: actor.externalId,
         name: actor.name,
         room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name),
-      }, { before }).then((result) => {
+      }, { before, reportFailure: reportRoomScanFailure }).then((result) => {
         if (!live() || localOnly(botId)) return null;
         if (!result.failed && generation === roomHistoryGeneration && roomHistoryInFlight.get(actor.id)?.result === run) {
           roomHistoryCache.set(actor.id, { at: Date.now(), before, result });

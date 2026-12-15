@@ -615,8 +615,9 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           if (afterLocal !== runtime) return await readBase(afterLocal !== null);
 
           const dedupSessions = new Set(ownRoom.dedupSessionIds);
+          const snapshotRowIds = new Set(localRows.map((row) => row.id));
           for (const item of localPage.items) {
-            if (item.clientId === undefined || !dedupSessions.has(item.sessionId)) continue;
+            if (item.clientId === undefined || !dedupSessions.has(item.sessionId) || snapshotRowIds.has(item.id)) continue;
             localRows.push({
               id: item.id,
               role: item.role,
