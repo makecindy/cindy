@@ -83,7 +83,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     if (!entry || entry.controlEpoch !== controlEpoch) {
       entry = {
         controlEpoch,
-        snapshot: null,
+        snapshot: entry?.snapshot ?? null,
         revision: 0,
         unsupportedUntil: 0,
         pending: false,
@@ -199,7 +199,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     const target = mirrorTarget(requestedDeviceId);
     const epoch = useLocalControlEpoch(target);
     const deviceId = epoch === null ? null : target;
-    const entry = deviceId ? entryFor(deviceId, providerId) : null;
+    const entry = target ? entryFor(target, providerId) : null;
     const live = options.live === true;
     const polling = options.poll !== false;
     const refreshEpoch = live ? options.refreshEpoch : undefined;

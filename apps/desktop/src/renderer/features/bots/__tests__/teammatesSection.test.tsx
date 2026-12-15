@@ -1824,6 +1824,42 @@ it('opens local Cindy directly to canonical chat from the merged device row', as
   });
 });
 
+it.each(['icons', 'list'] as const)('opens a remote partner task from the %s sidebar', async mode => {
+  const remoteBot = {
+    id: 'remote/partner', deviceId: 'desk east', deviceName: 'Desk', name: 'Remote partner',
+    avatar: '🧭', avatarColor: 'violet', description: '', preview: '', activityAt: 1,
+    sessionId: 'remote-partner-chat', online: true,
+  };
+  mocks.remoteBots = [remoteBot];
+  const task = {
+    id: 'remote-partner-child', title: 'Remote partner task', status: 'active',
+    createdAt: '2026-12-15T00:00:00.000Z',
+  } as Session;
+  const summary = workspaceData.classifyBotWorkspaceTasks(
+    [task], new Set([task.id]), new Map(), new Map(),
+  );
+  const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap')
+    .mockReturnValue(new Map([['desk east:remote/partner', summary]]));
+  const glanceModule = await import('@/features/right-sidebar/lib/openBotGlanceTab');
+  const openGlance = vi.spyOn(glanceModule, 'openBotGlanceTab').mockResolvedValue('glance-tab');
+  writeTeammatesViewMode('fixture-owner', mode);
+  try {
+    await renderSidebar();
+    fireEvent.click(screen.getByTestId(mode === 'icons' ? 'bot-icons-active-toggle' : 'bot-nested-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: task.title! }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk%20east/remote%2Fpartner');
+    expect(openGlance).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: remoteBot.sessionId,
+      bot: expect.objectContaining({ id: remoteBot.id, deviceId: remoteBot.deviceId }),
+      selectedTaskId: task.id,
+      userInitiated: true,
+    }));
+  } finally {
+    tasks.mockRestore();
+    openGlance.mockRestore();
+  }
+});
+
 it('hides partner tasks when collapsing the teammates section across icons and list modes', async () => {
   const unreadTask = {
     id: 'partner-unread-task',
