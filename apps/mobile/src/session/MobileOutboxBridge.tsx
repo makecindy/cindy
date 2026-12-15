@@ -594,11 +594,11 @@ export function MobileOutboxBridge() {
       prevUnresponsive = new Set(nextUnresponsive);
       run();
     });
-    const offNetwork = subscribeOutboxNetwork(
-      () => getCurrentMobileOutboxRecords().filter(canRun).map(r => r.deviceId),
-      delivery.wake,
+    const offNetwork = subscribeOutboxNetwork({
+      readyDevices: () => getCurrentMobileOutboxRecords().filter(canRun).map(r => r.deviceId),
+      wake: delivery.wake,
       run,
-    );
+    });
     const timer = setInterval(run, 2_000);
     const syncAttachmentContinuation = () => {
       if (!isCurrent()) return;

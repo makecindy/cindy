@@ -51,11 +51,11 @@ export function canConnectOutboxPeer(link: OutboxLink, deviceId: string, options
     && link.getPresenceAvailability(deviceId) !== false;
 }
 
-export function subscribeOutboxNetwork(
-  readyDevices: () => Iterable<string>,
-  wake: (deviceId?: string) => void,
-  run: () => void,
-) {
+export function subscribeOutboxNetwork({ readyDevices, wake, run }: {
+  readyDevices: () => Iterable<string>;
+  wake: (deviceId?: string) => void;
+  run: () => void;
+}) {
   let previous = localNetworkStore.getSnapshot();
   return localNetworkStore.subscribe(() => {
     const next = localNetworkStore.getSnapshot();

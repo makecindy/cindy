@@ -282,9 +282,11 @@ describe('ordinary foreground sends on Android Wi-Fi without verified internet',
     expect(deps.enqueue).not.toHaveBeenCalled();
     const wake = vi.fn(runner.wake);
     let scan = Promise.resolve();
-    const off = subscribeOutboxNetwork(
-      () => store.getSnapshot().filter(access.canRun).map(r => r.deviceId), wake, () => { scan = runner.run(); },
-    );
+    const off = subscribeOutboxNetwork({
+      readyDevices: () => store.getSnapshot().filter(access.canRun).map(r => r.deviceId),
+      wake,
+      run: () => { scan = runner.run(); },
+    });
     onTestFinished(off);
     localNetworkStore.update({ type: 'NONE', isConnected: false });
     await scan;
