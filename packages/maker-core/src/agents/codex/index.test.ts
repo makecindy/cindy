@@ -60,6 +60,7 @@ import {
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
+  PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
   type AutoReviewDelegate,
   type AutoReviewRequest,
 } from '../shared/auto-review-decision.js';
@@ -18572,10 +18573,17 @@ describe('CodexAgent MCP thread context hooks', () => {
   );
 
   it.each([
-    ['interaction_timeout', 'the user did not reject it'],
-    ['auto-block', 'Cindy Auto-review denied this tool call'],
-    ['no_interaction_route', 'Cindy could not approve this tool call'],
-    ['user-denied', 'User denied this tool call via Cindy'],
+    ['interaction_timeout', `Cindy could not approve this tool call (interaction_timeout). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`],
+    ['auto-block', 'Cindy Auto-review denied this tool call.'],
+    ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
+    [undefined, 'User denied this tool call via Cindy.'],
+    ['User denied', 'User denied this tool call via Cindy.'],
+    ['  User denied  ', 'User denied this tool call via Cindy.'],
+    ['user_denied', 'User denied this tool call via Cindy.'],
+    ['wechat_user_denied', 'User denied this tool call via Cindy.'],
+    ['wecom_user_denied', 'User denied this tool call via Cindy.'],
+    ['dingtalk_user_denied', 'User denied this tool call via Cindy.'],
+    ['User denied publication.', 'User denied this tool call via Cindy: User denied publication.'],
     ['ambiguous', null],
     ['completed', null],
     ['resolved', null],
@@ -18613,13 +18621,17 @@ describe('CodexAgent MCP thread context hooks', () => {
     await collect;
     const feedback = host.request.mock.calls.filter(([method]) => method === Method.TurnSteer);
     expect(feedback).toHaveLength(reason ? 1 : 0);
-    if (reason) expect(feedback[0]?.[1]).toMatchObject({
-      threadId: turn.threadId, expectedTurnId: turn.turnId, input: [{ text: expect.stringContaining(reason) }],
-    });
-    const full = events.find(event => event.type === 'tool_result_full');
-    expect(full?.data).toMatchObject({ toolUseId: item.id, isError: true,
-      fullText: reason ? expect.stringContaining(reason) : 'user rejected MCP tool call' });
-    if (reason) expect(JSON.stringify(full)).not.toContain('user rejected MCP tool call');
+    if (reason) {
+      const params = feedback[0]?.[1] as { input: { text: string }[] };
+      expect(params).toMatchObject({ threadId: turn.threadId, expectedTurnId: turn.turnId });
+      expect(params.input).toHaveLength(1);
+      expect(JSON.parse(params.input[0].text.split('\n')[1])).toEqual({ itemId: item.id, result: reason });
+      expect(params.input[0].text.split(reason)).toHaveLength(2);
+      expect(params.input[0].text).not.toContain('user rejected MCP tool call');
+    }
+    const full = events.filter(event => event.type === 'tool_result_full');
+    expect(full.map(event => event.data)).toMatchObject([{ toolUseId: item.id, isError: true,
+      fullText: reason ?? 'user rejected MCP tool call' }]);
     expect(JSON.stringify([full, feedback])).not.toContain('private reviewer text');
     expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
   });
