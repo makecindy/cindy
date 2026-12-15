@@ -138,26 +138,6 @@ export const CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 = 'provider-logo-kinds
 
 export const CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1 = 'provider-picker-v1';
 
-export const MOBILE_BOUND_BYOK_PICKER_CAPABILITY = 'mobile-bound-byok-picker-v1';
-
-export interface MobileBoundByokRoute {
-  providerId: string;
-  modelId: string;
-  modelName: string;
-  routeProviderId: string;
-  engineName: string;
-  efforts: string[];
-  defaultEffort: string | null;
-  permissionModes: Array<{ id: string; displayName: string }>;
-  defaultPermissionMode: string;
-  pluginOwnLogin: boolean;
-}
-
-export interface MobileBoundByokCatalog {
-  version: 1;
-  routes: MobileBoundByokRoute[];
-}
-
 export interface ProviderPickerModel {
   agent: 'claude-code' | 'codex' | 'pi';
   providerId: string | null;
