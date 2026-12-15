@@ -75,8 +75,6 @@ export function buildMobileVoiceDictionaryEntryViews(
   const available = snapshots.filter((snapshot) => snapshot && snapshot.fetchedAt > 0);
   const freshest = available.reduce<MobileVoiceDictionarySnapshot | null>((best, snapshot) => {
     const vector = snapshot.stateVector;
-    // Discard known stale copies before using receive time to break concurrent ties.
-    // Pairwise selection alone can revive one after visiting an unrelated peer.
     if (vector && available.some(({ stateVector: other }) =>
       other && dominates(other, vector) && !dominates(vector, other),
     )) return best;
