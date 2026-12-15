@@ -28,6 +28,7 @@ export interface ComposerRichInputConfig {
   accessibilityLabel: string;
   document: ComposerDocument;
   editable: boolean;
+  hardwareSubmitEnabled?: boolean;
   maxHeight: number;
   opticalPadding?: boolean;
   placeholder: string;
@@ -565,6 +566,14 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     post({ type: 'blur' });
   });
   root.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.code === 'Enter' || event.code === 'NumpadEnter')
+      && config.hardwareSubmitEnabled && config.editable && document.activeElement === root
+      && !event.defaultPrevented && !composing && !event.isComposing && event.keyCode !== 229
+      && !event.shiftKey && !event.altKey && !event.ctrlKey) {
+      event.preventDefault();
+      if (!event.repeat) post({ type: 'hardware-submit' });
+      return;
+    }
     const backward = event.key === 'Backspace';
     if (!backward && event.key !== 'Delete') return;
     const atom = adjacentAtom(backward);

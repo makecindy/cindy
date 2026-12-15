@@ -429,8 +429,9 @@ export async function reconcileCommittedComposerDraft(
     if (raw && !parsed) throw new Error('COMPOSER_DRAFT_INVALID');
     const stored = parsed?.document;
     const memory = documentDrafts.get(id);
-    const pendingSend = backup?.pendingSend ?? draftSends.get(id) ?? parsed?.pendingSend;
-    if (pendingSend?.before && pendingSend.clientId !== clientId) return;
+    const activeSend = draftSends.get(id);
+    const pendingSend = backup?.pendingSend ?? (activeSend?.recovery ? activeSend : parsed?.pendingSend ?? activeSend);
+    if ((pendingSend?.before || pendingSend?.recovery) && pendingSend.clientId !== clientId) return;
     if (clientId && pendingSend) {
       if (pendingSend.clientId !== clientId) return;
       const next = memory ?? stored ?? handoff.after;

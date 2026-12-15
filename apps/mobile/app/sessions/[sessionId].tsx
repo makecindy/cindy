@@ -3976,8 +3976,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ? Promise.resolve()
       : hydrateQuotes(sessionId);
 
-    const recoveryDeviceId = preservesTeammateDraftEdits ? deviceId : undefined;
-    void reconcileMobileOutboxDrafts(sessionId, recoveryDeviceId, t('session.screen.operationFailed')).then(() => Promise.all([
+    void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then(() => Promise.all([
       quoteHydration,
       readComposerDocumentDraft(sessionId),
       readComposerDraft(sessionId),
@@ -4037,7 +4036,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!finished && appliedRouteDraftRef.current === key) appliedRouteDraftRef.current = null;
       void flushComposerDraftWrites(sessionId);
     };
-  }, [activeComposerDraftScopeKey, applyComposerDocument, deviceId, preservesTeammateDraftEdits, routeDraft, sessionId, t]);
+  }, [activeComposerDraftScopeKey, applyComposerDocument, deviceId, routeDraft, sessionId, t]);
 
   useEffect(() => {
     if (!composerDraftHydrated || quotes.length === 0) return;
@@ -7533,7 +7532,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && Platform.OS === 'ios' && !!text && !willHaveAttachments && !hasPastePlaceholders()
       && !voiceDictationAtSend && !replyQuoteAtSend
       && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
-      && documentAtSend.nodes.every((node) => node.type === 'text');
+      && documentAtSend.nodes.every((node) => node.type === 'text' && !node.slashCommand);
     const detachTeammateDraft = keepsTeammateComposerFocused
       ? detachDraftAtClick ?? inputAtSend?.captureDraftDetachForSend?.(documentAtSend, clickedAt)
         ?? (inputAtSend?.detachDraftForSend ? () => inputAtSend.detachDraftForSend!(documentAtSend) : undefined)
@@ -16485,6 +16484,7 @@ function SessionComposerInput({
                             }}
                             onChangeDocument={applyRichComposerChange}
                             onFocus={() => setComposerFocused(true)}
+                            onHardwareSubmit={controls.onHardwareSubmit}
                             onHeightChange={handleComposerRichInputHeight}
                             onScrollEdgeChange={composerResize.setTextScrollEdge}
                             {...composerImagePasteHandlers}

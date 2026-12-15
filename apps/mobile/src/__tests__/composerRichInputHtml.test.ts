@@ -201,6 +201,56 @@ describe('mobile composer rich input HTML', () => {
     expect(measure(root, 1)).toEqual({ textLength: 4, atomCount: 0 });
   });
 
+  it('submits one hardware Return or Command-Return without consuming software Return, edits or IME', () => {
+    const hardwareConfig = { ...config, hardwareSubmitEnabled: true };
+    const html = buildComposerRichInputHtml(hardwareConfig);
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const submit = vi.fn();
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (data: string) => {
+        if (parseComposerWebMessage(data)?.type === 'hardware-submit') submit();
+      } },
+    });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+        setTimeout: (callback: () => void, delay: number) => { if (delay === 0) callback(); },
+      });
+      const root = window.document.getElementById('editor')!;
+      const composer = (window as unknown as { cindyComposer: { setConfig(config: object): void } }).cindyComposer;
+      root.tabIndex = 0;
+      root.focus();
+      const press = (key: KeyboardEventInit = {}) => root.dispatchEvent(new window.KeyboardEvent('keydown', {
+        key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...key,
+      }));
+      for (const key of [{ code: '' }, { code: 'Unidentified' }, { shiftKey: true }, { altKey: true }, { ctrlKey: true },
+        { isComposing: true }, { keyCode: 229 }, { key: 'a', code: 'KeyA' }]) {
+        expect(press(key)).toBe(true);
+      }
+      root.dispatchEvent(new window.Event('compositionstart'));
+      expect(press({ metaKey: true })).toBe(true);
+      root.dispatchEvent(new window.Event('compositionend'));
+      expect(submit).not.toHaveBeenCalled();
+      expect(press()).toBe(false);
+      expect(press({ repeat: true })).toBe(false);
+      expect(submit).toHaveBeenCalledOnce();
+      expect(press({ metaKey: true })).toBe(false);
+      expect(submit).toHaveBeenCalledTimes(2);
+      root.blur();
+      expect(press()).toBe(true);
+      root.focus();
+      composer.setConfig({ hardwareSubmitEnabled: false });
+      expect(press()).toBe(true);
+      expect(submit).toHaveBeenCalledTimes(2);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it.each(['android', 'ios'] as const)('deduplicates selection messages without losing edits or background snapshots on %s', (platform) => {
     const html = buildComposerRichInputHtml({ ...config, platform });
     const frame = document.createElement('iframe');

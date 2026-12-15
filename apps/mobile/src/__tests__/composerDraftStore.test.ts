@@ -314,9 +314,72 @@ describe('composerDraftStore', () => {
       ]);
       expect(outbox.getLocalSaves()).toEqual([]);
       expect(await drafts.readComposerDocumentDraft(session)).toEqual(edited);
+      await outbox.reconcileDrafts(session);
+      const continued = record('message C edited after restart', 'send-c', 3);
+      const release = await drafts.persistComposerDraftBeforeDetach(session, edited, () => {});
+      try {
+        drafts.saveComposerDocumentDraft(session, emptyComposerDocument());
+        await save(continued, () => {});
+        await outbox.add(continued);
+      } finally {
+        release();
+      }
+      await outbox.reconcileDrafts(session);
+      expect(outbox.getSnapshot().map(({ item }) => [item.clientId, item.text])).toEqual([
+        ['send-a', 'message A'], ['send-b', 'message B'], ['send-c', 'message C edited after restart'],
+      ]);
+      expect(outbox.getLocalSaves()).toEqual([]);
     } finally {
       vi.mocked(storage.setItem).mockImplementation(write);
     }
+  }, 20_000);
+
+  it('retries a detached send after reconciling an older attachment with the same text as the current draft', async () => {
+    let drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const { createDurableOutbox } = await import('@/session/durableOutbox');
+    const { buildOutboxItem } = await import('@/session/sessionOutbox');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const before = textComposerDocument('attachment caption also used in C');
+    const failedDraft = textComposerDocument('message B');
+    const after = emptyComposerDocument();
+    const makeRecord = (clientId: string, text: string, createdAt: number, detached?: true): DurableOutboxRecord => ({
+      version: 1, accountId: 'account-a', deviceId: 'device-a', createdAt, state: 'queued', uploads: [],
+      item: buildOutboxItem({
+        clientId, sessionId: 's1', text, permissionModeAtSend: 'ask',
+        readyAttachments: [], readyPreviews: [], claimedUploads: [],
+      }),
+      draftHandoff: { before: textComposerDocument(text), after, detached },
+    });
+    const sent = makeRecord('send-a', 'attachment caption also used in C', 1);
+    const failed = makeRecord('send-b', 'message B', 2, true);
+    const openOutbox = async () => {
+      const outbox = createDurableOutbox(storage, (record, guard) =>
+        drafts.reconcileCommittedComposerDraft('s1', record.draftHandoff!, guard,
+          record.draftHandoff!.detached ? record.item.clientId : undefined));
+      await outbox.activate(sent.accountId);
+      return outbox;
+    };
+    let outbox = await openOutbox();
+    await outbox.add(sent);
+    await drafts.persistComposerDraftBeforeDetach('s1', failedDraft, () => {});
+    drafts.saveComposerDocumentDraft('s1', before);
+    drafts.saveComposerDraft('s1', 'attachment caption also used in C');
+    await drafts.persistDetachedComposerSend(failed, () => {});
+    await drafts.flushComposerDraftWrites('s1');
+
+    // reset-modules: startup reads the old attachment handoff before recovering B
+    vi.resetModules();
+    drafts = await import('@/session/composerDraftStore');
+    outbox = await openOutbox();
+    await outbox.reconcileDrafts('s1');
+    expect(await drafts.readDetachedComposerSend('s1', failed.accountId, failed.deviceId)).toEqual(failed);
+    expect(await drafts.readComposerDocumentDraft('s1')).toEqual(before);
+    outbox.restoreLocalSave(failed, 'disk busy');
+    await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, drafts.persistDetachedComposerSend);
+    expect(outbox.getLocalSaves()).toEqual([]);
+    expect(outbox.getSnapshot().map(({ item }) => item.clientId)).toEqual(['send-a', 'send-b']);
+    expect(await drafts.readComposerDocumentDraft('s1')).toEqual(before);
   }, 20_000);
 
   beforeEach(async () => {

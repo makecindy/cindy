@@ -13,7 +13,7 @@ import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
-import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
+import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -461,6 +461,29 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.persistComposerDraftBeforeDetach).not.toHaveBeenCalled();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ text: 'older iOS build' }),
+    }));
+    expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
+  });
+
+  it('saves a teammate skill selected in the WebView slash palette with its command range', async () => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    h.bindings.composerDocumentRef.current = normalizeComposerDocument({
+      version: 1,
+      nodes: [slashCommandTextNode('visual-check'), { type: 'text', text: ' review argument' }],
+    });
+    const captureDraftDetachForSend = vi.fn(() => async () => false);
+    Object.assign(h.bindings.composerInputRef.current, { captureDraftDetachForSend });
+
+    await expect(h.run()).resolves.toBe(true);
+    expect(captureDraftDetachForSend).not.toHaveBeenCalled();
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({
+        text: '/visual-check review argument',
+        slashCommandRanges: [{ start: 0, end: 13 }],
+      }),
     }));
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
   });

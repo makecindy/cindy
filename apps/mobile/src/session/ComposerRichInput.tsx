@@ -58,6 +58,7 @@ export interface ComposerRichInputProps {
   onBlur?: () => void;
   onChangeDocument(document: ComposerDocument): void;
   onFocus?: () => void;
+  onHardwareSubmit?: () => void;
   onHeightChange?: (height: number) => void;
   onPasteImages?: (uris: string[]) => void;
   onPasteImagesLoadFailed?: () => void;
@@ -91,6 +92,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     onBlur,
     onChangeDocument,
     onFocus,
+    onHardwareSubmit,
     onHeightChange,
     onPasteImages,
     onPasteImagesLoadFailed,
@@ -141,9 +143,11 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       clearTimeout(pending.timer);
       pending.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
     }, []);
+    const hardwareSubmitEnabled = Platform.OS === 'ios' && Platform.isPad && editable && !hidden && !!onHardwareSubmit;
     const runtimeConfig = useMemo(() => ({
       accessibilityLabel,
       editable,
+      hardwareSubmitEnabled,
       maxHeight,
       opticalPadding,
       placeholder,
@@ -151,6 +155,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     }), [
       accessibilityLabel,
       editable,
+      hardwareSubmitEnabled,
       maxHeight,
       opticalPadding,
       placeholder,
@@ -521,6 +526,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       if (message.type === 'scroll-edge') return onScrollEdgeChange?.({ atTop: message.atTop, atBottom: message.atBottom });
       if (message.type === 'focus') return onFocus?.();
       if (message.type === 'blur') return onBlur?.();
+      if (message.type === 'hardware-submit') {
+        if (hardwareSubmitEnabled) onHardwareSubmit?.();
+        return;
+      }
       if (message.type === 'paste-text-request') {
         void commitPlainTextPaste(message);
         return;
@@ -556,7 +565,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             }
           });
       }
-    }, [applyDocument, commitPlainTextPaste, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
+    }, [applyDocument, commitPlainTextPaste, focusEditor, hardwareSubmitEnabled, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHardwareSubmit, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
 
     const heightStyle = useAnimatedStyle(() => ({ height: animatedHeight?.value ?? height }));
     const touchGesture = useMemo(() => Gesture.Native().enabled(Platform.OS === 'android'), []);

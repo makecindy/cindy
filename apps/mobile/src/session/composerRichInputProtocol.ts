@@ -1,7 +1,7 @@
 export interface ComposerSelectionPrefix { textLength: number; atomCount: number }
 
 export type ComposerWebMessage =
-  | { type: 'ready' | 'focus' | 'blur' }
+  | { type: 'ready' | 'focus' | 'blur' | 'hardware-submit' }
   | { type: 'pong'; id: number }
   | { type: 'height'; height: number }
   | { type: 'scroll-edge'; atTop: boolean; atBottom: boolean }
@@ -41,6 +41,7 @@ export function parseComposerWebMessage(raw: string): ComposerWebMessage | null 
       message.type === 'ready'
       || message.type === 'focus'
       || message.type === 'blur'
+      || message.type === 'hardware-submit'
     ) return { type: message.type };
     if (message.type === 'height') {
       return typeof message.height === 'number' && Number.isFinite(message.height)
