@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
 import { ServerApiError } from '../../serverApiClient';
-import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
@@ -17,7 +17,7 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 // importing Electron startup. The shared-client tests cover actual queue admission.
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
-  ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
+  ts.isFunctionDeclaration(node) && ['remoteSubscribe', 'assertAutomaticAccess', 'markRemoteRevoked', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
     'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -25,7 +25,7 @@ const compiled = ts.transpileModule(declarations.map(node => node.getText(source
 
 type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<unknown>;
 
-function loadAdapters(overrides: Record<string, unknown>) {
+function loadAdapters(overrides: Record<string, unknown>, realOpen = false) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
     DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
@@ -55,12 +55,23 @@ function loadAdapters(overrides: Record<string, unknown>) {
     tryPeerInvoke: async () => null,
     resolveRemoteInvokeTimeoutMs: () => undefined,
     canUpgradeLinkedShareBackgroundLink: () => false,
+    revokedByRemote: new Set<string>(), sshAccessController: null, pluginSyncAccess: { invalidate() {} },
+    notifyRemotePushChannel: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH: {},
+    sharedTaskTopics: (_id: string, topics: string[]) => topics, requiresSessionLink,
+    assertRemoteControlTargetEnabledAfterReopen: () => {}, DL_SUBSCRIBE_CHANNEL: 'device-link:subscribe',
+    deviceName: () => 'test', CONTROLLER_CAPABILITIES: [], app: { getVersion: () => '1' }, linkOpenCapabilities: () => [],
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
-  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed };')(...Object.values(dependencies));
+  const open = source.statements.find((node): node is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'openRemoteLink')!;
+  const code = realOpen ? ts.transpileModule(open.getText(source).replace(/^export /, ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText : '';
+  return new Function(...Object.keys(dependencies), compiled + code +
+    '; return { remoteSubscribe, openRemoteLink, remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed };')(...Object.values(dependencies));
 }
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
@@ -453,11 +464,6 @@ it.each(['ready', 'recover', 'cancel', 'close', 'disabled'])('handles relay reco
 });
 
 it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disabled'])('replays only a still-owned listing subscription: %s', async mode => {
-  const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) && node.name?.text === 'remoteSubscribe')!;
-  const code = ts.transpileModule(declaration.getText(source).replace(/^export /, ''), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
   let topics = ['sessions'];
   const epochs = new Map<string, number>();
   const invoke = vi.fn(async () => ({ ok: true, result: null }));
@@ -467,9 +473,7 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
   });
   // As in production: control turned off during the reopen tears the link down again and throws.
   const teardown = vi.fn();
-  const deps = {
-    DeviceLinkError, sharedTaskTopics: (_id: string, topics: string[]) => topics,
-    assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
+  const { remoteSubscribe: subscribe } = loadAdapters({
     assertRemoteControlTargetEnabledAfterReopen: () => {
       if (mode !== 'closed and disabled') return;
       teardown();
@@ -477,12 +481,8 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
     },
     client: { invoke, isLinkReady: () => false, needsLinkRecovery: () => mode !== 'first-listing' },
     snapshotSubscriptions: () => [{ deviceId: 'host', topics }],
-    openLinkCloseEpochs: epochs, ensureOnlineForRequest: async () => {},
-    requiresSessionLink: () => false, openRemoteLink: reopen,
-    responsivenessTracker: null, DL_SUBSCRIBE_CHANNEL: 'device-link:subscribe',
-    deviceName: () => 'test', CONTROLLER_CAPABILITIES: [],
-  };
-  const subscribe = new Function(...Object.keys(deps), code + '; return remoteSubscribe;')(...Object.values(deps));
+    openLinkCloseEpochs: epochs, openRemoteLink: reopen,
+  });
   const pending = subscribe('host', ['sessions']);
   if (mode.startsWith('closed')) await expect(pending).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
   else await expect(pending).resolves.toEqual({ ok: true, result: null });
@@ -490,4 +490,50 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
   expect(reopen).toHaveBeenCalledTimes(mode === 'first-listing' ? 0 : 1);
   // A subscription the user's close already superseded fails as closed and never tears the link down again.
   expect(teardown).not.toHaveBeenCalled();
+});
+
+// Unit: a missed revoked close left quota reads reopening forever. Exercise the
+// adapter after one sessions refusal, then the first read following a new grant.
+it.each(['presence', 'manual'])('keeps automatic opens silent until a grant via %s', async mode => {
+  let allowed = false, ready = false;
+  const openLink = vi.fn(async () => { ready = true; return { capabilities: [] }; });
+  const invoke = vi.fn(async () => allowed ? { ok: true, result: [] }
+    : { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+  const api = loadAdapters({
+    client: { invoke, openLink, isLinkReady: () => ready, needsLinkRecovery: () => false },
+    snapshotSubscriptions: () => [{ deviceId: 'host', topics: ['sessions'] }],
+  }, true);
+  const probe = () => api.remoteSubscribe('host', ['sessions']);
+  await expect(probe()).resolves.toMatchObject({ ok: false });
+  for (const channel of ['subscription-accounts:list', 'maker:provider:list']) {
+    await expect(probe()).resolves.toMatchObject({ ok: false });
+    await expect(api.remoteBackgroundInvoke('host', channel, [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  }
+  await expect(api.remoteInvoke('host', 'local-db:sessions:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(openLink).not.toHaveBeenCalled();
+  allowed = true;
+  if (mode === 'manual') await api.openRemoteLink('host');
+  else await expect(probe()).resolves.toMatchObject({ ok: true });
+  expect(openLink).toHaveBeenCalledOnce();
+  await expect(api.remoteInvoke('host', 'local-db:sessions:list', [])).resolves.toEqual({ ok: true, result: [] });
+});
+
+it('ignores a sessions grant that crossed a newer revocation and keeps failed manual retries gated', async () => {
+  const epochs = new Map([['host', 1]]);
+  const openLink = vi.fn(async () => { throw new DeviceLinkError('INVOKE_TIMEOUT', 'timeout'); });
+  const api = loadAdapters({
+    revokedByRemote: new Set(['host']), openLinkCloseEpochs: epochs,
+    snapshotSubscriptions: () => [{ deviceId: 'host', topics: ['sessions', 'session:x'] }],
+    client: { openLink, needsLinkRecovery: () => true, isLinkReady: () => false,
+      invoke: async (_peer: string, payload: { args: { topics: string[] }[] }) => {
+        expect(payload.args[0]?.topics).toEqual(['sessions']);
+        epochs.set('host', 2);
+        return { ok: true, result: null };
+      } },
+  }, true);
+  await expect(api.remoteSubscribe('host', ['sessions', 'session:x'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(openLink).not.toHaveBeenCalled();
+  await expect(api.openRemoteLink('host')).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+  await expect(api.remoteBackgroundInvoke('host', 'maker:provider:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(openLink).toHaveBeenCalledOnce();
 });

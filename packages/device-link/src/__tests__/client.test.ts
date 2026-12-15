@@ -4195,6 +4195,11 @@ describe('DeviceLinkClient', () => {
     // 入站方向撤权:不得陪葬仍存续的出站可靠层
     h.client.closeLink('dev-b', 'revoked', 'inbound');
     await tick();
+    const depth = h.client.getReliableSendQueueDepth('dev-b');
+    h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'dev-b', id: 'denied',
+      payload: { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] } });
+    h.client.sendInvokeResult('dev-b', 'denied', { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+    expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(depth);
     expect(settled).toBe(false); // 在途请求未被拒
     // 后续可靠发送不报 LINK_NOT_OPEN(可靠层未被拆)
     expect(() => h.client.sendPush('dev-b', 'maker:event', { still: 'alive' })).not.toThrow();
@@ -8772,6 +8777,59 @@ describe('DeviceLinkClient', () => {
       await tick();
       expect(h.client.getStatus()).toBe('online');
     }
+
+    // Unit: a single refused subscribe used to retain a reliable copy. Exercise both
+    // phases past the 64-entry window without exhausting the independent relay burst budget.
+    it.each(['ready', 'down'])('does not queue revoked subscription replies while %s', async phase => {
+      const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10 } });
+      h.client.start();
+      try {
+        if (phase === 'down') await makeLinkDownPeer(h);
+        else {
+          await tick();
+          h.current().ack();
+          await establishInboundReliableLink(h, 'ready', 1, 'ctrl-1');
+        }
+        h.client.closeLink('ctrl-1', 'revoked', 'inbound');
+        let now = performance.now();
+        vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => now);
+        const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
+        for (let i = 0; i < 100; i++) {
+          if (i === 50) await tick();
+          now += 30;
+          const id = 'refused-' + i;
+          h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'ctrl-1', id,
+            payload: { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] } });
+          h.client.sendInvokeResult('ctrl-1', id, denied);
+          expect(h.client.getReliableSendQueueDepth('ctrl-1')).toBe(0);
+          expect(h.current().sent.at(-1)).toMatchObject({ kind: 'invoke-result', id, payload: denied });
+        }
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'ctrl-1', id: 'grant',
+          payload: { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] } });
+        h.client.sendInvokeResult('ctrl-1', 'grant', { ok: true, result: null });
+        expect(h.current().sent.at(-1)).toMatchObject({ id: 'grant', payload: { ok: true } });
+        expect(h.client.getReliableSendQueueDepth('ctrl-1')).toBe(1);
+        h.client.sendInvokeResult('ctrl-1', 'write', denied);
+        expect(h.client.getReliableSendQueueDepth('ctrl-1')).toBe(2);
+      } finally { h.client.stop(); }
+    });
+
+    it('pairs a sessions grant probe outside a suspended reliable stream', async () => {
+      const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10 } });
+      h.client.start();
+      try {
+        await makeLinkDownPeer(h);
+        const payload = { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] };
+        const probe = h.client.invoke('ctrl-1', payload, 1000, { sessionsGrantProbe: true });
+        await tick();
+        const frame = h.current().sent.find(e => e.kind === 'invoke')!;
+        expect(frame.payload).toMatchObject(payload);
+        expect(h.client.getReliableSendQueueDepth('ctrl-1')).toBe(0);
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'ctrl-1', id: frame.id,
+          payload: { ok: true, result: null } });
+        await expect(probe).resolves.toMatchObject({ ok: true });
+      } finally { h.client.stop(); }
+    });
 
     it('B:link 未就绪且 relay 在线时,invoke-result 降级 legacy 裸帧直发', async () => {
       const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10 } });

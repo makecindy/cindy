@@ -608,6 +608,7 @@ const transportTimeoutReopen = createTransportTimeoutReopenLoop({
   // 无关;互控且仅反向撤权时重建必须照常。目标侧撤销本机控制权由入站
   // link-close('revoked') 经 routeLinkCloseForReopen 的永久关闭分支终止循环。
   shouldAbort: (deviceId) =>
+    (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) ||
     shouldAbortTransportTimeoutReopen({
       clientOnline: client !== null && client.connectionFor(deviceId).getStatus() === 'online',
       isOwner: arbiter === null || arbiter.isOwner(),
@@ -1813,20 +1814,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // shutdown/revoked/未知新值)都是永久关闭——必须终止已在进行的重开
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
-      if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
-      if (reason === 'revoked') {
-        // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
-        // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
-        revokedByRemote.add(env.src);
-        linkedShareUpgrade?.cancelPeer(env.src);
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
-        // That device's SSH host here stays listed but is marked unavailable.
-        sshAccessController?.revokedBy(env.src);
-        pluginSyncAccess.invalidate(env.src);
-        responsivenessTracker?.clearDevice(env.src);
-        notifyRemotePushChannel(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
-        broadcast(DEVICE_LINK_PUSH.ACCESS_REVOKED, { deviceId: env.src });
-      }
+      if (reason === 'revoked') markRemoteRevoked(env.src);
+      else if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
       return;
     }
     if (env.kind !== 'push') return;
@@ -2810,6 +2799,29 @@ function assertNotStandby(): void {
   }
 }
 
+function assertAutomaticAccess(deviceId: string): void {
+  if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) {
+    throw new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device');
+  }
+}
+
+function markRemoteRevoked(deviceId: string): void {
+  transportTimeoutReopen.cancel(deviceId);
+  openLinkInFlight.delete(deviceId);
+  invalidateProviderMetadataContinuity(deviceId);
+  // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
+  // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
+  revokedByRemote.add(deviceId);
+  linkedShareUpgrade?.cancelPeer(deviceId);
+  openLinkCloseEpochs.set(deviceId, getRemoteLinkCloseEpoch(deviceId) + 1);
+  // That device's SSH host here stays listed but is marked unavailable.
+  sshAccessController?.revokedBy(deviceId);
+  pluginSyncAccess.invalidate(deviceId);
+  responsivenessTracker?.clearDevice(deviceId);
+  notifyRemotePushChannel(deviceId, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+  broadcast(DEVICE_LINK_PUSH.ACCESS_REVOKED, { deviceId });
+}
+
 /** 本机主动关闭对某设备的控制后，所有新建链路与业务调用都必须继续 fail closed。 */
 function assertRemoteControlTargetEnabled(deviceId: string): void {
   if (readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId)) {
@@ -2894,8 +2906,7 @@ export async function openRemoteLink(
   assertNotStandby();
   assertRemoteControlTargetEnabled(deviceId);
   if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
-  // 自动 recover/probe 由 recoverLink + isProbeEligible 挡。presence / subscribe
-  // 可以在对端重新授权后走这里接回；终态只在成功建链后清除,失败重试不得提前解闩。
+  const openingClient = client;
   const existing = openLinkInFlight.get(deviceId);
   if (existing) return existing;
 
@@ -2938,6 +2949,9 @@ export async function openRemoteLink(
         snapshotSubscriptions(deviceId).length > 0,
       ),
     });
+    if (client !== openingClient || getRemoteLinkCloseEpoch(deviceId) !== closeEpoch) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link superseded while opening');
+    }
     revokedByRemote.delete(deviceId);
     return accepted;
   };
@@ -3041,6 +3055,7 @@ export async function remoteInvoke(
   args: unknown[],
   options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
+  assertAutomaticAccess(deviceId);
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
   return invokeProviderMetadataContinuity(deviceId, channel, args,
@@ -3064,6 +3079,7 @@ async function remoteInvokeLive(
   // 前与自动重开前都复验:跨过 CLOSE_LINK 的在途调用一律失效,不进恢复。
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
   const assertLinkNotClosedSinceStart = (): void => {
+    assertAutomaticAccess(deviceId);
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
@@ -3278,6 +3294,7 @@ export function providerShareHostInvoke(target: string, channel: string, args: u
 }
 
 async function backgroundInvokeDevice(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  assertAutomaticAccess(deviceId);
   if (options?.liveProviderMetadata) return backgroundInvokeDeviceLive(deviceId, channel, args, { ...options, noResultCache: true });
   const epoch = getRemoteLinkCloseEpoch(deviceId);
   return invokeProviderMetadataContinuity(deviceId, channel, args,
@@ -3290,6 +3307,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean }): Promise<InvokeResultPayload> {
   options?.preSend?.();
+  assertAutomaticAccess(deviceId);
   if (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId)) {
     assertBackgroundLinkAccepted(await openRemoteLink(deviceId), {
       hasOutboundSubscriptions: () => snapshotSubscriptions(deviceId).length > 0,
@@ -3328,36 +3346,50 @@ export async function remoteSubscribe(
   // CLOSE_LINK 后,这条在途订阅不得按需把用户刚关的链路重新建起来。只挡跨过
   // CLOSE_LINK 的在途调用;之后的新调用(重放重试 / 用户重开)按新代次照常。
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
+  const subscriber = client;
+  const assertCurrent = (): void => {
+    if (client !== subscriber || getRemoteLinkCloseEpoch(deviceId) !== closeEpoch) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while restoring subscriptions');
+    }
+  };
   const run = async (): Promise<InvokeResultPayload> => {
     await ensureOnlineForRequest(deviceId);
     let liveTopics = liveTopicsNow();
     if (liveTopics.length === 0) return { ok: true, result: null };
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
-    if (client.needsLinkRecovery(deviceId) || (requiresSessionLink(liveTopics) && !client.isLinkReady(deviceId))) {
-      if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
-        throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
+    assertCurrent();
+    const sessions = !isScopedPeer(deviceId) && liveTopics.includes('sessions');
+    const probe = sessions && revokedByRemote.has(deviceId);
+    if (!probe) {
+      assertAutomaticAccess(deviceId);
+      if (subscriber.needsLinkRecovery(deviceId) || (requiresSessionLink(liveTopics) && !subscriber.isLinkReady(deviceId))) {
+        await openRemoteLink(deviceId, { observed: false });
+        assertCurrent();
+        liveTopics = liveTopicsNow();
+        if (liveTopics.length === 0) return { ok: true, result: null };
       }
-      // 已在外层 guardInvoke 观测内(remoteSubscribe 整体被 guard):不重复观测。
-      await openRemoteLink(deviceId, { observed: false });
-      // 建链是新的 await 边界:引用可能又变了,发送前按最新快照重取。
-      liveTopics = liveTopicsNow();
-      if (liveTopics.length === 0) return { ok: true, result: null };
-    }
-    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
-      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while restoring subscriptions');
     }
     assertRemoteControlTargetEnabledAfterReopen(deviceId);
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
-    return client.invoke(deviceId, {
+    // Only sessions may probe a revoked peer. A fresh presence alone proves nothing.
+    const result = await subscriber.invoke(deviceId, {
       channel: DL_SUBSCRIBE_CHANNEL,
-      args: [
-        {
-          topics: liveTopics,
-          controllerName: deviceName(),
-          capabilities: [...CONTROLLER_CAPABILITIES],
-        },
-      ],
-    });
+      args: [{
+        topics: probe ? ['sessions'] : liveTopics,
+        controllerName: deviceName(),
+        capabilities: [...CONTROLLER_CAPABILITIES],
+      }],
+    }, undefined, { sessionsGrantProbe: probe, preSend: assertCurrent });
+    if (!sessions || !liveTopics.includes('sessions')) return result;
+    assertCurrent();
+    if (!result.ok) {
+      if (!probe && result.error.code === 'ACCESS_REVOKED') markRemoteRevoked(deviceId);
+    } else if (probe && revokedByRemote.has(deviceId) && liveTopicsNow().includes('sessions')) {
+      assertRemoteControlTargetEnabled(deviceId);
+      revokedByRemote.delete(deviceId);
+      // Restore streaming before the renderer's first list read. Link acceptance
+      // also replays any live session/file topics omitted from this probe.
+      if (!subscriber.isLinkReady(deviceId)) await openRemoteLink(deviceId, { observed: false });
+    }
+    return result;
   };
   // 同一张熔断门禁盖住「重开 link + subscribe」整段(单席位,内部 openLink 的失败不
   // 重复计 strike):设备无响应期间 bootstrap 快速失败,恢复后由 tracker 重放订阅。

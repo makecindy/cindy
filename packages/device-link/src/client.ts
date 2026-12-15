@@ -38,7 +38,7 @@ import {
   encodeModelSpeedPayload,
 } from './sessionListTransport.js';
 import { CongestionSendBudget } from './congestionSendBudget.js';
-import { PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
+import { DL_SUBSCRIBE_CHANNEL, PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
 import {
   BACKLOG_WARN_BYTES,
   BACKLOG_WARN_MESSAGES,
@@ -2361,6 +2361,8 @@ export class DeviceLinkClient {
     payload: InvokePayload,
     timeoutMs?: number,
     options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+      /** A revoked controller can only check a new sessions grant outside the old reliable stream. */
+      sessionsGrantProbe?: boolean;
       /**
        * Local-only write receipt: runs once, at the first socket write of this call's own invoke request (the same point that
        * marks its failure `inFlight`), before the call settles. A call that settles without it never wrote its request:
@@ -2435,6 +2437,7 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            unlinked: options?.sessionsGrantProbe && !isScopedPeer(dst) && isSessionsSubscription(wirePayload),
           },
         );
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload);
@@ -2533,10 +2536,18 @@ export class DeviceLinkClient {
       this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
       return;
     }
+    const peer = this.peerTransport.get(dst);
+    // No link is forthcoming for a revoked subscriber. Pair by id without
+    // retaining a replay copy in the reverse direction's reliable window.
+    if (!payload.ok && payload.error.code === 'ACCESS_REVOKED' && !isScopedPeer(dst)
+      && this.inboundInvokeChannels.get(`${dst}\u0000${requestId}`) === DL_SUBSCRIBE_CHANNEL) {
+      this.sendBestEffortRoutedEnvelope({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: requestId, dst, payload });
+      peer?.unlinkedLegacyResponseIds.delete(requestId);
+      return;
+    }
     const encodeStarted = this.monotonicNow();
     const transfer = this.opts.transferCodec ? this.inboundInvokeTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.opts.transferCodec!, { src: dst, bases: this.invokeDeltaBases });
-    const peer = this.peerTransport.get(dst);
     const encodeMs = Math.round(this.monotonicNow() - encodeStarted);
     if (encodeMs >= 250) this.stallDiagnostics.record('encode', { request: diagnosticRef(requestId), dst: diagnosticRef(dst), encodeMs });
     const env: Envelope = { v: PROTOCOL_VERSION, kind: 'invoke-result', id: requestId, dst, payload };
@@ -2547,7 +2558,9 @@ export class DeviceLinkClient {
     // 对端刚好离线，请求不会重发，必须能在 link 重建后补回结果。
     // 超过单帧上限的大 result 只靠可靠层分片。重复结果按 requestId 配对，
     // 不会重新执行原操作；副本仍受原队列容量、过期和重放预算约束。
-    if (peer?.reliable && !this.isPeerSendReady(peer) && this.status === 'online') {
+    if (peer?.reliable && this.status === 'online' && (!this.isPeerSendReady(peer)
+      || (payload.ok && peer.unlinkedLegacyResponseIds.has(requestId)
+        && this.inboundInvokeChannels.get(`${dst}\u0000${requestId}`) === DL_SUBSCRIBE_CHANNEL && !isScopedPeer(dst)))) {
       try {
         this.sendPeerEnvelope(env);
       } catch (err) {
@@ -2788,7 +2801,7 @@ export class DeviceLinkClient {
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
-    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
+    lifecycle?: { unlinked?: boolean; onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
@@ -2983,7 +2996,7 @@ export class DeviceLinkClient {
       try {
         const outbound = { ...env, id };
         if (outbound.kind === 'link-open' && outbound.dst) this.beginRecoveryTrace(outbound.dst, id);
-        if (outbound.kind === 'invoke' && outbound.dst) {
+        if (outbound.kind === 'invoke' && outbound.dst && !lifecycle?.unlinked) {
           const reliable = this.sendPeerEnvelope(outbound, false, canRerouteBeforeWrite);
           if (reliable) {
             const pending = this.pending.get(id);
@@ -4205,7 +4218,11 @@ export class DeviceLinkClient {
           && isUnlinkedLegacyEnvelope(env)
         ) {
           const peer = this.getPeerTransport(env.src);
-          if (peer.explicitlyClosed && !this.isPeerLinkReady(peer)) {
+          // A bare sessions probe after inbound revocation cannot receive a
+          // reliable grant yet, even if the reverse stream is still ready.
+          const probe = peer.reliable && !peer.linkAcceptedInbound && !isScopedPeer(env.src)
+            && isSessionsSubscription(env.payload as InvokePayload);
+          if (probe || (peer.explicitlyClosed && !this.isPeerLinkReady(peer))) {
             this.rememberUnlinkedLegacyResponse(peer, env.id);
           }
         }
@@ -7978,6 +7995,12 @@ const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
 /** A push that needs no control link (same-account request or sync); every other push arrives only on an open link. */
 export function isUnlinkedPushChannel(channel: string): boolean {
   return UNLINKED_LEGACY_PUSH_CHANNELS.has(channel);
+}
+
+function isSessionsSubscription(payload: InvokePayload): boolean {
+  if (payload.channel !== DL_SUBSCRIBE_CHANNEL) return false;
+  const topics = (payload.args?.[0] as { topics?: unknown } | undefined)?.topics;
+  return Array.isArray(topics) && topics.length === 1 && topics[0] === 'sessions';
 }
 
 function isUnlinkedLegacyEnvelope(env: Envelope): boolean {
