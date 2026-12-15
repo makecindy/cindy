@@ -1269,6 +1269,47 @@ describe('restart persistence (text only)', () => {
     }
   });
 
+  it('recovers immediate text through Host hydration when the prior mutation never committed', async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    const pendingMutation = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal('window', { electronAPI: { composerDraft: {
+      mutate: pendingMutation, list, onChanged: () => () => {},
+    } } });
+    try {
+      const current = await restart();
+      current.setComposerDraftOwner('host-worktree-recovery');
+      await Promise.resolve();
+      const text = plainTextToTiptapDoc('retain before checkout');
+      current.saveDraft('host-task', draft({ text }), { silent: true, persistImmediately: true });
+      current.clearDraft('new-maker', { reason: 'sent' });
+      expect(pendingMutation).toHaveBeenCalledWith(expect.objectContaining({ op: 'setText', sessionKey: 'host-task' }));
+      const key = 'cindy.composerDraft.v1:owner:host-worktree-recovery:host-task';
+      expect(JSON.parse(storage.getItem(key)!).text).toEqual(text);
+      const records: unknown[] = [];
+      const mutate = vi.fn(async (mutation: { op: string; entries?: Array<{ sessionKey: string; text: string; richDoc: unknown; updatedAt: number }> }) => {
+        for (const entry of mutation.entries ?? []) records.push({ ...entry, attachments: [], revision: 1 });
+        return { applied: true, draft: null, revision: 1 };
+      });
+      vi.stubGlobal('window', { electronAPI: { composerDraft: {
+        mutate, list: async () => ({ drafts: records, revision: 1, clearedBySessionKey: {} }),
+        onChanged: () => () => {},
+      } } });
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('host-worktree-recovery');
+      await vi.waitFor(() => expect(fresh.getDraft('host-task')?.text).toEqual(text));
+      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'importLegacy' }));
+      fresh.clearDraft('host-task', { reason: 'sent' });
+      expect(storage.getItem(key)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
   it('forgets text after send, and flushes a pending edit when the window closes', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('localStorage', new MemoryStorage());

@@ -224,6 +224,8 @@ import {
   setPendingGoal,
 } from '@/state/pendingFirstMessage';
 import {
+  areComposerDraftSnapshotsEqual,
+  containsComposerDraftSnapshot,
   clearDraftAndNotify as clearComposerDraftAndNotify,
   flushDraft,
   getDraft as getComposerDraft,
@@ -5909,9 +5911,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...preview, editAfterFailure, ...(failureMessage !== undefined && { failureMessage }),
               });
             };
+            let localRecoveryDraft: ReturnType<typeof getComposerDraft>;
+            if (!remoteDeviceId) {
+              saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+                ...submittedDraft,
+                permissionModeOverride: enginePermissionMode,
+              }, { silent: true, persistImmediately: true });
+              localRecoveryDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+            }
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
+            if (remoteDeviceId && (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft)) {
               clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             }
             if (stillOnSubmittingPage) {
@@ -5954,12 +5964,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 toastCreateSessionFailed();
                 return;
               }
+              saveComposerDraft(session.id, {
+                ...recoveryFragment(),
+                permissionModeOverride: enginePermissionMode,
+              }, { silent: true, persistImmediately: true });
+              localRecoveryDraft = getComposerDraft(session.id);
+              if (areComposerDraftSnapshotsEqual(getComposerDraft(NEW_MAKER_DRAFT_KEY), {
+                ...submittedDraft,
+                permissionModeOverride: enginePermissionMode,
+              })) {
+                clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+              }
               rememberCreatedWorkspace();
               if (shouldRememberPermission) setDraftPermissionMode(enginePermissionMode);
               failedPreview = () => {
                 if (!isCurrentDataOwner()) return;
                 flushDraft(session.id);
-                restoreRemoteOptimisticDraft(session.id, recoveryFragment());
+                if (!containsComposerDraftSnapshot(getComposerDraft(session.id), localRecoveryDraft)) {
+                  restoreRemoteOptimisticDraft(session.id, recoveryFragment());
+                }
                 sessionsStore.clearCreationPreview(session.id);
                 emitAutoTitlePreviewCleared(session.id);
                 clearSessionStarting(session.id);
@@ -5972,6 +5995,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               });
               const readyFiles = await attachmentCopy;
               if (!isCurrentDataOwner()) return;
+              if (areComposerDraftSnapshotsEqual(getComposerDraft(session.id), localRecoveryDraft)) {
+                saveComposerDraft(session.id, {
+                  ...recoveryFragment(),
+                  permissionModeOverride: enginePermissionMode,
+                }, { silent: true, persistImmediately: true });
+                localRecoveryDraft = getComposerDraft(session.id);
+              }
               const accepted = await makerChatStore.sendMessage(session.id, message, createFields.model, '',
                 enginePermissionMode, session.workingDir, readyFiles, mentions, {
                   firstMessageIdentity, quotesEncoded: opts?.quotesEncoded, agentReferences: opts?.agentReferences,
@@ -5980,6 +6010,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 });
               if (!isCurrentDataOwner()) return;
               if (accepted) {
+                if (areComposerDraftSnapshotsEqual(getComposerDraft(session.id), localRecoveryDraft)) {
+                  clearComposerDraftAndNotify(session.id, { reason: 'sent' });
+                }
                 sessionsStore.clearCreationPreview(session.id);
                 opts?.onAccepted?.();
               } else failedPreview();
@@ -7592,7 +7625,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               const restoreFirstMessageDraft = () => {
                 if (!isCurrentDataOwner()) return;
                 flushDraft(newSession.id);
-                if (recoveryDraft && getComposerDraft(newSession.id) === recoveryDraft) {
+                if (recoveryDraft && containsComposerDraftSnapshot(getComposerDraft(newSession.id), recoveryDraft)) {
                   emitAutoTitlePreviewCleared(newSession.id);
                   clearSessionStarting(newSession.id);
                   return;
@@ -7626,7 +7659,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   preNavBrowserComments,
                   rehomedFiles,
                 );
-                if (recoveryDraft && getComposerDraft(newSession.id) === recoveryDraft) {
+                if (recoveryDraft && areComposerDraftSnapshotsEqual(getComposerDraft(newSession.id), recoveryDraft)) {
                   saveComposerDraft(newSession.id, {
                     ...recoveryDraft,
                     attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
@@ -7808,7 +7841,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 );
                 if (accepted) {
-                  if (isCurrentDataOwner() && recoveryDraft && getComposerDraft(newSession.id) === recoveryDraft) {
+                  if (isCurrentDataOwner() && recoveryDraft && areComposerDraftSnapshotsEqual(getComposerDraft(newSession.id), recoveryDraft)) {
                     clearComposerDraftAndNotify(newSession.id, { reason: 'sent' });
                   }
                   acceptTeamLeadInput?.();

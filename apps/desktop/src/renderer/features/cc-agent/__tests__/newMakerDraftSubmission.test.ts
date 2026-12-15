@@ -46,7 +46,7 @@ import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { makerChatStore } from '@/lib/makerChatStore';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
-import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
+import { containsComposerDraftSnapshot, areComposerDraftSnapshotsEqual, plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -802,6 +802,8 @@ async function submit(options: {
         if (state.status === 'failed') finishWorktree();
       }),
     },
+    areComposerDraftSnapshotsEqual,
+    containsComposerDraftSnapshot,
     saveComposerDraft: vi.fn((id: string, draft: Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]) => { savedDrafts.set(id, draft); }),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
@@ -933,6 +935,20 @@ describe('local worktree first input recovery', () => {
     expect(result.savedDrafts.has(id)).toBe(false);
   });
 
+  it.each([true, false])('handles unchanged editor resaves without leftovers or duplicates (accepted %s)', async sendAccepted => {
+    const result = await submit({
+      worktree: { enabled: true, sourceBranch: 'main' },
+      sendAccepted,
+      onWorktreeCreate: drafts => {
+        const current = drafts.get('created')!;
+        drafts.set('created', structuredClone(current));
+      },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.savedDrafts.get('created')?.text).toEqual(sendAccepted ? undefined : plainTextToTiptapDoc('hello'));
+    expect(result.environment.restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+  });
+
   it('preserves a newer draft when the original first input is accepted', async () => {
     let drafts!: Map<string, Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]>;
     const next = { text: plainTextToTiptapDoc('follow-up input'), attachments: [] };
@@ -945,6 +961,18 @@ describe('local worktree first input recovery', () => {
     expect(result.sendMessage).toHaveBeenCalledOnce();
     expect(result.savedDrafts.get('created')).toBe(next);
     expect(result.clearDraft).not.toHaveBeenCalledWith('created', expect.anything());
+  });
+
+  it('does not duplicate the submitted prefix when the user extends the pending input', async () => {
+    const result = await submit({
+      worktree: { enabled: true, sourceBranch: 'main' },
+      sendAccepted: false,
+      onWorktreeCreate: drafts => {
+        drafts.set('created', { ...drafts.get('created')!, text: plainTextToTiptapDoc('hello with a follow-up') });
+      },
+    });
+    expect(result.savedDrafts.get('created')?.text).toEqual(plainTextToTiptapDoc('hello with a follow-up'));
+    expect(result.environment.restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
   });
 
   it('retains the original draft after the first send is rejected', async () => {
@@ -4337,7 +4365,8 @@ describe('local plugin engine worktree submission', () => {
       created.id, 'Read marker.txt', syntheticPluginEngine.modelId, '', 'default',
       '/fixture/repo/.cindy-worktrees/creator', [], [], expect.any(Object),
     );
-    expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith('fixture', { reason: 'sent' });
+    expect(result.clearDraft).toHaveBeenCalledWith('fixture', { reason: 'sent' });
+    expect(result.clearDraft).toHaveBeenCalledWith('remote-created', { reason: 'sent' });
     expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
     expect(result.environment.worktreeCreationStore.set).toHaveBeenCalledWith(
@@ -4345,6 +4374,19 @@ describe('local plugin engine worktree submission', () => {
       expect.objectContaining({ status: 'creating', name: 'creator' }),
     );
     expect(result.environment.worktreeCreationStore.clear).toHaveBeenCalledWith(created.id);
+  });
+
+  it('durably retains the new-task input while plugin worktree creation waits', async () => {
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      worktree: { enabled: true, sourceBranch: 'main' },
+      finishPluginCheckout: async () => { throw new Error('interrupted before task exists'); },
+    });
+    expect(result.savedDrafts.get('fixture')?.text).toEqual(plainTextToTiptapDoc('hello'));
+    expect(result.environment.saveComposerDraft).toHaveBeenCalledWith('fixture',
+      expect.objectContaining({ text: plainTextToTiptapDoc('hello') }),
+      { silent: true, persistImmediately: true });
+    expect(result.clearDraft).not.toHaveBeenCalledWith('fixture', expect.anything());
   });
 
   it('retains the composer text, attachments and permission when checkout fails', async () => {

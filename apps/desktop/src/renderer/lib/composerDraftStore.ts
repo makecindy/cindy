@@ -23,6 +23,7 @@ import {
   writePersistedComposerDraft,
 } from './composerDraftPersistence';
 import {
+  composerDocumentToPlainText,
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
@@ -140,6 +141,33 @@ function areSyncedAttachmentListsEqual(
     left.length === right.length &&
     left.every((item, index) => areSyncedAttachedFilesEqual(item, right[index]!))
   );
+}
+
+export function areComposerDraftSnapshotsEqual(
+  left: ComposerDraft | undefined,
+  right: ComposerDraft | undefined,
+): boolean {
+  if (!left || !right) return left === right;
+  const text = (draft: ComposerDraft) => normalizeComposerDocumentJSON(
+    prependLegacyQuotesToComposerDocument(draft.text, draft.quotes ?? []) ?? { type: 'doc', content: [] },
+  );
+  return JSON.stringify(text(left)) === JSON.stringify(text(right)) &&
+    areSyncedAttachmentListsEqual(left.attachments, right.attachments) &&
+    JSON.stringify(left.browserComments ?? []) === JSON.stringify(right.browserComments ?? []) &&
+    JSON.stringify(left.builtInSkillIntent ?? null) === JSON.stringify(right.builtInSkillIntent ?? null);
+}
+
+export function containsComposerDraftSnapshot(
+  current: ComposerDraft | undefined,
+  submitted: ComposerDraft | undefined,
+): boolean {
+  if (!current || !submitted) return false;
+  const text = composerDocumentToPlainText(submitted.text);
+  return (!text || composerDocumentToPlainText(current.text).startsWith(text)) &&
+    submitted.attachments.every(file => current.attachments.some(item => areSyncedAttachedFilesEqual(item, file))) &&
+    (submitted.browserComments ?? []).every(comment =>
+      (current.browserComments ?? []).some(item => JSON.stringify(item) === JSON.stringify(comment))) &&
+    (Boolean(text) || submitted.attachments.length > 0 || Boolean(submitted.browserComments?.length));
 }
 
 export function removeRemoteOptimisticDraftFragment(
@@ -698,6 +726,14 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
 function persistDraftText(sessionId: string, key: string): void {
   const text = drafts.get(key)?.text ?? null;
   if (isHostComposerDraftBridgeAvailable()) {
+    if (persistedTextSnapshots.has(key)) {
+      if (text && tiptapDocHasContent(text)) {
+        if (writePersistedComposerDraft(key, text)) persistedTextSnapshots.set(key, JSON.stringify(text));
+      } else {
+        removePersistedComposerDraft(key);
+        persistedTextSnapshots.delete(key);
+      }
+    }
     void syncBridge.pushText(sessionId, text);
     return;
   }
@@ -754,6 +790,8 @@ function dropPersistedDraft(
 ): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   cancelPersistDraft(key);
+  removePersistedComposerDraft(key);
+  persistedTextSnapshots.delete(key);
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.pushClear(sessionId, reason);
     return;
@@ -998,7 +1036,11 @@ function saveDraftAtKey(
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
   schedulePersistDraft(sessionId, key);
-  if (opts?.persistImmediately) {
+  if (opts?.persistImmediately && isPersistableDraftKey(sessionId, key)) {
+    const text = drafts.get(key)?.text;
+    if (text && tiptapDocHasContent(text) && writePersistedComposerDraft(key, text)) {
+      persistedTextSnapshots.set(key, JSON.stringify(text));
+    }
     cancelPersistDraft(key);
     persistDraftText(sessionId, key);
   }
