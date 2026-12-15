@@ -60,6 +60,7 @@ import {
   parseQualifiedSessionRef,
   resolveSessionCreatorKeys,
   useTaskCreatorIndex,
+  useBotFollowScopesReady,
   withGroupAssistantSessions,
 } from './botFollowScopes';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
@@ -595,7 +596,8 @@ export function useBotNestedTasksMap(
   const remote = useRemoteProjectSessions();
   const remoteDiscoverySettled = useRemoteInitialDiscoverySettled();
   const remoteLoadingDeviceIds = useRemoteBootstrapLoadingDeviceIds();
-  const initialSnapshotReady = !isLoading && !error && remoteDiscoverySettled && remoteLoadingDeviceIds.size === 0;
+  const followScopesReady = useBotFollowScopesReady();
+  const initialSnapshotReady = !isLoading && !error && followScopesReady && remoteDiscoverySettled && remoteLoadingDeviceIds.size === 0;
   const creators = useTaskCreatorIndex();
   const cloud = useCompanionCloud();
   const cindyIds = useRemoteCindyIds();

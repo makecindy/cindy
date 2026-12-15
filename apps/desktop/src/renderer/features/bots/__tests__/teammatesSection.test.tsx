@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { useBotUnreadSync } from '../useBotUnreadSync';
+import { PartnerTaskDoneVisit } from '../PartnerTaskDoneVisit';
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
@@ -2125,11 +2126,32 @@ it('does not expand a collapsed teammates section or steal scroll when opening a
   }
 });
 
+it('does not acknowledge new results when only the selected sidebar remounts', async () => {
+  let summary = {
+    allTasks: [], sidebarTasks: [{ session: { id: 'task', status: 'active' } }], inbox: [], working: [], snoozed: [], archived: [],
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0,
+    awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: ['first'], initialSnapshotReady: true,
+  } as unknown as workspaceData.BotWorkspaceTasksSummary;
+  const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(() => new Map([['local:xiaoman', summary]]));
+  try {
+    mocks.profiles = [bot({ id: 'xiaoman', name: 'Xiaoman' })];
+    mocks.params = { botId: 'xiaoman' };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    fireEvent.click(screen.getByRole('button', { name: /Xiaoman/ }));
+    view.unmount();
+    summary = { ...summary, unreadDoneKeys: ['second'] };
+    await renderSidebar();
+    expect(screen.getByRole('button', { name: /Xiaoman/ }).querySelector('[data-teammate-status="done"]')).not.toBeNull();
+  } finally { spy.mockRestore(); }
+});
+
 it('acknowledges the initial selected partner snapshot after hydration, but keeps later results visible', async () => {
   const summary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'hydrated-task', status: 'active' } }], inbox: [], working: [], snoozed: [], archived: [],
     inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0,
-    awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: ['initial-completion'],
+    awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: ['initial-completion'], initialSnapshotReady: true,
   } as unknown as workspaceData.BotWorkspaceTasksSummary;
   let nestedMap = new Map<string, workspaceData.BotWorkspaceTasksSummary>();
   const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(() => nestedMap);
@@ -2139,13 +2161,14 @@ it('acknowledges the initial selected partner snapshot after hydration, but keep
     mocks.params = { botId: 'xiaoman' };
     writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', false);
-    const view = await renderSidebar();
-    nestedMap = new Map([['local:xiaoman', summary]]);
-    view.rerender(<TeammatesSection />);
+    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'xiaoman', name: 'Visit', sessionId: 'xiaoman-chat' }} /><TeammatesSection /></>; }
+    const view = render(<Scene />);
+    nestedMap = new Map([['local:xiaoman', summary], ['visit', summary]]);
+    view.rerender(<Scene />);
     await waitFor(() => expect(screen.getByRole('button', { name: /Xiaoman/ })
       .querySelector('[data-teammate-status="done"]')).toBeNull());
     nestedMap = new Map([['local:xiaoman', { ...summary, unreadDoneKeys: ['later-slow-device-completion'] }]]);
-    view.rerender(<TeammatesSection />);
+    view.rerender(<Scene />);
     await waitFor(() => expect(screen.getByRole('button', { name: /Xiaoman/ })
       .querySelector('[data-teammate-status="done"]')).not.toBeNull());
   } finally { spy.mockRestore(); }
@@ -2159,17 +2182,18 @@ it('consumes a loaded empty initial snapshot so later completions are not automa
   } as workspaceData.BotWorkspaceTasksSummary;
   let summary = empty;
   const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap')
-    .mockImplementation(() => new Map([['local:xiaoman', summary]]));
+    .mockImplementation(() => new Map([['local:xiaoman', summary], ['visit', summary]]));
   try {
     mocks.profiles = [bot({ id: 'xiaoman', name: 'Xiaoman', lastMessageAt: 20 })];
     mocks.unread = {};
     mocks.params = { botId: 'xiaoman' };
     writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', false);
-    const view = await renderSidebar();
+    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'xiaoman', name: 'Visit', sessionId: 'xiaoman-chat' }} /><TeammatesSection /></>; }
+    const view = render(<Scene />);
     summary = { ...empty, unreadDoneCount: 1, unreadDoneKeys: ['later-completion'],
       sidebarTasks: [{ session: { id: 'later-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[] };
-    view.rerender(<TeammatesSection />);
+    view.rerender(<Scene />);
     await waitFor(() => expect(screen.getByRole('button', { name: /Xiaoman/ })
       .querySelector('[data-teammate-status="done"]')).not.toBeNull());
   } finally { spy.mockRestore(); }
@@ -2277,7 +2301,7 @@ it('keeps a new Cindy result visible when the same selected conversation is regr
   });
   let summary = makeSummary('initial');
   const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(() => new Map([
-    ['local:cindy-default', summary], ['cindy-devices', summary],
+    ['local:cindy-default', summary], ['cindy-devices', summary], ['visit', summary],
   ]));
   try {
     mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy', lastMessageAt: 30 }), templateId: 'cindy' }];
@@ -2286,22 +2310,23 @@ it('keeps a new Cindy result visible when the same selected conversation is regr
     mocks.params = { botId: 'cindy-default' };
     writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', false);
-    const view = await renderSidebar();
+    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'cindy-default', name: 'Visit', sessionId: 'cindy-default-chat' }} /><TeammatesSection /></>; }
+    const view = render(<Scene />);
     const isDone = () => {
       const button = screen.getByRole('button', { name: /Cindy/ });
       return (button.closest('[data-testid="cindy-device-row"]') ?? button).querySelector('[data-teammate-status="done"]');
     };
     await waitFor(() => expect(isDone()).toBeNull());
     summary = makeSummary('later');
-    view.rerender(<TeammatesSection />);
+    view.rerender(<Scene />);
     await waitFor(() => expect(isDone()).not.toBeNull());
     mocks.remoteBots = [{ id: 'remote-cindy', templateId: 'cindy', deviceId: 'other-device', deviceName: 'Other computer',
       name: 'Cindy', avatar: '🧭', avatarColor: 'violet', description: '', preview: '', activityAt: 25,
       sessionId: 'remote-chat', online: true }];
-    view.rerender(<TeammatesSection />);
+    view.rerender(<Scene />);
     await waitFor(() => expect(isDone()).not.toBeNull());
     mocks.remoteBots = [];
-    view.rerender(<TeammatesSection />);
+    view.rerender(<Scene />);
     await waitFor(() => expect(isDone()).not.toBeNull());
     fireEvent.click(screen.getByRole('button', { name: /Cindy/ }));
     await waitFor(() => expect(isDone()).toBeNull());

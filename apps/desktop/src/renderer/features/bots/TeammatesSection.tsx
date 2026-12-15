@@ -806,33 +806,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const baseStatus = entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
     return unread || baseStatus === 'awaiting' || baseStatus === 'error';
   };
-  const selectedPartnerBot = selectedChat?.kind === 'cindy'
-    ? currentCindy?.bot
-    : selectedChat?.kind === 'bot'
-      ? selectedChat.bot
-      : undefined;
-  const selectedPartnerNestedKey = selectedChat?.kind === 'cindy'
-    ? 'cindy-devices'
-    : selectedChat?.kind === 'bot'
-      ? ('deviceId' in selectedChat.bot ? remoteBotKey(selectedChat.bot) : `local:${selectedChat.bot.id}`)
-      : null;
-  const selectedPartnerAckKey = ackKeyForBot(selectedPartnerBot);
-  const initialPartnerAckRef = useRef<{ visit: string; consumed: boolean } | null>(null);
-  useEffect(() => {
-    if (!selectedPartnerAckKey || !selectedPartnerNestedKey) {
-      initialPartnerAckRef.current = null;
-      return;
-    }
-    const visit = JSON.stringify([dataOwnerId, selectedPartnerAckKey, botId, deviceId]);
-    if (initialPartnerAckRef.current?.visit !== visit) {
-      initialPartnerAckRef.current = { visit, consumed: false };
-    }
-    if (initialPartnerAckRef.current.consumed) return;
-    const summary = nestedTasksByPartner.get(selectedPartnerNestedKey);
-    if (!summary || summary.initialSnapshotReady === false) return;
-    initialPartnerAckRef.current.consumed = true;
-    acknowledgePartnerTaskDone(dataOwnerId, selectedPartnerAckKey, summary.unreadDoneKeys);
-  }, [selectedPartnerAckKey, selectedPartnerNestedKey, dataOwnerId, botId, deviceId, nestedTasksByPartner]);
   const selectedChatKey = selectedChat?.kind === 'group' ? `group:${selectedChat.group.id}`
     : selectedChat?.kind === 'cindy' ? 'cindy-devices'
       : selectedChat ? ('deviceId' in selectedChat.bot ? remoteBotKey(selectedChat.bot) : `local:${selectedChat.bot.id}`) : null;
