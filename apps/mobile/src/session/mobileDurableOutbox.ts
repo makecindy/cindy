@@ -70,7 +70,7 @@ export async function persistCancelledCreationDraft(record: { sessionId: string;
   }
   guard();
 }
-export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: string | null | undefined, recoveryError: string): Promise<void> {
+export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: string | null | undefined, recoveryError: string): Promise<number | undefined> {
   const owner = getMobileAuthOwner();
   const guard = () => {
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
@@ -83,6 +83,7 @@ export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: s
   const recovery = await readDetachedComposerSend(sessionId, owner.accountKey, deviceId, guard);
   guard();
   if (recovery) mobileDurableOutbox.restoreLocalSave(recovery, recoveryError);
+  return recovery?.createdAt;
 }
 
 export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: string): Promise<void> {

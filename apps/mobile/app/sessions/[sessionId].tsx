@@ -114,6 +114,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
+import { preserveRecoveredLocalDraft, readSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -3962,6 +3963,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const key = activeComposerDraftScopeKey;
     if (appliedRouteDraftRef.current === key) return;
     appliedRouteDraftRef.current = key;
+    const draftOwner = getMobileAuthOwner();
     setComposerDraftHydrated(false);
     let cancelled = false;
     let finished = false;
@@ -3976,12 +3978,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ? Promise.resolve()
       : hydrateQuotes(sessionId);
 
-    void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then(() => Promise.all([
+    void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then((recoveredSendAt) => Promise.all([
       quoteHydration,
       readComposerDocumentDraft(sessionId),
       readComposerDraft(sessionId),
-    ])).then(([, storedDocument, storedDraft]) => {
-      if (cancelled || appliedRouteDraftRef.current !== key) return;
+      recoveredSendAt !== undefined && deviceId ? readSyncedComposerDraft(deviceId, sessionId) : undefined,
+      recoveredSendAt,
+    ])).then(([, storedDocument, storedDraft, , recoveredSendAt]) => {
+      if (cancelled || appliedRouteDraftRef.current !== key || !isMobileAuthOwnerCurrent(draftOwner)) return;
       finished = true;
       const hydratedQuotes = [...getQuotes(sessionId)];
       const fallbackText = storedDraft ?? routeDraft ?? '';
@@ -4015,6 +4019,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       }
       clearQuotes(sessionId);
+      if (recoveredSendAt !== undefined && deviceId) {
+        preserveRecoveredLocalDraft(deviceId, sessionId, composerDocumentProjectedText(nextDocument), recoveredSendAt);
+      }
       applyComposerDocument(nextDocument);
       setComposerDraftHydrated(true);
     }).catch((error) => {

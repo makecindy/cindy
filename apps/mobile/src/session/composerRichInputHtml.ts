@@ -686,11 +686,18 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     },
     captureDraftForSend(requestId, clickedAt) {
       const captureDocumentId = documentId;
-      const settleComposition = composing && compositionStartedAt <= clickedAt;
+      const compositionAtCapture = compositionStartedAt;
+      const settleComposition = composing && compositionAtCapture <= clickedAt;
       const refocus = settleComposition && document.activeElement === root;
       const finish = (timedOut = false) => {
         if (pendingSendCapture !== finish || documentId !== captureDocumentId) return;
-        if (settleComposition && composing && !timedOut) return;
+        if (settleComposition && composing && compositionStartedAt === compositionAtCapture) {
+          if (document.activeElement !== root) {
+            finishComposition();
+          } else if (!timedOut) {
+            return;
+          }
+        }
         pendingSendCapture = null;
         const currentDocument = readDocument();
         const firstLaterEdit = editStarts.findIndex(edit => edit.at > clickedAt);
@@ -699,7 +706,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         const sendRevision = firstLaterEdit < 0 ? editRevision : editRevision - editStarts.length + firstLaterEdit;
         const truncated = firstLaterEdit === 0 && sendRevision !== 0;
         post({ type: 'snapshot', requestId, documentId, document: currentDocument, editRevision,
-          pendingPaste: hasPendingPaste() || !sendDocument || truncated || (settleComposition && composing),
+          pendingPaste: hasPendingPaste() || !sendDocument || truncated
+            || (settleComposition && composing && compositionStartedAt === compositionAtCapture),
           sendDocument, sendRevision });
         if (refocus && !document.hidden) root.focus();
       };
@@ -709,6 +717,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         return;
       }
       if (refocus) root.blur();
+      setTimeout(finish, 0);
       setTimeout(() => finish(true), 2200);
     },
     detachDraftForSend(requestId, expected) {

@@ -382,7 +382,7 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
-  it.each(['late-change', 'active-composition', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
+  it.each(['late-change', 'active-composition', 'missing-compositionend', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
     'captures the original send and preserves the newest editor state for %s', (scenario) => {
       const first = textComposerDocument('甲');
       const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
@@ -416,11 +416,12 @@ describe('mobile composer rich input HTML', () => {
         const tick = () => tasks.splice(0).forEach(task => task());
         const composition = (part: 'start' | 'end') => root.dispatchEvent(new window.Event('composition' + part));
         root.addEventListener('blur', () => {
-          if (scenario !== 'active-composition') return;
-          composition('end');
-          edit('甲你好', 1, 'insertCompositionText');
+          if (scenario === 'active-composition') composition('end');
+          if (scenario === 'active-composition' || scenario === 'missing-compositionend') {
+            edit('甲你好', 1, 'insertCompositionText');
+          }
         });
-        if (scenario === 'active-composition' || scenario === 'settle-before-capture') {
+        if (scenario === 'active-composition' || scenario === 'missing-compositionend' || scenario === 'settle-before-capture') {
           composition('start');
           edit('甲nihao', 1, 'insertCompositionText');
         } else {
@@ -454,7 +455,8 @@ describe('mobile composer rich input HTML', () => {
         const detached = messages.find(message => message.requestId === 34);
         expect(detached).toMatchObject({ pendingPaste: false,
           document: textComposerDocument(scenario === 'next-composition' ? '你' : '') });
-        expect(sent).toEqual(textComposerDocument(scenario === 'active-composition' || scenario === 'settle-before-capture' ? '甲你好' : '甲末'));
+        expect(sent).toEqual(textComposerDocument(scenario === 'late-change' || scenario === 'next-composition'
+          || scenario === 'cleared-continuation' ? '甲末' : '甲你好'));
         expect(messages.filter(message => message.requestId === 34)).toHaveLength(1);
       } finally {
         frame.remove();
