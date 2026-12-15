@@ -15409,7 +15409,7 @@
       },
       "remove": "除",
       "removeAria": "除 {{platform}}",
-      "empty": "增君已有之机器人，或于下方接个人微信，{{name}} 即于彼处回复。",
+      "empty": "往「设置 → IM 机器人」接入平台，付 {{name}} 应答。",
       "feishuReply": {
         "reactions": "表情回应",
         "reactionsHint": "收讯即以表情应之。",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}} 已于设置中付 {{name}} 应答。",
       "handedOverSeparator": "、",
       "manageInSettings": "往设置理之",
-      "handedOverHint": "下文所添乃 {{name}} 独用之机器人，与设置中者各行不悖。"
+      "handedOverHint": "下文所添乃 {{name}} 独用之机器人，与设置中者各行不悖。",
+      "emptyTitle": "尚未接入消息平台",
+      "manageMoreInSettings": "往「设置 → IM 机器人」理之或增设",
+      "remoteEmpty": "于 {{device}} 之「设置 → IM 机器人」接入平台，付 {{name}} 应答。",
+      "remoteShared": {
+        "title": "{{device}} 上之他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18772,6 +18778,7 @@
       "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
+      "claudeSessionLoginMismatch": "今所登录者不可续此 Claude Code 差事。请复用初建时之账号或 API 密钥，或另开差事。",
       "requestBudgetExceeded": "此请逾可用之资。",
       "upstreamServerError": "模型供方返异（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
@@ -24480,6 +24487,7 @@
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 须更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "请选择角色",
       "changeRole": "更 {{name}} 之职",
       "start_one": "启协作 · {{count}} 员",
       "start_other": "启协作 · {{count}} 员",
@@ -24532,6 +24540,7 @@
         "cancel": "罢"
       },
       "addRole": "增角色",
+      "useCustomRole": "用此职",
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",
@@ -24606,6 +24615,7 @@
       "deviceUnreachable": "暂不得其状",
       "unknownDevice": "他机",
       "archiveRemoteWorkerConfirmDesc": "此将自本协同中移除之，并止 {{device}} 上方行之此轮。{{device}} 上之差事、记录与卷皆存，标以「协同已结束」，可于彼机续览。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "此将自本协同中移除之，并止 {{device}} 上方行之此轮。worktree 中未提交之变动先存为快照，乃回收其目录。其后可于 {{device}} 上复此为常任务。",
       "editWorkerAria": "修 Worker {{name}}"
     },
     "split": {
@@ -26667,6 +26677,14 @@
     "fullscreen": "满屏"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 有误",
+      "missing": "缺 {{field}}",
+      "limit": "{{field}} 逾限",
+      "duplicate": "{{field}} 重出",
+      "more": "另有 {{count}} 行不可析"
+    },
     "invalidImageReference": "图之引用无效，未能示之。",
     "requestImageAgain": "请重示此图",
     "requestImageAgainMessage": "请重示此既有之图（{{name}}，引用：{{source}}）。核原工具之果或原档，以实址示之，勿另生新图；若未能辨其所指，先问于我。",

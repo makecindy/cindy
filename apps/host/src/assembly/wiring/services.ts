@@ -840,7 +840,13 @@ export function batchThreeSources(s: BatchSource, source: {
       },
       session: getActiveAppSession, ownerScopeKey: activeOwnerScopeKey, boundaryPending: isAppSessionBoundaryPending,
       passive: () => life.aborted || !source.current() || !!s.hostWriteRefusal(),
-      manager: () => (source.plugins() ?? missing()).manager, tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
+      manager() {
+        const { manager } = source.plugins() ?? missing();
+        return { list: () => manager.listReadOnly(), inspect: manager.inspect.bind(manager),
+          approvedInstallEvidence: manager.approvedInstallEvidence.bind(manager),
+          assertContributionReadAvailable: manager.assertContributionReadAvailable.bind(manager) };
+      },
+      tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
       marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
       broadcast(channel, payload) {
         if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;

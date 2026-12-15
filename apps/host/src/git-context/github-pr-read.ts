@@ -220,7 +220,6 @@ export function createHostPullRequestReader(deps: {
           fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
           shouldPreferRest: () => preferRest(token),
         }),
-        staleTtlMs: 0,
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();

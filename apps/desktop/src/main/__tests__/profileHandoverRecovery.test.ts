@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { acquireHostAdmission, AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket } from '../host-cutover-launch';
-import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
+import { linuxCutoverPaths, linuxDesktopLaunchPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
 import * as bootIdentity from '../localDb/schemaMigrationBootIdentity';
 import { recoveryMessage, resolveRestart } from '../profileHandoverRecovery';
 
@@ -27,6 +27,29 @@ async function launch(env: NodeJS.ProcessEnv = {}) {
   expect(authenticatedClientSingleton(profile, env)).toBeUndefined();
   return render(error);
 }
+
+it('starts a packaged Linux dev desktop without preparing a Host cutover', () => {
+  expect(linuxDesktopLaunchPaths(profile, 'dev', { handover: false })).toBeUndefined();
+  expect(() => linuxCutoverPaths(profile, 'dev')).toThrow(AdmissionError);
+});
+
+it.each([
+  { handover: true },
+  { handover: false, resetId: 'reset' },
+  { handover: false, result: 'attach' },
+  { handover: false, resetId: '' },
+  { handover: false, result: '' },
+])('refuses an explicit Linux dev handover request %j', request => {
+  expect(() => linuxDesktopLaunchPaths(profile, 'dev', request)).toThrow(AdmissionError);
+});
+
+it.each(['global', 'cn'])('still checks the existing Linux %s receipt on ordinary launch', region => {
+  expect(linuxDesktopLaunchPaths(profile, region, { handover: false })).toEqual(linuxCutoverPaths(profile, region));
+});
+
+it('rejects unrecognized Linux regions even on ordinary launch', () => {
+  expect(() => linuxDesktopLaunchPaths(profile, 'unknown', { handover: false })).toThrow(AdmissionError);
+});
 
 it('distinguishes an active writer from an unverifiable handover without printing diagnostic input', () => {
   const error = new AdmissionError('WRITER_STILL_RUNNING');

@@ -58,7 +58,7 @@ const FAST_MODE: HostIpcSchema = {
   ],
 };
 
-const SCHEDULE = {
+export const SCHEDULE = {
   type: 'object',
   properties: {
     id: ID,

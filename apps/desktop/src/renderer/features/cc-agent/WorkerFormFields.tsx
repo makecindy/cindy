@@ -54,15 +54,16 @@ export type SelectableCompanion =
 
 export interface WorkerMemberFieldProps {
   eligibleCompanions: readonly SelectableCompanion[];
-  selectedCompanion: SelectableCompanion | null;
+  selectedCompanionKey: string | null;
   selectCompanion: (choice: SelectableCompanion | null) => void;
   wrapCompanionNames?: boolean;
 }
 
-export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selectCompanion, wrapCompanionNames = false }: WorkerMemberFieldProps) {
+export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, selectCompanion, wrapCompanionNames = false }: WorkerMemberFieldProps) {
   const { t } = useTranslation();
   const memberLabelId = useId();
-  if (!eligibleCompanions.length) return null;
+  if (!eligibleCompanions.length && selectedCompanionKey === null) return null;
+  const selectedCompanion = eligibleCompanions.find((item) => item.key === selectedCompanionKey);
   return (
     <div className="mb-4">
       <div
@@ -75,9 +76,9 @@ export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selec
         <button
           type="button"
           role="radio"
-          aria-checked={selectedCompanion === null}
+          aria-checked={selectedCompanionKey === null}
           className={cn(
-            choiceChipClass(selectedCompanion === null),
+            choiceChipClass(selectedCompanionKey === null),
             'inline-flex max-w-full items-center gap-1.5 pl-1.5 pr-3',
           )}
           onClick={() => selectCompanion(null)}
@@ -91,7 +92,7 @@ export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selec
           <span className="min-w-0 truncate">{t('orca.createWorker.plainWorker')}</span>
         </button>
         {eligibleCompanions.map((item) => {
-          const active = selectedCompanion?.key === item.key;
+          const active = selectedCompanionKey === item.key;
           const button = (
             <button
               key={item.key}
@@ -122,20 +123,24 @@ export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selec
                 key={item.key}
                 text={t('orca.createWorker.companionNeedsUpdateTip', { device: item.deviceName })}
               >
-                <span className="inline-flex max-w-full">{button}</span>
+                <span tabIndex={0} className="inline-flex max-w-full">{button}</span>
               </Tip>
             );
           }
           return button;
         })}
       </div>
-      {selectedCompanion ? (
-        <p className="mt-2 text-12 leading-snug text-[var(--text-secondary)]">
-          {selectedCompanion.kind === 'remote'
-            ? t('orca.createWorker.remoteCompanionHint', { device: selectedCompanion.deviceName })
-            : (selectedCompanion.description.trim() || t('orca.createWorker.companionHint'))}
-        </p>
-      ) : null}
+      {selectedCompanionKey !== null && !selectedCompanion?.supported && (
+        <p role="status" className="mt-2 text-12 text-[var(--warning-fg)]">{t('orca.teamView.companionUnavailable')}</p>
+      )}
+      {selectedCompanion && (
+        <div className="mt-2 space-y-1 break-words text-12 leading-snug text-[var(--text-secondary)]">
+          <p>{selectedCompanion.description.trim() || t('orca.createWorker.companionHint')}</p>
+          {selectedCompanion.kind === 'remote' && (
+            <p>{t('orca.createWorker.remoteCompanionHint', { device: selectedCompanion.deviceName })}</p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -151,11 +156,12 @@ export interface WorkerRoleFieldProps {
   selectRole: (role: string | null) => void;
   removeRole: (role: string) => void | Promise<void>;
   onCustomRoleChange: (role: string) => void;
+  onConfirmCustomRole?: () => void;
 }
 
 export function WorkerRoleField({
   listedRoles, displayName, selectedRole, customRole, rolesEditable, isSubmitting,
-  roleInputRef, selectRole, removeRole, onCustomRoleChange,
+  roleInputRef, selectRole, removeRole, onCustomRoleChange, onConfirmCustomRole,
 }: WorkerRoleFieldProps) {
   const { t } = useTranslation();
   const templateLabelId = useId();
@@ -205,16 +211,28 @@ export function WorkerRoleField({
           );
         })}
         {selectedRole === null ? (
-          <input
-            ref={roleInputRef}
-            type="text"
-            aria-label={t('orca.createWorker.roleLabel')}
-            className="h-8 w-[168px] max-w-full rounded-full border border-[var(--text-secondary)] bg-transparent px-3 text-13 leading-none text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
-            placeholder={t('orca.createWorker.roleLabel')}
-            value={customRole}
-            maxLength={32}
-            onChange={(e) => onCustomRoleChange(e.target.value)}
-          />
+          <div className="flex max-w-full flex-wrap items-center gap-2">
+            <input
+              ref={roleInputRef}
+              type="text"
+              aria-label={t('orca.createWorker.roleLabel')}
+              className="h-8 w-[168px] max-w-full rounded-full border border-[var(--text-secondary)] bg-transparent px-3 text-13 leading-none text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
+              placeholder={t('orca.createWorker.roleLabel')}
+              value={customRole}
+              maxLength={32}
+              onChange={(e) => onCustomRoleChange(e.target.value)}
+              onKeyDown={onConfirmCustomRole && ((event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                onConfirmCustomRole();
+              })}
+            />
+            {onConfirmCustomRole && (
+              <Button type="button" size="sm" variant="secondary" disabled={isSubmitting || !customRole.trim()} onClick={onConfirmCustomRole}>
+                {t('orca.createWorker.useCustomRole')}
+              </Button>
+            )}
+          </div>
         ) : (
           <Tip text={t('orca.createWorker.addRole')} side="top">
             <button
@@ -486,7 +504,7 @@ export function WorkerFormFields({ value, member, role, task, permission, model,
   return (
     <>
       {member && <WorkerMemberField {...member} />}
-      {role && !member?.selectedCompanion && <WorkerRoleField {...role} selectedRole={value.selectedRole} customRole={value.customRole} />}
+      {role && !member?.selectedCompanionKey && <WorkerRoleField {...role} selectedRole={value.selectedRole} customRole={value.customRole} />}
       {model.vendorSwitch && <div className="mb-3"><VendorSegmentedSwitcher {...model.vendorSwitch} /></div>}
       <WorkerTaskField {...task} carrySourceContext={value.carrySourceContext} permission={permission} model={model} />
       {feedback}
