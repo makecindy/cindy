@@ -853,4 +853,199 @@ describe('Bot named worker transactions', () => {
     });
   });
 
+  it('rotates an active canonical session into history only when allowRotateActive is true', () => {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'rotate-bot', displayName: 'Rotate Bot', description: '', avatar: '', avatarColor: 'blue',
+      identitySource: 'identity', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+    } });
+    const first = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'rotate-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      session: { id: 'rotate-session-1', title: 'Rotate Bot', workingDir: '/tmp/rotate-1',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 2, updatedAt: 2 }, now: 2,
+    } });
+    expect(first).toEqual({ created: true, canonicalSessionId: 'rotate-session-1', archivedCanonicalSessionId: null });
+
+    const skippedWithoutFlag = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'rotate-bot', expectedCanonicalSessionId: 'rotate-session-1', expectedProfileVersion: 1,
+      session: { id: 'rotate-session-ignored', title: 'Rotate Bot', workingDir: '/tmp/rotate-ignored',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 3, updatedAt: 3 }, now: 3,
+    } });
+    expect(skippedWithoutFlag).toEqual({ created: false, canonicalSessionId: 'rotate-session-1', archivedCanonicalSessionId: null });
+
+    const rotated = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'rotate-bot', expectedCanonicalSessionId: 'rotate-session-1', expectedProfileVersion: 1,
+      allowRotateActive: true,
+      session: { id: 'rotate-session-2', title: 'Rotate Bot', workingDir: '/tmp/rotate-2',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 4, updatedAt: 4 }, now: 4,
+    } });
+    expect(rotated).toEqual({ created: true, canonicalSessionId: 'rotate-session-2', archivedCanonicalSessionId: 'rotate-session-1' });
+    expect(db.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('rotate-bot'))
+      .toBe('rotate-session-2');
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('rotate-session-1'))
+      .toBe('archived');
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('rotate-session-2'))
+      .toBe('active');
+    expect(db.prepare('SELECT role, archived_at FROM bot_session_links WHERE session_id = ?').get('rotate-session-1'))
+      .toEqual({ role: 'history', archived_at: 4 });
+    expect(db.prepare('SELECT role, archived_at FROM bot_session_links WHERE session_id = ?').get('rotate-session-2'))
+      .toEqual({ role: 'canonical', archived_at: null });
+    expect(db.prepare('SELECT event_type FROM bot_lifecycle_events WHERE session_id = ?').pluck().get('rotate-session-2'))
+      .toBe('canonical-rotated');
+  });
+
+  it('migrates schedules, IM bindings, active delegations, session preferences, and carry-over handoff atomically on rotation', () => {
+    db.exec(`
+      ALTER TABLE sessions ADD COLUMN writable_dirs TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE sessions ADD COLUMN notifications_muted INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE sessions ADD COLUMN used_project_context INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE sessions ADD COLUMN created_by_session TEXT;
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        target_session_id TEXT,
+        skip_log_session_id TEXT,
+        status TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE im_bindings (
+        channel TEXT NOT NULL,
+        bot_context_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        scope_key TEXT NOT NULL DEFAULT '',
+        target_session_id TEXT NOT NULL,
+        attached_at INTEGER NOT NULL,
+        PRIMARY KEY (channel, bot_context_id, user_id, scope_key)
+      );
+      CREATE TABLE bot_delegations (
+        id TEXT PRIMARY KEY,
+        requesting_bot_id TEXT NOT NULL,
+        target_bot_id TEXT NOT NULL,
+        parent_session_id TEXT NOT NULL,
+        child_session_id TEXT,
+        status TEXT NOT NULL
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        client_id TEXT,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        rewind_at INTEGER
+      );
+    `);
+
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'mig-bot', displayName: 'Mig Bot', description: '', avatar: '', avatarColor: 'blue',
+      identitySource: 'identity', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+    } });
+    tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'mig-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      session: { id: 'mig-s1', title: 'Mig Bot', workingDir: '/tmp/mig',
+        workspaceKind: 'dialogue', model: 'gemini-4', effort: '', permissionMode: 'auto',
+        agentKind: 'acp', remoteHostId: null, providerId: 'acp-1', extraDirs: '[]',
+        source: 'bot', createdAt: 2, updatedAt: 2 }, now: 2,
+    } });
+
+    db.prepare(`UPDATE sessions
+      SET extra_dirs = '["/data/extra"]', writable_dirs = '["/data/write"]',
+          notifications_muted = 1, pinned_at = 99, snoozed_until = 500, snoozed_at = 10,
+          plan_mode_enabled = 1, used_project_context = 1
+      WHERE id = 'mig-s1'`).run();
+
+    db.prepare(`INSERT INTO schedules (id, name, target_session_id, skip_log_session_id, status, updated_at)
+      VALUES ('sched-active', 'Active Cron', 'mig-s1', 'mig-s1', 'active', 2),
+             ('sched-paused', 'Paused Cron', 'mig-s1', NULL, 'paused', 2),
+             ('sched-expired', 'Expired Cron', 'mig-s1', 'mig-s1', 'expired', 2)`).run();
+
+    db.prepare(`INSERT INTO im_bindings (channel, bot_context_id, user_id, scope_key, target_session_id, attached_at)
+      VALUES ('feishu', 'app-1', 'ou_1', '', 'mig-s1', 2)`).run();
+
+    db.prepare(`INSERT INTO bot_delegations (id, requesting_bot_id, target_bot_id, parent_session_id, child_session_id, status)
+      VALUES ('del-run', 'mig-bot', 'helper-bot', 'mig-s1', 'child-1', 'running'),
+             ('del-done', 'mig-bot', 'helper-bot', 'mig-s1', 'child-2', 'completed')`).run();
+
+    const childOrigin = JSON.stringify({ kind: 'session', sessionId: 'mig-s1', botId: 'mig-bot', title: 'Mig Bot' });
+    const otherBotOrigin = JSON.stringify({ kind: 'session', sessionId: 'mig-s1', botId: 'other-bot', title: 'Other' });
+    db.prepare(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status,
+       total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+       agent_kind, extra_dirs, source, created_by_session, created_at, updated_at)
+      VALUES ('child-1', 'Child 1', 'dialogue', 'gemini-4', '', 'auto', 'active', 0, 0, 0, 0, 0, 0, 'acp', '[]', 'desktop', ?, 3, 3),
+             ('child-other', 'Child Other', 'dialogue', 'gemini-4', '', 'auto', 'active', 0, 0, 0, 0, 0, 0, 'acp', '[]', 'desktop', ?, 3, 3)`).run(
+      childOrigin,
+      otherBotOrigin,
+    );
+
+    const markerContent = JSON.stringify({
+      handoff: 'prior context with recall instructions',
+      handoffCoverage: 'condensed',
+      consumed: false,
+      reason: 'canonical-rotation',
+      sourceUserClientId: null,
+    });
+    const rotated = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'mig-bot', expectedCanonicalSessionId: 'mig-s1', expectedProfileVersion: 1,
+      allowRotateActive: true,
+      handoffMarker: { id: 'marker-1', clientId: 'context-rebuild:canonical-rotation:1', content: markerContent },
+      session: { id: 'mig-s2', title: 'Mig Bot', workingDir: '/tmp/mig',
+        workspaceKind: 'dialogue', model: 'gemini-4', effort: '', permissionMode: 'auto',
+        agentKind: 'acp', remoteHostId: null, providerId: 'acp-1', extraDirs: '[]',
+        source: 'bot', createdAt: 10, updatedAt: 10 }, now: 10,
+    } });
+
+    expect(rotated).toEqual({
+      created: true,
+      canonicalSessionId: 'mig-s2',
+      archivedCanonicalSessionId: 'mig-s1',
+      retargetedScheduleIds: ['sched-active', 'sched-paused'],
+      retargetedImBindings: 1,
+      retargetedDelegations: 2,
+    });
+
+    expect(db.prepare(`SELECT extra_dirs, writable_dirs, notifications_muted, pinned_at, snoozed_until, snoozed_at, plan_mode_enabled, used_project_context
+      FROM sessions WHERE id = 'mig-s2'`).get()).toEqual({
+      extra_dirs: '["/data/extra"]',
+      writable_dirs: '["/data/write"]',
+      notifications_muted: 1,
+      pinned_at: 99,
+      snoozed_until: 500,
+      snoozed_at: 10,
+      plan_mode_enabled: 1,
+      used_project_context: 1,
+    });
+    expect(db.prepare("SELECT pinned_at, status FROM sessions WHERE id = 'mig-s1'").get()).toEqual({
+      pinned_at: null,
+      status: 'archived',
+    });
+
+    expect(db.prepare('SELECT id, target_session_id, skip_log_session_id FROM schedules ORDER BY id').all()).toEqual([
+      { id: 'sched-active', target_session_id: 'mig-s2', skip_log_session_id: 'mig-s2' },
+      { id: 'sched-expired', target_session_id: 'mig-s1', skip_log_session_id: 'mig-s1' },
+      { id: 'sched-paused', target_session_id: 'mig-s2', skip_log_session_id: null },
+    ]);
+    expect(db.prepare('SELECT target_session_id FROM im_bindings').pluck().get()).toBe('mig-s2');
+    expect(db.prepare('SELECT id, parent_session_id FROM bot_delegations ORDER BY id').all()).toEqual([
+      { id: 'del-done', parent_session_id: 'mig-s1' },
+      { id: 'del-run', parent_session_id: 'mig-s2' },
+    ]);
+    expect(JSON.parse(db.prepare("SELECT created_by_session FROM sessions WHERE id = 'child-1'").pluck().get() as string))
+      .toMatchObject({ kind: 'session', sessionId: 'mig-s2', botId: 'mig-bot' });
+    expect(JSON.parse(db.prepare("SELECT created_by_session FROM sessions WHERE id = 'child-other'").pluck().get() as string))
+      .toMatchObject({ kind: 'session', sessionId: 'mig-s1', botId: 'other-bot' });
+    expect(db.prepare("SELECT id, role, content, created_at, rewind_at FROM messages WHERE session_id = 'mig-s2'").get()).toEqual({
+      id: 'marker-1',
+      role: 'context_rebuild',
+      content: markerContent,
+      created_at: 10,
+      rewind_at: 10,
+    });
+  });
+
 });

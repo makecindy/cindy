@@ -254,8 +254,25 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(initial.value).toMatchObject({ ok: true, root: { id: message.id }, replies: [{ id: latest.id }] });
     await timed(() => service.chatServer!.thread({ ...input, before: 3 }));
     const warm = await timed(() => service.chatServer!.thread(input));
-    expect(warm.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
-    expect(warm.routes).toHaveLength(1);
+    expect(warm.routes).toEqual([]);
+    await connected();
+    await timed(() => service.chatServer!.thread(input));
+    expect((await timed(() => service.chatServer!.thread(input))).routes.some(route => route.includes('/execution-failures?'))).toBe(false);
+    fixture.sockets.at(-1)!.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${rooms[0]}`,
+      cursor: '59',
+      changes: [{ type: 'execution.changed', entityId: 'exec-1', data: { status: 'failed' } }],
+    }));
+    await vi.advanceTimersByTimeAsync(10);
+    const cachedInstant = await timed(() => service.chatServer!.thread({ ...input, cacheOnly: true }));
+    expect(cachedInstant.value).toMatchObject({ ok: true, root: { id: message.id }, replies: [{ id: latest.id }] });
+    expect(cachedInstant.routes).toEqual([]);
+    const cachedMiss = await timed(() => service.chatServer!.thread({ groupId: rooms[0], rootId: '50000000-0000-4000-8000-000000000098', cacheOnly: true }));
+    expect(cachedMiss.value).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(cachedMiss.routes).toEqual([]);
+    const afterExecutionChange = await timed(() => service.chatServer!.thread(input));
+    expect(afterExecutionChange.routes.some(route => route.includes('/execution-failures?'))).toBe(true);
     service.dispose(); service = open();
     const restored = await timed(() => service.chatServer!.thread({ ...input, sourceMessageIds: [old.id] }));
     expect(restored.value).toMatchObject({ ok: true, historyRevision: expect.any(String),

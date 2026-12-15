@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -213,10 +218,11 @@ export function filterAcpQuotaWindowsForModel(
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
   const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return windows
     .filter(window => {
       if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
-      if (window.models !== undefined) return window.models.includes(source.model);
+      if (window.models !== undefined) return pluginWindowScopeAppliesToModel(window, modelRef, hasResolvedModelScopes);
       return !legacyAntigravity || !labelHasModelScope(window.label)
         || scopedLabelAppliesToModel(window.label, modelRef);
     })

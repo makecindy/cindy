@@ -6,6 +6,7 @@ import {
   parseAgentErrorCode,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
 } from '../errorRedaction';
 
 it('does not infer update presentation from exit reason, exit code or loosely matching text', () => {
@@ -22,6 +23,33 @@ it('does not infer update presentation from exit reason, exit code or loosely ma
   }
   expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE)).toBe(false);
   expect(isAcpPluginUpdateInterruption(`upstream: LAZY_CREATE_FAILED: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(false);
+});
+
+it('matches only the Antigravity missing tool-step executor error signature', () => {
+  const realError =
+    'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+  expect(isAcpTransientExecutorStepErrorMessage(realError, 'acp-request-failed')).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError)).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError, '')).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError, 'turn-failed')).toBe(false);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 0, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      'acp-request-failed',
+    ),
+  ).toBe(true);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_RUN_COMMAND',
+      'acp-request-failed',
+    ),
+  ).toBe(false);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: something else',
+      'acp-request-failed',
+    ),
+  ).toBe(false);
 });
 
 it('recognizes only the registered quota handoff code, including host error wrappers', () => {
