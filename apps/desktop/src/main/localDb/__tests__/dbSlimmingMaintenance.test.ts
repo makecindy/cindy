@@ -13,12 +13,15 @@ import {
   estimateDbFilesBytes,
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
+import { readDbSlimmingScan } from '../dbSlimmingScan';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
+import type { DbSlimmingTargetCriteria } from '../dbSlimmingTargets';
 import {
   DbSlimmingCancelledError,
   DbSlimmingWorkerPreReplacementError,
   DbSlimmingWorkerStartupError,
 } from '../dbSlimmingWorkerClient';
+import { archiveCutoffForAge } from '../ipc/maintenance';
 import { sessions } from '../schema';
 import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
@@ -449,7 +452,7 @@ describe('runDbSlimmingMaintenance', () => {
         sdk_session_id: 'native-id',
         list_preview: null,
         list_preview_role: null,
-        list_message_count: null,
+        list_message_count: 0,
         context_tokens: 100,
         context_window: 200,
         cleared_at: 2_000,
@@ -2348,6 +2351,407 @@ describe('runDbSlimmingMaintenance', () => {
     expect(secondOutcome.result.status).toBe('completed');
     expect(fs.existsSync(workPath)).toBe(false);
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+});
+
+type TargetFixtureLink =
+  | 'routine'
+  | 'canonical'
+  | 'history'
+  | 'delegation'
+  | 'group'
+  | 'channel'
+  | 'thread'
+  | 'collab';
+
+interface TargetFixtureSession {
+  id: string;
+  status: 'active' | 'archived' | 'deleted';
+  source: 'desktop' | 'scheduler' | 'bot';
+  title: string;
+  workingDir: string | null;
+  link: TargetFixtureLink | null;
+  messages: number;
+  updatedAt: number;
+}
+
+const TARGET_FIXTURE: readonly TargetFixtureSession[] = [
+  { id: 'plain-archived', status: 'archived', source: 'desktop', title: 'Notes', workingDir: '/work/alpha', link: null, messages: 2, updatedAt: 500 },
+  { id: 'plain-deleted', status: 'deleted', source: 'desktop', title: 'Draft', workingDir: '/work/beta', link: null, messages: 1, updatedAt: 500 },
+  { id: 'plain-active', status: 'active', source: 'desktop', title: 'Ongoing', workingDir: '/work/alpha', link: null, messages: 1, updatedAt: 500 },
+  { id: 'plain-recent', status: 'archived', source: 'desktop', title: 'Fresh', workingDir: '/work/alpha', link: null, messages: 1, updatedAt: 1_500 },
+  { id: 'plain-empty', status: 'archived', source: 'desktop', title: 'Empty', workingDir: '/work/alpha', link: null, messages: 0, updatedAt: 500 },
+  { id: 'plain-no-dir', status: 'archived', source: 'desktop', title: 'Loose', workingDir: null, link: null, messages: 1, updatedAt: 500 },
+  { id: 'plain-blank-dir', status: 'deleted', source: 'desktop', title: 'Blank', workingDir: '', link: null, messages: 1, updatedAt: 500 },
+  { id: 'plain-case-dir', status: 'archived', source: 'desktop', title: 'Case', workingDir: '/Work/Alpha', link: null, messages: 1, updatedAt: 500 },
+  { id: 'plain-slash-dir', status: 'archived', source: 'desktop', title: 'Slash', workingDir: '/work/alpha/', link: null, messages: 1, updatedAt: 500 },
+  { id: 'scheduler-archived', status: 'archived', source: 'scheduler', title: 'Daily digest', workingDir: '/work/alpha', link: null, messages: 2, updatedAt: 500 },
+  { id: 'scheduler-active', status: 'active', source: 'scheduler', title: 'Hourly sync', workingDir: '/work/beta', link: null, messages: 1, updatedAt: 500 },
+  { id: 'schedule-title-deleted', status: 'deleted', source: 'desktop', title: '[Schedule] Weekly report', workingDir: '/work/beta', link: null, messages: 1, updatedAt: 500 },
+  { id: 'schedule-title-lowercase', status: 'archived', source: 'desktop', title: '[schedule] Not automation', workingDir: '/work/beta', link: null, messages: 1, updatedAt: 500 },
+  { id: 'routine-active', status: 'active', source: 'bot', title: 'Morning routine', workingDir: '/work/alpha', link: 'routine', messages: 1, updatedAt: 500 },
+  { id: 'routine-archived', status: 'archived', source: 'bot', title: 'Evening routine', workingDir: '/work/beta', link: 'routine', messages: 2, updatedAt: 500 },
+  { id: 'companion-canonical', status: 'active', source: 'bot', title: 'Companion chat', workingDir: '/work/alpha', link: 'canonical', messages: 1, updatedAt: 500 },
+  { id: 'companion-history', status: 'archived', source: 'bot', title: 'Companion history', workingDir: '/work/alpha', link: 'history', messages: 1, updatedAt: 500 },
+  { id: 'companion-delegation', status: 'deleted', source: 'desktop', title: 'Delegated task', workingDir: '/work/beta', link: 'delegation', messages: 1, updatedAt: 500 },
+  { id: 'companion-group', status: 'archived', source: 'bot', title: 'Group chat', workingDir: '/work/beta', link: 'group', messages: 1, updatedAt: 500 },
+  { id: 'companion-channel', status: 'archived', source: 'bot', title: 'Channel chat', workingDir: '/work/alpha', link: 'channel', messages: 1, updatedAt: 500 },
+  { id: 'companion-thread', status: 'deleted', source: 'bot', title: 'Thread chat', workingDir: '/work/alpha', link: 'thread', messages: 1, updatedAt: 500 },
+  { id: 'companion-collab', status: 'archived', source: 'desktop', title: 'Collab task', workingDir: '/work/alpha', link: 'collab', messages: 1, updatedAt: 500 },
+  { id: 'companion-unlinked-bot', status: 'archived', source: 'bot', title: 'Orphan companion', workingDir: '/work/beta', link: null, messages: 1, updatedAt: 500 },
+  { id: 'companion-scheduler', status: 'archived', source: 'scheduler', title: '[Schedule] Linked digest', workingDir: '/work/alpha', link: 'canonical', messages: 1, updatedAt: 500 },
+];
+
+function createTargetFixture(fixture: readonly TargetFixtureSession[] = TARGET_FIXTURE): void {
+  const db = createBetterSqliteDatabase(dbFilePath);
+  try {
+    db.pragma('foreign_keys = ON');
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        source TEXT NOT NULL DEFAULT 'desktop',
+        working_dir TEXT,
+        sdk_session_id TEXT,
+        summary TEXT,
+        codex_plan_json TEXT,
+        cleared_at INTEGER,
+        list_preview TEXT,
+        list_preview_role TEXT,
+        list_message_count INTEGER
+      );
+      CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        role TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX uniq_bot_session_links_session ON bot_session_links (session_id);
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        client_id TEXT NOT NULL DEFAULT 'client',
+        role TEXT NOT NULL DEFAULT 'user',
+        content TEXT NOT NULL,
+        tool_use_id TEXT,
+        agent_meta TEXT,
+        agent_kind TEXT
+      );
+    `);
+    const insertSession = db.prepare(`
+      INSERT INTO sessions (
+        id, title, status, updated_at, source, working_dir, sdk_session_id, summary,
+        codex_plan_json, list_preview, list_preview_role, list_message_count
+      ) VALUES (?, ?, ?, ?, ?, ?, 'native-id', 'summary', '{}', 'preview', 'assistant', ?)
+    `);
+    const insertLink = db.prepare(
+      'INSERT INTO bot_session_links (id, bot_id, session_id, role) VALUES (?, ?, ?, ?)',
+    );
+    const insertMessage = db.prepare(
+      'INSERT INTO messages (id, session_id, content) VALUES (?, ?, ?)',
+    );
+    for (const session of fixture) {
+      insertSession.run(
+        session.id,
+        session.title,
+        session.status,
+        session.updatedAt,
+        session.source,
+        session.workingDir,
+        session.messages,
+      );
+      if (session.link) insertLink.run(`link-${session.id}`, `bot-${session.id}`, session.id, session.link);
+      for (let index = 0; index < session.messages; index += 1) {
+        insertMessage.run(`${session.id}-message-${index}`, session.id, `content-${session.id}`);
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function readTargetFixtureState(): Map<
+  string,
+  { status: string; messages: number; listMessageCount: number | null }
+> {
+  const db = createBetterSqliteDatabase(dbFilePath, { readonly: true, fileMustExist: true });
+  try {
+    const rows = db
+      .prepare(`
+        SELECT s.id AS id, s.status AS status, s.list_message_count AS listMessageCount,
+               (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS messages
+          FROM sessions s
+      `)
+      .all() as Array<{ id: string; status: string; messages: number; listMessageCount: number | null }>;
+    return new Map(rows.map(({ id, ...state }) => [id, state]));
+  } finally {
+    db.close();
+  }
+}
+
+function fixtureTotals(ids: readonly string[], fixture: readonly TargetFixtureSession[] = TARGET_FIXTURE) {
+  const selected = fixture.filter((session) => ids.includes(session.id));
+  return {
+    activeTaskCount: selected.filter((session) => session.status === 'active').length,
+    deletedTaskCount: selected.filter((session) => session.status === 'deleted').length,
+    archivedTaskCount: selected.filter((session) => session.status === 'archived').length,
+    messageCount: selected.reduce((total, session) => total + session.messages, 0),
+  };
+}
+
+type TargetCase = {
+  name: string;
+  version?: 1;
+  criteria: Omit<DbSlimmingTargetCriteria, 'archivedBeforeMs'>;
+  targets: string[];
+  automationTaskCount: number;
+  protectedCompanionTaskCount: number;
+};
+
+const INACTIVE_REGULAR_TARGETS = [
+  'plain-archived',
+  'plain-blank-dir',
+  'plain-case-dir',
+  'plain-deleted',
+  'plain-no-dir',
+  'plain-slash-dir',
+  'routine-archived',
+  'schedule-title-deleted',
+  'schedule-title-lowercase',
+  'scheduler-archived',
+];
+const INACTIVE_COMPANIONS = [
+  'companion-channel',
+  'companion-collab',
+  'companion-delegation',
+  'companion-group',
+  'companion-history',
+  'companion-scheduler',
+  'companion-thread',
+  'companion-unlinked-bot',
+];
+const EVERY_ELIGIBLE_TARGET = [
+  ...INACTIVE_REGULAR_TARGETS,
+  ...INACTIVE_COMPANIONS,
+  'companion-canonical',
+  'plain-active',
+  'routine-active',
+  'scheduler-active',
+].sort();
+
+const TARGET_CASES: TargetCase[] = [
+  {
+    name: 'all inactive tasks while skipping companions',
+    criteria: { scope: 'all', includeCompanionTasks: false, includeActiveTasks: false, workingDirs: [] },
+    targets: INACTIVE_REGULAR_TARGETS,
+    automationTaskCount: 3,
+    protectedCompanionTaskCount: 8,
+  },
+  {
+    name: 'active tasks never pull companions in unless they are included',
+    criteria: { scope: 'all', includeCompanionTasks: false, includeActiveTasks: true, workingDirs: [] },
+    targets: [...INACTIVE_REGULAR_TARGETS, 'plain-active', 'routine-active', 'scheduler-active'].sort(),
+    automationTaskCount: 5,
+    protectedCompanionTaskCount: 9,
+  },
+  {
+    name: 'explicitly included companions',
+    criteria: { scope: 'all', includeCompanionTasks: true, includeActiveTasks: true, workingDirs: [] },
+    targets: EVERY_ELIGIBLE_TARGET,
+    automationTaskCount: 6,
+    protectedCompanionTaskCount: 0,
+  },
+  {
+    name: 'legacy v1 markers keep their original companion semantics',
+    version: 1,
+    criteria: { scope: 'all', includeCompanionTasks: true, includeActiveTasks: true, workingDirs: [] },
+    targets: EVERY_ELIGIBLE_TARGET,
+    automationTaskCount: 6,
+    protectedCompanionTaskCount: 0,
+  },
+  {
+    name: 'automation leftovers only',
+    criteria: { scope: 'automation', includeCompanionTasks: false, includeActiveTasks: false, workingDirs: [] },
+    targets: ['routine-archived', 'schedule-title-deleted', 'scheduler-archived'],
+    automationTaskCount: 3,
+    protectedCompanionTaskCount: 1,
+  },
+  {
+    name: 'automation leftovers including active runs',
+    criteria: { scope: 'automation', includeCompanionTasks: false, includeActiveTasks: true, workingDirs: [] },
+    targets: ['routine-active', 'routine-archived', 'schedule-title-deleted', 'scheduler-active', 'scheduler-archived'],
+    automationTaskCount: 5,
+    protectedCompanionTaskCount: 1,
+  },
+  {
+    name: 'automation leftovers with companions included',
+    criteria: { scope: 'automation', includeCompanionTasks: true, includeActiveTasks: true, workingDirs: [] },
+    targets: [
+      'companion-scheduler',
+      'routine-active',
+      'routine-archived',
+      'schedule-title-deleted',
+      'scheduler-active',
+      'scheduler-archived',
+    ],
+    automationTaskCount: 6,
+    protectedCompanionTaskCount: 0,
+  },
+  {
+    name: 'one project matched by its raw stored path',
+    criteria: { scope: 'all', includeCompanionTasks: false, includeActiveTasks: true, workingDirs: ['/work/alpha'] },
+    targets: ['plain-active', 'plain-archived', 'routine-active', 'scheduler-archived'],
+    automationTaskCount: 2,
+    protectedCompanionTaskCount: 6,
+  },
+  {
+    name: 'automation leftovers across two projects',
+    criteria: {
+      scope: 'automation',
+      includeCompanionTasks: false,
+      includeActiveTasks: false,
+      workingDirs: ['/work/alpha', '/work/beta'],
+    },
+    targets: ['routine-archived', 'schedule-title-deleted', 'scheduler-archived'],
+    automationTaskCount: 3,
+    protectedCompanionTaskCount: 1,
+  },
+];
+
+describe('database slimming target criteria', () => {
+  it.each(TARGET_CASES)('previews and cleans exactly the same tasks: $name', async (targetCase) => {
+    createTargetFixture();
+    for (const session of TARGET_FIXTURE.filter(({ status }) => status === 'active')) {
+      fs.mkdirSync(path.join(tmpDir, 'turn-change-sets', session.id), { recursive: true });
+    }
+    const before = readTargetFixtureState();
+    const expectedTotals = fixtureTotals(targetCase.targets);
+
+    const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 1_000, ...targetCase.criteria });
+    expect(scan).toMatchObject({
+      ...expectedTotals,
+      automationTaskCount: targetCase.automationTaskCount,
+      protectedCompanionTaskCount: targetCase.protectedCompanionTaskCount,
+    });
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: request({
+        ...(targetCase.version === 1
+          ? { includeActiveTasks: targetCase.criteria.includeActiveTasks }
+          : { version: 2, archiveAgeMonths: '1-day', ...targetCase.criteria }),
+        activeTaskCount: scan.activeTaskCount,
+        deletedTaskCount: scan.deletedTaskCount,
+        archivedTaskCount: scan.archivedTaskCount,
+        messageCount: scan.messageCount,
+        beforeBytes: estimateDbFilesBytes(dbFilePath),
+      }),
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome.result).toMatchObject({
+      status: 'completed',
+      activeTaskCount: scan.activeTaskCount,
+      deletedTaskCount: scan.deletedTaskCount,
+      archivedTaskCount: scan.archivedTaskCount,
+      messageCount: scan.messageCount,
+    });
+    const after = readTargetFixtureState();
+    const cleaned = [...before.keys()]
+      .filter((id) => before.get(id)!.messages > 0 && after.get(id)!.messages === 0)
+      .sort();
+    expect(cleaned).toEqual([...targetCase.targets].sort());
+    for (const session of TARGET_FIXTURE) {
+      const previous = before.get(session.id)!;
+      const current = after.get(session.id)!;
+      const targeted = targetCase.targets.includes(session.id);
+      if (!targeted) {
+        expect(current, session.id).toEqual(previous);
+        continue;
+      }
+      expect(current.listMessageCount, session.id).toBe(session.status === 'archived' ? 0 : null);
+      const expectedStatus = session.status === 'active' && session.source !== 'bot' ? 'deleted' : session.status;
+      expect(current.status, session.id).toBe(expectedStatus);
+    }
+    for (const session of TARGET_FIXTURE.filter(({ status }) => status === 'active')) {
+      expect(
+        fs.existsSync(path.join(tmpDir, 'turn-change-sets', session.id)),
+        session.id,
+      ).toBe(!targetCase.targets.includes(session.id));
+    }
+  });
+
+  it.each([
+    ['1-day', 1],
+    ['3-days', 3],
+  ] as const)('cleans exactly the tasks idle for at least %s', async (archiveAgeMonths, days) => {
+    const scannedAt = Date.UTC(2026, 7, 26, 9, 0);
+    const archivedBeforeMs = archiveCutoffForAge(scannedAt, archiveAgeMonths);
+    expect(archivedBeforeMs).toBe(scannedAt - days * 24 * 60 * 60 * 1000);
+    const session = (id: string, updatedAt: number): TargetFixtureSession => ({
+      id, status: 'archived', source: 'desktop', title: id, workingDir: '/work/alpha', link: null, messages: 1, updatedAt,
+    });
+    const fixture = [
+      session('older-than-cutoff', archivedBeforeMs - 1),
+      session('exactly-at-cutoff', archivedBeforeMs),
+      session('just-after-cutoff', archivedBeforeMs + 1),
+      session('touched-recently', scannedAt - 60_000),
+    ];
+    createTargetFixture(fixture);
+    const criteria = { scope: 'all', includeCompanionTasks: false, includeActiveTasks: false, workingDirs: [] } as const;
+
+    const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs, ...criteria, workingDirs: [] });
+    expect(scan).toMatchObject(fixtureTotals(['older-than-cutoff', 'exactly-at-cutoff'], fixture));
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: request({
+        version: 2,
+        scannedAt,
+        archivedBeforeMs,
+        archiveAgeMonths,
+        ...criteria,
+        workingDirs: [],
+        beforeBytes: estimateDbFilesBytes(dbFilePath),
+      }),
+      now: () => scannedAt + 1_000,
+      log,
+    });
+
+    expect(outcome.result).toMatchObject({ status: 'completed', archiveAgeMonths, archivedTaskCount: 2, messageCount: 2 });
+    const after = readTargetFixtureState();
+    expect(after.get('older-than-cutoff')).toMatchObject({ messages: 0, listMessageCount: 0 });
+    expect(after.get('exactly-at-cutoff')).toMatchObject({ messages: 0, listMessageCount: 0 });
+    expect(after.get('just-after-cutoff')).toMatchObject({ messages: 1, listMessageCount: 1 });
+    expect(after.get('touched-recently')).toMatchObject({ messages: 1, listMessageCount: 1 });
+  });
+
+  it('fails closed without touching the original when a v2 request lost its narrowing fields', async () => {
+    createTargetFixture();
+    const original = fs.readFileSync(dbFilePath);
+    const before = readTargetFixtureState();
+    const malformed = {
+      ...request({ version: 2, archiveAgeMonths: '1-day', includeActiveTasks: true, scope: 'all', workingDirs: [] }),
+      includeCompanionTasks: undefined,
+    } as DbSlimmingRequestRecord;
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: { ...malformed, beforeBytes: estimateDbFilesBytes(dbFilePath) },
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome.result).toMatchObject({ status: 'failed', reason: 'cleanup-failed' });
+    expect(outcome.originalDatabaseReady).toBe(true);
+    expect(fs.readFileSync(dbFilePath).equals(original)).toBe(true);
+    expect(readTargetFixtureState()).toEqual(before);
   });
 });
 

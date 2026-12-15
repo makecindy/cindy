@@ -58,7 +58,7 @@ async function fixture(t: TestContext, missing = false, isolated = false) {
   fs.mkdirSync(importSource);
   const state = { owner: { dataOwnerId: 'A', ownerGeneration: 1 }, boundary: false, hold: 0, held: false,
     queries: 0, cancels: 0, consent: true, online: true, confirms: [] as string[], restarts: [] as string[],
-    beforeCommit: () => {}, beforeReply: () => {} };
+    confirmOptions: [] as unknown[], beforeCommit: () => {}, beforeReply: () => {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.equal(process.env.CINDY_HOST_APP_DATA_DIR, root); },
     async verifyRetirement(directory) {
@@ -69,9 +69,12 @@ async function fixture(t: TestContext, missing = false, isolated = false) {
   const lease = occupancy.admission; assert.ok(lease);
   const db = new Database(ownerDatabasePath(profile, 'A'));
   cleanup.push(() => { if (db.open) db.close(); });
-  db.exec(`CREATE TABLE sessions(id TEXT, status TEXT, updated_at INTEGER);
+  db.exec(`CREATE TABLE sessions(id TEXT, title TEXT NOT NULL DEFAULT '', status TEXT, updated_at INTEGER,
+      source TEXT NOT NULL DEFAULT 'desktop', working_dir TEXT);
+    CREATE TABLE bot_session_links(id TEXT, bot_id TEXT, session_id TEXT, role TEXT NOT NULL);
     CREATE TABLE messages(id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT);
-    INSERT INTO sessions VALUES ('s','archived',0),('d','deleted',0),('a','active',0),('f','active',9000000000000);
+    INSERT INTO sessions(id,status,updated_at,working_dir) VALUES ('s','archived',0,'/work/alpha'),('d','deleted',0,'/work/beta'),
+      ('a','active',0,'/work/alpha'),('f','active',9000000000000,'/work/alpha');
     INSERT INTO messages(id,session_id,client_id,role,content) SELECT id,id,id,'user','测试' FROM sessions;`);
   const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(client, 'A');
@@ -123,8 +126,9 @@ async function fixture(t: TestContext, missing = false, isolated = false) {
         if (scope) scope.registration.signal.addEventListener('abort', () => retired.resolve(), { once: true });
         return scope;
       },
-      async confirm(registration) {
+      async confirm(registration, options) {
         state.confirms.push(registration.document);
+        state.confirmOptions.push(options);
         await state.beforeCommit();
         return state.consent;
       },
@@ -167,7 +171,7 @@ async function fixture(t: TestContext, missing = false, isolated = false) {
     const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': stream,
       'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
     const ready = Promise.withResolvers<void>();
-    const prompt = Promise.withResolvers<{ requestId: string; body: string; danger: boolean; document: string }>();
+    const prompt = Promise.withResolvers<{ requestId: string; title: string; body: string; danger: boolean; document: string }>();
     const events = startHostEventStream({
       confirmations: true,
       open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
@@ -225,6 +229,12 @@ test('real SQL and original document consume exactly once and persist the origin
   const scan = reply.body.result;
   assert.equal(reply.status, 200);
   assert.deepEqual([scan.deletedTaskCount, scan.archivedTaskCount, scan.activeTaskCount, scan.messageCount, scan.estimatedMessageBytes], [1, 1, 0, 2, 24]);
+  assert.deepEqual([scan.scope, scan.includeCompanionTasks, scan.workingDirs, scan.automationTaskCount, scan.protectedCompanionTaskCount],
+    ['all', false, [], 0, 0]);
+  assert.deepEqual(scan.projects, [
+    { workingDir: '/work/alpha', taskCount: 1, messageCount: 1 },
+    { workingDir: '/work/beta', taskCount: 1, messageCount: 1 },
+  ]);
   assert.ok(scan.databaseBytes > 0);
   const id = scan.scanId;
   assert.equal((await f.b.call('schedule', { scanId: id, backupEnabled: true }, f.a.ticket)).status, 403);
@@ -247,14 +257,69 @@ test('age and active options are validated before SQL', async t => {
     assert.equal((await f.a.scan({ archiveAgeMonths })).status, 400);
   for (const includeActiveTasks of [0, 1, 'true', null, {}])
     assert.equal((await f.a.scan({ ...defaults, includeActiveTasks })).status, 400);
+  for (const scope of ['', 'scheduler', 'Automation', null, 1])
+    assert.equal((await f.a.scan({ ...defaults, scope })).status, 400);
+  for (const includeCompanionTasks of [0, 1, 'false', null, {}])
+    assert.equal((await f.a.scan({ ...defaults, includeCompanionTasks })).status, 400);
+  for (const workingDirs of ['/work/alpha', [''], [1], ['/work/alpha', '/work/alpha'], null, {}])
+    assert.equal((await f.a.scan({ ...defaults, workingDirs })).status, 400);
+  assert.equal((await f.a.scan({ ...defaults, workingDirs: Array.from({ length: 51 }, (_, i) => '/work/' + i) })).status, 400);
+  assert.equal((await f.a.scan({ ...defaults, projectIds: ['/work/alpha'] })).status, 400);
   assert.equal(f.state.queries, 0);
   assert.equal(f.service.pendingGrants, 0);
-  for (const archiveAgeMonths of ['7-days', 1, 3, 6]) {
+  for (const archiveAgeMonths of ['1-day', '3-days', '7-days', 1, 3, 6]) {
     const reply = await f.a.scan({ archiveAgeMonths, includeActiveTasks: true });
+    assert.equal(reply.body.result.archiveAgeMonths, archiveAgeMonths);
     assert.equal(reply.body.result.activeTaskCount, 1);
     assert.equal(reply.body.result.messageCount, 3);
   }
 });
+
+test('narrowing options reach the shared SQL and freeze into the scheduled marker', async t => {
+  const f = await fixture(t);
+  f.db.exec(`INSERT INTO sessions(id,title,status,updated_at,source,working_dir) VALUES
+      ('b','Companion','archived',0,'bot','/work/alpha'),('r','Nightly digest','deleted',0,'scheduler','/work/beta');
+    INSERT INTO bot_session_links VALUES ('link-b','bot-b','b','canonical');
+    INSERT INTO messages(id,session_id,client_id,role,content) VALUES ('mb','b','mb','user','x'),('mr','r','mr','user','x');`);
+  const counts = (scan: Record<string, unknown>) => [scan.deletedTaskCount, scan.archivedTaskCount, scan.activeTaskCount,
+    scan.messageCount, scan.automationTaskCount, scan.protectedCompanionTaskCount];
+  assert.deepEqual(counts((await f.a.scan()).body.result), [2, 1, 0, 3, 1, 1]);
+  assert.deepEqual(counts((await f.a.scan({ ...defaults, scope: 'automation' })).body.result), [1, 0, 0, 1, 1, 0]);
+  assert.deepEqual(counts((await f.a.scan({ ...defaults, includeCompanionTasks: true })).body.result), [2, 2, 0, 4, 1, 0]);
+  const reply = await f.a.scan({ ...defaults, includeActiveTasks: true, workingDirs: ['/work/alpha'] });
+  const scan = reply.body.result;
+  assert.deepEqual(counts(scan), [0, 1, 1, 2, 0, 1]);
+  assert.deepEqual(scan.workingDirs, ['/work/alpha']);
+  assert.deepEqual(scan.projects, [
+    { workingDir: '/work/alpha', taskCount: 2, messageCount: 2 },
+    { workingDir: '/work/beta', taskCount: 2, messageCount: 2 },
+  ]);
+  assert.equal((await f.a.schedule(scan.scanId)).body.result.scheduled, true);
+  assert.deepEqual(f.state.confirmOptions, [{ active: true, shortRetention: false, backupEnabled: false }]);
+  assert.deepEqual(f.marker(), {
+    ...f.marker(), version: 2, includeActiveTasks: true, scope: 'all', includeCompanionTasks: false,
+    workingDirs: ['/work/alpha'], activeTaskCount: 1, deletedTaskCount: 0, archivedTaskCount: 1, messageCount: 2,
+  });
+});
+
+for (const archiveAgeMonths of ['1-day', '3-days']) {
+  test('a ' + archiveAgeMonths + ' scan cannot schedule without the short retention confirmation', async t => {
+    const f = await fixture(t);
+    f.state.consent = false;
+    const declined = (await f.a.scan({ archiveAgeMonths })).body.result;
+    assert.deepEqual((await f.a.schedule(declined.scanId)).body.result, { scheduled: false });
+    assert.equal(f.marker(), null);
+    f.state.consent = true;
+    const accepted = (await f.a.scan({ archiveAgeMonths })).body.result;
+    assert.deepEqual((await f.a.schedule(accepted.scanId)).body.result, { scheduled: true });
+    assert.deepEqual(f.state.confirmOptions, [
+      { active: false, shortRetention: true, backupEnabled: false },
+      { active: false, shortRetention: true, backupEnabled: false },
+    ]);
+    assert.equal(f.marker()?.archiveAgeMonths, archiveAgeMonths);
+    assert.deepEqual(f.state.restarts, [accepted.scanId]);
+  });
+}
 
 test('declined and concurrent confirmations cannot reuse the same scan', async t => {
   const f = await fixture(t);
@@ -429,6 +494,30 @@ test('isolated reader sees committed WAL data only, then the issuing window conf
   assert.deepEqual(f.state.restarts, [id]);
   assert.equal(f.marker()?.messageCount, 4);
   assert.equal(f.marker()?.id, id);
+});
+
+test('the isolated reader applies narrowing options and short retention asks its own question', { timeout: 20000 }, async t => {
+  const f = await fixture(t, false, true);
+  f.db.exec(`INSERT INTO sessions(id,title,status,updated_at,source,working_dir) VALUES
+      ('b','Companion','archived',0,'bot','/work/alpha'),('r','[Schedule] Nightly digest','archived',0,'desktop','/work/beta');
+    INSERT INTO bot_session_links VALUES ('link-b','bot-b','b','history');
+    INSERT INTO messages(id,session_id,client_id,role,content) VALUES ('mb','b','mb','user','x'),('mr','r','mr','user','x');`);
+  const reply = await f.a.scan({ archiveAgeMonths: '1-day', scope: 'automation', workingDirs: ['/work/beta'] });
+  assert.equal(reply.status, 200);
+  const scan = reply.body.result;
+  assert.deepEqual([scan.deletedTaskCount, scan.archivedTaskCount, scan.activeTaskCount, scan.messageCount,
+    scan.automationTaskCount, scan.protectedCompanionTaskCount], [0, 1, 0, 1, 1, 0]);
+  assert.deepEqual(scan.projects, [{ workingDir: '/work/beta', taskCount: 1, messageCount: 1 }]);
+  const scheduling = f.a.schedule(scan.scanId);
+  const prompt = await f.a.prompt;
+  assert.equal(prompt.title, 'settings.about.storage.dbSlimmingShortRetentionConfirmTitle');
+  assert.match(prompt.body, /ShortRetentionConfirmDescription/);
+  assert.match(prompt.body, /ConfirmDescriptionWithoutBackup/);
+  assert.doesNotMatch(prompt.body, /IncludeActiveConfirmDescription/);
+  assert.equal(f.a.answer(prompt.requestId, false), true);
+  assert.deepEqual((await scheduling).body.result, { scheduled: false });
+  assert.equal(f.marker(), null);
+  assert.deepEqual(f.state.restarts, []);
 });
 
 test('draining interrupts outstanding original window confirmation before publishing', { timeout: 20000 }, async t => {

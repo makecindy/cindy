@@ -31,11 +31,17 @@ import { TaskManagementSection } from './TaskManagementSection';
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
   DB_SLIMMING_DEFAULT_ARCHIVE_AGE,
+  DB_SLIMMING_DEFAULT_SCOPE,
+  DB_SLIMMING_SCOPES,
+  isShortDbSlimmingArchiveAge,
   type DbSlimmingArchiveAge,
   type DbSlimmingBackupDirectorySelection,
+  type DbSlimmingProjectSummary,
   type DbSlimmingResult,
   type DbSlimmingScanResult,
+  type DbSlimmingScope,
 } from '../../../shared/localDbMaintenance';
+import { extractDisplayName } from '../../../shared/projectDisplayName';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 type StatsResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStorage.stats>>;
@@ -839,6 +845,43 @@ export function StorageDatabaseSection({
   );
 }
 
+const DB_SLIMMING_ARCHIVE_AGE_LABEL_KEYS: Record<DbSlimmingArchiveAge, string> = {
+  '1-day': 'settings.about.storage.dbSlimmingArchiveAgeOption1Day',
+  '3-days': 'settings.about.storage.dbSlimmingArchiveAgeOption3Days',
+  '7-days': 'settings.about.storage.dbSlimmingArchiveAgeOption7Days',
+  1: 'settings.about.storage.dbSlimmingArchiveAgeOption1',
+  3: 'settings.about.storage.dbSlimmingArchiveAgeOption3',
+  6: 'settings.about.storage.dbSlimmingArchiveAgeOption6',
+};
+
+const DB_SLIMMING_SCOPE_LABEL_KEYS: Record<DbSlimmingScope, string> = {
+  all: 'settings.about.storage.dbSlimmingScopeOptionAll',
+  automation: 'settings.about.storage.dbSlimmingScopeOptionAutomation',
+};
+
+const DB_SLIMMING_ALL_PROJECTS_VALUE = 'all-projects';
+const DB_SLIMMING_PROJECT_VALUE_PREFIX = 'project:';
+
+function dbSlimmingProjectNames(workingDirs: readonly string[]): Map<string, string> {
+  const normalized = workingDirs.map((workingDir) => workingDir.replace(/\\/g, '/'));
+  return new Map(
+    workingDirs.map((workingDir, index) => [
+      workingDir,
+      extractDisplayName(normalized[index], normalized).name || workingDir,
+    ]),
+  );
+}
+
+function dbSlimmingProjectChoices(
+  projects: readonly DbSlimmingProjectSummary[],
+  selectedWorkingDir: string | null,
+): DbSlimmingProjectSummary[] {
+  if (selectedWorkingDir === null || projects.some(({ workingDir }) => workingDir === selectedWorkingDir)) {
+    return [...projects];
+  }
+  return [...projects, { workingDir: selectedWorkingDir, taskCount: 0, messageCount: 0 }];
+}
+
 function DatabaseSlimmingSection({
   warningThresholdGiB,
   onWarningThresholdChange,
@@ -861,6 +904,10 @@ function DatabaseSlimmingSection({
     DB_SLIMMING_DEFAULT_ARCHIVE_AGE,
   );
   const [includeActiveTasks, setIncludeActiveTasks] = useState(false);
+  const [scope, setScope] = useState<DbSlimmingScope>(DB_SLIMMING_DEFAULT_SCOPE);
+  const [includeCompanionTasks, setIncludeCompanionTasks] = useState(false);
+  const [selectedWorkingDir, setSelectedWorkingDir] = useState<string | null>(null);
+  const [scannedProjects, setScannedProjects] = useState<DbSlimmingProjectSummary[]>([]);
   const [backupEnabled, setBackupEnabled] = useState(true);
   const [backupDirectory, setBackupDirectory] =
     useState<DbSlimmingBackupDirectorySelection>({ selected: false });
@@ -870,7 +917,7 @@ function DatabaseSlimmingSection({
   const [reportOpen, setReportOpen] = useState(false);
   const [executionLocked, setExecutionLocked] = useState(false);
   const busyRef = useRef(false);
-  const activeTasksConfirmationPendingRef = useRef(false);
+  const confirmationPendingRef = useRef(false);
   const interactionLockReleaseRef = useRef<(() => void) | null>(null);
 
   const applyWarningSettings = (
@@ -994,10 +1041,50 @@ function DatabaseSlimmingSection({
     setPhase((current) => (current.kind === 'scanned' ? { kind: 'idle' } : current));
   };
 
-  const handleArchiveAgeChange = (raw: string) => {
-    const parsed = raw === '7-days' ? raw : Number(raw);
-    if (!DB_SLIMMING_ARCHIVE_AGE_OPTIONS.includes(parsed as DbSlimmingArchiveAge)) return;
-    setArchiveAge(parsed as DbSlimmingArchiveAge);
+  const handleArchiveAgeChange = async (raw: string) => {
+    const nextAge = DB_SLIMMING_ARCHIVE_AGE_OPTIONS.find((age) => String(age) === raw);
+    if (nextAge === undefined || nextAge === archiveAge) return;
+    if (isShortDbSlimmingArchiveAge(nextAge)) {
+      if (busyRef.current || scanLoading || confirmationPendingRef.current) return;
+      confirmationPendingRef.current = true;
+      let accepted = false;
+      try {
+        accepted = await confirm({
+          title: t('settings.about.storage.dbSlimmingShortRetentionConfirmTitle'),
+          description: t('settings.about.storage.dbSlimmingShortRetentionConfirmDescription'),
+          confirmText: t('settings.about.storage.dbSlimmingShortRetentionConfirmButton'),
+          cancelText: t('settings.about.storage.dbSlimmingShortRetentionCancelButton'),
+          autoFocusConfirm: true,
+        });
+      } finally {
+        confirmationPendingRef.current = false;
+      }
+      if (!accepted) return;
+    }
+    setArchiveAge(nextAge);
+    invalidateScan();
+  };
+
+  const handleScopeChange = (raw: string) => {
+    const nextScope = DB_SLIMMING_SCOPES.find((value) => value === raw);
+    if (nextScope === undefined || nextScope === scope) return;
+    setScope(nextScope);
+    invalidateScan();
+  };
+
+  const handleIncludeCompanionTasksChange = (checked: boolean) => {
+    setIncludeCompanionTasks(checked);
+    invalidateScan();
+  };
+
+  const handleProjectChange = (raw: string) => {
+    const nextWorkingDir = raw === DB_SLIMMING_ALL_PROJECTS_VALUE
+      ? null
+      : raw.startsWith(DB_SLIMMING_PROJECT_VALUE_PREFIX)
+        ? raw.slice(DB_SLIMMING_PROJECT_VALUE_PREFIX.length)
+        : undefined;
+    if (nextWorkingDir === undefined || nextWorkingDir === selectedWorkingDir) return;
+    setSelectedWorkingDir(nextWorkingDir);
     invalidateScan();
   };
 
@@ -1007,8 +1094,8 @@ function DatabaseSlimmingSection({
       invalidateScan();
       return;
     }
-    if (busyRef.current || scanLoading || activeTasksConfirmationPendingRef.current) return;
-    activeTasksConfirmationPendingRef.current = true;
+    if (busyRef.current || scanLoading || confirmationPendingRef.current) return;
+    confirmationPendingRef.current = true;
     let accepted = false;
     try {
       accepted = await confirm({
@@ -1019,7 +1106,7 @@ function DatabaseSlimmingSection({
         autoFocusConfirm: true,
       });
     } finally {
-      activeTasksConfirmationPendingRef.current = false;
+      confirmationPendingRef.current = false;
     }
     if (!accepted) return;
     setIncludeActiveTasks(true);
@@ -1051,7 +1138,11 @@ function DatabaseSlimmingSection({
       const scan = await window.electronAPI.localDb.maintenance.scan({
         archiveAgeMonths: archiveAge,
         includeActiveTasks,
+        scope,
+        includeCompanionTasks,
+        workingDirs: selectedWorkingDir === null ? [] : [selectedWorkingDir],
       });
+      setScannedProjects(scan.projects);
       setPhase({ kind: 'scanned', scan });
       setReportOpen(true);
       completed = true;
@@ -1121,6 +1212,8 @@ function DatabaseSlimmingSection({
       scanned.databaseVolumeFreeBytes !== null &&
       scanned.databaseVolumeFreeBytes < scanned.temporaryBytesRequired,
   );
+  const projectChoices = dbSlimmingProjectChoices(scannedProjects, selectedWorkingDir);
+  const projectNames = dbSlimmingProjectNames(projectChoices.map(({ workingDir }) => workingDir));
 
   return (
     <>
@@ -1174,19 +1267,79 @@ function DatabaseSlimmingSection({
               size="compact"
               width="sm"
               value={String(archiveAge)}
-              onValueChange={handleArchiveAgeChange}
+              onValueChange={(value) => void handleArchiveAgeChange(value)}
               disabled={scanLoading}
               label={t('settings.about.storage.dbSlimmingArchiveAgeLabel')}
               options={DB_SLIMMING_ARCHIVE_AGE_OPTIONS.map((age) => ({
                 value: String(age),
-                label: t(
-                  age === '7-days'
-                    ? 'settings.about.storage.dbSlimmingArchiveAgeOption7Days'
-                    : `settings.about.storage.dbSlimmingArchiveAgeOption${age}`,
-                ),
+                label: t(DB_SLIMMING_ARCHIVE_AGE_LABEL_KEYS[age]),
               }))}
             />
           </div>
+
+          <label
+            htmlFor="db-slimming-scope"
+            className="text-12 text-[var(--settings-section-sublabel)]"
+          >
+            {t('settings.about.storage.dbSlimmingScopeLabel')}
+          </label>
+          <div className="flex items-center justify-self-end">
+            <Select data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+              id="db-slimming-scope"
+              size="compact"
+              width="sm"
+              value={scope}
+              onValueChange={handleScopeChange}
+              disabled={scanLoading}
+              label={t('settings.about.storage.dbSlimmingScopeLabel')}
+              options={DB_SLIMMING_SCOPES.map((value) => ({
+                value,
+                label: t(DB_SLIMMING_SCOPE_LABEL_KEYS[value]),
+              }))}
+            />
+          </div>
+
+          {projectChoices.length > 0 && (
+            <>
+              <label
+                htmlFor="db-slimming-project"
+                className="text-12 text-[var(--settings-section-sublabel)]"
+              >
+                {t('settings.about.storage.dbSlimmingProjectLabel')}
+              </label>
+              <div className="flex min-w-0 items-center justify-self-end">
+                <Select data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+                  id="db-slimming-project"
+                  size="compact"
+                  width="sm"
+                  truncateOptions
+                  value={
+                    selectedWorkingDir === null
+                      ? DB_SLIMMING_ALL_PROJECTS_VALUE
+                      : `${DB_SLIMMING_PROJECT_VALUE_PREFIX}${selectedWorkingDir}`
+                  }
+                  onValueChange={handleProjectChange}
+                  disabled={scanLoading}
+                  label={t('settings.about.storage.dbSlimmingProjectLabel')}
+                  options={[
+                    {
+                      value: DB_SLIMMING_ALL_PROJECTS_VALUE,
+                      label: t('settings.about.storage.dbSlimmingProjectOptionAll'),
+                    },
+                    ...projectChoices.map((project) => ({
+                      value: `${DB_SLIMMING_PROJECT_VALUE_PREFIX}${project.workingDir}`,
+                      label: projectNames.get(project.workingDir) ?? project.workingDir,
+                      title: project.workingDir,
+                      description: t('settings.about.storage.dbSlimmingProjectOptionDescription', {
+                        tasks: project.taskCount,
+                        messages: project.messageCount,
+                      }),
+                    })),
+                  ]}
+                />
+              </div>
+            </>
+          )}
 
           <label
             htmlFor="db-slimming-include-active"
@@ -1206,6 +1359,26 @@ function DatabaseSlimmingSection({
             disabled={scanLoading}
             onCheckedChange={(checked) => void handleIncludeActiveTasksChange(checked)}
             aria-label={t('settings.about.storage.dbSlimmingIncludeActiveLabel')}
+          />
+
+          <label
+            htmlFor="db-slimming-include-companions"
+            className="flex min-w-0 cursor-pointer flex-col gap-0.5"
+          >
+            <span className="text-12 text-[var(--settings-section-sublabel)]">
+              {t('settings.about.storage.dbSlimmingIncludeCompanionsLabel')}
+            </span>
+            <span className="text-11 leading-[1.4] text-[var(--text-secondary)]">
+              {t('settings.about.storage.dbSlimmingIncludeCompanionsDescription')}
+            </span>
+          </label>
+          <Switch data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+            id="db-slimming-include-companions"
+            className="justify-self-end"
+            checked={includeCompanionTasks}
+            disabled={scanLoading}
+            onCheckedChange={handleIncludeCompanionTasksChange}
+            aria-label={t('settings.about.storage.dbSlimmingIncludeCompanionsLabel')}
           />
 
           <label
@@ -1300,6 +1473,7 @@ function DatabaseSlimmingSection({
           scanned={scanned}
           insufficientSpace={insufficientSpace}
           backupEnabled={backupEnabled}
+          projectNames={projectNames}
           onReportOpenChange={handleReportOpenChange}
           onConfirm={handleSchedule}
         />
@@ -1315,6 +1489,7 @@ interface DatabaseCleanupDialogProps {
   scanned: DbSlimmingScanResult | null;
   insufficientSpace: boolean;
   backupEnabled: boolean;
+  projectNames: ReadonlyMap<string, string>;
   onReportOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }
@@ -1326,6 +1501,7 @@ function DatabaseCleanupDialog({
   scanned,
   insufficientSpace,
   backupEnabled,
+  projectNames,
   onReportOpenChange,
   onConfirm,
 }: DatabaseCleanupDialogProps) {
@@ -1405,6 +1581,32 @@ function DatabaseCleanupDialog({
                           archived: scanned.archivedTaskCount,
                         },
                       )}
+                    />
+                    <ReportLine
+                      visible={scanned.scope === 'all' && scanned.automationTaskCount > 0}
+                      text={t('settings.about.storage.dbSlimmingReportAutomation', {
+                        count: scanned.automationTaskCount,
+                      })}
+                    />
+                    <ReportLine
+                      visible={!scanned.includeCompanionTasks && scanned.protectedCompanionTaskCount > 0}
+                      text={t('settings.about.storage.dbSlimmingReportSkippedCompanions', {
+                        count: scanned.protectedCompanionTaskCount,
+                      })}
+                    />
+                    <ReportLine
+                      visible={scanned.workingDirs.length > 0}
+                      text={t('settings.about.storage.dbSlimmingReportProjects', {
+                        projects: scanned.workingDirs
+                          .map((workingDir) => projectNames.get(workingDir) ?? workingDir)
+                          .join(', '),
+                      })}
+                    />
+                    <ReportLine
+                      visible={isShortDbSlimmingArchiveAge(scanned.archiveAgeMonths)}
+                      text={t('settings.about.storage.dbSlimmingReportShortRetention', {
+                        age: t(DB_SLIMMING_ARCHIVE_AGE_LABEL_KEYS[scanned.archiveAgeMonths]),
+                      })}
                     />
                     <ReportLine
                       visible

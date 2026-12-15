@@ -3,7 +3,7 @@ import { channel } from 'node:diagnostics_channel';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { createIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
-import { DB_SLIMMING_SCAN_SQL } from '../../../../desktop/src/main/localDb/dbSlimmingScan.js';
+import { dbSlimmingScanQuery, parseDbSlimmingScanRow } from '../../../../desktop/src/main/localDb/dbSlimmingScan.js';
 import type { DbSlimmingScanRequest, ScanAggregateRow } from '../../../../desktop/src/main/localDb/dbSlimmingProcessProtocol.js';
 import { isSqliteCorruption } from '../../../../desktop/src/main/localDb/client/sqliteCorruption.js';
 
@@ -11,7 +11,7 @@ const phase = channel('cindy.host.database-scan');
 const driver = createRequire(import.meta.url);
 const program = String.raw`
 const fs = require('node:fs');
-process.once('message', ({ driver, file, identity, sql, cutoff, active }) => {
+process.once('message', ({ driver, file, identity, sql, params }) => {
   function check() {
     const stat = fs.lstatSync(file, { bigint: true });
     if (!stat.isFile() || fs.realpathSync.native(file) !== file ||
@@ -29,7 +29,7 @@ process.once('message', ({ driver, file, identity, sql, cutoff, active }) => {
       const statement = db.prepare(sql);
       if (!statement.readonly || !db.readonly) throw Error();
       process.send('reading');
-      row = statement.get(cutoff, cutoff, active, cutoff);
+      row = statement.get(params);
     } finally { db.close(); }
     check();
     process.send({ row });
@@ -40,11 +40,6 @@ process.once('message', ({ driver, file, identity, sql, cutoff, active }) => {
 process.send('ready');
 `;
 
-function valid(row: ScanAggregateRow | undefined): row is ScanAggregateRow {
-  return !!row && [row.activeTaskCount, row.archivedTaskCount, row.deletedTaskCount,
-    row.messageCount, row.estimatedMessageBytes].every(n => Number.isSafeInteger(n) && n >= 0);
-}
-
 let busy = false;
 
 export async function runHostDatabaseScan(
@@ -54,6 +49,12 @@ export async function runHostDatabaseScan(
   check();
   signal.throwIfAborted();
   if (busy) throw createIpcError('PRECONDITION_FAILED', 'Database scan already in progress');
+  let query: ReturnType<typeof dbSlimmingScanQuery>;
+  try {
+    query = dbSlimmingScanQuery(input);
+  } catch {
+    throw createIpcError('INVALID_PARAMS', 'Invalid database scan options');
+  }
   const sqlite = driver.resolve('better-sqlite3');
   const cwd = tmpdir();
   busy = true;
@@ -65,7 +66,7 @@ export async function runHostDatabaseScan(
       });
       let sent = false;
       let reading = false;
-      let row: ScanAggregateRow | undefined;
+      let row: ScanAggregateRow | null = null;
       let failure: Error | undefined;
       const failed = createIpcError('INTERNAL', 'Database scan failed');
       const stop = (error: Error) => {
@@ -83,14 +84,13 @@ export async function runHostDatabaseScan(
       const poll = setInterval(current, 500);
       const timeout = setTimeout(() => stop(createIpcError('DB_SCAN_TIMEOUT', 'Database scan timed out')), 5 * 60_000);
       child.on('error', () => stop(failed));
-      child.on('message', (message: 'ready' | 'reading' | { row?: ScanAggregateRow; code?: string }) => {
+      child.on('message', (message: 'ready' | 'reading' | { row?: unknown; code?: string }) => {
         if (!current()) return;
         if (message === 'ready' && !sent) {
           sent = true;
           try {
             child.send({
-              driver: sqlite, file: input.dbFilePath, identity, sql: DB_SLIMMING_SCAN_SQL,
-              cutoff: input.archivedBeforeMs, active: input.includeActiveTasks ? 1 : 0,
+              driver: sqlite, file: input.dbFilePath, identity, sql: query.sql, params: query.params,
             }, error => { if (error) stop(failed); });
           } catch { stop(failed); }
         } else if (message === 'reading' && sent && !reading) {
@@ -100,8 +100,10 @@ export async function runHostDatabaseScan(
           if (isSqliteCorruption(message)) {
             try { reportCorruption(); } catch { return stop(failed); }
             stop(failed);
-          } else if (reading && valid(message.row)) row = message.row;
-          else stop(failed);
+          } else {
+            row = reading ? parseDbSlimmingScanRow(message.row) : null;
+            if (!row) stop(failed);
+          }
         } else stop(failed);
       });
       child.once('close', code => {

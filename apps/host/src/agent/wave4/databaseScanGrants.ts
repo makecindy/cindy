@@ -16,6 +16,9 @@ import { ownerDatabasePath } from '../../profile-path.mjs';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 
 type Check = () => void;
+const SCAN_INPUT_KEYS: ReadonlySet<string> = new Set<keyof DbSlimmingScanInput>([
+  'archiveAgeMonths', 'includeActiveTasks', 'scope', 'includeCompanionTasks', 'workingDirs',
+]);
 type StartupTarget = Readonly<{
   processInstance: string;
   generation: number;
@@ -35,7 +38,11 @@ interface Ports {
     cancel(target: StartupTarget, beforeCommit: Check): Promise<boolean>;
   };
   canSchedule(): boolean;
-  confirm(registration: DocumentRegistration, options: { active: boolean; backupEnabled: boolean }, scope: RequestDocumentScope): Promise<boolean>;
+  confirm(
+    registration: DocumentRegistration,
+    options: { active: boolean; shortRetention: boolean; backupEnabled: boolean },
+    scope: RequestDocumentScope,
+  ): Promise<boolean>;
   relaunch(scanId: string): void;
 }
 
@@ -126,8 +133,18 @@ export function createDatabaseScanGrants(ports: Ports) {
       getCurrentDbPath: () => { check(); return file; },
       getUserDataDir: () => { check(); return profile; },
       canSchedule: () => { check(); return ports.canSchedule(); },
-      confirmActiveTaskCleanup: ({ backupEnabled }) => { check(); return ports.confirm(registration, { active: true, backupEnabled }, original()); },
-      confirmWithoutBackup: () => { check(); return ports.confirm(registration, { active: false, backupEnabled: false }, original()); },
+      confirmActiveTaskCleanup: ({ backupEnabled, shortRetention }) => {
+        check();
+        return ports.confirm(registration, { active: true, shortRetention, backupEnabled }, original());
+      },
+      confirmShortRetentionCleanup: ({ backupEnabled }) => {
+        check();
+        return ports.confirm(registration, { active: false, shortRetention: true, backupEnabled }, original());
+      },
+      confirmWithoutBackup: () => {
+        check();
+        return ports.confirm(registration, { active: false, shortRetention: false, backupEnabled: false }, original());
+      },
       selectBackupDirectory: unsupported, revealFile: unsupported,
       relaunch: id => ports.relaunch(id),
     });
@@ -148,7 +165,7 @@ export function createDatabaseScanGrants(ports: Ports) {
     const { registration } = scope;
     if (!database) changed();
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
-        Object.keys(input).some(key => key !== 'archiveAgeMonths' && key !== 'includeActiveTasks'))
+        Object.keys(input).some(key => !SCAN_INPUT_KEYS.has(key)))
       throwIpcError('INVALID_PARAMS', 'Invalid scan options');
     const session = sessions.get(registration) ?? createSession(registration);
     const result = await operation.run(scope, () => session.commands.scan(input));

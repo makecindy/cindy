@@ -1,5 +1,9 @@
-import type { DbSlimmingMaintenanceProgress } from '../../shared/localDbMaintenance';
+import type {
+  DbSlimmingMaintenanceProgress,
+  DbSlimmingProjectSummary,
+} from '../../shared/localDbMaintenance';
 import type { RunDbSlimmingMaintenanceOutcome } from './dbSlimmingMaintenance';
+import type { DbSlimmingTargetCriteria } from './dbSlimmingTargets';
 import type { DbSlimmingRequestRecord } from './maintenanceStore';
 
 export interface DbSlimmingProcessInput {
@@ -9,18 +13,19 @@ export interface DbSlimmingProcessInput {
   sqliteVecExtensionPath?: string;
 }
 
-export interface DbSlimmingScanRequest {
+export interface DbSlimmingScanRequest extends DbSlimmingTargetCriteria {
   dbFilePath: string;
-  archivedBeforeMs: number;
-  includeActiveTasks: boolean;
 }
 
 export interface ScanAggregateRow {
   activeTaskCount: number;
   deletedTaskCount: number;
   archivedTaskCount: number;
+  automationTaskCount: number;
+  protectedCompanionTaskCount: number;
   messageCount: number;
   estimatedMessageBytes: number;
+  projects: DbSlimmingProjectSummary[];
 }
 
 export type DbSlimmingProcessCommand =

@@ -56,10 +56,63 @@ function createRequest() {
 }
 
 describe('runDbSlimmingScanInWorker', () => {
-  const input = { dbFilePath: 'owner.db', archivedBeforeMs: 42, includeActiveTasks: false };
-  const row = { activeTaskCount: 0, archivedTaskCount: 1, deletedTaskCount: 0, messageCount: 2, estimatedMessageBytes: 64 };
+  const input = {
+    dbFilePath: 'owner.db',
+    archivedBeforeMs: 42,
+    includeActiveTasks: false,
+    scope: 'all' as const,
+    includeCompanionTasks: false,
+    workingDirs: [],
+  };
+  const row = {
+    activeTaskCount: 0, archivedTaskCount: 1, deletedTaskCount: 0, automationTaskCount: 0,
+    protectedCompanionTaskCount: 1, messageCount: 2, estimatedMessageBytes: 64,
+    projects: [{ workingDir: '/work/alpha', taskCount: 1, messageCount: 2 }],
+  };
 
   afterEach(() => { vi.useRealTimers(); });
+
+  it('sends every narrowing field to the scan process and drops anything else', async () => {
+    const child = new FakeUtilityProcess();
+    const narrowed = {
+      ...input,
+      includeActiveTasks: true,
+      scope: 'automation' as const,
+      includeCompanionTasks: true,
+      workingDirs: ['/work/alpha'],
+      unexpected: 'ignored',
+    };
+    const pending = runDbSlimmingScanInWorker(narrowed, vi.fn(), () => child);
+    child.emit('message', { type: 'ready' });
+    expect(child.posted).toEqual([{
+      type: 'scan',
+      input: {
+        dbFilePath: 'owner.db',
+        archivedBeforeMs: 42,
+        includeActiveTasks: true,
+        scope: 'automation',
+        includeCompanionTasks: true,
+        workingDirs: ['/work/alpha'],
+      },
+    }]);
+    child.emit('message', { type: 'scan-result', row });
+    child.emit('exit', 0);
+    await expect(pending).resolves.toEqual(row);
+  });
+
+  it.each([
+    { scope: 'everything' },
+    { includeCompanionTasks: 'true' },
+    { workingDirs: [''] },
+    { workingDirs: '/work/alpha' },
+    { dbFilePath: '' },
+  ])('refuses malformed scan criteria before starting a process (%o)', async (override) => {
+    const fork = vi.fn(() => new FakeUtilityProcess());
+    await expect(
+      runDbSlimmingScanInWorker({ ...input, ...override } as typeof input, vi.fn(), fork),
+    ).rejects.toThrow();
+    expect(fork).not.toHaveBeenCalled();
+  });
 
   it('reaps a timed out scan, ignores late replies and accepts a fresh retry', async () => {
     vi.useFakeTimers();
@@ -131,6 +184,11 @@ describe('runDbSlimmingScanInWorker', () => {
     child.emit('message', { type: 'scan-result', row: { ...row, messageCount: -1 } });
     child.emit('exit', 1);
     await expect(second).rejects.toThrow('invalid database scan result');
+    const withoutProjects = runDbSlimmingScanInWorker(input, vi.fn(), () => child);
+    child.emit('message', { type: 'ready' });
+    child.emit('message', { type: 'scan-result', row: { ...row, projects: undefined } });
+    child.emit('exit', 1);
+    await expect(withoutProjects).rejects.toThrow('invalid database scan result');
     const third = runDbSlimmingScanInWorker(input, vi.fn(), () => child);
     child.emit('message', { type: 'error', error: { code: 'SQLITE_CORRUPT', message: 'bad page' } });
     child.emit('exit', 1);

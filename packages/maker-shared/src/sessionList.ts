@@ -824,7 +824,7 @@ function projectTitle(workingDir: string): string {
   return parts[parts.length - 1] || workingDir;
 }
 
-const SCHEDULE_PREFIX = '[Schedule] ';
+export const SCHEDULE_PREFIX = '[Schedule] ';
 
 export function isAutomationGeneratedSession(session: Pick<RemoteSession, 'source' | 'title'>): boolean {
   return session.source === 'scheduler'

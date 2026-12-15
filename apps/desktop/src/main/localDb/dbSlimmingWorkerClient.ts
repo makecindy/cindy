@@ -22,6 +22,8 @@ import type {
   DbSlimmingProcessCommand,
   DbSlimmingProcessMessage,
 } from './dbSlimmingProcessProtocol';
+import { isDbSlimmingScanAggregateRow } from './dbSlimmingScan';
+import { assertDbSlimmingTargetCriteria } from './dbSlimmingTargets';
 import { resolveSqliteVecExtPath } from './sqliteVecLoader';
 
 const BETTER_SQLITE_MODULE_ENV = 'CINDY_DB_SLIMMING_BETTER_SQLITE_MODULE';
@@ -127,6 +129,13 @@ export function runDbSlimmingScanInWorker(
   fork = forkDbSlimmingUtilityProcess,
 ): Promise<ScanAggregateRow> {
   return new Promise((resolve, reject) => {
+    let command: DbSlimmingProcessCommand;
+    try {
+      command = { type: 'scan', input: dbSlimmingScanCommandInput(input) };
+    } catch (error) {
+      reject(error);
+      return;
+    }
     if (activeScan) {
       reject(createIpcError('PRECONDITION_FAILED', 'previous database scan has not exited'));
       return;
@@ -180,7 +189,7 @@ export function runDbSlimmingScanInWorker(
       if (message.type === 'ready' && !sent) {
         sent = true;
         try {
-          child.postMessage({ type: 'scan', input });
+          child.postMessage(command);
         } catch (error) {
           finish(error instanceof Error ? error : new Error(String(error)));
         }
@@ -193,9 +202,8 @@ export function runDbSlimmingScanInWorker(
         if (message.error.code === 'SQLITE_CORRUPT') Object.assign(failure, { code: 'SQLITE_CORRUPT' });
         finish(failure);
       } else if (message.type === 'scan-result' && sent) {
-        const row = message.row;
-        if (!row || ![row.activeTaskCount, row.deletedTaskCount, row.archivedTaskCount,
-          row.messageCount, row.estimatedMessageBytes].every(count => Number.isSafeInteger(count) && count >= 0)) {
+        const row: unknown = message.row;
+        if (!isDbSlimmingScanAggregateRow(row)) {
           finish(new Error('invalid database scan result'));
           return;
         }
@@ -203,6 +211,13 @@ export function runDbSlimmingScanInWorker(
       }
     });
   });
+}
+
+function dbSlimmingScanCommandInput(input: DbSlimmingScanRequest): DbSlimmingScanRequest {
+  if (typeof input?.dbFilePath !== 'string' || input.dbFilePath.length === 0) {
+    throw createIpcError('INVALID_PARAMS', 'invalid database scan request');
+  }
+  return { dbFilePath: input.dbFilePath, ...assertDbSlimmingTargetCriteria(input) };
 }
 
 function isProgressMessage(

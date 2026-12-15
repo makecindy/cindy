@@ -10039,16 +10039,36 @@ const registerIpcHandlers = () => {
             : await dialog.showOpenDialog(options);
         return result.canceled ? null : (result.filePaths[0] ?? null);
       },
-      confirmActiveTaskCleanup: async ({ backupEnabled }) => {
-        const activeTaskWarning = t(
-          'settings.about.storage.dbSlimmingIncludeActiveConfirmDescription',
-        );
-        const detail = backupEnabled
-          ? activeTaskWarning
-          : `${activeTaskWarning}\n\n${t(
-              'settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup',
-            )}`;
+      confirmActiveTaskCleanup: async ({ backupEnabled, shortRetention }) => {
+        const detail = [
+          t('settings.about.storage.dbSlimmingIncludeActiveConfirmDescription'),
+          ...(shortRetention
+            ? [t('settings.about.storage.dbSlimmingShortRetentionConfirmDescription')]
+            : []),
+          ...(backupEnabled
+            ? []
+            : [t('settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup')]),
+        ].join('\n\n');
         const title = t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle');
+        const focused = BrowserWindow.getFocusedWindow();
+        const ownerWindow = isMainConfirmationHostWindow(focused) ? focused : mainWindowRef;
+        return await confirmInWindow(ownerWindow, {
+          title,
+          message: title,
+          detail,
+          confirmText: t('settings.about.storage.dbSlimmingRestartButton'),
+          cancelText: t('settings.about.storage.cancelButton'),
+          confirmVariant: 'destructive',
+        });
+      },
+      confirmShortRetentionCleanup: async ({ backupEnabled }) => {
+        const detail = [
+          t('settings.about.storage.dbSlimmingShortRetentionConfirmDescription'),
+          ...(backupEnabled
+            ? []
+            : [t('settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup')]),
+        ].join('\n\n');
+        const title = t('settings.about.storage.dbSlimmingShortRetentionConfirmTitle');
         const focused = BrowserWindow.getFocusedWindow();
         const ownerWindow = isMainConfirmationHostWindow(focused) ? focused : mainWindowRef;
         return await confirmInWindow(ownerWindow, {

@@ -39,4 +39,26 @@ describe('storage cleanup copy', () => {
       for (const fragment of expectedFragments) expect(description).toContain(fragment);
     },
   );
+
+  it.each([
+    ['en', en, 'Buddy conversations skipped: {{count}}'],
+    ['ja', ja, '仲間との会話 {{count}} 件をスキップしました'],
+    ['ko', ko, '동반자 대화 {{count}}개를 건너뛰었습니다'],
+    ['zh-CN', zhCN, '已跳过 {{count}} 个伙伴对话'],
+    ['zh-TW', zhTW, '已略過 {{count}} 個夥伴對話'],
+  ] as const)('%s reports how many buddy conversations the cleanup skipped', (_locale, messages, expected) => {
+    expect(messages.settings.about.storage.dbSlimmingReportSkippedCompanions).toBe(expected);
+  });
+
+  it.each([
+    ['en', en, ['1-day', '3-day']],
+    ['ja', ja, ['1 日', '3 日']],
+    ['ko', ko, ['1일', '3일']],
+    ['zh-CN', zhCN, ['1 天', '3 天']],
+    ['zh-TW', zhTW, ['1 天', '3 天']],
+  ] as const)('%s names both short periods in the short cleanup warning', (_locale, messages, fragments) => {
+    const description = messages.settings.about.storage.dbSlimmingShortRetentionConfirmDescription;
+
+    for (const fragment of fragments) expect(description).toContain(fragment);
+  });
 });

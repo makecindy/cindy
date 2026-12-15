@@ -46,8 +46,25 @@ describe('database slimming IPC security wiring', () => {
     expect(sanitizer).toContain('if (isIpcError(error)) throw error;');
     expect(sanitizer).toContain("throwIpcError('INTERNAL', 'database maintenance request failed')");
     expect(source).toContain('confirmWithoutBackup: async () =>');
-    expect(source).toContain('confirmActiveTaskCleanup: async ({ backupEnabled }) =>');
+    expect(source).toContain('confirmActiveTaskCleanup: async ({ backupEnabled, shortRetention }) =>');
     expect(source).toContain('dbSlimmingIncludeActiveConfirmDescription');
     expect(source).toContain('await confirmInWindow(ownerWindow');
+  });
+
+  it('asks for native destructive consent before scheduling a 1-day or 3-day cleanup', () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, '..', 'bootstrap-electron.ts'),
+      'utf8',
+    );
+    const start = source.indexOf('confirmShortRetentionCleanup: async ({ backupEnabled }) =>');
+    const end = source.indexOf('confirmWithoutBackup: async () =>', start);
+    const handler = source.slice(start, end);
+
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(handler).toContain('dbSlimmingShortRetentionConfirmDescription');
+    expect(handler).toContain('dbSlimmingConfirmDescriptionWithoutBackup');
+    expect(handler).toContain('await confirmInWindow(ownerWindow');
+    expect(handler).toContain("confirmVariant: 'destructive'");
   });
 });

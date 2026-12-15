@@ -10,9 +10,14 @@ import type {
   DbSlimmingScanResult,
   DbSlimmingScheduleInput,
   DbSlimmingScheduleResult,
+  DbSlimmingScope,
 } from '../../../shared/localDbMaintenance';
 import {
-  DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
+  DB_SLIMMING_DEFAULT_SCOPE,
+  isDbSlimmingArchiveAge,
+  isDbSlimmingScope,
+  isDbSlimmingWorkingDirList,
+  isShortDbSlimmingArchiveAge,
 } from '../../../shared/localDbMaintenance';
 import { throwIpcError } from '../../utils/ipcValidate';
 import type { DbSlimmingScanRequest, ScanAggregateRow } from '../dbSlimmingProcessProtocol.js';
@@ -25,6 +30,7 @@ import {
 import { cancelDbSlimmingStartupProgress } from '../dbSlimmingStartupState.js';
 import {
   clearDbSlimmingResult,
+  DB_SLIMMING_REQUEST_VERSION,
   publicDbSlimmingResult,
   readDbSlimmingRequest,
   readDbSlimmingResult,
@@ -33,6 +39,8 @@ import {
 } from '../maintenanceStore';
 
 const GRANT_TTL_MS = 30 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ARCHIVE_AGE_DAYS = { '1-day': 1, '3-days': 3, '7-days': 7 } as const;
 
 interface OwnerSnapshot {
   ownerId: string;
@@ -76,7 +84,8 @@ export interface LocalDbMaintenanceIpcDeps {
   getUserDataDir(): string;
   canSchedule(): boolean;
   selectBackupDirectory(): Promise<string | null>;
-  confirmActiveTaskCleanup(input: { backupEnabled: boolean }): Promise<boolean>;
+  confirmActiveTaskCleanup(input: { backupEnabled: boolean; shortRetention: boolean }): Promise<boolean>;
+  confirmShortRetentionCleanup(input: { backupEnabled: boolean }): Promise<boolean>;
   confirmWithoutBackup(): Promise<boolean>;
   revealFile(filePath: string): Promise<boolean>;
   relaunch(requestId: string): void;
@@ -144,6 +153,9 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
     async scan(input: DbSlimmingScanInput): Promise<DbSlimmingScanResult> {
       const archiveAgeMonths = validateArchiveAge(input?.archiveAgeMonths);
       const includeActiveTasks = validateIncludeActiveTasks(input?.includeActiveTasks);
+      const scope = validateScope(input?.scope);
+      const includeCompanionTasks = validateIncludeCompanionTasks(input?.includeCompanionTasks);
+      const workingDirs = validateWorkingDirs(input?.workingDirs);
       const owner = captureReadyOwner();
       const scannedAt = Date.now();
       const archivedBeforeMs = archiveCutoffForAge(scannedAt, archiveAgeMonths);
@@ -161,7 +173,14 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
       scanning = true;
       try {
         row = await client.withMaintenanceRead(reportCorruption =>
-          deps.scanDatabase({ dbFilePath, archivedBeforeMs, includeActiveTasks }, reportCorruption),
+          deps.scanDatabase({
+            dbFilePath,
+            archivedBeforeMs,
+            includeActiveTasks,
+            scope,
+            includeCompanionTasks,
+            workingDirs: [...workingDirs],
+          }, reportCorruption),
         );
       } finally {
         scanning = false;
@@ -174,13 +193,19 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         scanId,
         archiveAgeMonths,
         includeActiveTasks,
+        scope,
+        includeCompanionTasks,
+        workingDirs,
         scannedAt,
         archivedBeforeMs,
         activeTaskCount: row.activeTaskCount,
         deletedTaskCount: row.deletedTaskCount,
         archivedTaskCount: row.archivedTaskCount,
+        automationTaskCount: row.automationTaskCount,
+        protectedCompanionTaskCount: row.protectedCompanionTaskCount,
         messageCount: row.messageCount,
         estimatedMessageBytes: row.estimatedMessageBytes,
+        projects: row.projects.map((project) => ({ ...project })),
         databaseBytes,
         temporaryBytesRequired: dbSlimmingTemporaryBytesRequired(databaseBytes),
         databaseVolumeFreeBytes: dbVolumeFreeBytes(dbFilePath),
@@ -188,6 +213,8 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
       pruneExpiredGrants();
       scanGrants.set(scanId, {
         ...result,
+        workingDirs: [...workingDirs],
+        projects: result.projects.map((project) => ({ ...project })),
         database,
         ownerId: owner.ownerId,
         scopeKey: owner.scopeKey,
@@ -264,17 +291,21 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
           backupDirectory = directoryGrant.directory;
         }
 
-        if (
-          scan.includeActiveTasks &&
-          !(await deps.confirmActiveTaskCleanup({ backupEnabled: input.backupEnabled }))
-        ) {
-          return { scheduled: false };
-        }
-        if (
-          !scan.includeActiveTasks &&
-          !input.backupEnabled &&
-          !(await deps.confirmWithoutBackup())
-        ) {
+        const shortRetention = isShortDbSlimmingArchiveAge(scan.archiveAgeMonths);
+        if (scan.includeActiveTasks) {
+          if (
+            !(await deps.confirmActiveTaskCleanup({
+              backupEnabled: input.backupEnabled,
+              shortRetention,
+            }))
+          ) {
+            return { scheduled: false };
+          }
+        } else if (shortRetention) {
+          if (!(await deps.confirmShortRetentionCleanup({ backupEnabled: input.backupEnabled }))) {
+            return { scheduled: false };
+          }
+        } else if (!input.backupEnabled && !(await deps.confirmWithoutBackup())) {
           return { scheduled: false };
         }
 
@@ -318,7 +349,7 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         clearDbSlimmingResult(userDataDir);
         resultCache.delete(owner.ownerId);
         writeDbSlimmingRequest(userDataDir, {
-          version: 1,
+          version: DB_SLIMMING_REQUEST_VERSION,
           id: scan.scanId,
           ownerId: owner.ownerId,
           createdAt: Date.now(),
@@ -326,6 +357,9 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
           archivedBeforeMs: scan.archivedBeforeMs,
           archiveAgeMonths: scan.archiveAgeMonths,
           includeActiveTasks: scan.includeActiveTasks,
+          scope: scan.scope,
+          includeCompanionTasks: scan.includeCompanionTasks,
+          workingDirs: [...scan.workingDirs],
           activeTaskCount: scan.activeTaskCount,
           deletedTaskCount: scan.deletedTaskCount,
           archivedTaskCount: scan.archivedTaskCount,
@@ -365,10 +399,10 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
 }
 
 function validateArchiveAge(value: unknown): DbSlimmingArchiveAge {
-  if (!DB_SLIMMING_ARCHIVE_AGE_OPTIONS.includes(value as DbSlimmingArchiveAge)) {
+  if (!isDbSlimmingArchiveAge(value)) {
     throwIpcError('INVALID_PARAMS', 'invalid database maintenance archive threshold');
   }
-  return value as DbSlimmingArchiveAge;
+  return value;
 }
 
 function validateIncludeActiveTasks(value: unknown): boolean {
@@ -379,12 +413,36 @@ function validateIncludeActiveTasks(value: unknown): boolean {
   return value;
 }
 
+function validateScope(value: unknown): DbSlimmingScope {
+  if (value === undefined) return DB_SLIMMING_DEFAULT_SCOPE;
+  if (!isDbSlimmingScope(value)) {
+    throwIpcError('INVALID_PARAMS', 'invalid database maintenance cleanup scope');
+  }
+  return value;
+}
+
+function validateIncludeCompanionTasks(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'invalid companion-task database maintenance option');
+  }
+  return value;
+}
+
+function validateWorkingDirs(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!isDbSlimmingWorkingDirList(value)) {
+    throwIpcError('INVALID_PARAMS', 'invalid database maintenance project filter');
+  }
+  return [...value];
+}
+
 export function archiveCutoffForAge(
   scannedAt: number,
   archiveAge: DbSlimmingArchiveAge,
 ): number {
-  if (archiveAge === '7-days') {
-    return scannedAt - 7 * 24 * 60 * 60 * 1000;
+  if (typeof archiveAge === 'string') {
+    return scannedAt - ARCHIVE_AGE_DAYS[archiveAge] * DAY_MS;
   }
   const cutoff = new Date(scannedAt);
   const dayOfMonth = cutoff.getUTCDate();
