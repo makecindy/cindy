@@ -855,26 +855,138 @@ describe('TeammatesSection header', () => {
     }
   });
 
-  it('opens an unreturned result and keeps other returned results quiet', async () => {
+  it('keeps an independent completed task accessible without adding a green dot', async () => {
     mocks.profiles = [bot({ id: 'mate', name: 'Writer' })];
-    const at = new Date(Date.now() - 300_000).toISOString();
-    const children = ['returned', 'missing'].map(id => ({
-      id, title: id, status: 'active', createdAt: at, updatedAt: at,
-      createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat' },
-    }) as Session);
-    const completed = new Map(children.map(({ id }) => [id, 'done'] as const));
-    const summary = workspaceData.classifyBotWorkspaceTasks(children, new Set(), completed, new Map());
-    mocks.groupMessages.set('mate-chat', [{
-      role: 'user', createdAt: new Date().toISOString(),
-      agentMeta: { origin: { kind: 'session', senderSessionId: 'returned' } },
-    }]);
+    const at = new Date().toISOString();
+    const task = { id: 'independent', title: 'Independent task', status: 'active', createdAt: at, updatedAt: at } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([task], new Set(), new Map([['independent', 'done']]), new Map());
     const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:mate', summary]]));
     try {
-      await renderSidebar();
-      expect(screen.queryByRole('button', { name: /returned/ })).toBeNull();
-      const fallback = await screen.findByRole('button', { name: 'bots.avatarStatus.done · missing' });
-      fireEvent.click(fallback);
-      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/missing'));
+      const view = await renderSidebar();
+      const result = screen.getByRole('button', { name: 'bots.avatarStatus.done · Independent task' });
+      expect(view.container.querySelector('[data-teammate-status="done"]')).toBeNull();
+      fireEvent.click(result);
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/independent'));
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
+  it('offers the child result exactly two minutes after completion when only progress was sent', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const at = new Date().toISOString();
+    mocks.profiles = [bot({ id: 'mate', name: 'Writer' })];
+    const task = { id: 'child', title: 'Pending return', status: 'active', createdAt: at, updatedAt: at,
+      userSendAt: at, lastTurnEndedAt: Date.now(), createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat' },
+    } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([task], new Set(), new Map([['child', 'done']]), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:mate', summary]]));
+    mocks.groupMessages.set('mate-chat', [{
+      role: 'user', createdAt: at, content: { text: 'Progress update' },
+      agentMeta: { origin: { kind: 'session', senderSessionId: 'child' } },
+    }]);
+    try {
+      const view = render(<TeammatesSection />);
+      await act(() => vi.advanceTimersByTimeAsync(119_999));
+      expect(screen.queryByRole('button', { name: /Pending return/ })).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole('button', { name: 'bots.avatarStatus.done · Pending return' })).toBeDefined();
+      expect(view.container.querySelector('[data-teammate-status="done"]')).toBeNull();
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
+  it('keeps the green dot read across 101 newer messages and reopen, with an unmarked result still accessible', async () => {
+    const startedAt = Date.now() - 300_000;
+    const at = new Date(startedAt).toISOString();
+    const child = { id: 'child', title: 'Delivered task', status: 'active', createdAt: at, updatedAt: at,
+      userSendAt: at, lastTurnEndedAt: startedAt + 5_000, createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat' },
+    } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set(), new Map([['child', 'done']]), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:mate', summary]]));
+    const returnMessage = {
+      clientId: 'return', role: 'user', createdAt: new Date(startedAt + 5_000).toISOString(),
+      agentMeta: { origin: { kind: 'session', senderSessionId: 'child' } },
+    };
+    const reply = { clientId: 'summary', role: 'assistant', createdAt: new Date(startedAt + 6_000).toISOString() };
+    mocks.groupMessages.set('mate-chat', [returnMessage, reply]);
+    const reads = window.electronAPI.localDb.messages;
+    mocks.profiles = [{ ...bot({ id: 'mate', name: 'Writer' }), lastMessageRole: 'assistant' }];
+    mocks.unread = { mate: 1 };
+    try {
+      const first = await renderSidebar();
+      const greenDots = (container: HTMLElement) => container.querySelectorAll('[data-teammate-status="done"], [data-teammate-status="unread"]');
+      expect(greenDots(first.container)).toHaveLength(1);
+      const result = screen.getByRole('button', { name: /Delivered task/ });
+      mocks.unread = {};
+      first.rerender(<TeammatesSection />);
+      expect(greenDots(first.container)).toHaveLength(0);
+      mocks.groupMessages.set('mate-chat', Array.from({ length: 101 }, (_, index) => ({
+        clientId: `later-${index}`, role: 'user', createdAt: new Date(startedAt + 7_000 + index).toISOString(),
+      })));
+      mocks.profiles = [...mocks.profiles, bot({ id: 'other', name: 'Other', lastMessageAt: Date.now() })];
+      first.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: /Delivered task/ })).toBe(result);
+      expect(greenDots(first.container)).toHaveLength(0);
+      first.unmount();
+      const reopened = await renderSidebar();
+      expect(screen.getByRole('button', { name: /Delivered task/ })).toBeDefined();
+      expect(greenDots(reopened.container)).toHaveLength(0);
+      expect(reads.list).not.toHaveBeenCalledWith('mate-chat', expect.anything());
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
+  it('keeps a rerun reachable after a late unmarked reply and a stopped main conversation', async () => {
+    const startedAt = Date.now() - 300_000;
+    const at = new Date(startedAt).toISOString();
+    const activeRun = { id: 'child', title: 'Rerun', status: 'active', createdAt: at, updatedAt: at,
+      userSendAt: new Date(startedAt + 60_000).toISOString(), lastTurnEndedAt: startedAt + 90_000,
+      createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat' },
+    } as Session;
+    mocks.profiles = [bot({ id: 'mate', name: 'Writer' })];
+    const summary = workspaceData.classifyBotWorkspaceTasks([activeRun], new Set(), new Map([['child', 'done']]), new Map());
+    mocks.groupMessages.set('mate-chat', [
+      { role: 'user', createdAt: new Date(startedAt + 91_000).toISOString(),
+        agentMeta: { origin: { kind: 'session', senderSessionId: 'child' } } },
+      { role: 'assistant', createdAt: new Date(startedAt + 92_000).toISOString(), agentMeta: { turnCompleted: false } },
+    ]);
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:mate', summary]]));
+    try {
+      const view = await renderSidebar();
+      expect(screen.getByRole('button', { name: 'bots.avatarStatus.done · Rerun' })).toBeDefined();
+      expect(view.container.querySelector('[data-teammate-status="done"]')).toBeNull();
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
+  it('waits for a connected task projection before offering a remote result', async () => {
+    const at = new Date(Date.now() - 300_000).toISOString();
+    const child = { id: 'child', title: 'Remote result', status: 'active', createdAt: at, updatedAt: at,
+      deviceLinkDeviceId: 'peer', createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat', deviceId: 'local' },
+    } as Session;
+    function projected(connection: Session['deviceLinkConnectionStatus']) {
+      const summary = workspaceData.classifyBotWorkspaceTasks([{ ...child, deviceLinkConnectionStatus: connection }],
+        new Set(), new Map(), new Map(), () => ({
+          sessionId: child.id, phase: 'completed', compactDetail: '', attention: true,
+        }));
+      return new Map([['local:mate', summary]]);
+    }
+    mocks.profiles = [bot({ id: 'mate', name: 'Writer' })];
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(projected('disconnected'));
+    try {
+      const view = await renderSidebar();
+      expect(screen.queryByRole('button', { name: /Remote result/ })).toBeNull();
+      tasks.mockReturnValue(projected('connecting'));
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByRole('button', { name: /Remote result/ })).toBeNull();
+      tasks.mockReturnValue(projected('connected'));
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: /Remote result/ })).toBeDefined();
+      expect(view.container.querySelector('[data-teammate-status="done"]')).toBeNull();
     } finally {
       tasks.mockRestore();
     }

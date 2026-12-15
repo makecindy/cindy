@@ -746,10 +746,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
   const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;
-  const partnerReplyRevision = JSON.stringify([...visibleBots, ...cindyOptions.map(option => option.bot)].map(bot =>
-    'deviceId' in bot ? [bot.deviceId, bot.id, bot.activityAt, bot.lastReplyAt] : [bot.id, bot.lastMessageAt],
-  ));
-  const partnerTaskAlerts = usePartnerRowTaskAlerts(nestedPartners, nestedTasksByPartner, partnerReplyRevision, !showIconStrip);
+  const partnerTaskAlerts = usePartnerRowTaskAlerts(nestedPartners, nestedTasksByPartner, !showIconStrip);
   const needsAttention = (entry: (typeof visibleChats)[number]) => {
     const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
@@ -955,20 +952,25 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   };
   const renderPartnerTaskAction = (rowKey: string, base: ReturnType<typeof partnerRowStatus>) => {
     const alert = partnerTaskAlerts.get(rowKey);
-    if (!alert || alert.status !== partnerRowStatus(base, alert)) return null;
-    if (alert.status !== 'awaiting' && (base === 'done' || base === 'unread')) return null;
+    if (!alert) return null;
+    const result = alert.status === 'result';
+    if (!result && alert.status !== partnerRowStatus(base, alert)) return null;
     const task = alert.item.session;
+    const status = alert.status === 'result' ? alert.item.status === 'error' ? 'error' : 'done' : alert.status;
     return (
-      <TeammateTaskStatusAction status={alert.status} title={task.title} onOpen={async () => {
-        const owner = getDataOwnerGeneration();
-        if (task.deviceLinkDeviceId) {
-          const origin = remoteProjectsStore.getSessionDeviceId(task.id);
-          if (origin && origin !== task.deviceLinkDeviceId) return;
-          remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
-        }
-        const route = await resolveSessionRoute(task.id, task, { remote: Boolean(task.deviceLinkDeviceId) });
-        if (isDataOwnerGenerationCurrent(owner)) navigate(route);
-      }} />
+      <>
+        {result && <TeammateRowStatus status={base} inline />}
+        <TeammateTaskStatusAction status={status} title={task.title} neutral={result} onOpen={async () => {
+          const owner = getDataOwnerGeneration();
+          if (task.deviceLinkDeviceId) {
+            const origin = remoteProjectsStore.getSessionDeviceId(task.id);
+            if (origin && origin !== task.deviceLinkDeviceId) return;
+            remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
+          }
+          const route = await resolveSessionRoute(task.id, task, { remote: Boolean(task.deviceLinkDeviceId) });
+          if (isDataOwnerGenerationCurrent(owner)) navigate(route);
+        }} />
+      </>
     );
   };
   const renderNestedTasks = (
@@ -1976,7 +1978,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             {remoteSubtitleText}
                           </span>
                           <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
-                            {remoteTaskAction ? <span className="w-4" /> : <TeammateRowStatus status={remoteAttention} inline />}
+                            {remoteTaskAction
+                              ? <span className={partnerTaskAlerts.get(remoteKey)?.status === 'result' ? 'w-9' : 'w-4'} />
+                              : <TeammateRowStatus status={remoteAttention} inline />}
                           </span>
                         </span>
                       </button>
@@ -2124,7 +2128,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         {duplicatingBotId === bot.id ? (
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
-                        {localTaskAction ? <span className="w-4" /> : <TeammateRowStatus status={localAttention} inline />}
+                        {localTaskAction
+                          ? <span className={partnerTaskAlerts.get(localRowKey)?.status === 'result' ? 'w-9' : 'w-4'} />
+                          : <TeammateRowStatus status={localAttention} inline />}
                       </span>
                     </span>
                   </button>

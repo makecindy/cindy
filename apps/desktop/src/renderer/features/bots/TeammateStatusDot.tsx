@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ArrowUpRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
@@ -76,15 +77,17 @@ export function TeammateRunningPreview({ children }: { children: ReactNode }) {
   </span>;
 }
 
-export function TeammateTaskStatusAction({ status, title, onOpen }: {
-  status: 'awaiting' | 'error' | 'done'; title: string; onOpen: () => void;
+export function TeammateTaskStatusAction({ status, title, neutral = false, onOpen }: {
+  status: 'awaiting' | 'error' | 'done'; title: string; neutral?: boolean; onOpen: () => void;
 }) {
   const { t } = useTranslation();
   const label = [t(`bots.avatarStatus.${status}`), title].filter(Boolean).join(' · ');
   return (
     <button type="button" aria-label={label} title={label} onClick={onOpen}
       className="pointer-events-auto inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      <TeammateRowStatus status={status} inline />
+      {neutral
+        ? <ArrowUpRight size={14} aria-hidden className="text-[var(--sidebar-list-muted)]" />
+        : <TeammateRowStatus status={status} inline />}
     </button>
   );
 }
