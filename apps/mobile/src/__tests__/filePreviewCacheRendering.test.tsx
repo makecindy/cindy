@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
@@ -9,6 +10,8 @@ const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
   scroll: vi.fn(),
+  screen: { width: 390, height: 844 },
+  copyPath: vi.fn(),
   pager: null as any,
   renderCurrent: false,
   focused: true,
@@ -28,6 +31,7 @@ vi.mock('react-native', async () => {
     }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,
       onClick: disabled ? undefined : onPress }, children),
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    Dimensions: { get: (key: string) => key === 'screen' ? state.screen : { width: 390, height: 844 } },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     FlatList: forwardRef((props: any, ref) => {
       state.pager = props;
@@ -88,7 +92,7 @@ vi.mock('@/theme', async () => {
 });
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => {}, multiRemove: async () => {} } }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'File', 'Info', 'MessageSquarePlus', 'Share'].map(key => [key, () => null])));
-vi.mock('expo-clipboard', () => ({}));
+vi.mock('expo-clipboard', () => ({ setStringAsync: state.copyPath }));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => <img src={source.uri} /> }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
@@ -151,6 +155,8 @@ beforeEach(() => {
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
   state.scroll.mockClear();
+  state.screen = { width: 390, height: 844 };
+  state.copyPath.mockClear();
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
   host = document.createElement('div');
   root = createRoot(host);
@@ -276,6 +282,105 @@ describe('cached file preview presentation', () => {
     } finally {
       act(() => pageRoot.unmount());
     }
+  });
+
+  describe('file pager keyboard navigation', () => {
+    const originalOS = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    afterEach(() => { Object.defineProperty(Platform, 'OS', originalOS); });
+    const layout = (width: number) => state.pager.onLayout({ nativeEvent: { layout: { width, height: 360 } } });
+    const motion = (width: number, x: number, timeStamp: number) => ({
+      timeStamp, nativeEvent: { layoutMeasurement: { width, height: 360 }, contentOffset: { x, y: 0 } },
+    });
+
+    async function start(platform = 'android', screen = { width: 1280, height: 800 }) {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+      state.screen = screen;
+      state.params.relPath = 'b.txt';
+      await open();
+      act(() => layout(840));
+      expectVisiblePage('b.txt', '2 / 6 · 11.9 KB');
+      act(() => state.pager.onMomentumScrollBegin?.(motion(840, 840, 10)));
+    }
+
+    async function copyVisiblePath() {
+      const index = state.pager.initialScrollIndex;
+      const row = state.pager.renderItem({ item: state.pager.data[index], index });
+      expect(row.props.children.props.visible).toBe(true);
+      await act(async () => row.props.children.props.htmlBrowserActions.onCopyPath());
+      return state.copyPath.mock.lastCall?.[0];
+    }
+
+    it.each([840, 420])('keeps the selected file when the Android tablet key scroll ends at %i dp after a split', async (endWidth) => {
+      await start();
+      act(() => layout(420));
+      state.scroll.mockClear();
+      act(() => state.pager.onMomentumScrollEnd(motion(endWidth, 1680, 20)));
+      expect(await copyVisiblePath()).toBe('/repo/b.txt');
+      expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: false, offset: 420 });
+      act(() => state.pager.onMomentumScrollBegin?.(motion(420, 420, 30)));
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 840, 40)));
+      expectVisiblePage('README.md', '3 / 6 · 11.9 KB');
+    });
+
+    it('does not let a delayed end event recenter over a new key press in the resized tablet pane', async () => {
+      await start();
+      act(() => layout(420));
+      act(() => state.pager.onMomentumScrollBegin?.(motion(420, 420, 30)));
+      state.scroll.mockClear();
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 1680, 20)));
+      expectVisiblePage('b.txt', '2 / 6 · 11.9 KB');
+      expect(state.scroll).not.toHaveBeenCalled();
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 0, 40)));
+      expect(await copyVisiblePath()).toBe('/repo/a.txt');
+    });
+
+    it('handles layout and momentum events in the same update without a drag callback', async () => {
+      await start();
+      act(() => {
+        layout(420);
+        state.pager.onMomentumScrollEnd(motion(420, 1680, 20));
+      });
+      expect(await copyVisiblePath()).toBe('/repo/b.txt');
+      expect(state.scroll).toHaveBeenLastCalledWith({ animated: false, offset: 420 });
+    });
+
+    it('discards both animation and settling ends after a tablet key scroll is interrupted', async () => {
+      await start();
+      act(() => layout(420));
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 420, 20)));
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 1680, 21)));
+      expect(await copyVisiblePath()).toBe('/repo/b.txt');
+      act(() => state.pager.onMomentumScrollBegin?.(motion(420, 420, 30)));
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 0, 40)));
+      expect(await copyVisiblePath()).toBe('/repo/a.txt');
+    });
+
+    it('does not select a different file when the end reports the new viewport before layout arrives', async () => {
+      await start();
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 1680, 20)));
+      act(() => layout(420));
+      expect(await copyVisiblePath()).toBe('/repo/b.txt');
+    });
+
+    it('reanchors to the same file, not its old index, if the listing changes during the split', async () => {
+      await start();
+      act(() => layout(420));
+      await act(async () => { resolveListing({ entries: entries.slice(1) }); });
+      state.scroll.mockClear();
+      act(() => state.pager.onMomentumScrollEnd(motion(420, 1680, 20)));
+      expect(await copyVisiblePath()).toBe('/repo/b.txt');
+      expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: false, offset: 0 });
+    });
+
+    it.each([
+      ['android', 390, 844],
+      ['ios', 1280, 800],
+    ] as const)('preserves %s %i x %i paging on resize', async (platform, width, height) => {
+      await start(platform, { width, height });
+      act(() => layout(390));
+      act(() => state.pager.onMomentumScrollEnd(motion(390, 780, 20)));
+      expect(await copyVisiblePath()).toBe('/repo/README.md');
+    });
   });
 
   it('shows the cached index, count and size on the first render and does not reposition on unchanged refresh', async () => {

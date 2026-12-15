@@ -13,6 +13,7 @@ import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-
 import {
   ActivityIndicator,
   Alert,
+  Dimensions,
   FlatList,
   Platform,
   Pressable,
@@ -370,6 +371,7 @@ function RemoteFilePreviewContent() {
     currentRelPathRef.current = current?.relPath ?? null;
   }, [current]);
   const pageWidthRef = useRef(pageWidth);
+  const tabletMomentum = useRef<{ startedAt: number; resized: boolean } | null>(null);
   useEffect(() => {
     pageWidthRef.current = pageWidth;
   }, [pageWidth]);
@@ -721,7 +723,15 @@ function RemoteFilePreviewContent() {
       <Stack.Screen options={previewScreenOptions} />
       <FlatList
         style={{ flex: 1 }}
-        onLayout={(event) => setMeasuredPageWidth(Math.max(1, event.nativeEvent.layout.width))}
+        onLayout={(event) => {
+          const width = Math.max(1, event.nativeEvent.layout.width);
+          const momentum = tabletMomentum.current;
+          if (momentum && Math.abs(pageWidthRef.current - width) > 1) {
+            momentum.resized = true;
+            pageWidthRef.current = width;
+          }
+          setMeasuredPageWidth(width);
+        }}
         data={siblings}
         getItemLayout={(_, index) => ({ index, length: pageWidth, offset: pageWidth * index })}
         ref={pagerRef}
@@ -730,7 +740,30 @@ function RemoteFilePreviewContent() {
         keyExtractor={(item) =>
           item.previewKind === 'pdf' ? item.key : `${item.key}:${recoveryEpoch}`
         }
+        onMomentumScrollBegin={Platform.OS === 'android' ? (event) => {
+          const screen = Dimensions.get('screen');
+          const width = event.nativeEvent.layoutMeasurement?.width;
+          tabletMomentum.current = Math.min(screen.width, screen.height) >= 600 ? {
+            startedAt: event.timeStamp,
+            resized: width > 0 && Math.abs(width - pageWidthRef.current) > 1,
+          } : null;
+        } : undefined}
         onMomentumScrollEnd={(event) => {
+          const momentum = tabletMomentum.current;
+          if (momentum) {
+            if (event.timeStamp < momentum.startedAt) return;
+            const width = pageWidthRef.current;
+            if (momentum.resized) {
+              const offset = pageIndexRef.current * width;
+              if (Math.abs(event.nativeEvent.contentOffset.x - offset) > 1) {
+                pagerRef.current?.scrollToOffset({ animated: false, offset });
+              }
+              return;
+            }
+            const endWidth = event.nativeEvent.layoutMeasurement?.width;
+            if (endWidth > 0 && Math.abs(endWidth - width) > 1) return;
+            tabletMomentum.current = null;
+          }
           const next = Math.round(event.nativeEvent.contentOffset.x / pageWidth);
           if (next !== pageIndex && next >= 0 && next < siblings.length) setPageIndex(next);
         }}
