@@ -35,6 +35,7 @@ import { makeWelcome, makeBindState, makeProviderBindState, serializeHookMessage
   HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_SESSION_NEW } from '@cindy/slack-hook-protocol';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { HOOK_CONTROL_INVOKE as hook } from '../../../desktop/src/shared/hookControlIpc.ts';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { createHostTelegramRuntime } from '../telegram-runtime.ts';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.ts';
 import { batchTwoSources, createSessionControlAdmission } from './wiring/services.ts';
@@ -241,7 +242,7 @@ test('official settings use the original manager and physical project ledger', a
   const project = path.join(f.root, 'project');
   fs.mkdirSync(project);
   await a.run(hook.ADD_PROJECT, { directory: project });
-  assert.equal(f.db.prepare('SELECT path FROM recent_workdirs').pluck().get(), project);
+  assert.equal(f.db.prepare('SELECT path FROM recent_workdirs').pluck().get(), normalizeWorkingDirForStorage(project));
   await b.run(hook.SET_PROVIDER_DEFAULT_WORKSPACE, { provider: 'telegram', alias: 'project' });
   await a.run(hook.SET_PROVIDER_COMPANION, assign);
   await a.run(hook.ADD_BINDING);
@@ -351,7 +352,7 @@ test('the second window queues behind the personal connection and rechecks autho
     if (boundary !== 'hold') assert.equal(receipt.status, 200);
     assert.equal((await second).status === 200, boundary === 'success', boundary);
     await a.run(hook.GET);
-    assert.equal(f.db.prepare('SELECT COUNT(*) FROM recent_workdirs WHERE path=?').pluck().get(directory),
+    assert.equal(f.db.prepare('SELECT COUNT(*) FROM recent_workdirs WHERE path=?').pluck().get(normalizeWorkingDirForStorage(directory)),
       boundary === 'success' ? 1 : 0, boundary);
     if (boundary !== 'success') assert.deepEqual(fs.readFileSync(f.file), before);
     await a.run('telegramBot:disconnect');
