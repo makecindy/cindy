@@ -1825,6 +1825,13 @@ function createChatBridgeDecision(
         });
         return handlePiProviderRequest(nativeFetch, { ...body, model: actualModel } as import('@cindy/responses-chat-bridge').ResponsesRequest, res);
       }
+      const declaredLimit = selected?.userModelConfig?.maxOutputTokens ?? selected?.discoveredMetadata?.maxOutputTokens;
+      if (selected?.userModelConfig && declaredLimit !== undefined && selected.maxOutput !== undefined && isPlainObject(body)) {
+        const requested = body.max_output_tokens;
+        if (requested == null || (typeof requested === 'number' && requested > selected.maxOutput)) {
+          body = { ...body, max_output_tokens: selected.maxOutput };
+        }
+      }
       return handler.handle({ parsedBody: body, res, requestHeaders: ctx?.headers });
     },
   };
