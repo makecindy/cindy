@@ -5,7 +5,7 @@ import { registerWindowsDeepLinkName } from '../deepLinkWindowsRegistration';
 import { DEEP_LINK_SCHEMES } from '../../shared/deepLinkSchemes';
 
 vi.mock('electron', () => ({
-  app: { get isPackaged() { return false; }, focus: vi.fn(), setAsDefaultProtocolClient: vi.fn() },
+  app: { get isPackaged() { return false; }, focus: vi.fn(), setAsDefaultProtocolClient: vi.fn(), getPath: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn(() => null) },
 }));
 vi.mock('../deepLinkWindowsRegistration', () => ({ registerWindowsDeepLinkName: vi.fn() }));
@@ -46,6 +46,7 @@ import {
   takePendingDeepLink,
   takePendingDeepLinkFromRenderer,
   registerDeepLinkProtocol,
+  protocolLaunchArgs,
 } from '../deepLink';
 
 describe('OS deep-link registration', () => {
@@ -106,6 +107,59 @@ describe('OS deep-link registration', () => {
 
     expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(DEEP_LINK_SCHEMES.map(scheme => [scheme]));
     expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(DEEP_LINK_SCHEMES.slice(1).map(scheme => [scheme]));
+  });
+
+  it('keeps a custom --user-data-dir in the Windows protocol launch command', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const argv = process.argv;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    process.argv = ['Cindy.exe', '--user-data-dir=D:\\Cindy Data'];
+    vi.spyOn(app, 'isPackaged', 'get').mockReturnValue(true);
+    vi.mocked(app.getPath).mockReturnValue('D:\\Cindy Data');
+    vi.mocked(app.setAsDefaultProtocolClient).mockReturnValue(true);
+    try {
+      registerDeepLinkProtocol();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      process.argv = argv;
+    }
+
+    expect(app.getPath).toHaveBeenCalledWith('userData');
+    expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(
+      DEEP_LINK_SCHEMES.map(scheme => [scheme, process.execPath, ['--user-data-dir="D:\\Cindy Data"']]),
+    );
+    expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(DEEP_LINK_SCHEMES.map(scheme => [scheme]));
+  });
+});
+
+describe('protocolLaunchArgs', () => {
+  const dir = () => 'D:\\Apps\\Cindy Data';
+
+  it('adds nothing when the user data dir was not chosen explicitly', () => {
+    const read = vi.fn(dir);
+    expect(protocolLaunchArgs(['Cindy.exe'], read, 'win32')).toEqual([]);
+    expect(protocolLaunchArgs(['Cindy.exe', '--user-data-dirx=D:\\x'], read, 'win32')).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [['Cindy.exe', '--user-data-dir=D:\\Apps\\Cindy Data']],
+    [['Cindy.exe', '--user-data-dir', 'D:\\Apps\\Cindy Data']],
+  ])('quotes the resolved directory for %j', argv => {
+    expect(protocolLaunchArgs(argv, dir, 'win32')).toEqual(['--user-data-dir="D:\\Apps\\Cindy Data"']);
+  });
+
+  it('doubles trailing backslashes so the closing quote is not escaped', () => {
+    expect(protocolLaunchArgs(['Cindy.exe', '--user-data-dir=D:\\'], () => 'D:\\', 'win32'))
+      .toEqual(['--user-data-dir="D:\\\\"']);
+  });
+
+  it('skips unusable directories and non-Windows platforms', () => {
+    const argv = ['Cindy', '--user-data-dir=/data'];
+    expect(protocolLaunchArgs(argv, () => '', 'win32')).toEqual([]);
+    expect(protocolLaunchArgs(argv, () => 'D:\\a"b', 'win32')).toEqual([]);
+    expect(protocolLaunchArgs(argv, () => '/data', 'darwin')).toEqual([]);
+    expect(protocolLaunchArgs(argv, () => '/data', 'linux')).toEqual([]);
   });
 });
 
