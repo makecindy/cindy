@@ -241,10 +241,14 @@ export const ImageLightbox = memo(function ImageLightbox({
   useEffect(() => {
     if (images.length === 0) onCloseRef.current();
   }, [images.length]);
-  const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
-  const [redoStrokes, setRedoStrokes] = useState<AnnotationStroke[]>([]);
-  const strokesRef = useRef(strokes);
-  strokesRef.current = strokes;
+  const [history, setHistory] = useState<{ strokes: AnnotationStroke[]; redo: AnnotationStroke[] }>({ strokes: [], redo: [] });
+  const historyRef = useRef(history);
+  const commitStrokes = useCallback((strokes: AnnotationStroke[], redo: AnnotationStroke[] = []) => {
+    const next = { strokes, redo };
+    historyRef.current = next;
+    setHistory(next);
+  }, []);
+  const { strokes, redo } = history;
   const tRef = useRef(t);
   tRef.current = t;
   const [draftStroke, setDraftStroke] = useState<AnnotationStroke | null>(null);
@@ -271,14 +275,13 @@ export const ImageLightbox = memo(function ImageLightbox({
   useEffect(() => {
     const image = imagesRef.current.find((entry) => entry.key === activeImageKeyForStrokes);
     const initial = image ? annotation?.initialStrokesFor?.(image) : undefined;
-    setStrokes(initial ? [...initial] : []);
-    setRedoStrokes([]);
+    commitStrokes(initial ? [...initial] : []);
     draftStrokeRef.current = null;
     draftLastScreenPointRef.current = null;
     draftScreenLengthRef.current = 0;
     setDraftStroke(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeImageKeyForStrokes]);
+  }, [activeImageKeyForStrokes, commitStrokes]);
 
   const handleDrawPoint = useCallback((
     phase: 'start' | 'move' | 'end',
@@ -298,8 +301,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       draftScreenLengthRef.current = 0;
       setDraftStroke(null);
       if (draft && draft.points.length > 0 && !shouldDiscardInterruptedStroke(gestureSucceeded, screenLength)) {
-          setRedoStrokes([]);
-          setStrokes((prev) => [...prev, draft]);
+        commitStrokes([...historyRef.current.strokes, draft]);
       }
       return;
     }
@@ -325,19 +327,25 @@ export const ImageLightbox = memo(function ImageLightbox({
     draft.points.push(point);
     draftStrokeRef.current = { points: draft.points };
     setDraftStroke(draftStrokeRef.current);
-  }, [activeNaturalSize, width, height]);
+  }, [activeNaturalSize, width, height, commitStrokes]);
 
   const undoLastStroke = useCallback(() => {
-    const last = strokesRef.current.at(-1);
-    if (last) {
-      setRedoStrokes((previous) => [...previous, last]);
-      setStrokes(strokesRef.current.slice(0, -1));
-    }
+    if (submittingRef.current) return;
+    const current = historyRef.current;
+    const last = current.strokes.at(-1);
+    if (last) commitStrokes(current.strokes.slice(0, -1), [...current.redo, last]);
     draftStrokeRef.current = null;
     draftLastScreenPointRef.current = null;
     draftScreenLengthRef.current = 0;
     setDraftStroke(null);
-  }, []);
+  }, [commitStrokes]);
+
+  const redoLastStroke = useCallback(() => {
+    if (submittingRef.current) return;
+    const current = historyRef.current;
+    const last = current.redo.at(-1);
+    if (last) commitStrokes([...current.strokes, last], current.redo.slice(0, -1));
+  }, [commitStrokes]);
 
   const discardAnnotation = useCallback(() => {
     if (autoAnnotateActive) {
@@ -346,21 +354,20 @@ export const ImageLightbox = memo(function ImageLightbox({
     }
     const image = images[activeIndex];
     const initial = image ? annotation?.initialStrokesFor?.(image) : undefined;
-    setStrokes(initial ? [...initial] : []);
-    setRedoStrokes([]);
+    commitStrokes(initial ? [...initial] : []);
     draftStrokeRef.current = null;
     draftLastScreenPointRef.current = null;
     draftScreenLengthRef.current = 0;
     setDraftStroke(null);
     setIsAnnotating(false);
-  }, [activeIndex, images, annotation, autoAnnotateActive]);
+  }, [activeIndex, images, annotation, autoAnnotateActive, commitStrokes]);
 
   const exitAnnotationMode = useCallback(() => {
     if (submittingRef.current) return;
     const image = images[activeIndex];
     const baseline = (image ? annotation?.initialStrokesFor?.(image) : undefined) ?? EMPTY_STROKES;
     const changed = !!draftStrokeRef.current?.points.length
-      || !annotationStrokesEqual(strokesRef.current, baseline);
+      || !annotationStrokesEqual(historyRef.current.strokes, baseline);
     if (!changed) {
       discardAnnotation();
       return;
@@ -624,8 +631,10 @@ export const ImageLightbox = memo(function ImageLightbox({
     if (!annotation || !activeImage || !activeUri || !activeActionsReady || submittingRef.current || sharingRef.current) return;
     submittingRef.current = true;
     setAnnotationSubmitting(true);
-    const visibleStrokes = draftStrokeRef.current ? [...strokes, draftStrokeRef.current] : strokes;
-    setStrokes(visibleStrokes);
+    const finished = historyRef.current.strokes;
+    const draft = draftStrokeRef.current;
+    const visibleStrokes = draft ? [...finished, draft] : finished;
+    if (draft) commitStrokes(visibleStrokes);
     draftStrokeRef.current = null;
     setDraftStroke(null);
     const submittedStrokes = visibleStrokes.map((s) => ({ points: [...s.points] }));
@@ -643,7 +652,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         submittingRef.current = false;
         setAnnotationSubmitting(false);
       });
-  }, [annotation, activeImage, activeUri, activeActionsReady, activeMimeType, activeNaturalSize, strokes]);
+  }, [annotation, activeImage, activeUri, activeActionsReady, activeMimeType, activeNaturalSize, commitStrokes]);
 
   const requestCloseImpl = () => {
     if (submittingRef.current || discardConfirmOpenRef.current) return;
@@ -653,7 +662,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         : undefined) ?? EMPTY_STROKES;
     const changed =
       !!draftStrokeRef.current?.points.length ||
-      !annotationStrokesEqual(strokesRef.current, baseline);
+      !annotationStrokesEqual(historyRef.current.strokes, baseline);
     if (!changed) {
       onCloseRef.current();
       return;
@@ -910,14 +919,8 @@ export const ImageLightbox = memo(function ImageLightbox({
                   label={t("message.attachmentPreview.redo")}
                   icon={Redo2}
                   systemImage="arrow.uturn.forward"
-                    onPress={() => {
-                    const last = redoStrokes.at(-1);
-                    if (last) {
-                      setStrokes((previous) => [...previous, last]);
-                      setRedoStrokes((previous) => previous.slice(0, -1));
-                    }
-                  }}
-                    disabled={!redoStrokes.length || annotationSubmitting}
+                  onPress={redoLastStroke}
+                  disabled={!redo.length || annotationSubmitting}
                 />
                 <PreviewIconButton
                   testID="message.imageLightboxAnnotationSubmit"
