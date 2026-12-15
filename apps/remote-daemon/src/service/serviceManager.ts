@@ -18,6 +18,7 @@ import {
 } from './platformService.js';
 
 const execFileAsync = promisify(execFile);
+const WINDOWS_TASK_RETRY_DELAY_MS = 500;
 
 function toHostFsPath(unitPath: string, targetPlatform: NodeJS.Platform): string {
   if (targetPlatform === 'win32' && process.platform !== 'win32') {
@@ -138,15 +139,15 @@ export async function migrateWindowsDaemonTask(options: {
   const temporary = path.join(store.paths.stateDir, randomUUID() + '.ps1');
   try {
     await fs.writeFile(temporary, spec.content, { flag: 'wx' });
+    if (!options.authorized()) return;
     const migrate = () => (options.runCommand ?? defaultRunner)('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
     ]);
-    if (!options.authorized()) return;
     try {
       await migrate();
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
       if (!options.authorized()) return;
       await migrate();
     }

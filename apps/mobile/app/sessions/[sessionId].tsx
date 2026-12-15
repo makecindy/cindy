@@ -3703,10 +3703,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       snapshot.initialSelection.end,
       [{ type: 'text', text: merged.insertion.text }],
     );
-    holdToTalkDraftSnapshotRef.current = {
+    const result = {
       ...snapshot,
       insertedRange: merged.insertion,
     };
+    holdToTalkDraftSnapshotRef.current = result;
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (action.type === 'send') {
@@ -3715,13 +3716,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (action.type !== 'edit') return;
     const input = composerInputRef.current;
-    const targetSelection = merged.insertion.end;
+    const isCurrent = () => composerInputRef.current === input
+      && holdToTalkDraftSnapshotRef.current === result
+      && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
     requestAnimationFrame(() => {
-      if (input && composerInputRef.current === input) {
-        input.applyDocumentAndFocusSelection(composerDocumentRef.current, targetSelection);
+      if (input && isCurrent()) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
       }
     });
-  }, [applyTypedComposerChange, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, navigation, sessionId, voiceDictationMarks, voiceDictationScope]);
   const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
@@ -3784,12 +3787,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           [{ type: 'text', text: refinedText }],
         );
         const nextEnd = inserted.start + refinedText.length;
-        holdToTalkDraftSnapshotRef.current = {
-          ...snapshot,
-          insertedRange: { start: inserted.start, end: nextEnd, text: refinedText },
-        };
-        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        snapshot.insertedRange = { start: inserted.start, end: nextEnd, text: refinedText };
         const input = composerInputRef.current;
+        if (Platform.OS === 'android') {
+          input?.applyDocumentAndSetSelection(nextDocument, nextEnd, { continuingVoiceEdit: true });
+        }
+        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        if (Platform.OS === 'android') return;
         requestAnimationFrame(() => {
           if (input && composerInputRef.current === input) {
             input.applyDocumentAndSetSelection(composerDocumentRef.current, nextEnd);
