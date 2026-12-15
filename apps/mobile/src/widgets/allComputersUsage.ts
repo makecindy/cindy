@@ -62,7 +62,6 @@ function isFresherSourceCandidate(
 }
 
 function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
-  // An empty aggregate must not mask available, explicitly labeled local usage.
   const dailyDiff = Number(b.snapshot.usage.daily.length > 0) - Number(a.snapshot.usage.daily.length > 0);
   if (dailyDiff !== 0) return dailyDiff;
   const scopeDiff = Number(b.snapshot.usage.scope === 'all') - Number(a.snapshot.usage.scope === 'all');
