@@ -88,10 +88,13 @@ describe('audioContextPool timeout eviction and WebMicAudioEngine fallback / can
     createdProcessors.length = 0;
     addModuleFactory = () => new Promise<void>(() => undefined);
     track = createFakeTrack();
-    getUserMedia = vi.fn(async () => ({
-      getAudioTracks: () => [track],
-      getTracks: () => [track],
-    }));
+    getUserMedia = vi.fn(async () => {
+      const capturedTrack = track;
+      return {
+        getAudioTracks: () => [capturedTrack],
+        getTracks: () => [capturedTrack],
+      };
+    });
 
     vi.stubGlobal('navigator', {
       mediaDevices: {
@@ -447,6 +450,61 @@ describe('audioContextPool timeout eviction and WebMicAudioEngine fallback / can
     expect(shared.close).toHaveBeenCalledTimes(1);
     expect(getSharedVoiceInputAudio()?.context).toBe(createdContexts[1]);
     expect(createdContexts[1].close).not.toHaveBeenCalled();
+  });
+
+  it('keeps an active keep-alive recording when a stalled direct fallback retries', async () => {
+    addModuleFactory = () => Promise.resolve();
+    const active = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js', keepAlive: true });
+    const fallbackInterrupted = vi.fn();
+    const activePcm = vi.fn();
+    active.onPcm16k(activePcm);
+    await active.start();
+    const activeTrack = track;
+    const activeWorklet = vi.mocked(AudioWorkletNode).mock.results[0].value as AudioWorkletNode;
+    track = createFakeTrack();
+    const fallback = new WebMicAudioEngine({
+      workletUrl: 'http://localhost/pcm16k-worklet.js', keepAlive: true, onInterrupted: fallbackInterrupted,
+    });
+    await fallback.start();
+    const emitActivePcm = () => activeWorklet.port.onmessage?.({ data: {
+      type: 'pcm16k', pcm16k: new Int16Array([12, 24]).buffer, trace: { sampleRate: 16_000 },
+    } } as MessageEvent);
+    for (let i = 0; i < 3; i += 1) {
+      emitActivePcm();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(fallbackInterrupted).toHaveBeenCalledTimes(1);
+    await fallback.stop();
+    expect(activeTrack.stopped).toBe(false);
+    track = createFakeTrack();
+    const retry = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js', keepAlive: true });
+    await retry.start();
+    expect(activeTrack.stopped).toBe(false);
+    const beforeRetry = activePcm.mock.calls.length;
+    emitActivePcm();
+    expect(activePcm).toHaveBeenCalledTimes(beforeRetry + 1);
+    expect(createdContexts[0].close).not.toHaveBeenCalled();
+    await retry.stop();
+    await active.stop();
+    expect(activeTrack.stopped).toBe(true);
+    expect(createdContexts[0].close).toHaveBeenCalledTimes(1);
+    expect(createdContexts[1].close).not.toHaveBeenCalled();
+  });
+
+  it('does not block a retry on a failed audio context close that never settles', async () => {
+    addModuleFactory = () => Promise.resolve();
+    const first = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js' });
+    await first.start();
+    createdContexts[0].close.mockImplementation(() => new Promise<void>(() => undefined));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await first.stop();
+    expect(createdContexts[0].close).toHaveBeenCalledTimes(1);
+    expect(getSharedVoiceInputAudio()).toBeNull();
+    const retry = new WebMicAudioEngine({ workletUrl: 'http://localhost/pcm16k-worklet.js' });
+    await retry.start();
+    expect(createdContexts).toHaveLength(2);
+    expect(createdContexts[1].state).toBe('running');
+    await retry.stop();
   });
 
 });

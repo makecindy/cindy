@@ -205,17 +205,17 @@ function suspendIdleSharedAudioContext(context: AudioContext | undefined): Promi
   }
   const retired = [...retiredSharedAudioContexts];
   retiredSharedAudioContexts.clear();
-  const closing = Promise.all(retired.map((failed) => {
-    if (failed.state === 'closed') return Promise.resolve();
-    return Promise.resolve().then(() => failed.close()).catch(() => undefined);
-  })).then(() => undefined);
+  for (const failed of retired) {
+    if (failed.state === 'closed') continue;
+    void Promise.resolve().then(() => failed.close()).catch(() => undefined);
+  }
   if (
     !context || context.state !== 'running' || typeof context.suspend !== 'function' ||
     retired.includes(context)
   ) {
-    return closing;
+    return Promise.resolve();
   }
-  const task = closing
+  const task = Promise.resolve()
     .then(() => context.suspend())
     .catch(() => undefined)
     .finally(() => {
@@ -683,6 +683,9 @@ async function getOrCreateKeepAliveSession(
   clearKeepAliveIdleDisposeTimer();
   const key = keepAliveKey(options);
   const existing = keepAliveSession;
+  if (existing?.isActive()) {
+    throw new Error('Keep-alive microphone session is already recording.');
+  }
   if (existing?.key === key && (keepAliveSessionPromise || !existing.isStaleAfterDeviceChange())) {
     if (reserveForRecording) existing.reserveForRecording();
     try {
