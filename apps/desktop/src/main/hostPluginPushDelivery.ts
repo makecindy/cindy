@@ -1,4 +1,5 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 
@@ -41,7 +42,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
     || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs || scopedProjectImports)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
-  if (learn && (input.boundaryPending || !input.activeOwner.dataOwnerId
+  if ((learn || input.channel === COMPOSER_DRAFT_CHANGED_CHANNEL) && (input.boundaryPending || !input.activeOwner.dataOwnerId
     || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
   let payload = input.payload;
