@@ -31,7 +31,7 @@ import { buildProjectDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { useProjectLocated } from '@/state/pendingProjectFocus';
 import { SectionCollapse } from '../SectionCollapse';
-import { SessionEntryList } from '../SessionEntryList';
+import { INDENTED_SESSIONS_CLASS, SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
 import type { ProjectNode as ProjectNodeData } from '../../lib/projectGrouping';
 import type {
@@ -145,6 +145,7 @@ export const ProjectNode = memo(function ProjectNode({
     >
       <ProjectHeader
         project={project}
+        indentSessions={indentSessions}
         statusFilter={statusFilter}
         isCollapsed={isCollapsed}
         collapsedAttentionTone={collapsedAttentionTone}
@@ -165,7 +166,7 @@ export const ProjectNode = memo(function ProjectNode({
         <div
           className={cn(
             'flex flex-col gap-0.5 pt-0.5',
-            indentSessions && '[--project-task-indent:16px]',
+            indentSessions && INDENTED_SESSIONS_CLASS,
           )}
         >
           <SessionEntryList
@@ -202,6 +203,7 @@ export const ProjectNode = memo(function ProjectNode({
 type ProjectHeaderProps = Pick<
   ProjectNodeProps,
   | 'project'
+  | 'indentSessions'
   | 'statusFilter'
   | 'isCollapsed'
   | 'collapsedAttentionTone'
@@ -221,6 +223,7 @@ type ProjectHeaderProps = Pick<
 const ProjectHeader = memo(function ProjectHeader({
   lamp,
   project,
+  indentSessions,
   statusFilter,
   isCollapsed,
   collapsedAttentionTone = null,
@@ -375,7 +378,9 @@ const ProjectHeader = memo(function ProjectHeader({
               )}
             />
           ) : (
-            <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
+            <span className={cn('min-w-0 max-w-full shrink truncate', indentSessions && 'font-semibold')}>
+              {project.displayName}
+            </span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon

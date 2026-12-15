@@ -43,6 +43,8 @@ export default {
     },
   },
   cases: {
+    'chat-indent': { about: 'Project and chat groups in text mode', viewport: { width: 260, height: 370 } },
+    'chat-indent-list': { about: 'Project and chat groups with previews', viewport: { width: 260, height: 540 } },
     'project-indent-narrow': { about: 'Project children in a narrow text sidebar', viewport: { width: 180, height: 324 } },
     'project-indent-list-narrow': { about: 'Project previews in a narrow sidebar', viewport: { width: 180, height: 470 } },
     'project-indent': { about: 'Project children and a standalone dialogue in text mode', viewport: { width: 260, height: 324 } },
@@ -59,26 +61,35 @@ export default {
   async check(page, ui) {
     await page.mouse.move(4, 4);
 
-    if (ui.case.startsWith('project-indent')) {
+    const groupedChat = ui.case.startsWith('chat-indent');
+    if (groupedChat || ui.case.startsWith('project-indent')) {
       const rows = await page.locator('[data-sidebar-session-row]').evaluateAll((elements) =>
         elements.map((row) => {
           const content = row.querySelector('p')?.parentElement ?? row;
           const box = row.getBoundingClientRect();
           return {
             id: row.dataset.sessionId,
+            weight: getComputedStyle(row.querySelector('.sidebar-title-marquee__ellipsis')).fontWeight,
             left: box.left,
             right: box.right,
             inset: content.getBoundingClientRect().left + parseFloat(getComputedStyle(content).paddingLeft) - box.left,
           };
         }),
       );
-      const standalone = rows.find((row) => row.id === 'dialogue-done');
+      const dialogue = rows.find((row) => row.id === 'dialogue-done');
       const indent = ui.role === 'after' ? 16 : 0;
-      if (!standalone || rows.length !== 5 || rows.some((row) =>
-        row.left !== standalone.left || row.right !== standalone.right ||
-        row.inset !== 12 + (row === standalone ? 0 : indent)
-      )) {
+      if (!dialogue || rows.length !== (groupedChat ? 6 : 5) || rows.some((row) => {
+        const nested = groupedChat || row !== dialogue;
+        return row.left !== dialogue.left || row.right !== dialogue.right ||
+          row.inset !== 12 + (nested ? indent : 0) ||
+          row.weight !== (nested && ui.role === 'after' ? '400' : '500');
+      })) {
         throw new Error(`Unexpected project task layout: ${JSON.stringify(rows)}`);
+      }
+      const headers = await page.locator('[role="button"][aria-expanded="true"] span.truncate')
+        .evaluateAll((labels) => labels.map((label) => getComputedStyle(label).fontWeight));
+      if (headers.length !== (groupedChat ? 3 : 2) || headers.some((w) => w !== (ui.role === 'after' ? '600' : '400'))) {
+        throw new Error(`Unexpected group title weights: ${JSON.stringify(headers)}`);
       }
       await ui.capture('projects');
       await page.locator('[data-session-id="local-long"]').hover();

@@ -1065,8 +1065,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
         showInlineProjectIcon && infoPrRef
-          ? 'pl-[clamp(3px,calc(100%_-_117px),calc(12px_+_var(--project-task-indent,0px)))] pr-[clamp(2px,calc(100%_-_118px),8px)]'
-          : 'pl-[calc(12px_+_var(--project-task-indent,0px))] pr-2',
+          ? 'pl-[clamp(3px,calc(100%_-_117px),calc(12px_+_var(--grouped-task-indent,0px)))] pr-[clamp(2px,calc(100%_-_118px),8px)]'
+          : 'pl-[calc(12px_+_var(--grouped-task-indent,0px))] pr-2',
         'text-left text-sm font-medium',
         !isEditing && 'cursor-pointer',
         isActive

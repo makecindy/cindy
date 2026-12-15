@@ -34,20 +34,21 @@ const sidebarSettingsSnapshot = {
   hiddenProjectKeys: [],
   hiddenMainViewGhostIds: [],
 };
-const isIndent = ctx.case.startsWith('project-indent');
-const isList = ctx.case.startsWith('project-indent-list') || ctx.case === 'list' || ctx.case === 'devices-list';
+const isChatGroup = ctx.case.startsWith('chat-indent');
+const isIndent = isChatGroup || ctx.case.startsWith('project-indent');
+const isList = ctx.case.includes('-indent-list') || ctx.case === 'list' || ctx.case === 'devices-list';
 const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list';
 const isRemoteRows = ctx.case === 'remote-rows';
 
 function seedSidebarStorage() {
   localStorage.setItem('sidebar.mainListMode', isList ? 'list' : 'text');
-  localStorage.setItem(GROUP_DIALOGUE_KEY, String(!isIndent));
+  localStorage.setItem(GROUP_DIALOGUE_KEY, String(isChatGroup || !isIndent));
   localStorage.setItem(GROUP_AUTOMATION_KEY, String(!isDevices));
   localStorage.setItem(GROUP_DEVICE_KEY, String(isDevices));
 
   const scopeKey = isDevices ? 'local' : DIALOGUE_GROUP_ALL_KEY;
   persistDialogueGroupCollapsedKeys(
-    new Set([
+    new Set(isChatGroup ? [] : [
       scopeKey,
       `${AUTOMATIONS_GROUP_KEY}:${scopeKey}`,
       `${CINDY_MAKE_GROUP_KEY}:${scopeKey}`,
@@ -177,7 +178,12 @@ const allSessions = isIndent ? [
     workingDir: '/Remote/Cindy',
     preview: '验证更新流程',
   }),
-  dialogueSessions[0]!,
+  { ...dialogueSessions[0]!, preview: '讨论侧栏排版' },
+  ...(isChatGroup ? [makeSession('chat-notes', '整理会议记录', {
+    workspaceKind: 'dialogue',
+    workingDir: '/dialogues/notes',
+    preview: '提取下周待办',
+  })] : []),
 ] : [
   ...localProjectSessions,
   ...automationSessions,
