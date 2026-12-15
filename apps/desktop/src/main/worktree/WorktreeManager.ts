@@ -619,6 +619,13 @@ async function hasInheritedSparseCheckout(
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 
+function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts) {
+  return gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, {
+    ...options,
+    enableLongPaths: true,
+  });
+}
+
 async function checkoutRemainingPaths(
   worktreePath: string,
   options: GitExecOpts,
@@ -627,7 +634,7 @@ async function checkoutRemainingPaths(
   const excludes = stage ? BACKGROUND_CHECKOUT_EXCLUDES : [];
   const paths = ['.', ...excludes.map(name => `:(exclude)${name}`)];
   try {
-    await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, options);
+    await checkoutPaths(worktreePath, paths, options);
   } catch (error) {
     if (!(error instanceof GitExecError) || error.exitCode !== 1 || error.aborted || error.timedOut
       || error.cleanupUnconfirmed) throw error;
@@ -680,11 +687,12 @@ async function stageCheckout(
   throwIfCreateAborted(signal);
   if (existingPaths.length > 0) {
     try {
-      await withCheckoutQueue(() => gitExec(
-        ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...existingPaths],
-        worktreePath,
-        { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
-      ), signal, onQueueWaitStart);
+      await withCheckoutQueue(() => checkoutPaths(worktreePath, existingPaths, {
+        disableAutoMaintenance: true,
+        extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+        onSpawn: onCheckoutChildSpawn,
+        ...(signal ? { signal } : {}),
+      }), signal, onQueueWaitStart);
       checkedOut = existingPaths;
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
