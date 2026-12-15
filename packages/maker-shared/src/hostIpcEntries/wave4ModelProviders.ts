@@ -45,6 +45,7 @@ const switchRequest = {
       agentKind: { type: 'string', enum: ['cc', 'codex', 'pi', 'acp'] },
       providerId: text, model: text, agentDeviceId: optionalText, accountId: optionalText,
       groupName: { type: 'string' }, modelName: { type: 'string' }, sourceName: { type: 'string' },
+      fromLabel: { type: 'string', optional: true },
       crossEngine: { type: 'boolean' }, crossLocation: flag, effort: { type: 'string', optional: true },
       fastMode: { type: 'oneOf', optional: true, variants: [{ type: 'boolean' }, { type: 'string', enum: ['ultrafast'] }] },
     } },

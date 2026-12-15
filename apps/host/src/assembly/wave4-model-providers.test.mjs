@@ -61,7 +61,7 @@ const apply = 'model-groups:apply-switch-offer';
 const sessionId = 'session';
 const providerId = 'acp-plugin:test:harness';
 const offer = { agentKind: 'acp', model: 'new', providerId, groupName: 'g', crossEngine: false,
-  modelName: 'New', sourceName: 'Plugin', selection: { type: 'route', id: 'g' } };
+  modelName: 'New', sourceName: 'Plugin', fromLabel: 'Old · Plugin', selection: { type: 'route', id: 'g' } };
 const commands = [[rotate, []], [refresh, ['xd']], [rediscover, ['xd']], [auto, ['providers-open']],
   [apply, [{ sessionId, offer }]]];
 
