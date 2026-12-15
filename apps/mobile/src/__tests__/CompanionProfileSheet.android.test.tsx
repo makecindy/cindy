@@ -15,7 +15,10 @@ vi.mock('react-native', () => ({
   ActivityIndicator: ({ accessibilityLabel }: any) => <span role="progressbar" aria-label={accessibilityLabel} />,
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
-vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
+vi.mock('expo-crypto', () => {
+  let request = 0;
+  return { randomUUID: () => `fixture-companion-${++request}` };
+});
 vi.mock('@/platform/chrome', () => ({ NativeSwitch: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles']
@@ -183,6 +186,62 @@ async function renderCreate(visible = true, online = true) {
 }
 const createPanel = (disabled = false) => ({ resource: { ...resource, ref: { ...ref, id: 'create' } }, panels: [{ id: 'create', values: {}, action: { id: 'create-grant', label: 'Create', disabled,
   fields: [{ id: 'name', label: 'Name', kind: 'text' }, { id: 'avatarImageBase64', label: 'Avatar', kind: 'text' }] } }] });
+
+async function pendingCreation() {
+  const receipt = Promise.withResolvers<unknown>();
+  h.read.mockResolvedValue(createPanel());
+  h.invoke.mockReturnValueOnce(receipt.promise);
+  await renderCreate();
+  await type('Name', 'Nova');
+  await press(byText('devices.companionProfile.create'));
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  return receipt;
+}
+
+it('accepts a creation receipt after the same computer reconnects', async () => {
+  const receipt = await pendingCreation();
+  await renderCreate(true, false);
+  await renderCreate();
+  await act(async () => receipt.resolve({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref } }] }));
+  expect(h.created).toHaveBeenCalledExactlyOnceWith(ref);
+  expect(h.close).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { code: 'TIMEOUT', offline: false },
+  { code: 'TIMEOUT', offline: true },
+  { code: 'INVALID_PARAMS', offline: false },
+])('keeps creation retries consistent after $code (still offline: $offline)', async ({ code, offline }) => {
+  const receipt = await pendingCreation();
+  const original = h.invoke.mock.calls[0][2].input;
+  await renderCreate(true, false);
+  if (!offline) await renderCreate();
+  const reads = h.openLink.mock.calls.length;
+  await act(async () => receipt.reject(new Error(code)));
+  expect(h.openLink).toHaveBeenCalledTimes(reads);
+  if (offline) await renderCreate();
+  expect(container.textContent).toContain('devices.companionProfile.createFailed');
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.disabled).toBe(code === 'TIMEOUT');
+  if (code === 'INVALID_PARAMS') await type('Name', 'Revised');
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref } }] });
+  await press(byText('devices.companionProfile.create'));
+  const retry = h.invoke.mock.calls[1][2].input;
+  if (code === 'TIMEOUT') expect(retry).toEqual(original);
+  else {
+    expect(retry.requestId).not.toBe(original.requestId);
+    expect(retry.name).toBe('Revised');
+  }
+  expect(h.created).toHaveBeenCalledExactlyOnceWith(ref);
+});
+
+it('ignores a receipt after closing and reopening the creation form', async () => {
+  const receipt = await pendingCreation();
+  await renderCreate(false);
+  await renderCreate();
+  await act(async () => receipt.resolve({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref } }] }));
+  expect(h.created).not.toHaveBeenCalled();
+  expect(h.close).not.toHaveBeenCalled();
+});
 
 it('opens the import source picker after the existing creation sheet closes', async () => {
   const data = createPanel();
