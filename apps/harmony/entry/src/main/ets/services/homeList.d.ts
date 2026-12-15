@@ -16,6 +16,6 @@ export function readHomeDisplay(raw?:string): HomeDisplay;
 export function matchesHomeDisplay(row:Row, opts:HomeDisplay, now:number):boolean;
 export function orderHomeGroups(groups:HomeGroup[], manual:string[]):HomeGroup[];
 export function inboxGroups(rows:Row[], now:number):HomeGroup[];
-export function compareHomePriority(a:Row,b:Row):number;
+export function sortHomeRows(rows:Row[], byCreated:boolean, byPriority:boolean):Row[];
 
 export function buddySidebarTime(timestamp:number, localize:(resource:string,count:number)=>string):string;

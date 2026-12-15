@@ -6,6 +6,9 @@
   "git-context:pr-refs:list-all": "852e88dca5f3bba3",
   "worktree:branch-sync-status": "79d9ae541aff9460",
   "worktree:cleanup-candidates": "eeb640f8306c4481",
+  "worktree:cleanup-candidates:v2": "d7b9da15e2a55578",
+  "worktree:cleanup-candidates:v3": "bb293817e22650fb",
+  "worktree:current-size:v1": "7ddfe6fa7fb0bb6f",
   "worktree:detect-cwd": "9bfb3b3ddb9a06ef",
   "worktree:get-for-session": "458cee5daff41521",
   "worktree:list-all": "c149d21666893950",
@@ -16,6 +19,10 @@
   "worktree:restore-for-session": "6daa9aece805ee56",
   "worktree:restore-status": "e38a96ac12e9e491",
   "worktree:storage-overview": "f0e75df7575604b9",
+  "worktree:storage-overview:v2": "03dd77e9443f2176",
+  "worktree:storage-overview:v3": "0899a881a395b79d",
   "worktree:suggest-name": "83b05349920f86ac",
-  "worktree:workspace-clutter-summary": "0a95abdb424716a9"
+  "worktree:workspace-clutter-summary": "0a95abdb424716a9",
+  "worktree:workspace-clutter-summary:v2": "364062b14c735916",
+  "worktree:workspace-clutter-summary:v3": "f7b18440b759b6d2"
 }

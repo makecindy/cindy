@@ -8,6 +8,7 @@ import { useDeviceLinkSettings, type DeviceLinkSettings } from '@/hooks/useDevic
 import { MyDevicesPanel } from './MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from './RelayServicePanel';
 import { RemoteDesktopSetting } from './RemoteDesktopSetting';
+import { AiVirtualDisplaySetting } from './AiVirtualDisplaySetting';
 import { RemoteTerminalSetting } from './RemoteTerminalSetting';
 import { RemotePowerControlSetting } from './RemotePowerControlSetting';
 import { SshAccessSetting } from './SshAccessSetting';
@@ -272,6 +273,8 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
             <div className="h-px w-full bg-[var(--border-default)]" />
           </>
         ) : null}
+
+        <AiVirtualDisplaySetting />
 
         <CollapsibleSubSection
           id={remoteControlSettings.ssh.targetId}

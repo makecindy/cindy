@@ -57,10 +57,11 @@ import {
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
-  providerPickerListArgs,
+  MOBILE_BOUND_BYOK_PICKER_CAPABILITY,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
@@ -170,6 +171,7 @@ import {
   evictDeviceProviders,
   getCachedDeviceProviders,
   markDeviceProvidersStale,
+  mobileProviderPickerListArgs,
   type DeviceProvidersPayload,
 } from '@/device-link/deviceProvidersCache';
 import {
@@ -261,6 +263,7 @@ import {
   SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL,
 } from '@/session/remoteProjectOrder';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { recoverQueueEditUnlocks } from '@/session/remoteQueueEditLock';
 import { applyMobileVoiceDictionarySnapshot } from '@/session/mobileVoiceDictionaryCache';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import {
@@ -271,6 +274,7 @@ import {
   classifyLinkOpenFailure,
   clearDeviceResponsivenessTrackingFor,
   createDeviceSendCohort,
+  createDeviceUnresponsiveError,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
   expediteDeviceResponsivenessProbe,
   isDeviceProbeDue,
@@ -485,7 +489,9 @@ const CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
 ];
 const SAME_ACCOUNT_CONTROLLER_CAPABILITIES = [
+  MOBILE_BOUND_BYOK_PICKER_CAPABILITY,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   ...CONTROLLER_CAPABILITIES, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ];
@@ -1085,6 +1091,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
       }
     };
+    const rejectBeforeReuse = !allowProbe && !pendingReplyRecovery
+      ? () => {
+          if (!unresponsiveDevicesStore.has(deviceId)) return undefined;
+          try {
+            checkAvailability();
+          } catch (err) {
+            return err;
+          }
+          return createDeviceUnresponsiveError(deviceId);
+        }
+      : undefined;
     const previous = refreshSettled ? openLinkInFlightRef.current.get(deviceId) : undefined;
     const tracked = getOrCreatePresenceTrackedRequest(
       openLinkInFlightRef.current,
@@ -1096,8 +1113,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           noteSharedTaskPeerOffline(client, deviceId, err);
           throw err;
         }),
-      { retainSuccessful: true, refreshSettled },
+      { retainSuccessful: true, refreshSettled, rejectBeforeReuse },
     );
+    if (openLinkInFlightRef.current.get(deviceId) !== tracked) return tracked;
     if (previous && previous !== tracked) refreshedOpenLinksRef.current.set(previous, tracked);
     ownRequest = tracked;
     if (!presendRecovery) explicitOpenLinksRef.current.add(tracked);
@@ -1846,7 +1864,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         && presenceAvailableByDeviceRef.current.get(deviceId) !== false,
       readProviders: (deviceId) => sendInvokeWithAccessHandling<DeviceProvidersPayload>(
         client, deviceId, 'maker:provider:list',
-        providerPickerListArgs(),
+        mobileProviderPickerListArgs(deviceId),
       ),
       readCapabilities: (deviceId, agent) => sendInvokeWithAccessHandling<unknown>(
         client, deviceId, 'maker:get-capabilities', [agent],
@@ -3071,6 +3089,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
     JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]), openLink);
 
+  useEffect(() => {
+    const recover = () => recoverQueueEditUnlocks(deviceId => {
+      const generation = getReadRecoveryGeneration(deviceId);
+      return generation === undefined ? undefined : JSON.stringify([generation, readRecoveryForegroundVersion]);
+    });
+    recover();
+    return unresponsiveDevicesStore.subscribe(recover);
+  }, [getReadRecoveryGeneration, status, connectionEpoch, crossAccountState.status,
+    crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]);
+
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
       ? crossAccountState : { status, connectionEpoch, connectionIssue }
@@ -3284,12 +3312,17 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
   ), [value]);
   useEffect(() => {
     let mounted = true;
-    void import('@/debug/visualMock')
-      .then(({ prepareVisualMockDeviceLinkContext }) => prepareVisualMockDeviceLinkContext())
-      .then((context) => {
-        if (mounted) setValue(context);
-      });
-    return () => { mounted = false; };
+    let unsubscribe: (() => void) | undefined;
+    void import('@/debug/visualMock').then(async (mock) => {
+      const context = await mock.prepareVisualMockDeviceLinkContext();
+      if (!mounted) return;
+      setValue(context);
+      unsubscribe = mock.subscribeVisualPeerReconnect(() => setValue(mock.createVisualMockDeviceLinkContext()));
+    });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
   }, []);
   if (!value || !stateStore) return null;
   return <DeviceLinkActionsContext.Provider value={value}>

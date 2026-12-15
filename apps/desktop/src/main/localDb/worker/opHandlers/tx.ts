@@ -1,3 +1,5 @@
+import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
+import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
@@ -81,6 +83,13 @@ import type {
 
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
+
+const { botsPersistSessionPermission, botsReconcileLanePermission } = createBotLanePermissionTransactions({
+  asRecord, expectString, groupLaneGuestPolicy, effectiveBotLanePermissionMode, parseScheduledModelBaseline,
+});
+const { botsCreateProfile, expectOptionalFlag, inactiveCindyIds } = createBotProfileTransactions({
+  asRecord, expectString, expectNumber, invalidArgs, normalizeBotName, inferBotTemplatePresetId,
+});
 
 export function tx(db: Database.Database, args: unknown, assertCommit?: () => void): unknown {
   const name = expectString(asRecord(args, 'tx args').name, 'name');
@@ -210,6 +219,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return botsReconcileCanonicalLink(db, txArgs);
     case 'bots.replaceCanonicalSession':
       return botsReplaceCanonicalSession(db, txArgs);
+    case 'bots.restoreRotatedCanonicalSession':
+      return botsRestoreRotatedCanonicalSession(db, txArgs);
     case 'bots.prepareRuntime':
       return botsPrepareRuntime(db, txArgs);
     case 'bots.finishRuntime':
@@ -375,61 +386,6 @@ function projectAliasesReplaceIdentity(
     if (alias == null) return null;
     db.prepare('INSERT INTO project_aliases (project_key, alias, updated_at) VALUES (?, ?, ?)').run(projectKey, alias, updatedAt);
     return { projectKey, alias, updatedAt };
-  })();
-}
-
-function expectOptionalFlag(value: unknown, name: string): boolean {
-  if (value === undefined) return false;
-  if (typeof value !== 'boolean') throw invalidArgs(`${name} must be a boolean`);
-  return value;
-}
-
-function inactiveCindyIds(value: unknown): Set<string> {
-  if (value === undefined) return new Set();
-  if (!Array.isArray(value)) throw invalidArgs('inactiveCindyIds must be a string array');
-  return new Set(value.map(id => expectString(id, 'inactiveCindyIds item')));
-}
-
-function botsCreateProfile(db: Database.Database, args: unknown): void {
-  const p = asRecord(args, 'bots.createProfile args');
-  const id = expectString(p.id, 'id');
-  const now = expectNumber(p.now, 'now');
-  const allowDuplicateName = expectOptionalFlag(p.allowDuplicateName, 'allowDuplicateName');
-  const inactive = inactiveCindyIds(p.inactiveCindyIds);
-  db.transaction(() => {
-    const config = JSON.parse(expectString(p.capabilitiesJson, 'capabilitiesJson'));
-    const rows = db.prepare(`SELECT p.id, p.status, p.display_name AS name, v.capabilities_json AS config, v.identity_source AS identity
-      FROM bot_profiles p JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
-      WHERE p.status != 'archived'`).all() as Array<{ id: string; status: string; name: string; config: string; identity: string }>;
-    if ((!allowDuplicateName && rows.some(row => normalizeBotName(row.name) === normalizeBotName(expectString(p.displayName, 'displayName')))) ||
-        (config.templateId === 'cindy' && rows.some(row => (row.status === 'deleting' || !inactive.has(row.id))
-          && (JSON.parse(row.config).templateId === 'cindy' || inferBotTemplatePresetId(row.identity) === 'cindy')))) {
-      throw Object.assign(new Error('A matching companion already exists'), { code: 'ALREADY_EXISTS' });
-    }
-    db.prepare(`INSERT INTO bot_profiles
-      (id, display_name, description, avatar, avatar_color, status, current_version,
-       canonical_session_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'active', 1, NULL, ?, ?)`)
-      .run(id, expectString(p.displayName, 'displayName'), expectString(p.description, 'description'),
-        expectString(p.avatar, 'avatar'), expectString(p.avatarColor, 'avatarColor'), now, now);
-    db.prepare(`INSERT INTO bot_profile_versions
-      (id, bot_id, version, identity_source, capabilities_json, created_at)
-      VALUES (?, ?, 1, ?, ?, ?)`)
-      .run(`${id}:v1`, id, expectString(p.identitySource, 'identitySource'),
-        expectString(p.capabilitiesJson, 'capabilitiesJson'), now);
-    if (p.botAvatarRef !== undefined) {
-      const ref = asRecord(p.botAvatarRef, 'botAvatarRef');
-      const hash = expectString(ref.hash, 'botAvatarRef.hash');
-      if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('botAvatarRef.hash is invalid');
-      db.prepare(`INSERT INTO media_refs
-        (id, hash, ref_kind, ref_id, origin_kind, created_at)
-        VALUES (?, ?, 'bot-avatar', ?, 'user', ?)`)
-        .run(expectString(ref.id, 'botAvatarRef.id'), hash, id, expectNumber(ref.createdAt, 'botAvatarRef.createdAt'));
-    }
-    db.prepare(`INSERT INTO bot_lifecycle_events
-      (id, bot_id, session_id, event_type, payload_json, created_at)
-      VALUES (?, ?, NULL, 'created', '{}', ?)`)
-      .run(`${id}:created:${now}`, id, now);
   })();
 }
 
@@ -620,6 +576,89 @@ function botsUpdateAttention(
   return { changed: result.changes > 0 };
 }
 
+function hasSqliteTable(db: Database.Database, name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+  );
+}
+
+function sqliteTableColumnNames(db: Database.Database, table: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(rows.map(row => row.name));
+}
+
+const ROTATED_SESSION_INHERITED_COLUMNS = [
+  'extra_dirs',
+  'writable_dirs',
+  'notifications_muted',
+  'pinned_at',
+  'snoozed_until',
+  'snoozed_at',
+  'plan_mode_enabled',
+  'used_project_context',
+] as const;
+
+function copyRotatedSessionPreferences(
+  db: Database.Database,
+  previousSessionId: string,
+  nextSessionId: string,
+): void {
+  const cols = sqliteTableColumnNames(db, 'sessions');
+  const present = ROTATED_SESSION_INHERITED_COLUMNS.filter(col => cols.has(col));
+  if (present.length === 0) return;
+  const previous = db
+    .prepare(`SELECT ${present.join(', ')} FROM sessions WHERE id = ?`)
+    .get(previousSessionId) as Record<string, unknown> | undefined;
+  if (!previous) return;
+  const assignments = present.map(col => `${col} = ?`).join(', ');
+  const values = present.map(col => previous[col] ?? null);
+  db.prepare(`UPDATE sessions SET ${assignments} WHERE id = ?`).run(...values, nextSessionId);
+  if (cols.has('pinned_at') && previous.pinned_at !== null && previous.pinned_at !== undefined) {
+    db.prepare('UPDATE sessions SET pinned_at = NULL WHERE id = ?').run(previousSessionId);
+  }
+}
+
+function retargetRotatedCreatedBySessions(
+  db: Database.Database,
+  botId: string,
+  previousSessionId: string,
+  nextSessionId: string,
+  now: number,
+): number {
+  const cols = sqliteTableColumnNames(db, 'sessions');
+  if (!cols.has('created_by_session')) return 0;
+  const rows = db
+    .prepare(
+      `SELECT id, created_by_session AS createdBy FROM sessions
+       WHERE status = 'active' AND id != ? AND created_by_session IS NOT NULL AND instr(created_by_session, ?) > 0`,
+    )
+    .all(nextSessionId, previousSessionId) as Array<{ id: string; createdBy: string }>;
+  if (rows.length === 0) return 0;
+  const update = db.prepare('UPDATE sessions SET created_by_session = ?, updated_at = ? WHERE id = ?');
+  let updated = 0;
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.createdBy);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.kind !== 'session'
+      || record.sessionId !== previousSessionId
+      || record.botId !== botId
+      || typeof record.deviceId === 'string'
+    ) {
+      continue;
+    }
+    update.run(JSON.stringify({ ...record, sessionId: nextSessionId }), now, row.id);
+    updated += 1;
+  }
+  return updated;
+}
+
 function botsReplaceCanonicalSession(
   db: Database.Database,
   args: unknown,
@@ -679,33 +718,24 @@ function botsReplaceCanonicalSession(
         code: 'PRECONDITION_FAILED',
       });
     const sessionId = expectString(s.id, 'session.id');
-    if (canonicalSessionId) {
-      const previous = db
-        .prepare('SELECT status FROM sessions WHERE id = ?')
-        .get(canonicalSessionId) as { status: string } | undefined;
-      if (previous && previous.status !== 'deleted') {
-        return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
-      }
+    const previousSession = canonicalSessionId
+      ? (db
+          .prepare('SELECT source, status FROM sessions WHERE id = ?')
+          .get(canonicalSessionId) as { source: string; status: string } | undefined)
+      : undefined;
+    if (previousSession && previousSession.status !== 'deleted') {
+      return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
     }
     insertBotSession(db, { ...s, id: sessionId, parentSessionId: null });
     let archived: string | null = null;
     let missingCanonicalSessionId: string | null = compatibilityMissingCanonicalSessionId;
     if (canonicalSessionId) {
-      const previous = db
-        .prepare('SELECT source, status FROM sessions WHERE id = ?')
-        .get(canonicalSessionId) as { source: string; status: string } | undefined;
-      if (!previous) missingCanonicalSessionId = canonicalSessionId;
+      if (!previousSession) missingCanonicalSessionId = canonicalSessionId;
       db.prepare(
         `UPDATE bot_session_links SET role = 'history', archived_at = ?
         WHERE bot_id = ? AND session_id = ? AND role = 'canonical'`,
       ).run(now, botId, canonicalSessionId);
-      if (previous?.source === 'bot') {
-        if (previous.status !== 'deleted') {
-          db.prepare("UPDATE sessions SET status = 'archived', updated_at = ? WHERE id = ?").run(
-            now,
-            canonicalSessionId,
-          );
-        }
+      if (previousSession?.source === 'bot') {
         archived = canonicalSessionId;
       }
     }
@@ -719,9 +749,10 @@ function botsReplaceCanonicalSession(
       now,
       botId,
     );
-    const canonicalEventType = canonicalSessionId || missingCanonicalSessionId
-      ? 'canonical-recovered'
-      : 'canonical-created';
+    const canonicalEventType =
+      canonicalSessionId || missingCanonicalSessionId
+        ? 'canonical-recovered'
+        : 'canonical-created';
     db.prepare(
       `INSERT INTO bot_lifecycle_events
       (id, bot_id, session_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -737,7 +768,339 @@ function botsReplaceCanonicalSession(
       }),
       now,
     );
-    return { created: true, canonicalSessionId: sessionId, archivedCanonicalSessionId: archived };
+    return {
+      created: true,
+      canonicalSessionId: sessionId,
+      archivedCanonicalSessionId: archived,
+    };
+  })();
+}
+
+function botsRestoreRotatedCanonicalSession(
+  db: Database.Database,
+  args: unknown,
+): {
+  restored: boolean;
+  canonicalSessionId: string | null;
+  restoredMessageCount: number;
+  retargetedScheduleIds?: string[];
+  retargetedImBindings?: number;
+  retargetedDelegations?: number;
+} {
+  const p = asRecord(args, 'bots.restoreRotatedCanonicalSession args');
+  const botId = expectString(p.botId, 'botId');
+  const currentCanonicalSessionId = expectString(
+    p.currentCanonicalSessionId,
+    'currentCanonicalSessionId',
+  );
+  const targetCanonicalSessionId = expectString(
+    p.targetCanonicalSessionId,
+    'targetCanonicalSessionId',
+  );
+  if (!Array.isArray(p.transientSessionIds) || p.transientSessionIds.length === 0) {
+    throw Object.assign(new Error('transientSessionIds must be a non-empty array'), {
+      code: 'INVALID_PARAMS',
+    });
+  }
+  const transientSessionIds = [
+    ...new Set(
+      p.transientSessionIds.map((item, index) =>
+        expectString(item, `transientSessionIds[${index}]`),
+      ),
+    ),
+  ];
+  if (
+    !transientSessionIds.includes(currentCanonicalSessionId)
+    || transientSessionIds.includes(targetCanonicalSessionId)
+  ) {
+    throw Object.assign(new Error('Invalid transientSessionIds for restore'), {
+      code: 'INVALID_PARAMS',
+    });
+  }
+  const handoffMarker =
+    p.handoffMarker === undefined || p.handoffMarker === null
+      ? null
+      : (() => {
+          const marker = asRecord(p.handoffMarker, 'handoffMarker');
+          return {
+            id: expectString(marker.id, 'handoffMarker.id'),
+            clientId: expectString(marker.clientId, 'handoffMarker.clientId'),
+            content: expectString(marker.content, 'handoffMarker.content'),
+          };
+        })();
+  const now = expectNumber(p.now, 'now');
+
+  return db.transaction(() => {
+    const bot = db
+      .prepare('SELECT status FROM bot_profiles WHERE id = ?')
+      .get(botId) as { status: string } | undefined;
+    if (!bot || bot.status !== 'active') {
+      return { restored: false, canonicalSessionId: null, restoredMessageCount: 0 };
+    }
+    const canonicalLink = db
+      .prepare(
+        `SELECT session_id AS sessionId FROM bot_session_links
+         WHERE bot_id = ? AND role = 'canonical'`,
+      )
+      .get(botId) as { sessionId: string } | undefined;
+    if (!canonicalLink || canonicalLink.sessionId !== currentCanonicalSessionId) {
+      return {
+        restored: false,
+        canonicalSessionId: canonicalLink?.sessionId ?? null,
+        restoredMessageCount: 0,
+      };
+    }
+    const targetLink = db
+      .prepare(
+        `SELECT session_id AS sessionId FROM bot_session_links
+         WHERE bot_id = ? AND session_id = ? AND role = 'history'`,
+      )
+      .get(botId, targetCanonicalSessionId) as { sessionId: string } | undefined;
+    const targetSession = db
+      .prepare('SELECT source, status FROM sessions WHERE id = ?')
+      .get(targetCanonicalSessionId) as { source: string; status: string } | undefined;
+    if (
+      !targetLink
+      || !targetSession
+      || targetSession.source !== 'bot'
+      || targetSession.status !== 'archived'
+    ) {
+      return {
+        restored: false,
+        canonicalSessionId: currentCanonicalSessionId,
+        restoredMessageCount: 0,
+      };
+    }
+    const rotatedEvent = db
+      .prepare(
+        `SELECT id FROM bot_lifecycle_events
+         WHERE bot_id = ? AND session_id = ? AND event_type = 'canonical-rotated'
+         LIMIT 1`,
+      )
+      .get(botId, currentCanonicalSessionId) as { id: string } | undefined;
+    if (!rotatedEvent) {
+      return {
+        restored: false,
+        canonicalSessionId: currentCanonicalSessionId,
+        restoredMessageCount: 0,
+      };
+    }
+
+    const sessionCols = sqliteTableColumnNames(db, 'sessions');
+    const hasLastActivity = sessionCols.has('last_activity_at');
+    const hasPinnedAt = sessionCols.has('pinned_at');
+    let maxLastActivityAt: number | null = null;
+    if (hasLastActivity) {
+      const targetActivity = db
+        .prepare('SELECT last_activity_at AS lastActivityAt FROM sessions WHERE id = ?')
+        .get(targetCanonicalSessionId) as { lastActivityAt: number | null } | undefined;
+      if (typeof targetActivity?.lastActivityAt === 'number') {
+        maxLastActivityAt = targetActivity.lastActivityAt;
+      }
+    }
+
+    copyRotatedSessionPreferences(db, currentCanonicalSessionId, targetCanonicalSessionId);
+
+    const hasMessages = hasSqliteTable(db, 'messages');
+    const hasMcpAppViewStates = hasSqliteTable(db, 'mcp_app_view_states');
+    const hasSubagentRuns = hasSqliteTable(db, 'subagent_runs');
+    const hasMessageEmbeddings = hasSqliteTable(db, 'message_embeddings');
+    const hasSchedules = hasSqliteTable(db, 'schedules');
+    const hasScheduleSkipLog =
+      hasSchedules && sqliteTableColumnNames(db, 'schedules').has('skip_log_session_id');
+    const hasImBindings = hasSqliteTable(db, 'im_bindings');
+    const hasBotDelegations = hasSqliteTable(db, 'bot_delegations');
+
+    let restoredMessageCount = 0;
+    const retargetedScheduleIdSet = new Set<string>();
+    let retargetedImBindings = 0;
+    let retargetedDelegations = 0;
+
+    for (const transientId of transientSessionIds) {
+      const transientSession = db
+        .prepare('SELECT source FROM sessions WHERE id = ?')
+        .get(transientId) as { source: string } | undefined;
+      if (!transientSession || transientSession.source !== 'bot') {
+        continue;
+      }
+      if (hasLastActivity) {
+        const transientActivity = db
+          .prepare('SELECT last_activity_at AS lastActivityAt FROM sessions WHERE id = ?')
+          .get(transientId) as { lastActivityAt: number | null } | undefined;
+        if (
+          typeof transientActivity?.lastActivityAt === 'number'
+          && (maxLastActivityAt === null || transientActivity.lastActivityAt > maxLastActivityAt)
+        ) {
+          maxLastActivityAt = transientActivity.lastActivityAt;
+        }
+      }
+      if (hasMessages) {
+        const collisions = db
+          .prepare(
+            `SELECT m.id, m.client_id AS clientId FROM messages m
+             WHERE m.session_id = ? AND m.role != 'context_rebuild'
+               AND EXISTS (
+                 SELECT 1 FROM messages existing
+                 WHERE existing.session_id = ? AND existing.client_id = m.client_id
+               )`,
+          )
+          .all(transientId, targetCanonicalSessionId) as Array<{ id: string; clientId: string }>;
+        for (const row of collisions) {
+          db.prepare('UPDATE messages SET client_id = ? WHERE id = ?').run(
+            `restored:${transientId}:${row.id}:${row.clientId}`,
+            row.id,
+          );
+        }
+        restoredMessageCount += db
+          .prepare(
+            "UPDATE messages SET session_id = ? WHERE session_id = ? AND role != 'context_rebuild'",
+          )
+          .run(targetCanonicalSessionId, transientId).changes;
+        db.prepare("DELETE FROM messages WHERE session_id = ? AND role = 'context_rebuild'").run(
+          transientId,
+        );
+        if (hasMcpAppViewStates) {
+          db.prepare('UPDATE mcp_app_view_states SET session_id = ? WHERE session_id = ?').run(
+            targetCanonicalSessionId,
+            transientId,
+          );
+        }
+        if (hasSubagentRuns) {
+          db.prepare('UPDATE subagent_runs SET session_id = ? WHERE session_id = ?').run(
+            targetCanonicalSessionId,
+            transientId,
+          );
+        }
+        if (hasMessageEmbeddings) {
+          db.prepare('UPDATE message_embeddings SET session_id = ? WHERE session_id = ?').run(
+            targetCanonicalSessionId,
+            transientId,
+          );
+        }
+      }
+      if (hasSchedules) {
+        const scheduleRows = db
+          .prepare(
+            "SELECT id FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')",
+          )
+          .all(transientId) as Array<{ id: string }>;
+        for (const row of scheduleRows) retargetedScheduleIdSet.add(row.id);
+        if (scheduleRows.length > 0) {
+          db.prepare(
+            "UPDATE schedules SET target_session_id = ?, updated_at = ? WHERE target_session_id = ? AND status IN ('active', 'paused')",
+          ).run(targetCanonicalSessionId, now, transientId);
+        }
+        if (hasScheduleSkipLog) {
+          db.prepare(
+            "UPDATE schedules SET skip_log_session_id = ?, updated_at = ? WHERE skip_log_session_id = ? AND status IN ('active', 'paused')",
+          ).run(targetCanonicalSessionId, now, transientId);
+        }
+      }
+      if (hasImBindings) {
+        retargetedImBindings += db
+          .prepare('UPDATE im_bindings SET target_session_id = ? WHERE target_session_id = ?')
+          .run(targetCanonicalSessionId, transientId).changes;
+      }
+      if (hasBotDelegations) {
+        retargetedDelegations += db
+          .prepare(
+            "UPDATE bot_delegations SET parent_session_id = ? WHERE parent_session_id = ? AND status IN ('queued', 'running', 'waiting')",
+          )
+          .run(targetCanonicalSessionId, transientId).changes;
+      }
+      retargetedDelegations += retargetRotatedCreatedBySessions(
+        db,
+        botId,
+        transientId,
+        targetCanonicalSessionId,
+        now,
+      );
+      db.prepare('DELETE FROM bot_session_links WHERE bot_id = ? AND session_id = ?').run(
+        botId,
+        transientId,
+      );
+      if (hasPinnedAt) {
+        db.prepare(
+          "UPDATE sessions SET status = 'deleted', pinned_at = NULL, updated_at = ? WHERE id = ?",
+        ).run(now, transientId);
+      } else {
+        db.prepare("UPDATE sessions SET status = 'deleted', updated_at = ? WHERE id = ?").run(
+          now,
+          transientId,
+        );
+      }
+    }
+
+    db.prepare(
+      `UPDATE bot_session_links SET role = 'canonical', archived_at = NULL
+       WHERE bot_id = ? AND session_id = ?`,
+    ).run(botId, targetCanonicalSessionId);
+    db.prepare('UPDATE bot_profiles SET canonical_session_id = ?, updated_at = ? WHERE id = ?').run(
+      targetCanonicalSessionId,
+      now,
+      botId,
+    );
+    const restoreSessionColumns = [
+      "status = 'active'",
+      'sdk_session_id = NULL',
+      'context_tokens = 0',
+      ...(sessionCols.has('archived_at') ? ['archived_at = NULL'] : []),
+      ...(sessionCols.has('list_preview') ? ['list_preview = NULL'] : []),
+      ...(sessionCols.has('list_preview_role') ? ['list_preview_role = NULL'] : []),
+      ...(sessionCols.has('list_message_count') ? ['list_message_count = NULL'] : []),
+      ...(hasLastActivity && maxLastActivityAt !== null ? ['last_activity_at = ?'] : []),
+      'updated_at = ?',
+    ];
+    const restoreSessionParams = [
+      ...(hasLastActivity && maxLastActivityAt !== null ? [maxLastActivityAt] : []),
+      now,
+      targetCanonicalSessionId,
+    ];
+    db.prepare(`UPDATE sessions SET ${restoreSessionColumns.join(', ')} WHERE id = ?`).run(
+      ...restoreSessionParams,
+    );
+
+    if (handoffMarker && hasMessages) {
+      db.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
+      ).run(
+        handoffMarker.id,
+        handoffMarker.clientId,
+        targetCanonicalSessionId,
+        handoffMarker.content,
+        now,
+        now,
+      );
+    }
+
+    const retargetedScheduleIds = [...retargetedScheduleIdSet];
+    db.prepare(
+      `INSERT INTO bot_lifecycle_events
+      (id, bot_id, session_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      `${botId}:canonical-rotation-reverted:${targetCanonicalSessionId}:${now}`,
+      botId,
+      targetCanonicalSessionId,
+      'canonical-rotation-reverted',
+      JSON.stringify({
+        restoredFromSessionIds: transientSessionIds,
+        restoredMessageCount,
+        retargetedScheduleCount: retargetedScheduleIds.length,
+        retargetedImBindings,
+        retargetedDelegations,
+        hasHandoffMarker: Boolean(handoffMarker),
+      }),
+      now,
+    );
+
+    return {
+      restored: true,
+      canonicalSessionId: targetCanonicalSessionId,
+      restoredMessageCount,
+      ...(retargetedScheduleIds.length > 0 ? { retargetedScheduleIds } : {}),
+      ...(retargetedImBindings > 0 ? { retargetedImBindings } : {}),
+      ...(retargetedDelegations > 0 ? { retargetedDelegations } : {}),
+    };
   })();
 }
 
@@ -1116,160 +1479,6 @@ function botsArchiveLifecycle(db: Database.Database, args: unknown): { sessions:
 function tableColumns(db: Database.Database, table: string): Set<string> {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return new Set(rows.map((row) => row.name));
-}
-
-function botsPersistSessionPermission(
-  db: Database.Database,
-  args: unknown,
-): { updated: boolean } {
-  const p = asRecord(args, 'bots.persistSessionPermission args');
-  const sessionId = expectString(p.sessionId, 'sessionId');
-  const mode = expectString(p.mode, 'mode');
-  if (!['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(mode)) {
-    throw Object.assign(new Error('invalid permission mode'), { code: 'INVALID_PARAMS' });
-  }
-  const profilePermission = mode === 'bypassPermissions' ? 'trusted' : mode === 'auto' ? 'auto' : mode === 'ask' ? 'ask' : null;
-  return db.transaction(() => {
-    const columns = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>;
-    const hasBaselineCol = columns.some((col) => col.name === 'scheduled_model_baseline');
-    const hasAgentKindCol = columns.some((col) => col.name === 'agent_kind');
-    const session = hasBaselineCol
-      ? db.prepare(`SELECT id, ${hasAgentKindCol ? 'agent_kind AS agentKind, ' : ''}scheduled_model_baseline AS scheduledModelBaseline FROM sessions WHERE id = ?`)
-        .get(sessionId) as { id: string; agentKind?: string | null; scheduledModelBaseline: string | null } | undefined
-      : db.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId) as { id: string } | undefined;
-    if (!session) return { updated: false };
-    const savedBaseline = 'scheduledModelBaseline' in session
-      ? parseScheduledModelBaseline(session.scheduledModelBaseline)
-      : null;
-    const nextBaseline = savedBaseline && !savedBaseline.pendingBotProfileVersion
-      ? JSON.stringify({ ...savedBaseline, permissionMode: mode })
-      : null;
-    const crossPluginTemp = !!nextBaseline && !!savedBaseline
-      && ((('agentKind' in session ? session.agentKind : null) === 'acp') !== (savedBaseline.agentKind === 'acp'));
-    if (!profilePermission) {
-      if (crossPluginTemp) {
-        db.prepare('UPDATE sessions SET scheduled_model_baseline = ?, updated_at = ? WHERE id = ?')
-          .run(nextBaseline, Date.now(), sessionId);
-      } else if (nextBaseline) {
-        db.prepare('UPDATE sessions SET permission_mode = ?, scheduled_model_baseline = ?, updated_at = ? WHERE id = ?')
-          .run(mode, nextBaseline, Date.now(), sessionId);
-      } else {
-        db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
-          .run(mode, Date.now(), sessionId);
-      }
-      return { updated: true };
-    }
-    const link = db.prepare(`SELECT bot_id AS botId, role, route_key AS routeKey FROM bot_session_links
-      WHERE session_id = ? AND role IN ('canonical', 'channel', 'group', 'thread', 'routine')
-        AND archived_at IS NULL`).get(sessionId) as { botId: string; role: string; routeKey: string | null } | undefined;
-    const clampedGuestLane = link?.role === 'group' && (groupLaneGuestPolicy(link.routeKey) === 'ro' || groupLaneGuestPolicy(link.routeKey) === 'auto');
-    if (link && !clampedGuestLane) {
-      const profile = db.prepare('SELECT current_version AS version FROM bot_profiles WHERE id = ?')
-        .get(link.botId) as { version: number } | undefined;
-      const version = profile
-        ? db.prepare('SELECT capabilities_json AS json FROM bot_profile_versions WHERE bot_id = ? AND version = ?')
-          .get(link.botId, profile.version) as { json: string } | undefined
-        : undefined;
-      if (!profile || !version) {
-        throw Object.assign(new Error('Bot profile version missing'), { code: 'PRECONDITION_FAILED' });
-      }
-      let config: Record<string, unknown>;
-      try {
-        const parsed = JSON.parse(version.json) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('unreadable');
-        config = parsed as Record<string, unknown>;
-      } catch {
-        throw Object.assign(new Error('Bot profile capabilities are unreadable'), { code: 'PRECONDITION_FAILED' });
-      }
-      if (config.permissions !== profilePermission) {
-        const next = JSON.stringify({ ...config, permissions: profilePermission });
-        const changed = db.prepare(`UPDATE bot_profile_versions SET capabilities_json = ?
-          WHERE bot_id = ? AND version = ? AND capabilities_json = ?`).run(next, link.botId, profile.version, version.json);
-        if (changed.changes !== 1) {
-          throw Object.assign(new Error('Bot profile changed while saving permission'), { code: 'PRECONDITION_FAILED' });
-        }
-      }
-    }
-    if (link && !clampedGuestLane) {
-      const now = Date.now();
-      const siblings = db.prepare(`SELECT l.session_id AS sessionId, l.role, l.route_key AS routeKey
-        FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
-        WHERE l.bot_id = ? AND l.role IN ('canonical', 'group', 'channel', 'thread', 'routine')
-          AND l.archived_at IS NULL AND s.source = 'bot' AND s.status = 'active'`)
-        .all(link.botId) as Array<{ sessionId: string; role: string; routeKey: string | null }>;
-      const updateStmt = db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?');
-      for (const sibling of siblings) {
-        updateStmt.run(effectiveBotLanePermissionMode(mode, sibling.role, sibling.routeKey), now, sibling.sessionId);
-      }
-      if (nextBaseline) {
-        db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?')
-          .run(nextBaseline, sessionId);
-      }
-    } else if (link && clampedGuestLane) {
-      const effectiveMode = effectiveBotLanePermissionMode(mode, link.role, link.routeKey);
-      db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
-        .run(effectiveMode, Date.now(), sessionId);
-    } else if (crossPluginTemp) {
-      db.prepare('UPDATE sessions SET scheduled_model_baseline = ?, updated_at = ? WHERE id = ?')
-        .run(nextBaseline, Date.now(), sessionId);
-    } else if (nextBaseline) {
-      db.prepare('UPDATE sessions SET permission_mode = ?, scheduled_model_baseline = ?, updated_at = ? WHERE id = ?')
-        .run(mode, nextBaseline, Date.now(), sessionId);
-    } else {
-      db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
-        .run(mode, Date.now(), sessionId);
-    }
-    return { updated: true };
-  })();
-}
-
-function botsReconcileLanePermission(db: Database.Database, args: unknown): { mode: string | null; changed: boolean; canonicalSessionId?: string } {
-  const sessionId = expectString(asRecord(args, 'args').sessionId, 'sessionId');
-  return db.transaction(() => {
-    const row = db.prepare(`SELECT v.capabilities_json AS json, l.bot_id AS botId, l.role, l.route_key AS routeKey,
-        s.permission_mode AS previousMode FROM bot_session_links l
-      JOIN sessions s ON s.id = l.session_id
-      JOIN bot_profiles p ON p.id = l.bot_id
-      LEFT JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
-      WHERE l.session_id = ? AND l.role IN ('canonical', 'channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active' AND p.status = 'active'`).get(sessionId) as
-      { json: string | null; botId: string; role: string; routeKey: string | null; previousMode: string } | undefined;
-    if (!row) return { mode: null, changed: false };
-    let parsed: unknown;
-    try { parsed = typeof row.json === 'string' ? JSON.parse(row.json) : null; }
-    catch { parsed = null; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw Object.assign(new Error('Bot profile capabilities are unreadable'), { code: 'PRECONDITION_FAILED' });
-    }
-    const config = parsed as Record<string, unknown>;
-    const canonical = db.prepare(`SELECT s.id, s.permission_mode AS mode FROM bot_session_links l
-      JOIN sessions s ON s.id = l.session_id
-      WHERE l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active'`).get(row.botId) as { id: string; mode: string } | undefined;
-    if (canonical && ['ask', 'auto', 'bypassPermissions'].includes(canonical.mode)) {
-      const permission = canonical.mode === 'bypassPermissions' ? 'trusted' : canonical.mode;
-      const effectiveRowMode = effectiveBotLanePermissionMode(canonical.mode, row.role, row.routeKey);
-      const siblingLanes = db.prepare(`SELECT l.role, l.route_key AS routeKey, s.permission_mode AS mode
-        FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
-        WHERE l.bot_id = ? AND l.role IN ('channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
-          AND s.source = 'bot' AND s.status = 'active'`)
-        .all(row.botId) as Array<{ role: string; routeKey: string | null; mode: string }>;
-      const staleLane = siblingLanes.some(
-        (lane) => lane.mode !== effectiveBotLanePermissionMode(canonical.mode, lane.role, lane.routeKey),
-      );
-      if (config.permissions !== permission || staleLane) {
-        botsPersistSessionPermission(db, { sessionId: canonical.id, mode: canonical.mode });
-        return { mode: effectiveRowMode, changed: row.previousMode !== effectiveRowMode, canonicalSessionId: canonical.id };
-      }
-      return { mode: effectiveRowMode, changed: false };
-    }
-    if (row.role === 'canonical') return { mode: null, changed: false };
-    const profileMode = config.permissions === 'trusted' ? 'bypassPermissions' : config.permissions === 'auto' ? 'auto' : 'ask';
-    const mode = effectiveBotLanePermissionMode(profileMode, row.role, row.routeKey);
-    const changed = db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ? AND permission_mode != ?')
-      .run(mode, Date.now(), sessionId, mode).changes > 0;
-    return { mode, changed };
-  })();
 }
 
 function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: string): void {

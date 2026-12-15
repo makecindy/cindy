@@ -56,6 +56,7 @@ import {
   pluginEngineChoiceKey,
   pluginEngineFilterId,
   pluginEngineHostRoutedProviderId,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineModelRows,
   resolveHostRoutedPluginHarnessModelId,
   resolveMobilePluginEngineFavorite,
@@ -3241,6 +3242,39 @@ function UnifiedModelPickerSheetBody(
     i18n?.language,
     t,
   ]);
+  const shownRemoteFilter = useMemo(
+    () => viewFilters.find((item) => item.id === shownFilter)?.remote,
+    [viewFilters, shownFilter],
+  );
+  const shownRemoteCatalog = shownRemoteFilter
+    ? remoteCatalogById.get(shownRemoteFilter.deviceId)
+    : undefined;
+  const autoRetriedShareRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!p.visible || query.trim()) {
+      autoRetriedShareRef.current = null;
+      return;
+    }
+    const catalog = shownRemoteCatalog;
+    const retryKey = catalog ? `${p.unified.scope}\0${catalog.deviceId}` : null;
+    if (!catalog || retryKey !== autoRetriedShareRef.current) {
+      autoRetriedShareRef.current = null;
+    }
+    if (
+      !catalog
+      || !catalog.shareSource
+      || catalog.shareSource.offline
+      || catalog.status !== "error"
+      || catalog.providers.length > 0
+      || !catalog.onRetry
+      || !retryKey
+    ) {
+      return;
+    }
+    if (autoRetriedShareRef.current === retryKey) return;
+    autoRetriedShareRef.current = retryKey;
+    catalog.onRetry();
+  }, [p.visible, p.unified.scope, query, shownRemoteCatalog]);
   const selectedCatalogStatus = selectedCatalog?.status;
   const selectedRemoteFilter =
     selectedDeviceId && selectedSourceId
@@ -3334,9 +3368,22 @@ function UnifiedModelPickerSheetBody(
   }, []);
   const handleFilter = useCallback((value: string) => {
     filterTouched.current = true;
+    if (value === shownFilter) {
+      const catalog = shownRemoteCatalog;
+      if (
+        catalog?.shareSource
+        && !catalog.shareSource.offline
+        && catalog.status === "error"
+        && catalog.providers.length === 0
+        && catalog.onRetry
+      ) {
+        autoRetriedShareRef.current = `${p.unified.scope}\0${catalog.deviceId}`;
+        catalog.onRetry();
+      }
+    }
     setFilter(value);
     setOtherExpanded(null);
-  }, []);
+  }, [p.unified.scope, shownFilter, shownRemoteCatalog]);
   const brandFilterId = !deferredTrimmed && displayProviderById.has(shownFilter) ? shownFilter : null;
   const { shownGroups, brandTabs, activeBrand } = useMemo(() => {
     const brandsInView = new Map<string, ModelBrand>();
@@ -3496,24 +3543,26 @@ function UnifiedModelPickerSheetBody(
     : undefined;
   const matchedHostRoutedHarnesses =
     row && pluginEngineOptions && !row.remoteDevice
-      ? matchingHostRoutedPluginHarnesses(
-          pluginEngineOptions.engines,
-          row.entry,
-          null,
-          provider,
-        ).map((engine) => {
-          const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, row.entry.providerId);
-          const wireModelId = resolveHostRoutedPluginHarnessModelId(
-            engine,
-            row.entry,
-            row.config.agent,
-            row.config.modelId,
-          );
+      ? [
+          ...matchingHostRoutedPluginHarnesses(pluginEngineOptions.engines, row.entry, null, provider),
+          ...pluginEngineOptions.engines.filter((engine) => engine.boundByok
+            && pluginEngineHostProviderIdFromProviderId(engine.providerId) === row.entry.providerId
+            && engine.models.some((model) => model.id === row.config.modelId)),
+        ].map((engine) => {
+          const routedProviderId = engine.boundByok
+            ? engine.providerId
+            : pluginEngineHostRoutedProviderId(engine.key, row.entry.providerId);
+          const wireModelId = engine.boundByok
+            ? row.config.modelId
+            : resolveHostRoutedPluginHarnessModelId(engine, row.entry, row.config.agent, row.config.modelId);
+          const effort = engine.boundByok
+            ? resolvePluginEngineEffort(engine, wireModelId, undefined)
+            : row.config.effort;
           const selected =
             effectivePluginEngineOptions?.active?.providerId === routedProviderId
             && effectivePluginEngineOptions?.active?.modelId === wireModelId;
           return {
-            key: engine.key,
+            key: routedProviderId,
             name: engine.name,
             ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
             selected,
@@ -3522,7 +3571,7 @@ function UnifiedModelPickerSheetBody(
                 const applied = await pluginEngineOptions.onSelect({
                   providerId: routedProviderId,
                   modelId: wireModelId,
-                  ...(isPluginEngineEffort(row.config.effort) ? { effort: row.config.effort } : {}),
+                  ...(isPluginEngineEffort(effort) ? { effort } : {}),
                 });
                 if (!isCurrent()) return;
                 if (applied !== false) {
@@ -3665,7 +3714,7 @@ function UnifiedModelPickerSheetBody(
             ? t('models.unified.saveFailed')
             : null
       )}
-      loading={!!p.loading}
+      loading={!query.trim() && shownRemoteCatalog ? shownRemoteCatalog.status === "loading" : !!p.loading}
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)
         ? t("providerShare.picker.offlineNote")
         : allFavoritesSub

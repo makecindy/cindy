@@ -10,6 +10,7 @@ import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
+import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
 function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
   sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
@@ -40,7 +41,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence,
+    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -67,6 +68,34 @@ describe('remote stream close settles the product turn', () => {
       expect(f.invoke).not.toHaveBeenCalled();
     } finally { await f.session.close(); }
   });
+
+  it.each(['link-ensure', 'share-directory', 'peer-rejected'] as const)(
+    'retains the diagnostic stage across the existing Session rejection result (%s)', async stage => {
+      const startupError = stage === 'peer-rejected' ? undefined : new Error('[DEVICE_LINK_NOT_CONNECTED] private');
+      if (startupError && stage === 'share-directory') {
+        noteRemoteSendFailure(startupError, { hop: 'local-to-host', stage: 'share-directory' });
+      }
+      const f = fixture('codex', startupError);
+      if (stage === 'peer-rejected') {
+        f.invoke.mockImplementationOnce(async args => {
+          const { callId } = args[0] as { callId: string };
+          f.deliver({ t: 'result', callId, ok: false, error: { code: 'TURN_DISPATCH_REJECTED', message: 'private peer rejection' } });
+          return {};
+        });
+      }
+      const diagnostic: { rejection?: RemoteSendFailure } = {};
+      try {
+        const result = await remoteSendDiagnosticScope.run(diagnostic, () => f.session.send('prompt'));
+        expect(result).toMatchObject({ accepted: false, reason: 'provider-rejected-before-dispatch' });
+        expect(result).not.toHaveProperty('cause');
+        expect(diagnostic.rejection).toMatchObject({ hop: 'local-to-host', stage });
+        expect(JSON.stringify(diagnostic)).not.toContain('private');
+        expect(f.invoke).toHaveBeenCalledTimes(stage === 'peer-rejected' ? 1 : 0);
+      } finally {
+        await f.session.close();
+      }
+    },
+  );
 
   it('keeps an in-flight send timeout ambiguous instead of reporting an undispatched input', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

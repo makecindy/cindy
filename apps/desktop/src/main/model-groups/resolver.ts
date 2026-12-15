@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -80,6 +85,7 @@ export interface ModelGroupPoolQuotaFact {
   windows: readonly ModelGroupTraceQuota[] | null;
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
+  credits?: true;
 }
 
 export interface ModelGroupLocalSubscriptionQuota {
@@ -213,10 +219,11 @@ export function filterAcpQuotaWindowsForModel(
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
   const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return windows
     .filter(window => {
       if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
-      if (window.models !== undefined) return window.models.includes(source.model);
+      if (window.models !== undefined) return pluginWindowScopeAppliesToModel(window, modelRef, hasResolvedModelScopes);
       return !legacyAntigravity || !labelHasModelScope(window.label)
         || scopedLabelAppliesToModel(window.label, modelRef);
     })
@@ -476,7 +483,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off
+        const baseEligible = (!candidate.off || modelGroupCandidateKey(candidate) === continuingSourceKey)
           && remoteAllowed
           && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
           && !sshHostId
@@ -606,6 +613,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const ownRemoteSubscription = isSameAccountRemoteOpenAiSubscription(agentDeviceId, view);
+      const credits = !payAsYouGo && (ownRemoteSubscription
+        ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
+        : !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
@@ -627,12 +638,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         sourceName,
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
-        ...(isSameAccountRemoteOpenAiSubscription(agentDeviceId, view) ? { excludeLimitedFallback: true as const } : {}),
+        ...(ownRemoteSubscription ? { excludeLimitedFallback: true as const } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(!payAsYouGo && !agentDeviceId && !sshHostId
-          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
-          ? { credits: true as const }
-          : {}),
+        ...(credits ? { credits: true as const } : {}),
         ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
           ? { soleSubscriptionAccount: true as const }
           : {}),

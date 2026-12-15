@@ -71,7 +71,7 @@ export function createNodeRewindCommit(ports: Origin & { engine(): Engine | null
       getMaker: () => ports.engine() === engine && engine.getMaker() === maker ? maker : null,
       assertWritable: session => engine.assertWritable(session),
       drain: session => engine.drain(session),
-      restoreWorkspace: engine.restoreWorkspace?.bind(engine),
+      restoreWorkspace: typeof engine.restoreWorkspace === 'function' ? engine.restoreWorkspace.bind(engine) : engine.restoreWorkspace,
       publish: (session, ids, check) => engine.publish(session, ids, check),
     })(args, caller);
   };
