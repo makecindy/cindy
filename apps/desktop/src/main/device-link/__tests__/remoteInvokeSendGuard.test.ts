@@ -49,6 +49,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     assertRemoteControlTargetEnabled: () => {},
     openLinkCloseEpochs: epochs,
     daemonOutboundLinks: new Set<string>(),
+    getActiveRemoteDaemonBridge: () => null,
     isDelegatedToLiveDaemon: () => false,
     invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
     closeOutboundLinkViaRemoteDaemon: () => {},
@@ -509,6 +510,8 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
   const teardown = vi.fn();
   const deps = {
     DeviceLinkError, sharedTaskTopics: (_id: string, topics: string[]) => topics,
+    activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+    isScopedPeer: () => false, revokedByRemote: new Set<string>(),
     assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
     assertRemoteControlTargetEnabledAfterReopen: () => {
       if (mode !== 'closed and disabled') return;
@@ -519,6 +522,7 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
     snapshotSubscriptions: () => [{ deviceId: 'host', topics }],
     openLinkCloseEpochs: epochs, ensureOnlineForRequest: async () => {},
     daemonOutboundLinks: new Set<string>(),
+    getActiveRemoteDaemonBridge: () => null,
     isDelegatedToLiveDaemon: () => false,
     invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     requiresSessionLink: () => false, openRemoteLink: reopen,

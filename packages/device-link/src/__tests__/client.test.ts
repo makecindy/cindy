@@ -4074,6 +4074,112 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  it('delivers denial and restoration to a real peer that discarded its reliable stream on revoke', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'host');
+    const controller = makeRelayClient(relay, 'controller');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(0); });
+    let allowed = true;
+    host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') host.sendInvokeResult(env.src!, env.id!, allowed
+        ? { ok: true, result: null }
+        : { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+    });
+    try {
+      host.start();
+      controller.start();
+      await pump();
+      const open = controller.openLink('host', { controllerName: 'Test', protocolVersion: 1, appVersion: '1' });
+      await pump();
+      await open;
+      expect(controller.isLinkReady('host')).toBe(true);
+      const subscribe = async () => {
+        const reply = controller.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] });
+        await pump();
+        return reply;
+      };
+      await expect(subscribe()).resolves.toMatchObject({ ok: true });
+      expect(relay.deliveredTo.get('controller')!.some(env => env.kind === 'invoke-result' && parseTransportPayload(env.payload))).toBe(true);
+      allowed = false;
+      host.closeLink('controller', 'revoked', 'inbound');
+      await pump();
+      expect(controller.isLinkReady('host')).toBe(false);
+      const depth = host.getReliableSendQueueDepth('controller');
+      await expect(subscribe()).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      allowed = true;
+      await expect(subscribe()).resolves.toMatchObject({ ok: true });
+      expect(host.getReliableSendQueueDepth('controller')).toBe(depth);
+      expect(relay.deliveredTo.get('host')!.filter(env => env.kind === 'link-open')).toHaveLength(1);
+    } finally {
+      host.stop();
+      controller.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['inbound', 'mutual', 'down'])('answers unlinked subscriptions without growing the reliable queue after revocation (%s)', async mode => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000 } });
+    h.client.start();
+    try {
+      await tick();
+      h.current().ack();
+      await establishInboundReliableLink(h, 'revoked-stream');
+      if (mode === 'mutual') {
+        const open = h.client.openLink('dev-b', { controllerName: 'Test', protocolVersion: 1, appVersion: '1' });
+        const frame = h.current().sent.find(env => env.kind === 'link-open')!;
+        h.current().push({
+          v: PROTOCOL_VERSION, kind: 'link-accept', id: frame.id, src: 'dev-b',
+          payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'revoked-stream' },
+        });
+        await open;
+      }
+      h.client.closeLink('dev-b', 'revoked', 'inbound');
+      if (mode === 'down') {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'dev-b', payload: { reason: 'transport-timeout' } });
+        expect(h.client.isLinkReady('dev-b')).toBe(false);
+      }
+      const reverse = mode === 'mutual'
+        ? h.client.invoke('dev-b', { channel: 'local-db:sessions:list', args: [] }).catch(error => ({ error }))
+        : null;
+      const reverseFrame = h.current().sent.find(env => env.kind === 'invoke');
+      const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
+      const subscribe = (id: string) => h.current().push({
+        v: PROTOCOL_VERSION, kind: 'invoke', id, src: 'dev-b',
+        payload: { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] },
+      });
+      h.client.onFrame(env => {
+        if (env.kind !== 'invoke') return;
+        h.client.sendInvokeResult('dev-b', env.id!, env.id === 'restored' ? { ok: true, result: null } : denied,
+          { isAuthorized: () => env.id !== 'dropped' });
+      });
+      const before = h.client.getReliableSendQueueDepth('dev-b');
+      const clock = vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow');
+      for (let i = 0; i <= MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        if (i === 32) await tick();
+        clock.mockReturnValue(1000 + i * 25);
+        subscribe('denied-' + i);
+      }
+      clock.mockRestore();
+      subscribe('dropped');
+      subscribe('restored');
+      await tick();
+      expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(before);
+      const replies = h.current().sent.filter(env => env.kind === 'invoke-result');
+      expect(replies.filter(env => (env.payload as InvokeResultPayload).ok === false)).toHaveLength(MAX_TRANSPORT_PENDING_MESSAGES + 1);
+      expect(replies.some(env => env.id === 'dropped')).toBe(false);
+      expect(replies.at(-1)).toMatchObject({ id: 'restored', payload: { ok: true } });
+      if (reverse) {
+        expect(before).toBe(1);
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: reverseFrame!.id, src: 'dev-b', payload: { ok: true, result: [] } });
+        await expect(reverse).resolves.toMatchObject({ ok: true });
+      }
+    } finally {
+      h.client.stop();
+    }
+  });
+
   it('入站方向撤权(closeLink inbound)不封死仍存续的主动控制:transport-timeout 照常交 app 层触发重建', async () => {
     const h = makeHarness({
       timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000 },
