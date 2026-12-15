@@ -59,6 +59,7 @@ export interface HomeSessionPrPersistTarget {
 }
 
 interface Entry {
+  parsedKey: ParsedPrCacheKey | null;
   value: HomeSessionPrInfo | null;
   fetchedAt: number;
   refreshKey: string | undefined;
@@ -377,7 +378,7 @@ function updateEntriesWithStatus(
   let anyChanged = false;
   for (const [entryKey, entry] of entries) {
     if (entryKey === options?.excludeKey || !entry.value) continue;
-    const parsed = parseHomeSessionPrCacheKey(entryKey);
+    const parsed = entry.parsedKey;
     if (!parsed || parsed.scope !== scope || parsed.deviceId !== deviceId) continue;
     const rows = entryRows(entry.value);
     let entryChanged = false;
@@ -409,9 +410,9 @@ function isStaleAgainstTrackedEntries(
   if (!status.ok || typeof status.observedAt !== 'number') return false;
   const latest = latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
   if (isStaleByObservedAt(latest?.status, status)) return true;
-  for (const [entryKey, entry] of entries) {
+  for (const entry of entries.values()) {
     if (!entry.value) continue;
-    const parsed = parseHomeSessionPrCacheKey(entryKey);
+    const parsed = entry.parsedKey;
     if (!parsed || parsed.scope !== scope || parsed.deviceId !== deviceId) continue;
     for (const row of entryRows(entry.value)) {
       if (prStatusKey(row.ref) !== prKey) continue;
@@ -589,8 +590,9 @@ export function refreshHomeSessionPr(
   const previousEntry = entry;
   const previousSnapshot = entry?.value ?? null;
   const startedPushSeq = pushSeq;
-  const parsedKey = parseHomeSessionPrCacheKey(key);
+  const parsedKey = entry ? entry.parsedKey : parseHomeSessionPrCacheKey(key);
   const next: Entry = {
+    parsedKey,
     fetchedAt: options.now,
     inflight: true,
     refreshKey: options.refreshKey,
@@ -1017,7 +1019,14 @@ export function hydrateHomeSessionPr(scope: string, userId: string): Promise<voi
           entry.value = row.value;
           entry.persist ??= persist;
         } else {
-          entries.set(key, { fetchedAt: Number.NEGATIVE_INFINITY, inflight: false, persist, refreshKey: undefined, value: row.value });
+          entries.set(key, {
+            parsedKey: { scope, deviceId: row.deviceId, sessionId: row.sessionId, kind: row.related ? 'related' : 'single' },
+            fetchedAt: Number.NEGATIVE_INFINITY,
+            inflight: false,
+            persist,
+            refreshKey: undefined,
+            value: row.value,
+          });
         }
         listeners.get(key)?.forEach((listener) => listener());
       }
