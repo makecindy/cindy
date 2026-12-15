@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import { describe, expect, it } from 'vitest';
 
 describe('Agent Island native contracts', () => {
@@ -43,6 +44,27 @@ describe('Agent Island native contracts', () => {
     expect(wakeObserver).toContain('NSWorkspace.didWakeNotification');
     expect(wakeObserver).toContain('scheduleScreenMetricsPublish(forceRefresh: true)');
     expect(source).toContain('payload["forceRefresh"] = true');
+  });
+
+  it('maps acp, antigravity, and unknown session vendors explicitly without falling back to Claude', () => {
+    const source = fs.readFileSync(
+      new URL('../../../../native/agent-island/macos-agent-island-helper.swift', import.meta.url),
+      'utf8',
+    );
+
+    expect(source).toContain('var vendorIcon: String? = nil');
+    expect(source).toContain(ANTIGRAVITY_MARK_PATH);
+    expect(source).toContain('case antigravity');
+    expect(source).toContain('case acp');
+    expect(source).toContain('case unknown');
+    expect(source).not.toContain('Text("XD")');
+
+    const vendorFn = source.match(
+      /func agentIslandSessionVendor\(for session: AgentIslandSession\) -> AgentIslandSessionVendor \{[\s\S]*?\n\}/,
+    )?.[0];
+    expect(vendorFn).toBeTruthy();
+    expect(vendorFn).toContain('if kind == "acp"');
+    expect(vendorFn).toContain('return .unknown');
   });
 
 });
