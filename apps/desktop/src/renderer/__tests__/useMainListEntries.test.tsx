@@ -24,6 +24,18 @@ describe('sidebar sorting invalidation', () => {
     rerender({ ...initial, dialogues: [{ ...a, updatedAt: '2030-01-01', createdAt: '2030-01-01' }, b] });
     expect(ids(result.current)).toEqual(['a', 'b']);
   });
+  it('keeps live running recency for the manual fallback ordering', () => {
+    const initial: BuildMainListEntriesInput = {
+      ...input('manual'),
+      priorityContext: {
+        runningSessionIds: new Set(['a']),
+        attentionSessionIds: new Set<string>(),
+        runningActivityAtByRow: new Map([[':a', Date.parse('2030-01-01')]]),
+      },
+    };
+    const { result } = renderHook(useMainListEntries, { initialProps: initial });
+    expect(ids(result.current)).toEqual(['a', 'b']);
+  });
   it('reorders priority when running state changes and keeps time ordering when switching modes', () => {
     const initial = input('priority');
     const { result, rerender } = renderHook(useMainListEntries, { initialProps: initial });

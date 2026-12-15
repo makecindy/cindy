@@ -17,7 +17,7 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
   const runningActivityAtByRow = inputPriorityContext?.runningActivityAtByRow;
   const hasRunningActivity = (runningActivityAtByRow?.size ?? 0) > 0;
   const recencyPriorityContext = useMemo<MainListPriorityContext | undefined>(() => {
-    if (sortBy !== 'recency' || !hasRunningActivity || !runningSessionIds || !runningActivityAtByRow) {
+    if ((sortBy !== 'recency' && sortBy !== 'manual') || !hasRunningActivity || !runningSessionIds || !runningActivityAtByRow) {
       return undefined;
     }
     return {
@@ -31,7 +31,7 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
   const priorityContext =
     sortBy === 'priority'
       ? inputPriorityContext
-      : sortBy === 'recency'
+      : sortBy === 'recency' || sortBy === 'manual'
         ? recencyPriorityContext
         : undefined;
   return useMemo(() => buildMainListEntries({

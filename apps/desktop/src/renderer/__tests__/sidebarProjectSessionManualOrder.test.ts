@@ -294,6 +294,29 @@ describe('retainStoredSessionKeys', () => {
   });
 });
 
+describe('retainStoredSessionKeys hidden subsequence', () => {
+  it('keeps filtered-out rows in their stored relative order', () => {
+    expect(retainStoredSessionKeys(['b', 'a', 'c'], ['a', 'x', 'b', 'y', 'c'])).toEqual([
+      'b',
+      'a',
+      'x',
+      'y',
+      'c',
+    ]);
+  });
+});
+
+describe('reconcileManualSessionOrder automation groups', () => {
+  it('places a new group member next to its existing group instead of the fallback slot', () => {
+    const groups: Record<string, string> = { g1: 'g', g2: 'g', g3: 'g' };
+    expect(
+      reconcileManualSessionOrder(['a', 'g1', 'g2', 'b'], ['g3', 'a', 'g1', 'g2', 'b'], (key) =>
+        groups[key] ?? null,
+      ),
+    ).toEqual(['a', 'g1', 'g2', 'g3', 'b']);
+  });
+});
+
 describe('resolveManualSessionOrderEntry', () => {
   it('finds a stored order through the project comparison identity', () => {
     const orders = { 'local:c:/repo': [':a', ':b'] };

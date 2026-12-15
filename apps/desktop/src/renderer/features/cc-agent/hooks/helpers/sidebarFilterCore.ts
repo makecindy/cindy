@@ -1056,9 +1056,10 @@ export function retainStoredSessionKeys(
 ): string[] {
   const result = [...merged];
   const present = new Set(result);
+  let lastHiddenIndex = -1;
   stored.forEach((key, index) => {
     if (present.has(key)) return;
-    let insertAt = result.length;
+    let insertAt = -1;
     for (let probe = index - 1; probe >= 0; probe -= 1) {
       const anchorIndex = result.indexOf(stored[probe] as string);
       if (anchorIndex >= 0) {
@@ -1066,7 +1067,7 @@ export function retainStoredSessionKeys(
         break;
       }
     }
-    if (insertAt === result.length) {
+    if (insertAt < 0) {
       for (let probe = index + 1; probe < stored.length; probe += 1) {
         const nextIndex = result.indexOf(stored[probe] as string);
         if (nextIndex >= 0) {
@@ -1075,8 +1076,11 @@ export function retainStoredSessionKeys(
         }
       }
     }
+    if (insertAt < 0) insertAt = result.length;
+    if (lastHiddenIndex >= 0 && insertAt <= lastHiddenIndex) insertAt = lastHiddenIndex + 1;
     result.splice(insertAt, 0, key);
     present.add(key);
+    lastHiddenIndex = insertAt;
   });
   return result;
 }
@@ -1098,11 +1102,27 @@ export function resolveManualSessionOrderEntry(
 export function reconcileManualSessionOrder(
   stored: readonly string[],
   fallbackOrderedKeys: readonly string[],
+  groupKeyOf?: (key: string) => string | null,
 ): string[] {
   const result = filterManualSessionOrder(stored, fallbackOrderedKeys);
   const placed = new Set(result);
   fallbackOrderedKeys.forEach((key, index) => {
     if (placed.has(key)) return;
+    const groupKey = groupKeyOf?.(key) ?? null;
+    if (groupKey) {
+      let groupAnchor = -1;
+      for (let probe = result.length - 1; probe >= 0; probe -= 1) {
+        if ((groupKeyOf?.(result[probe] as string) ?? null) === groupKey) {
+          groupAnchor = probe;
+          break;
+        }
+      }
+      if (groupAnchor >= 0) {
+        result.splice(groupAnchor + 1, 0, key);
+        placed.add(key);
+        return;
+      }
+    }
     let insertAt = 0;
     for (let probe = index - 1; probe >= 0; probe -= 1) {
       const neighbourIndex = result.indexOf(fallbackOrderedKeys[probe] as string);

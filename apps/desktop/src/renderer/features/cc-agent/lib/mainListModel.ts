@@ -265,13 +265,23 @@ export function sortProjectSessionsForMainList(
   sortBy: FilterSortBy,
   manualOrder: readonly string[] | undefined,
   ctx: MainListPriorityContext = EMPTY_PRIORITY_CONTEXT,
+  scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>,
 ): Session[] {
   if (sortBy !== 'manual') return sortSessionsForMainList(sessions, sortBy, ctx);
   const fallback = sortSessionsForMainList(sessions, 'recency', ctx);
   if (!manualOrder || manualOrder.length === 0) return fallback;
   const fallbackKeys = fallback.map(sessionRowKey);
   const byKey = new Map(fallback.map((session) => [sessionRowKey(session), session]));
-  return reconcileManualSessionOrder(manualOrder, fallbackKeys).flatMap((key) => {
+  const groupKeyBySessionKey = new Map<string, string>();
+  for (const session of sessions) {
+    const info = getAutomationSidebarGroupInfo(session, scheduleSessionIndex);
+    if (info) groupKeyBySessionKey.set(sessionRowKey(session), info.key);
+  }
+  const groupKeyOf =
+    groupKeyBySessionKey.size > 0
+      ? (key: string) => groupKeyBySessionKey.get(key) ?? null
+      : undefined;
+  return reconcileManualSessionOrder(manualOrder, fallbackKeys, groupKeyOf).flatMap((key) => {
     const session = byKey.get(key);
     return session ? [session] : [];
   });
@@ -594,6 +604,7 @@ export function buildMainListEntries({
             projectKeyComparisonKey(project.projectKey, projectKeyScope) ?? project.projectKey,
           ),
           ctx,
+          scheduleSessionIndex,
         ),
       ),
     });
