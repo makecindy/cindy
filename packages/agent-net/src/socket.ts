@@ -1,7 +1,7 @@
-import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/client';
+import { sealNotification, AgentNetClient, AgentNetUplink } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
-import type { PortableSocketOptions } from './socketPorts.js';
+import type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
@@ -30,9 +30,56 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   webrtcRuntime?: TransportOptions['webrtcRuntime'];
   webrtcRole?: TransportOptions['webrtcRole'];
 }
+const relayOnlyBindings = new WeakSet<PortableSocketOptions['bindings']>();
+
 export class AgentNetSocket extends PortableSocket {
+  readonly executorClosed?: Promise<void>;
+  private confirmClosed?: () => void;
+  private rejectClose?: (reason: unknown) => void;
+  private readonly relayCloses = new Set<Promise<void>>();
+
+  protected constructor(options: PortableSocketOptions) {
+    super(options);
+    if (relayOnlyBindings.has(options.bindings)) {
+      this.executorClosed = new Promise<void>((resolve, reject) => {
+        this.confirmClosed = resolve;
+        this.rejectClose = reject;
+      });
+      void this.executorClosed.catch(() => {});
+    }
+  }
+
+  protected override connectUplink(client: SocketClient): Promise<SocketUplink> {
+    if (!this.executorClosed) return client.connect();
+    if (!(client instanceof AgentNetClient) || client.connect !== AgentNetClient.prototype.connect) {
+      this.rejectClose!(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
+      return client.connect();
+    }
+    let connected!: (opening: Promise<AgentNetUplink>) => void;
+    const attempt = new Promise<AgentNetUplink>(resolve => { connected = resolve; });
+    const receipt = attempt.then(uplink => {
+      if (!(uplink instanceof AgentNetUplink) || !uplink.executorClosed) throw new Error('AGENT_NET_CLOSE_UNVERIFIED');
+      return uplink.executorClosed;
+    });
+    this.relayCloses.add(receipt);
+    void receipt.then(() => this.relayCloses.delete(receipt), error => {
+      this.relayCloses.delete(receipt);
+      this.rejectClose!(error);
+    });
+    const opening = client.connect();
+    connected(opening);
+    return opening;
+  }
+
+  protected override observeShutdown(transport: Promise<void>, dials: Iterable<Promise<void>>): void {
+    if (this.executorClosed) {
+      void Promise.all([transport, Promise.allSettled(dials), ...this.relayCloses]).then(this.confirmClosed, this.rejectClose);
+    }
+  }
+
   static async open(options: AgentNetSocketOptions): Promise<AgentNetSocket> {
-    return this.openWithBindings({ ...options, bindings: {
+    options = { ...options };
+    const bindings: PortableSocketOptions['bindings'] = {
       verifyCertificate,
       verifyDelegation,
       async notify(recipient, input, signal, activeClient) {
@@ -76,7 +123,11 @@ export class AgentNetSocket extends PortableSocket {
           close() { lan.close(); bonjour.close(); },
         };
       },
-    } }) as Promise<AgentNetSocket>;
+    };
+    if (options.scoped === true && options.udp === false && options.lanDiscovery === false && !options.native && !options.webrtcRuntime) {
+      relayOnlyBindings.add(bindings);
+    }
+    return this.openWithBindings({ ...options, bindings }) as Promise<AgentNetSocket>;
   }
 }
 
