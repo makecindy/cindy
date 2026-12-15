@@ -47,12 +47,15 @@ function capture(ports: Origin, caller: HostIpcHandlerContext, original: () => b
   return { write, deliver, register, profile: lease.profile };
 }
 
-export function createNodeLibraryOverview(ports: Origin & { plugins(): Parameters<typeof captureLibraryOverview>[0] | null }) {
+export function createNodeLibraryOverview(ports: Origin & {
+  plugins(): Parameters<typeof captureLibraryOverview>[0] | null;
+  warn?: Parameters<typeof captureLibraryOverview>[3];
+}) {
   return async (instance: unknown, caller: HostIpcHandlerContext) => {
     const plugins = ports.plugins() ?? expired();
     const scope = capture(ports, caller, () => ports.plugins() === plugins && plugins.ownerId === caller.owner.dataOwnerId);
     if (realpathSync.native(plugins.profileDir) !== scope.profile) expired();
-    const selection = captureLibraryOverview(plugins, instance, scope.deliver);
+    const selection = captureLibraryOverview(plugins, instance, scope.deliver, ports.warn);
     scope.register(selection.check);
     const result = await selection.read();
     scope.deliver();

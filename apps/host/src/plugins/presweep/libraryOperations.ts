@@ -5,6 +5,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import Database from 'better-sqlite3';
 import type { assemblePluginInteractions } from '../../assembly/plugin-interactions-stage5.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
@@ -401,7 +402,25 @@ function readBareOffer(base: string, id: string, namespace: string | null) {
   return fs.lstatSync(path.join(base, 'cindy-brain', id), { bigint: true, throwIfNoEntry: false }) ? 'in-use' : 'available';
 }
 
-export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unknown, assertOriginal: Guard) {
+type LibraryOverviewWarn = (message: string, fields: { diagnosticCode: string }) => void;
+const libraryOverviewLog = createLogger('host-plugin-library');
+const LEGACY_LIBRARY_WARNING_INTERVAL_MS = 60_000;
+let lastLegacyLibraryWarningAt: number | undefined;
+
+function warnLegacyLibraryMetadata(warn: LibraryOverviewWarn): void {
+  const now = Date.now();
+  if (lastLegacyLibraryWarningAt !== undefined && now >= lastLegacyLibraryWarningAt &&
+      now - lastLegacyLibraryWarningAt < LEGACY_LIBRARY_WARNING_INTERVAL_MS) return;
+  lastLegacyLibraryWarningAt = now;
+  warn('plugin library overview suppressed legacy metadata', { diagnosticCode: 'LEGACY_LIBRARY_METADATA_INVALID' });
+}
+
+export function captureLibraryOverview(
+  plugins: ReadOnlyPlugins,
+  instance: unknown,
+  assertOriginal: Guard,
+  warn: LibraryOverviewWarn = libraryOverviewLog.warn,
+) {
   assertOriginal();
   requireLibrary(isGhostInstanceId(instance) && isPluginInstanceKey(instance));
   const { library, manager, dispatcher, archiveServices: { bindingStore }, ownerId, profileDir } = plugins;
@@ -455,6 +474,7 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
       if (resolved.root) pins.push(pinDirectory(resolved.root));
       const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy).catch(error => {
         if (!(error instanceof LegacyLibraryMetadataError)) throw error;
+        warnLegacyLibraryMetadata(warn);
         return null;
       });
       if (offer && offer !== 'in-use') pins.push(pinDirectory(offer.root));

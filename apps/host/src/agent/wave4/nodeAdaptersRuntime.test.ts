@@ -262,13 +262,38 @@ test('library overview uses the installed instance, detects bare occupancy and r
   cleanup.after(() => library.disposeAll());
   const runtime = { library, manager, getGhostReadOnly, dispatcher: {}, archiveServices: { bindingStore },
     profileDir: f.profile, ownerId: owner, assertCurrent() { assert.equal(f.state.owner, owner); } };
-  const read = createNodeLibraryOverview({ ...f.origin, plugins: () => runtime });
+  const warnings: unknown[][] = [];
+  const overview = () => createNodeLibraryOverview({
+    ...f.origin, plugins: () => runtime, warn: (...args: unknown[]) => { warnings.push(args); },
+  });
+  const read = overview();
   const bare = paths.defaultRoot('sample');
   fs.mkdirSync(bare, { recursive: true });
   fs.writeFileSync(path.join(bare, 'data'), 'abc');
   const status = await read(id, f.caller);
   assert.equal(status.legacyLibrary?.usedBytes, 3);
+  assert.deepEqual(warnings, []);
   assert.ok(f.reply());
+  const meta = path.join(bare, '.cindy-library', 'meta.json');
+  fs.mkdirSync(path.dirname(meta), { recursive: true });
+  fs.writeFileSync(meta, '{ synthetic-private-metadata');
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const hidden = await read(id, f.caller);
+  assert.equal(hidden.legacyLibrary, null);
+  await overview()(id, f.caller);
+  t.mock.timers.tick(59_999);
+  await overview()(id, f.caller);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0], ['plugin library overview suppressed legacy metadata', {
+    diagnosticCode: 'LEGACY_LIBRARY_METADATA_INVALID',
+  }]);
+  assert.equal(JSON.stringify(warnings).includes('synthetic-private-metadata'), false);
+  t.mock.timers.tick(1);
+  fs.writeFileSync(meta, JSON.stringify({ version: 1, ghostId: 'different-plugin', createdAt: 1 }));
+  assert.equal((await overview()(id, f.caller)).legacyLibrary, null);
+  assert.equal(warnings.length, 2);
+  assert.deepEqual(warnings[1], warnings[0]);
+  t.mock.timers.reset();
   const content = path.join(f.base, 'cindy-brain', 'sample');
   fs.mkdirSync(content);
   assert.equal(f.reply(), false);
