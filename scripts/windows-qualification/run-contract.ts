@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 
 export const qualificationTarget = 'win32-x64';
@@ -31,6 +32,22 @@ export function pair(c: Candidate, origin: Candidate, receipt: Lifecycle) {
   }
   assert.deepEqual([receipt.endpointsWithdrawn, receipt.originalSessionRead, receipt.unrelatedSurvived], [2, true, true]);
 }
+export type ProducerRecord = {
+  provider: 'gitlab'; project: 'smash/cindy-build'; pipelineId: string; jobId: string;
+  artifactName: string; candidate: Candidate; lifecycle: string;
+};
+
+export function verifyProducer(record: ProducerRecord, candidate: Candidate, lifecycle: string, pin?: string) {
+  assert.equal(typeof pin, 'string', 'Missing independent GitLab producer digest');
+  assert.equal(createHash('sha256').update(JSON.stringify(record, null, 2) + '\n').digest('hex'), pin, 'Wrong GitLab producer digest');
+  assert.ok(typeof record.jobId === 'string' && /^[1-9]\d*$/.test(record.jobId));
+  assert.match(lifecycle, /^[a-f0-9]{64}$/);
+  assert.deepEqual(record, {
+    provider: 'gitlab', project: 'smash/cindy-build', pipelineId: candidate.runId, jobId: record.jobId,
+    artifactName: 'windows-managed-stop-' + candidate.region, candidate, lifecycle,
+  });
+}
+
 export type Snapshot = { owner: Identity; profile: string | null; registry: 'ours' | 'absent' | 'unknown';
   exe: boolean; uninstaller: boolean; writers: ProcessId[] };
 export function guard(owner: Identity, profile: string | null, now: Snapshot, allowed: ProcessId[] = []) {
