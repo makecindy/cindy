@@ -9,7 +9,10 @@ import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/ses
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 
-const native = vi.hoisted(() => ({ onClosed: undefined as (() => void) | undefined }));
+const native = vi.hoisted(() => ({
+  onClosed: undefined as (() => void) | undefined,
+  addPicked: undefined as (() => void) | undefined,
+}));
 vi.mock('@/session/ContextSheet', async () => import('@/session/ContextSheet.ios'));
 vi.mock('@/session/ComposerSheet', () => ({
   ComposerSheet: ({ aboveContent, children, footer, onClosed }: any) => {
@@ -21,7 +24,10 @@ vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: () =>
 vi.mock('@/components/NativeErrorNotice.ios', () => ({ NativeErrorNotice: () => null }));
 vi.mock('@/platform/chrome/nativeGlassButtonStyle.ios', () => ({ useNativeGlassButtonStyle: () => [] }));
 vi.mock('@expo/ui/swift-ui', () => ({
-  Button: ({ children, onPress, testID }: any) => <button onClick={onPress} data-testid={testID}>{children}</button>,
+  Button: ({ children, onPress, testID }: any) => {
+    if (testID === 'addPhotos') native.addPicked = onPress;
+    return <button onClick={onPress} data-testid={testID}>{children}</button>;
+  },
   Text: () => null,
 }));
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({ disabled: () => null, foregroundStyle: () => null, frame: () => null }));
@@ -74,8 +80,8 @@ function mount(addAssets: AddAssets, remainingSlots: () => number, onLimitReache
   const host = document.createElement('div');
   const root = createRoot(host);
   const events: string[] = [];
-  const render = (visible: boolean) => act(() => root.render(
-    <Sheet visible={visible} addAssets={addAssets} remainingSlots={remainingSlots}
+  const render = (visible: boolean | null) => act(() => root.render(
+    visible === null ? null : <Sheet visible={visible} addAssets={addAssets} remainingSlots={remainingSlots}
       onLimitReached={onLimitReached} onClose={() => events.push('close')} />,
   ));
   render(true);
@@ -181,6 +187,83 @@ it('keeps circle-picked photos in the sheet until its bottom button adds them to
   expect(new Set(candidates.map((item: any) => item.incomingShareOrder.batchId)).size).toBe(1);
   expect(screen.bindings.enqueueUploads).toHaveBeenCalledOnce();
   expect(screen.events).toEqual(['close']);
+});
+
+it('does not enqueue a photo deselected in the same batch as Add', () => {
+  const screen = setup();
+  screen.pick('screenshot');
+  screen.pick('other');
+  act(() => {
+    screen.pick('screenshot');
+    screen.addPicked();
+  });
+  expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
+    [expect.objectContaining({ sourceId: 'other' })], expect.anything());
+  expect(screen.events).toEqual(['close']);
+});
+
+it('keeps the sheet open when the last photo is deselected just before Add', () => {
+  const screen = setup();
+  screen.pick('other');
+  act(() => {
+    screen.pick('other');
+    screen.addPicked();
+  });
+  expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
+  expect(screen.events).toEqual([]);
+  expect(screen.canAddPicked()).toBe(false);
+  screen.select('screenshot');
+  expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
+    [expect.objectContaining({ sourceId: 'screenshot' })], expect.anything());
+});
+
+it('includes a final thumbnail pick in selection order when Add follows immediately', () => {
+  const screen = setup();
+  screen.pick('other');
+  act(() => {
+    screen.select('screenshot');
+    screen.addPicked();
+  });
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['other', 'screenshot']);
+});
+
+it('enters multi-select immediately on the first circle tap', () => {
+  const screen = setup();
+  act(() => {
+    screen.pick('other');
+    screen.select('screenshot');
+  });
+  expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
+  expect(screen.events).toEqual([]);
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['other', 'screenshot']);
+});
+
+it('ignores a delayed Add from the previous sheet without consuming a new selection', () => {
+  const screen = setup();
+  screen.pick('other');
+  const previousAdd = native.addPicked!;
+  screen.render(false);
+  screen.render(true);
+  screen.pick('screenshot');
+  act(() => previousAdd());
+  expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
+  expect(screen.events).toEqual([]);
+  screen.addPicked();
+  expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
+    [expect.objectContaining({ sourceId: 'screenshot' })], expect.anything());
+});
+
+it('does not enqueue a photo from an Add delivered after leaving the task', () => {
+  const screen = setup();
+  screen.pick('other');
+  const previousAdd = native.addPicked!;
+  screen.render(null);
+  act(() => previousAdd());
+  expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
+  expect(screen.events).toEqual([]);
 });
 
 it('drops picked photos when the sheet is closed without adding them', () => {
