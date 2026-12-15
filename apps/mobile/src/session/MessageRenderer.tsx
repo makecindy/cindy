@@ -9385,8 +9385,6 @@ function DiffPayloadPane({
   );
 }
 
-// Width changes reflow the pane's native text. Only changed row metrics,
-// content, or theme need the JavaScript line tree to be rebuilt.
 const DiffPayloadPaneRows = memo(function DiffPayloadPaneRows({
   emptyText,
   lines,
