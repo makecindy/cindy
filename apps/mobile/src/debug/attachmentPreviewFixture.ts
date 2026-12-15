@@ -1,4 +1,3 @@
-/** Synthetic media bytes for the existing development-only mock transport. */
 const files: Record<
   string,
   { ossKey: string; mimeType: string; size: number; inlineBase64: string }
@@ -66,7 +65,6 @@ export function attachmentPreviewFixture(url: string) {
     const parsed = new URL(url);
     path = parsed.searchParams.get("path") ?? parsed.pathname;
   } catch {
-    /* raw host path */
   }
   if (!path.startsWith("/attachment-preview/")) return null;
   return files[path.slice("/attachment-preview/".length)] ?? null;

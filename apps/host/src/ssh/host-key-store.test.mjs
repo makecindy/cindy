@@ -122,8 +122,6 @@ if (process.argv[2] === 'write-fixture') {
     return fs.utimes(file, stale, stale);
   };
 
-  // Integration: pause before serializing the first lock record, age its inode
-  // and admit a second writer. Resuming the first cannot bypass that lock.
   test('a paused publisher cannot enter while a successor owns the trust lock', { timeout: 30_000 }, async (t) => {
     const profile = await tempProfile(t);
     const first = startWriter(t, 'desktop', profile, 'publication');
@@ -162,8 +160,6 @@ if (process.argv[2] === 'write-fixture') {
     await assert.rejects(fs.access(lock), { code: 'ENOENT' });
   });
 
-  // Integration: run both launchers' real trust writers as independent processes.
-  // Minimal failure: warm two readers, then land two unrelated writes.
   test('Desktop and Host merge warm snapshots, reject stale pins and read legacy JSON', { timeout: 15_000 }, async (t) => {
     const profile = await tempProfile(t);
     const { filePath } = createProfileHostKeyStore(profile);
@@ -213,8 +209,6 @@ if (process.argv[2] === 'write-fixture') {
     ['owner', 'OWNER_CHANGED', state => { state.owner = { dataOwnerId: 'other', ownerGeneration: 2 }; }],
     ['database', 'OWNER_CHANGED', state => { state.db = { ...state.db }; }],
   ]) {
-    // Runner, real lock + disk: change runtime identity after the lock-held read.
-    // The first write must leave neither a trust directory nor the file behind.
     test(`blocks the first trust write when ${boundary} changes inside the lock`, async (t) => {
       const profile = await tempProfile(t);
       const { state, store } = hostStore(profile);

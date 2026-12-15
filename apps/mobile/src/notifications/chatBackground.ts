@@ -9,7 +9,6 @@ export const CHAT_BACKGROUND_MODES = ['auto', 'on', 'off'] as const;
 export type ChatBackgroundMode = typeof CHAT_BACKGROUND_MODES[number];
 export function isChatBackgroundSupported() { return Native !== null; }
 export async function readChatBackgroundMode(): Promise<ChatBackgroundMode> {
-  // The old switch only wrote explicit choices: preserve both on and off on upgrade.
   if (await Native?.isPaused()) return 'off';
   const stored = await AsyncStorage.getItem(KEY);
   return stored === '1' ? 'on' : stored === '0' ? 'off' : 'auto';
@@ -18,8 +17,6 @@ export async function readChatBackgroundEnabled() {
   if (!Native) return false;
   const mode = await readChatBackgroundMode();
   if (mode !== 'auto') return mode === 'on';
-  // Mainland accounts and devices keep the direct channel even if a cached FCM token exists.
-  // Language alone is not a location signal; no location permission or network probe is needed.
   return getActiveMobileSessionRealm() === 'cn'
     || getLocales().some(locale => locale.regionCode === 'CN')
     || getCalendars().some(calendar => calendar.timeZone === 'Asia/Shanghai' || calendar.timeZone === 'Asia/Chongqing')

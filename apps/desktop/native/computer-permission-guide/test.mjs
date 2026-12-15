@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Explicit macOS native integration tier, like native/menubar/test.mjs.
 assert.equal(process.platform, 'darwin', 'Permission guide integration tests require macOS');
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-permission-guide-test-'));
@@ -19,8 +18,6 @@ const run = (command, args, timeout) => {
   process.stdout.write(`${path.basename(command)}: ${(performance.now() - started).toFixed(0)}ms\n`);
 };
 try {
-  // Keep the complete production classes and their file-private access intact.
-  // Only the executable entry is disabled; no implementation is extracted or replaced.
   const source = path.join(output, 'test.swift');
   fs.writeFileSync(source, [
     fs.readFileSync(path.join(directory, 'macos-computer-permission-guide-helper.swift'), 'utf8'),

@@ -1,17 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：runPostUninstallSteps（apps/host/src/plugins/runtime.ts 的
- *   卸载后派生视图清理编排）。验证每个实际写入/推送前复核准入、准入丢失时只返回
- *   剩余步骤而不执行、单个步骤失败不阻断后续步骤。
- * - Bug／规则依据：预审 #3——卸载提交后跨 await 依次改写最近使用、推荐、未读，
- *   期间进入 held 仍继续写；要求绑定原 owner/代次，在每个写入与推送前复核，
- *   暂停时按原账号续办。
- * - 现有覆盖缺口：Host 运行时集成测试只覆盖"提交后立即 held"的整体暂停，
- *   没有覆盖"清理进行到一半时准入丢失"的逐步边界。
- * - 最小失败输入：第 3 步开始时准入抛错；第 2 步抛普通错误。
- * - tier：unit（纯函数，零 IO、零 Electron）。实测 < 10 毫秒。
- */
-
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -43,7 +29,6 @@ test('stops before the write whose admission was withdrawn and returns the rest'
   let checks = 0;
   const steps = [r.step('ledger'), r.step('recent'), r.step('unread'), r.step('library')];
   const outcome = await runPostUninstallSteps(steps, {
-    // Admitted for the first two writes; the hold lands before the third.
     assertCurrent: () => { checks += 1; if (checks > 2) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP'); },
     log: r.log,
   });

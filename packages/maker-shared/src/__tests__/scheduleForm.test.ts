@@ -48,8 +48,6 @@ function schedule(patch: Partial<RemoteSchedule> = {}): RemoteSchedule {
 }
 
 describe('mobile schedule form model', () => {
-  // #8886 / unit: desktop form conversion must preserve an absolute deadline,
-  // reject impossible local dates and explicitly clear empty input.
   it('round-trips and clears the deadline without losing timestamp precision', () => {
     const expireAt = new Date(2027, 2, 4, 15, 6, 27, 123).getTime();
     expect(formatScheduleDeadline(expireAt)).toBe('2027-03-04T15:06');
@@ -65,8 +63,6 @@ describe('mobile schedule form model', () => {
       expect(parseScheduleDeadline(deadline)).toBeNaN();
     },
   );
-  // PR #6830, unit: apply/serialize is the shared production entry point. Existing
-  // template cases had no remote location and missed an unchanged route becoming local.
   it('preserves the shared route when a template keeps the same Harness', () => {
     const route = { agentKind: 'claude-code' as const, modelAgentKind: 'claude-code' as const,
       model: 'remote-model', providerId: 'remote-provider', modelAgentDeviceId: 'shared:owner' };
@@ -140,15 +136,12 @@ describe('mobile schedule form model', () => {
   it('clears intervalMs with a serializable null that survives the JSON wire', () => {
     const edited = createMobileScheduleDraft(schedule({ intervalMs: 900_000 }));
 
-    // 清空必须走编辑入口(标记 touched)——未触碰的空值是「表达不了」不是「清空」。
     const cleared = buildMobileScheduleInput(updateDraftIntervalMinutes(edited, ''));
     expect(cleared.intervalMs).toBeNull();
 
     const manual = buildMobileScheduleInput({ ...edited, runMode: 'manual', intervalMinutes: '' });
     expect(manual.intervalMs).toBeNull();
 
-    // device-link 经 JSON.stringify 传输:undefined 的 key 会被丢掉(= 桌面端
-    // 视为「不修改」),清空语义必须以 null 原样过线,由桌面接收端归一化。
     const wire = JSON.parse(JSON.stringify(cleared)) as Record<string, unknown>;
     expect(hasOwn(wire, 'intervalMs')).toBe(true);
     expect(wire.intervalMs).toBeNull();
@@ -161,22 +154,17 @@ describe('mobile schedule form model', () => {
     const edited = createMobileScheduleDraft(schedule({ intervalMs: 900_000 }));
     const cleared = buildMobileScheduleInput(updateDraftIntervalMinutes(edited, ''));
 
-    // 旧 desktop:null 会被旧引擎当成已设间隔立即触发;省略 key 让旧引擎的
-    // 隐式清空(带 cronExpr 不带 intervalMs)承担等价语义。
     const legacy = applyScheduleWireCompat(cleared, { supportsIntervalNullClear: false });
     expect(hasOwn(legacy, 'intervalMs')).toBe(false);
     expect(legacy.cronExpr).toBe(cleared.cronExpr);
 
-    // 新 desktop:null 原样过线,由 IPC 入口归一化。
     expect(applyScheduleWireCompat(cleared, { supportsIntervalNullClear: true })).toBe(cleared);
 
-    // 数值间隔与能力无关,两种 host 都原样透传。
     const kept = buildMobileScheduleInput({ ...edited, intervalMinutes: '15' });
     expect(applyScheduleWireCompat(kept, { supportsIntervalNullClear: false })).toBe(kept);
   });
 
   it('preserves a form-inexpressible interval unless the user explicitly touches it', () => {
-    // 90 分钟表单表达不了(非 1-59 分钟/整点小时),intervalMinutes 折叠成 ''
     const draft = createMobileScheduleDraft(schedule({ intervalMs: 90 * 60_000 }));
     expect(draft.intervalMinutes).toBe('');
     expect(draft.sourceIntervalMs).toBe(90 * 60_000);
@@ -185,22 +173,17 @@ describe('mobile schedule form model', () => {
     expect(nonMinuteDraft.intervalMinutes).toBe('');
     expect(nonMinuteDraft.sourceIntervalMs).toBe(7.5 * 60_000);
 
-    // 只改 prompt:间隔原值回传,不因「表单显示不了」被顺手清空
     const untouched = buildMobileScheduleInput({ ...draft, prompt: 'new prompt' });
     expect(untouched.intervalMs).toBe(90 * 60_000);
 
-    // 用户经编辑入口清空 → 明确清空
     const clearedDraft = updateDraftIntervalMinutes(draft, '');
     expect(clearedDraft.intervalMinutesTouched).toBe(true);
     const cleared = buildMobileScheduleInput(clearedDraft);
     expect(cleared.intervalMs).toBeNull();
 
-    // 切 manual 是显式 cadence 操作:切回 recurring 也不复活旧间隔
     const manualRoundTrip = updateDraftRunMode(updateDraftRunMode(draft, 'manual'), 'recurring');
     expect(buildMobileScheduleInput(manualRoundTrip).intervalMs).toBeNull();
 
-    // 编辑可见 cron / 时区同样是显式 cadence 操作:隐藏 interval 不得继续权威,
-    // 否则用户刚改的排期完全不生效(codex review 发现)。
     const cronEdited = buildMobileScheduleInput(updateDraftCronExpr(draft, '30 8 * * *'));
     expect(cronEdited.intervalMs).toBeNull();
     expect(cronEdited.cronExpr).toBe('30 8 * * *');
@@ -214,7 +197,6 @@ describe('mobile schedule form model', () => {
     expect(draft.intervalMinutes).toBe('');
     expect(draft.sourceIntervalMs).toBe(intervalMs);
 
-    // 非整分钟间隔即使四舍五入后受支持，也不能被表单伪装成可编辑分钟。
     const untouched = buildMobileScheduleInput({ ...draft, prompt: 'new prompt' });
     expect(untouched.intervalMs).toBe(intervalMs);
   });
@@ -300,7 +282,6 @@ describe('mobile schedule form model', () => {
 
   it('keeps codex fast mode explicit and clears it when switching back to Claude', () => {
     const draft = updateDraftAgentKind(createMobileScheduleDraft(null), 'codex');
-    // 不写死默认模型:留空交给运行电脑按新建任务口径解析,序列化时省略。
     expect(draft.model).toBe('');
     const input = buildMobileScheduleInput({ ...draft, name: 'Codex', prompt: 'run', fastMode: true });
     expect(input).toMatchObject({ agentKind: 'codex', fastMode: true });
@@ -311,15 +292,12 @@ describe('mobile schedule form model', () => {
   });
 
   it('supports Pi automations: blank default model (host-resolved) and explicit fast mode', () => {
-    // Pi 模型来自动态 BYOM 目录:切到 Pi 时 model 留空 → 序列化省略 → host 解析默认。
     const draft = updateDraftAgentKind(createMobileScheduleDraft(null), 'pi');
     expect(draft.model).toBe('');
     const input = buildMobileScheduleInput({ ...draft, name: 'Pi task', prompt: 'run', fastMode: true });
     expect(input).toMatchObject({ agentKind: 'pi', fastMode: true });
-    // 空模型不写入(host 解析默认),而非发一个空串把默认覆盖掉。
     expect(hasOwn(input, 'model')).toBe(false);
 
-    // 用户在自由文本框显式指定 Pi 模型时照常带上。
     const withModel = buildMobileScheduleInput({ ...draft, name: 'Pi task', prompt: 'run', model: 'my-local-model' });
     expect(withModel).toMatchObject({ agentKind: 'pi', model: 'my-local-model' });
   });
@@ -350,7 +328,6 @@ describe('mobile schedule form model', () => {
     expect(buildMobileScheduleInput({ ...fromTemplate, name: 'Pi template' }))
       .toMatchObject({ agentKind: 'pi', providerId: 'byom-template' });
 
-    // 切 agent 不得把前一个来源误带到新的 agent 默认路由。
     expect(updateDraftAgentKind({ ...edited, providerId: 'byom-local' }, 'codex').providerId).toBe('');
   });
 
@@ -383,9 +360,6 @@ describe('mobile schedule form model', () => {
   });
 
   it('does not block editing a script-only desktop schedule on an empty prompt (codex review 966)', () => {
-    // 桌面端"仅运行脚本"任务(见 docs/dev-rules/remote-and-mobile-adaptation.md)prompt 合法为空——mobile
-    // 没有编辑 scriptConfig 的 UI,不该拿桌面端才有意义的字段挡住 mobile 打开/
-    // 保存这类任务的其它字段(改名、通知开关等)。
     const draft = createMobileScheduleDraft(schedule({
       prompt: undefined,
       executionMode: 'script',
@@ -393,16 +367,11 @@ describe('mobile schedule form model', () => {
 
     expect(draft.executionMode).toBe('script');
     expect(validateMobileScheduleDraft(draft)).toBeNull();
-    // executionMode 只读,不回写进 write input——引擎侧 patch 合并时缺这个 key
-    // 才会保留原有值,若这里显式带上反而有被误改成别的值的风险。
     expect(hasOwn(buildMobileScheduleInput({ ...draft, name: '更新后的脚本任务' }), 'executionMode'))
       .toBe(false);
   });
 
   it('pins agent-only fields back to script-safe values when serializing a script draft (codex review 966 second pass)', () => {
-    // 表单残留或误操作把 draft 拨到 script 非法组合(worktree/持续会话/
-    // dialogue 工作区/静默)时,序列化层必须钉回合法值——否则引擎合并态校验
-    // 直接拒绝整个 patch,一个可见控件就能让保存失败。
     const draft = {
       ...createMobileScheduleDraft(schedule({ prompt: undefined, executionMode: 'script' })),
       workspaceKind: 'dialogue' as const,
@@ -423,8 +392,6 @@ describe('mobile schedule form model', () => {
     expect(input.targetSessionId).toBe('sess-oops');
   });
 
-  // Unit regression: mobile edits must retain the complete unsupported route
-  // for host validation, instead of dropping only its remote location.
   it.each([
     { modelAgentDeviceId: 'shared:owner', effort: 'xhigh', fastMode: 'ultrafast' as const },
     { modelAgentDeviceId: '', effort: 'low', fastMode: true },
@@ -441,7 +408,6 @@ describe('mobile schedule form model', () => {
     const draft = createMobileScheduleDraft(schedule({ executionMode: 'script', ...remote }));
     const selected = { ...remote, ...choice,
       ...(!choice.modelAgentDeviceId ? { model: 'local-model', providerId: 'local-provider' } : {}) };
-    // Empty effort and false Fast must survive JSON transport to clear old values.
     const wire = JSON.parse(JSON.stringify(buildMobileScheduleInput({ ...draft, ...selected, name: 'Renamed' })));
     expect({ ...remote, ...wire }).toMatchObject(selected);
   });
@@ -511,8 +477,6 @@ describe('mobile schedule form model', () => {
       useWorktree: true,
       notify: { desktop: true, feishu: false },
     };
-    // 默认空 draft 是 dialogue workspace；不切 project 的话 useWorktree 会在
-    // buildMobileScheduleInput 里被静默打回 false（review #316 P1）。
     const draft = applyTemplateToMobileScheduleDraft(createMobileScheduleDraft(null), template);
 
     expect(draft.workspaceKind).toBe('project');
@@ -520,8 +484,6 @@ describe('mobile schedule form model', () => {
     expect(validateMobileScheduleDraft(draft)).toMatchObject({ field: 'workingDir' });
     expect(buildMobileScheduleInput({ ...draft, workingDir: '/repo' }).useWorktree).toBe(true);
 
-    // 绑定会话的 draft 上应用 worktree 模板：绑定与 worktree 互斥，必须清掉
-    // targetSessionId，否则序列化的 heartbeat 分支同样会打回 false。
     const boundDraft = updateDraftBoundSessionId(createMobileScheduleDraft(null), 'session-1');
     const fromBound = applyTemplateToMobileScheduleDraft(boundDraft, template);
     expect(fromBound.targetSessionId).toBe('');
@@ -596,9 +558,7 @@ describe('mobile explicit Harness round-trip', () => {
       targetSessionId, providerId: 'old-source', effort: 'high', fastMode: true }));
     const selected = updateDraftAgentKind(draft, 'codex');
     expect(selected.modelAgentKind).toBe('codex');
-    // 换 Harness 不写死模型,由用户在选择器里挑。
     expect(selected.model).toBe('');
-    // Complete the pending picker before simulating the device-link JSON boundary.
     const input = JSON.parse(JSON.stringify(buildMobileScheduleInput({ ...selected, model: 'gpt-6-astra',
       targetSessionId: 'bound' })));
     expect(input).toMatchObject({ targetSessionId: 'bound',
@@ -671,8 +631,6 @@ describe('mobile explicit Harness round-trip', () => {
 
 
 describe('mixed-version scheduled model selections', () => {
-  // Unit: JSON round trips retain the location; an old host must not accept
-  // a shared selection and silently create it with its own local credentials.
   it.each(['', 'shared:owner'])('preserves location %j and requires peer support', (modelAgentDeviceId) => {
     const draft = createMobileScheduleDraft(schedule({ modelAgentKind: 'pi', agentKind: 'pi',
       model: 'remote-model', providerId: 'remote-provider', modelAgentDeviceId }));
@@ -744,19 +702,6 @@ it('rejects pre-run install and removal when an older host cannot persist either
   }
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：手机自动化编辑表单 `createMobileScheduleDraft` → `validateMobileScheduleDraft`
- *   → `buildMobileScheduleInput`；用户打开一个已有自动化、什么都不改直接保存时发给电脑的写入内容。
- * - Bug 依据：73501d45f25（不足整分钟的间隔被四舍五入改写）、439de16587d（表单表达不了的间隔，
- *   只改提示词也被清空）、28afb1e98a0（没指定模型的任务保存时写死 Sonnet 4.6）、2e25ed9a204
- *   （Pi 任务的 Fast 被丢弃）、e8179c4733c（不能整除 60 的分钟间隔被接受，映射成跨整点不等距的 cron）。
- * - 现有覆盖缺口：上方用例各固定一个字段；这里随机组合间隔、cron、时区、Harness、模型、推理强度、
- *   通知与工作区，要求「打开再保存」不改变任务原本声明的任何字段。
- * - 最小失败输入：intervalMs = 30500（回退 73501d45f25 后保存成 60000）；model 缺省（回退
- *   28afb1e98a0 后保存成 claude-sonnet-4-6）。
- * - tier：unit（纯函数）；实测耗时：整文件约 1 s。
- */
 describe('mobile schedule form properties from fix history', () => {
   const agentKinds = ['claude-code', 'codex', 'pi'] as const;
   const efforts = [undefined, '', 'low', 'high', 'max', 'turbo'];
@@ -793,18 +738,15 @@ describe('mobile schedule form properties from fix history', () => {
       const recurring = !spec.manual;
       expect(input.recurring).toBe(recurring);
       expect(input.manual).toBe(!recurring);
-      // Cadence: the stored interval survives exactly, whatever the form can display.
       expect(input.intervalMs).toBe(recurring ? spec.intervalMs ?? null : null);
       if (spec.intervalMs === undefined || !recurring) expect(input.cronExpr).toBe(spec.cronExpr);
       expect(input.timezone).toBe(spec.timezone);
-      // Model selection: nothing is invented and nothing the schedule chose is dropped.
       expect(input.agentKind).toBe(spec.agentKind);
       expect(input.model).toBe(spec.model?.trim() || undefined);
       expect(input.providerId).toBe(spec.providerId?.trim() || undefined);
       expect(input.effort).toBe(['low', 'high', 'max'].includes(spec.effort ?? '') ? spec.effort : undefined);
       expect(input.fastMode).toBe(spec.agentKind === 'claude-code' ? undefined : spec.fastMode ?? false);
       expect(input.modelGroup).toBe(spec.modelGroup ? spec.modelGroup : undefined);
-      // Workspace, notification and behaviour switches.
       expect(input.workspaceKind).toBe(spec.workspaceKind);
       expect(input.workingDir).toBe(spec.workspaceKind === 'project' ? '/repo/project' : undefined);
       expect(input.useWorktree).toBe(spec.workspaceKind === 'project' && spec.useWorktree);
@@ -823,8 +765,6 @@ describe('mobile schedule form properties from fix history', () => {
       if (validateMobileScheduleDraft(draft) !== null) return;
       const input = buildMobileScheduleInput(draft);
       expect(input.intervalMs).toBe(minutes * 60_000);
-      // Fire minutes within one hour under the produced minute field; the gaps,
-      // including the wrap into the next hour, must all equal the interval.
       const field = input.cronExpr.split(' ')[0];
       const step = field === '*' ? 1 : Number(/^\*\/(\d+)$/.exec(field)?.[1]);
       const fires = Array.from({ length: 60 }, (_, minute) => minute).filter((minute) => minute % step === 0);

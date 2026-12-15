@@ -13,24 +13,13 @@ export type WatchVadChunk = {
 
 export type WatchAudioChunkerOptions = {
   sampleRate?: number;
-  /** Coalesced transport frame size in milliseconds (default 80 ms = 2,560 B PCM16 / 644 B ADPCM). */
   frameMs?: number;
-  /** Pre-roll ring buffer kept during silence so speech onset syllables are never clipped. */
   preRollMs?: number;
-  /**
-   * Trailing silence transmitted after speech ends before DTX suppresses silence.
-   * Must exceed Desktop Realtime's 850 ms server_vad silence_duration_ms so turns commit reliably.
-   */
   hangoverMs?: number;
-  /** Minimum sustained speech duration to enter active speech state. */
   attackMs?: number;
-  /** Suppress dead-air frames after hangover completes (emits lightweight DTX markers instead). */
   dtxEnabled?: boolean;
-  /** Interval between lightweight DTX silence markers while quiet. */
   dtxHeartbeatMs?: number;
-  /** Maximum pending PCM buffered before oldest audio is dropped to bound latency. */
   maxPendingMs?: number;
-  /** Initial audio route; speaker playback uses a stricter barge-in threshold than headphones. */
   route?: WatchAudioRoute;
 };
 
@@ -52,13 +41,6 @@ const DEFAULT_ATTACK_MS = 120;
 const DEFAULT_DTX_HEARTBEAT_MS = 2_000;
 const DEFAULT_MAX_PENDING_MS = 480;
 
-/**
- * Watch-side continuous voice capture segmenter, local acoustic VAD, pre-roll ring
- * buffer, server-VAD-safe DTX gate, and hands-free barge-in detector.
- *
- * Mirrors `CindyWatchVoiceAudioChunker` in `CindyWatchVoiceSessionState.swift` so
- * TS simulation tests and real watchOS audio processing share identical thresholds.
- */
 export class WatchAudioChunker {
   private readonly sampleRate: number;
   private readonly frameMs: number;
@@ -225,9 +207,6 @@ export class WatchAudioChunker {
     const activeThreshold = this.speechActive ? sustainThreshold : onsetThreshold;
     const isSound = rms >= activeThreshold;
 
-    // Barge-in detection while assistant audio is playing on Watch.
-    // Watch speaker sits centimeters from Watch mic, so require higher energy &
-    // hold duration than Bluetooth headphones to prevent speaker self-interruption.
     const bargeInMinRms = this.route === 'bluetooth_headphones' ? 420 : 900;
     const bargeInMultiplier = this.route === 'bluetooth_headphones' ? 3.2 : 4.5;
     const bargeInHoldMs = this.route === 'bluetooth_headphones' ? 160 : 240;
@@ -265,10 +244,7 @@ export class WatchAudioChunker {
       } else {
         this.bargeInAccumMs = 0;
       }
-      // While assistant speaks without confirmed barge-in, buffer into pre-roll so
-      // when barge-in triggers 160-240ms later, the interrupting words are preserved.
       this.pushPreRoll(frame);
-      // Still emit periodic DTX heartbeat if DTX enabled, or raw frames if continuous.
       if (!this.dtxEnabled) {
         emitted.push({
           pcm16: frame,
@@ -324,7 +300,6 @@ export class WatchAudioChunker {
       return { chunks: emitted, speechStarted, speechEnded, bargeInTriggered, level };
     }
 
-    // Quiet frame
     this.attackAccumMs = 0;
     if (this.speechActive) {
       this.silenceAccumMs += this.frameMs;
@@ -334,7 +309,6 @@ export class WatchAudioChunker {
         this.inHangover = false;
         speechEnded = true;
       }
-      // Always transmit hangover frames so Desktop/OpenAI server_vad observes clean silence.
       emitted.push({
         pcm16: frame,
         durationMs: this.frameMs,
@@ -347,7 +321,6 @@ export class WatchAudioChunker {
       return { chunks: emitted, speechStarted, speechEnded, bargeInTriggered, level };
     }
 
-    // Idle silence outside hangover
     this.pushPreRoll(frame);
     if (!this.dtxEnabled) {
       emitted.push({

@@ -26,8 +26,6 @@ import {
 
 const SIMULATOR_UDID = 'A1B2C3D4-E5F6-47A8-9B0C-D1E2F3A4B5C6';
 
-// Load the real CLI's native-check/reporting tail once. OS/process boundaries
-// are injected; assertions below inspect its output and exit status, not source text.
 const whoamiSource = readFileSync(resolve(process.cwd(), 'scripts/sim-whoami.mjs'), 'utf8');
 const nativeWorkflowStart = whoamiSource.indexOf('const native =');
 if (nativeWorkflowStart < 0) throw new Error('Missing whoami native reporting workflow');
@@ -74,9 +72,6 @@ async function reportNativeIdentity({ platform = 'android', readError, installed
 }
 
 describe('mobile:sim:whoami native recovery guidance', () => {
-  // #9422 review P1: existing tests covered adb and fingerprint errors separately,
-  // but missed the real CLI advising rebuild after an installed APK read failed.
-  // Unit: inject one failed read, exercise production reporting and JSON/exit status.
   it.each([
     ['android', 'ETIMEDOUT', 'installed-fingerprint-timeout'],
     ['android', 'ECONNRESET', 'installed-fingerprint-unreadable'],
@@ -97,9 +92,6 @@ describe('mobile:sim:whoami native recovery guidance', () => {
   it.each([
     { platform: 'android', installedHash: 'b'.repeat(40) },
     { platform: 'android', installedHash: '' },
-    // PR #9475: unlike an empty successful read, unzip may exit nonzero for a
-    // missing entry. Unit: real reader/reporting, injected process boundary;
-    // a similarly named archive member must not hide the missing fingerprint.
     { platform: 'android', apkEntries: ['assets/fingerprint.backup'] },
     { platform: 'ios', readError: 'ENOENT' },
   ])('still recommends rebuilding an incompatible or fingerprint-less package: %j', async (options) => {
@@ -488,8 +480,6 @@ describe('mobile:sim simulator choice', () => {
 });
 
 describe('mobile:sim:whoami bundle identity', () => {
-  // Windows acceptance must select a specific adb emulator and the Android
-  // package, not an iOS UUID/bundleIdentifier; unit, no device or process I/O.
   it('accepts only emulator serials for an Android target', () => {
     expect(extractSimWhoamiUdidArgs(['--udid', 'emulator-5556'], 'android'))
       .toEqual({ simulatorUdid: 'emulator-5556', passthrough: [] });
@@ -505,8 +495,6 @@ describe('mobile:sim:whoami bundle identity', () => {
     })).toThrow(/android.package/);
   });
 
-  // 2026-10-29: identity checks stalled for minutes with no actionable phase.
-  // Unit: a timed-out Expo config must remain an explicit error, never a guessed bundle ID.
   it('reports the bounded Expo config timeout without leaking child output', () => {
     const execFile = vi.fn(() => { throw Object.assign(new Error('private output'), { code: 'ETIMEDOUT', stderr: 'private output' }); });
     expect(() => resolveMobileSimulatorBundleId('global', { execFile })).toThrow(/Expo config.*超时/);

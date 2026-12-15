@@ -1,10 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：桌面 Host IPC 代理 → 本机 HTTP → 注册表绑定、真实 owner SQLite 与伙伴目录读取。
- * - 依据与缺口：既有嵌入桌面列表会触发初始化和修复。已有 5B 只测已读账本，未覆盖目录合并。
- * - 最小失败输入：hold 中的旧头像、失配的 canonical 镜像、比已读水位晚的种子、读取间切号。
- * - tier：进程内联调，临时资料及本机回环，无 Electron、无外部连接。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -34,6 +27,7 @@ import { createHostIpcBindings } from './index.ts';
 
 const OWNER = 'bot-roster-owner';
 const LIST = 'local-db:bots:list';
+const GET = 'local-db:bots:get';
 const SCOPES = 'local-db:bots:workbench:follow-scopes';
 const READ = 'local-db:bots:read-state:get';
 const UPDATE = 'local-db:bots:read-state:update';
@@ -171,6 +165,8 @@ test('directory IPC preserves valid private-chat topic roots and omits other roo
   }
 
   const [profile] = await h.invoke(LIST);
+  assert.deepEqual(await h.invoke(GET, 'existing'), profile);
+  await assert.rejects(h.invoke(GET, 'missing'), { code: 'NOT_FOUND' });
   const byId = new Map(profile.sessions.map(session => [session.id, session]));
   assert.deepEqual(byId.get('private-topic').threadRoot, root);
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
@@ -218,6 +214,10 @@ test('held directory reads keep profiles and join 5B acknowledgement without rep
   assert.equal(current.sessions[0].runtimeSnapshot.status, 'applied');
   assert.deepEqual(current.invitation, { stage: 'welcome', avatarRequested: false });
   assert.equal(profiles.find(row => row.id === 'hidden-buddy').hiddenAt, 3);
+  const archived = await h.invoke(GET, 'hidden-buddy');
+  assert.equal(archived.status, 'archived');
+  assert.equal(archived.hiddenAt, 3);
+  assert.deepEqual((await h.invoke(GET, 'cin')).sessions, current.sessions);
   assert.deepEqual(h.profileFacts(), before);
   h.hold(false);
   await h.invoke(UPDATE, { ownerId: OWNER, mark: { cin: 1500 } });
@@ -259,7 +259,6 @@ test('fresh roster is pending and only the writable owner lifecycle prepares the
   assert.deepEqual((await h.invoke(LIST)).map(p => [p.id, p.name, p.sessions]), [['cindy-default', 'Cindy', []]]);
   assert.deepEqual(h.changes, ['cindy-default']);
   assert.equal(fs.readFileSync(path.join(h.ownerRoot, 'bots', '.initial-companion'), 'utf8'), '1\n');
-  // The durable once-off receipt also covers the empty roster after the user's later removal.
   await h.db.delete(botProfiles).where(eq(botProfiles.id, 'cindy-default')).run();
   await h.createDirectory().prepareDefault();
   assert.deepEqual(await h.invoke(LIST), []);
@@ -278,14 +277,14 @@ test('an old owner with Bot history stays empty and is never offered a second de
   assert.deepEqual(h.changes, []);
 });
 
-test('either read straddling a switch is refused by the real route with HTTP 409', { timeout: 5_000 }, async t => {
-  for (const channel of [LIST, SCOPES]) await t.test(channel, async subtest => {
+test('directory reads straddling a switch are refused by the real route with HTTP 409', { timeout: 10_000 }, async t => {
+  for (const channel of [GET, LIST, SCOPES]) await t.test(channel, async subtest => {
     const h = await fixture(subtest);
     await addProfile(h, 'cin');
     writeScope(h, 'cin', { followed: responsibility() });
     const started = Promise.withResolvers(), release = Promise.withResolvers();
     const wait = async () => { started.resolve(); await release.promise; };
-    if (channel === LIST) h.useModelProjection(async () => { await wait(); return [ROUTE]; });
+    if (channel !== SCOPES) h.useModelProjection(async () => { await wait(); return [ROUTE]; });
     else {
       const read = fsp.readFile;
       subtest.mock.method(fsp, 'readFile', async (file, ...args) => {
@@ -293,7 +292,7 @@ test('either read straddling a switch is refused by the real route with HTTP 409
         return read(file, ...args);
       });
     }
-    const result = h.invoke(channel);
+    const result = channel === GET ? h.invoke(GET, 'cin') : h.invoke(channel);
     await started.promise;
     h.changeOwner();
     release.resolve();

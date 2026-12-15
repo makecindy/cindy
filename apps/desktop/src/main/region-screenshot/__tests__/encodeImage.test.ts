@@ -8,9 +8,6 @@ afterEach(() => {
   setSharpForTest(null);
 });
 
-// Unit: the new async PNG branch must preserve pixels and leave alpha/JPEG on
-// the native codec. No existing save/compose test exercises actual PNG encoding.
-// Smallest branch input is 2000x1000; no Electron process, files or real waits.
 function source(alpha = 255) {
   const pixels = Buffer.alloc(2000 * 1000 * 4);
   for (let i = 0; i < pixels.length; i += 4) pixels.set([11, 57, 203, alpha], i);

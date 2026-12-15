@@ -11,14 +11,6 @@ vi.mock('../local-themes', () => ({
 
 import { getThemeFamilies, resolveFamilyVariant } from '../families';
 
-/**
- * 本地主题的家族分组。
- *
- * 引入可选 `family` 字段的兼容性要求：**没有该字段的老本地主题，家族 id 与行为
- * 必须逐字不变**（家族 id 就是 `<id>-local`），否则用户已持久化的
- * lightThemeId / darkThemeId 会失效、主题选择被重置。
- */
-
 function makeTheme(id: string, type: 'light' | 'dark', family?: string): Theme {
   return {
     id: `${id}-local`,
@@ -87,7 +79,6 @@ describe('本地主题家族 · 边界情况', () => {
     localThemesMock.themes = [makeTheme('fake-github', 'dark', 'github')];
     const families = getThemeFamilies();
     const github = families.filter((f) => f.id === 'github');
-    // 内置 github 家族仍是唯一持有该 id 的；本地主题落到 github-local。
     expect(github).toHaveLength(1);
     expect(github[0].dark?.id).toBe('github-dark');
     expect(families.find((f) => f.id === 'github-local')?.dark?.id).toBe('fake-github-local');

@@ -1,7 +1,3 @@
-/**
- * 供应商组的转分享(组所在电脑这一边，provider-sharing.md §4.3)：组里有分享来的电脑、组所在的供应商又分享给了别人时，
- * 把分享的人整体报给那台，按那台回来的结果决定能不能分给这个人；没问到之前一律当作没同意。
- */
 import type { ProviderShareOwned, RemoteAgentCaps } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -106,7 +102,6 @@ function setup(options: {
     availability,
     log: deps.log,
     setGroups: (next: Record<string, ProviderGroupConfig>) => {
-      // 生产中由 writeProviderGroup 与移出组同一事务持久记下(真实落盘回归在 stores.test.ts)。
       const shared = (configs: Record<string, ProviderGroupConfig>) => new Set(Object.values(configs)
         .flatMap((config) => config.members.filter((m) => m.kind === 'share').map((m) => m.agentDeviceId!)));
       const remaining = shared(next);
@@ -130,17 +125,12 @@ afterEach(() => {
 });
 
 describe('provider group reshare (group computer side)', () => {
-  // #6961 / unit: exercise the real scheduler with an unreachable peer and fake time.
-  // Existing tests cover only one failure, not repeated refreshes, backoff, recovery or log volume.
-  // Observable results: outgoing caps/reshare requests, retained cleanup barriers and diagnostic logs.
-  // Standalone vitest run on Windows: under 5s; see the verification report for the final timing.
   it.each(['report', 'cleanup'] as const)('backs off repeated %s failures and resets after success', async (kind) => {
     vi.useFakeTimers();
     const env = setup();
     if (kind === 'cleanup') env.setGroups({});
     env.readCaps.mockRejectedValue(new Error('offline'));
     await env.reshare.sync('startup');
-    // First two failures wait a minute; then 5, 10, 20 and at most 30 minutes.
     for (const minutes of [1, 1, 5, 10, 20, 30, 30]) {
       const before = env.readCaps.mock.calls.length;
       env.advance(minutes * 60_000 - 1);
@@ -174,7 +164,6 @@ describe('provider group reshare (group computer side)', () => {
     vi.useFakeTimers();
     const env = setup();
     env.readCaps.mockImplementation(async () => {
-      // remoteBackgroundInvoke refreshes received shares after a link-open failure.
       env.reshare.kick('received');
       throw new Error('offline');
     });
@@ -275,7 +264,6 @@ describe('provider group reshare (group computer side)', () => {
 
   it('reports the people this computer shares the group with only to shared-in computers, and follows their answers', async () => {
     const env = setup({ states: { [CAROL]: 'approved', [DAVE]: 'pending' } });
-    // 没问到之前一律当作没同意。
     expect(env.reshare.allows('share:a1', CAROL)).toBe(false);
     await env.reshare.sync('test');
     expect(env.invoke).toHaveBeenCalledTimes(1);
@@ -286,7 +274,6 @@ describe('provider group reshare (group computer side)', () => {
     expect(env.reshare.allows('share:a1', CAROL)).toBe(true);
     expect(env.reshare.allows('share:a1', DAVE)).toBe(false);
     expect(env.reshare.allows('share:a1', undefined)).toBe(false);
-    // 同账号电脑与本机不需要同意，也不会被问。
     expect(env.invoke.mock.calls.some(([id]) => id === 'mini')).toBe(false);
     expect(env.reshare.summary('anthropic', 'share:a1')).toEqual({
       support: 'supported',
@@ -379,7 +366,6 @@ describe('provider group reshare (group computer side)', () => {
     const env = setup({ states: { [CAROL]: 'approved' } });
     await env.reshare.sync('initial');
     env.setGroups({});
-    // 移出当下就拦住缓存里的同意，不等 debounce 或远端回包。
     expect(env.reshare.allows('share:a1', CAROL)).toBe(false);
     env.invoke.mockRejectedValueOnce(new Error('offline'));
     await env.reshare.sync('removed');
@@ -496,7 +482,6 @@ describe('provider group reshare (group computer side)', () => {
     let release!: () => void;
     env.readCaps.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(CAPS); }));
     const first = env.reshare.sync('test');
-    // 报告进行中又有人变了：合并的报告不能被报告结束时重排的定时核对吞掉。
     env.setShares([owned([{ memberId: 'carol', displayName: 'Carol' }])]);
     env.reshare.kick('owned');
     release();
@@ -509,7 +494,6 @@ describe('provider group reshare (group computer side)', () => {
   it('shows nothing when this computer shares the provider with nobody', async () => {
     const env = setup({ shares: [] });
     await env.reshare.sync('test');
-    // 没有分享的人也报一份空的：清掉那台上可能留着的旧请求。
     expect(env.invoke).toHaveBeenCalledWith('share:a1', { op: 'reshare', entries: [] });
     expect(env.reshare.summary('anthropic', 'share:a1')).toBeNull();
   });

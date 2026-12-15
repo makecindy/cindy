@@ -1,22 +1,3 @@
-/**
- * textLightboxLineScroll.test.ts
- * ---------------------------------------------------------------------------
- * Behaviour coverage for the `path:line` jump (markdown target rendering). When a chat file reference like `foo.ts:42` is opened,
- * TextLightbox scrolls the preview to that line.
- *
- * Markdown scroll touches layout (getBoundingClientRect / scrollTop), which
- * jsdom does not compute — a full-render layout assertion would be flaky.
- * So the non-trivial decision is extracted into a pure helper on TextLightbox
- * and exercised here directly:
- *   - pickSourceLineAnchor: which `[data-source-line]` block to jump to.
- *
- * text/code 的 `path:line` 由 PlaintextEditor.scrollToLine 承担。
- *
- * Lives in its own file (not textLightbox.test.ts) so the line-scroll feature's
- * tests stay scoped to this MR and don't entangle with that file's existing
- * source-string contract checks.
- */
-
 import { describe, it, expect } from 'vitest';
 import { pickSourceLineAnchor } from '../components/chat/TextLightbox';
 
@@ -29,8 +10,6 @@ describe('TextLightbox — pickSourceLineAnchor (markdown jump target)', () => {
   ];
 
   it('picks the block whose source line is the largest still <= target', () => {
-    // target 12 sits between the line-10 block and the line-20 block → the
-    // line-10 block is the one that contains line 12.
     expect(pickSourceLineAnchor(entries, 12)?.el).toBe('code10');
   });
 

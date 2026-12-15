@@ -1,35 +1,3 @@
-/**
- * Renew the adopted Cindy account session from the Host.
- *
- * The one renewal of the account session the Host has; every caller in main.ts (the renewal timer,
- * the server API's 401 retry, Device Link's auth failure, the first startup, /api/auth/refresh)
- * goes through it. It is the one shared credential the Host writes while a Cindy desktop app
- * running on its own uses the profile (coexistence row, C): the Host would sign itself out
- * otherwise. So it renews as the desktop's runtime refresh does (authManager.ts refresh() and
- * commitDesktopRefreshCredentials), and the two processes can renew one login in turn:
- * 1. A rejected token is retried with the replacement another process wrote: the shared
- *    runRefreshWithReplacementRetry over the three stored sources, in the desktop's order (the v1
- *    session record, the vault's active resource, the legacy bare token of the build's region).
- * 2. After the request, before judging a failure, the v1 record is read again; when it no longer
- *    holds a token this renewal had rejected, the failure is another session's and is dropped.
- *    Host difference: the desktop compares only the last token tried. A Host login leaves an older
- *    token of the same account in the vault (`cindy-host login` writes only the v1 record); when
- *    the v1 token is rejected and that older one is tried last, the v1 record still holds a
- *    rejected token, and the failure is definitive instead of being retried for ever.
- * 3. Only a definitive failure while the record still holds that token signs out (the caller does,
- *    in this process only; the Host deletes no stored credential). DEVICE_MISMATCH the same: this
- *    process only, the stored credentials stay.
- * 4. The result is written under the account-vault lock both processes take, after reading
- *    everything again: the vault by the desktop's rule (authRefreshCommit.ts), then the v1 record
- *    (with this login's Host device binding) and the legacy bare token when it exists. A renewal
- *    that no longer holds its token writes no v1 record.
- *    Host difference: the v1 record is also kept when it still held the token although the vault
- *    names no or another active account (`cindy-host login` writes only the v1 record).
- * 5. A record that exists but cannot be read now is a transient failure; only a missing one
- *    ends the session.
- * The access token stays in memory only.
- */
-
 import path from 'node:path';
 
 import { accountVaultKey, AuthApiError, parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
@@ -49,11 +17,9 @@ import {
 } from '../../../desktop/src/main/authRefreshCommit.ts';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 
-/** authManager.ts REFRESH_TOKEN_REPLACEMENT_RETRY_LIMIT and RUNTIME_REFRESH_TOKEN_REPLACEMENT_RECHECK_DELAYS_MS. */
 export const HOST_REFRESH_REPLACEMENT_RETRY_LIMIT = 2;
 export const HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS = Object.freeze([250, 1000]);
 
-/** The stored session is gone: the session ends (step 5). */
 export class HostSessionMissingError extends Error {
   constructor() {
     super('no stored Cindy session to refresh');
@@ -61,7 +27,6 @@ export class HostSessionMissingError extends Error {
   }
 }
 
-/** The renewal did not settle anything: the session stays, renew again later. */
 export class HostRefreshDeferredError extends Error {
   /** @param {string} message @param {{retryAt?: number, networkFailure?: boolean}} [options] */
   constructor(message, options = {}) {
@@ -99,11 +64,6 @@ function readSession(store) {
   return parseAuthSessionRecord(readOrNull(store, AUTH_SESSION_KEY));
 }
 
-/**
- * The vault as the desktop's readAuthAccountVault presents it to the commit rule (logout tombstones
- * merged, an active account that is logged out or missing is none), and the stored object.
- * Throws when either record cannot be read or is not a vault.
- */
 function readVault(store) {
   const raw = store.read(AUTH_ACCOUNT_VAULT_KEY);
   const tombstoneRaw = store.read(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
@@ -126,7 +86,6 @@ function readVault(store) {
   return { stored, view };
 }
 
-/** authManager.ts readStoredRefreshTokenCandidates: every source, in order, not folded. */
 function readStoredRefreshTokenCandidates(store, realm, buildRegion) {
   const session = readSession(store);
   let activeResource;
@@ -141,7 +100,6 @@ function readStoredRefreshTokenCandidates(store, realm, buildRegion) {
   ];
 }
 
-/** CindyAuthClient.refresh as the shared runner's request (authManager.ts refreshSavedResourceSession). */
 async function requestRefresh(refresh, refreshToken) {
   try {
     const pair = await refresh(refreshToken);
@@ -152,10 +110,6 @@ async function requestRefresh(refresh, refreshToken) {
   }
 }
 
-/**
- * Write the renewal under the account-vault lock (step 4). Returns whether this renewal still owned
- * the session and wrote its v1 record.
- */
 function commitRenewal(store, input) {
   const { pair, realm, requestedToken, buildRegion, deviceId } = input;
   const session = readSession(store);
@@ -173,14 +127,11 @@ function commitRenewal(store, input) {
         readLegacyResourceRefreshToken: () => readOrNull(store, LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
       });
       if (stored && JSON.stringify(view.resources[key] ?? null) !== resourceBefore) {
-        // Only what the rule changed; the rest of the stored vault is written back as it was read.
-        // Legacy-readable version, as the desktop's writeAuthAccountVault.
         const next = { ...stored, version: 1, resources: { ...stored.resources, [key]: view.resources[key] } };
         if (view.activeAccountKey !== activeBefore) { next.activeAccountKey = view.activeAccountKey; delete next.signedOutAt; }
         store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify(next));
       }
     } catch (error) {
-      // The vault cannot be read or written now: the v1 record this login renews from is still kept.
       console.warn('[host] auth refresh: the saved-account vault was not updated:', error instanceof Error ? error.message : String(error));
     }
   }
@@ -194,7 +145,6 @@ function commitRenewal(store, input) {
   return { owned: true, commit };
 }
 
-/** authManager.ts mirrorLegacyResourceRefreshToken: only the build's region, only when the file exists. */
 function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegion) {
   if (realm !== buildRegion) return;
   let current;

@@ -13,10 +13,20 @@ export default {
     'imessage-group-add': { about: 'The first group appears immediately after a simulated settings save', data: { imessage: true, groupEdit: 'add' } },
     'imessage-group-replace': { about: 'Editing chat GUIDs removes old group controls and shows new ones', data: { imessage: true, groupEdit: 'replace' } },
     default: { about: 'Feishu shows QR authorization instead of credential fields', data: {} },
+    'feishu-connected': { about: 'The connected Lark channel exposes all three app setup links', data: { connected: true } },
     'feishu-lark': { about: 'Lark switches the authorization service', data: { lark: true } },
     'feishu-narrow': { about: '320px viewport keeps the authorization card scrollable', data: { lark: true }, viewport: { width: 320, height: 700 } },
   },
   async check(page, ui) {
+    if (ui.data.connected) {
+      for (const key of ['permission', 'callback', 'version']) {
+        await page.getByRole('button', { name: await ui.t(`settings.feishuBot.cardSetup.${key}`) }).waitFor();
+      }
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
+      await ui.capture('companion-card-setup');
+      return;
+    }
     if (ui.data.denied) {
       await page.getByText(await ui.t('bots.channels.add.imessage.automationDenied'), { exact: true }).waitFor();
       await ui.capture('imessage-send-permission');
@@ -45,7 +55,6 @@ export default {
     if (ui.data.lark) {
       await dialog.getByRole('radio', { name: await ui.t('settings.feishuBot.services.lark'), exact: true }).click();
     }
-    // 不再出现 App ID / App Secret 手填框, 扫码是唯一入口。
     assert.equal(await dialog.getByLabel(await ui.t('bots.channels.add.feishu.appIdLabel'), { exact: true }).count(), 0);
     assert.equal(await dialog.getByLabel(await ui.t('bots.channels.add.feishu.appSecretLabel'), { exact: true }).count(), 0);
     await dialog.getByRole('button', { name: await ui.t('settings.feishuBot.qr.begin'), exact: true }).click();

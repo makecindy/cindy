@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { sanitizeModelGroupSelection, type ModelGroupDeferredChoice, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { sanitizeModelGroupDeferredChoice, sanitizeTaskEffortLevel, type AppliedModelGroupBinding } from '../model-groups/sessionBindings.js';
-import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
+import { sanitizePendingManualModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import type { ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -39,7 +39,7 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
     if (data?.schema !== 1 || typeof data.revision !== 'string') return null;
     const { kind, revision } = data;
     if (kind === 'manual') {
-      const intent = sanitizePendingRemoteModelChoice(data.intent);
+      const intent = sanitizePendingManualModelChoice(data.intent);
       return intent ? { raw, revision, choice: { kind, intent } } : null;
     }
     if (kind === 'route') {
@@ -71,20 +71,14 @@ function expectedChoiceClause(expected?: string | null) {
     : expected === undefined ? undefined : eq(sessions.pendingModelChoice, expected);
 }
 
-/** Landing a choice changes the runtime, so it only happens on an active task. */
 export function sessionChoicePredicate(sessionId: string, expected?: string | null) {
   return and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), expectedChoiceClause(expected));
 }
 
-/**
- * A choice the user stages for the next send also belongs to an archived task: that send
- * restores the task before it applies the choice. Deleted tasks never keep one.
- */
 function stagedSessionChoicePredicate(sessionId: string, expected?: string | null) {
   return and(eq(sessions.id, sessionId), inArray(sessions.status, ['active', 'archived']), expectedChoiceClause(expected));
 }
 
-// This value and its matching predicate go into the same UPDATE as the runtime route.
 export function landedModelChoice(commit: SessionModelChoiceCommit): string {
   const current = parseSessionModelChoice(commit.expected);
   assertModelChoiceCurrent(current !== null && current.choice.kind !== 'applied');
@@ -122,8 +116,6 @@ export async function finalizeAppliedSessionModelChoice(
 }
 
 export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'>) {
-  // Only on a failed update: a missing task or a task that must be restored first is not
-  // "the selection changed", and reporting it as a Harness switch misleads the user.
   const assertUpdated = async (sessionId: string, updated: boolean, landing: boolean) => {
     if (updated) return;
     const [row] = await db().drizzle.select({ status: sessions.status }).from(sessions)
@@ -134,6 +126,18 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
     }
     assertModelChoiceCurrent(false);
   };
+  const replaceChoice = async (
+    client: Pick<DbClient, 'drizzle'>, sessionId: string, expected: string | null | undefined, next: string | null,
+  ) => {
+    invalidateSessionGetFlight(sessionId);
+    try {
+      const result = await client.drizzle.update(sessions).set({ pendingModelChoice: next })
+        .where(stagedSessionChoicePredicate(sessionId, expected)).run();
+      return result.changes === 1;
+    } finally {
+      invalidateSessionGetFlight(sessionId);
+    }
+  };
   return {
     async read(sessionId: string): Promise<StoredSessionModelChoice | null> {
       const [row] = await db().drizzle.select({ raw: sessions.pendingModelChoice }).from(sessions)
@@ -141,18 +145,13 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       return parseSessionModelChoice(row?.raw ?? null);
     },
     async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
-      const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
+      const intent = choice.kind === 'manual' ? sanitizePendingManualModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
-      const raw = encode(intent ? { kind: 'manual', intent } : choice);
-      invalidateSessionGetFlight(sessionId);
-      let result: { changes: number };
-      try {
-        result = await db().drizzle.update(sessions).set({ pendingModelChoice: raw })
-          .where(stagedSessionChoicePredicate(sessionId, expected)).run();
-      } finally {
-        invalidateSessionGetFlight(sessionId);
-      }
-      await assertUpdated(sessionId, result.changes === 1, false);
+      const blocked = intent?.blockedLocalInputClientId && choice.kind === 'manual'
+        && expected && choice.intent.persistedModelChoice === expected ? parseSessionModelChoice(expected) : null;
+      const raw = encode(intent ? { kind: 'manual', intent } : choice,
+        blocked?.choice.kind === 'manual' ? blocked.revision : undefined);
+      await assertUpdated(sessionId, await replaceChoice(db(), sessionId, expected, raw), false);
       return raw;
     },
     async commit(sessionId: string, commit: SessionModelChoiceCommit) {
@@ -166,16 +165,17 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       }
       await assertUpdated(sessionId, result.changes === 1, true);
     },
-    async clear(sessionId: string, expected: string): Promise<boolean> {
-      invalidateSessionGetFlight(sessionId);
-      let result: { changes: number };
+    async clear(sessionId: string, expected: string, publish?: () => boolean): Promise<boolean> {
+      const client = db();
+      if (!await replaceChoice(client, sessionId, expected, null)) return false;
+      if (!publish) return true;
+      let published = false;
       try {
-        result = await db().drizzle.update(sessions).set({ pendingModelChoice: null })
-          .where(stagedSessionChoicePredicate(sessionId, expected)).run();
+        published = publish();
+        return published;
       } finally {
-        invalidateSessionGetFlight(sessionId);
+        if (!published) await replaceChoice(client, sessionId, null, expected);
       }
-      return result.changes === 1;
     },
   };
 }

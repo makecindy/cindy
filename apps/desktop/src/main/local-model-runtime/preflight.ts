@@ -10,7 +10,6 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
 import { assertManagedLlamaCppProvider } from './managedLlamaCppProvider.js';
 import { getManagedLlamaCppService } from './llamaCppService.js';
 
-/** A cold Ollama start can take well over 15s; a send waits instead of failing early. */
 export const OLLAMA_SESSION_START_TIMEOUT_MS = 120_000;
 
 function cindyUserDataDir(explicit?: string): string | undefined {
@@ -26,9 +25,7 @@ export async function ensureManagedOllamaReadyForSession(opts: {
   providerId?: string | null;
   remoteHostId?: string | null;
   userDataDir?: string;
-  /** Existing turns only restore a stopped service; they do not apply pending presets. */
   onlyIfStopped?: boolean;
-  /** Cancels this caller's Ollama readiness wait, not the shared service process. */
   signal?: AbortSignal;
 }): Promise<void> {
   if (opts.remoteHostId) return;

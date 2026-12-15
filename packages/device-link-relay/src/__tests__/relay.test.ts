@@ -1,17 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`initializeRelay` + `startRelayServer` 起真实的本机 HTTP/WebSocket 服务,
- *   用真实 ws 客户端与 fetch 断言设备能看到的协议结果(hello-ack、转发帧、relay-error、关闭码、
- *   REST 状态码与响应体、持久化后的凭证与名字)。
- * - Bug/规则依据:docs/self-hosted-relay-plan.md §5.2、§6(线协议必须与官方 relay 对齐,客户端才能
- *   不改协议直接连);§8 安全(凭证认证、加入码一次性、用户才能管理、媒体签名地址)。
- * - 现有覆盖缺口:新包,此前没有中转服务端实现;scripts/device-link/relayFixture.ts 只是测试用假中转。
- *   agent-net 数据报转发(docs/agent-net-plan.md 第 7 步)默认关闭,关闭时 `/relay/info` 与升级路径必须和以前一样。
- * - 最小失败输入:每条用例各对应一个结果分支,例如伪造 src、重复使用加入码、成员调用管理接口、
- *   篡改媒体签名、上传超过声明大小、同意时附的证书不是发给申请里那把公钥、加入链接里的所有者公钥与中转不符。
- * - tier:unit。只用本机回环端口与临时目录,无外部服务;过期用注入时钟,不做真实等待。
- * - 实测耗时:见 PR 描述(单文件本机运行)。
- */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -135,19 +121,16 @@ async function api(
   return { status: res.status, json: text ? JSON.parse(text) : null };
 }
 
-/** 新设备的签名公钥与配对证明(加入申请必带)。 */
 function deviceKeys(h: Harness, deviceId: string) {
   const key = createRelaySigningKey(crypto);
   const proof = computeRelayPairProof(crypto, createRelayPairSecret(crypto), { relayId: h.relayId, deviceId, publicKey: key.publicKey });
   return { publicKey: key.publicKey, proof };
 }
 
-/** 用户为申请里的公钥签发成员证书。 */
 function memberCert(h: Harness, deviceId: string, publicKey: string) {
   return issueRelayDeviceCert(crypto, h.ownerKey.seed, { relayId: h.relayId, deviceId, publicKey, role: 'member', issuedAt: 2 });
 }
 
-/** 走完整加入流程,返回新设备的凭证。 */
 async function pair(h: Harness, deviceId: string): Promise<string> {
   const code = await api(h.base, 'POST', '/api/device-link/relay/admin/join-codes', { credential: h.ownerCredential });
   const keys = deviceKeys(h, deviceId);
@@ -235,7 +218,6 @@ function upgradeStatus(base: string, authorization?: string): Promise<number> {
   });
 }
 
-/** 原始请求目标不会被 fetch/URL 预先校验,复现 Node HTTP parser 会放行的坏绝对地址。 */
 function rawRequest(port: number, upgrade = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = connectTcp({ host: '127.0.0.1', port }, () => {
@@ -250,8 +232,6 @@ function rawRequest(port: number, upgrade = false): Promise<string> {
 }
 
 describe('device-link relay wire contract', () => {
-  // Unit: the real eturnal 1.12.3 'password' command produced this vector
-  // for a public fixture key. API-shape tests cannot detect an incompatible MAC.
   it('issues the password accepted by the pinned eturnal TURN REST verifier', () => {
     const result = turnIceConfig('turns:relay.example.test:443?transport=tcp',
       'interop-fixture-key', 'test-device', Date.UTC(2030, 0, 1));
@@ -260,9 +240,6 @@ describe('device-link relay wire contract', () => {
       credential: 'e601L2VheqM4W5GgQvXRAnhtXfg=',
     });
   });
-  // V1 media used to return 404 even for an authenticated owner. Exercise the
-  // real HTTP route and client parser, including readiness and device removal.
-  // Unit, same disposable relay fixture as the other wire-contract tests.
   it('issues scoped ICE tickets to paired devices only after media is ready', async () => {
     let ready = false;
     const endpoint = 'turns:relay.example.test:443?transport=tcp';
@@ -278,14 +255,11 @@ describe('device-link relay wire contract', () => {
     expect(entries[0].urls.some(url => url.startsWith('stun:'))).toBe(true);
     expect(entries[0].credential).not.toBe(owner.json.iceServers[0].credential);
     expect((await get(member)).json).toEqual(viewer.json);
-    // Main's per-peer video lookup adds a query to the same route; it must get the same ticket.
     expect((await api(h.base, 'GET', remoteDesktopVideoIcePath('test-device'), { credential: member })).json)
       .toEqual(viewer.json);
     await api(h.base, 'DELETE', '/api/device-link/devices/media-viewer', { credential: h.ownerCredential });
     expect((await get(member)).status).toBe(401);
   });
-  // Loopback: the peer query is part of the existing authenticated ICE route. The
-  // ungrouped relay has no TURN provisioning or reason to change its wire.
   it('authenticates the peer-scoped ICE route and retains its deliberate 404 fallback', async () => {
     const h = await setup();
     const route = remoteDesktopVideoIcePath('peer+/=');
@@ -296,15 +270,12 @@ describe('device-link relay wire contract', () => {
       throw Object.assign(new Error('API response'), { status: response.status });
     });
     expect(selectDesktopAnswerIce(configured).kind).toBe('stun');
-    // Self-hosted relay has no TURN; even a manual 'relay' request stays on 'all' instead of deadlocking.
     expect(selectDesktopAnswerIce(configured, undefined, 'relay')).toMatchObject({
       kind: 'stun',
       iceTransportPolicy: 'all',
       hasTurn: false,
     });
   });
-  // 上传开始时签名 URL 被消费,但流仍持有声明大小的配额;过期也不能让并发上传绕过总量。
-  // 生产 MediaStore 入口 + 真实文件/流,仅响应对象为桩,无网络与真实等待。tier: unit。
   it('keeps in-flight uploads in the storage quota until completion or failure', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-relay-quota-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -332,8 +303,6 @@ describe('device-link relay wire contract', () => {
     expect(store.stats).toEqual({ usedBytes: 0, reservedBytes: 0 });
     expect(() => store.presignPut(input, 'http://relay.invalid')).not.toThrow();
   });
-  // 同 key 并发 DELETE / sweep 不能重复释放额度；保留对象仍须计入总量。
-  // 两个真实上传各100字节，总量200；并发删其中一个后，新的200字节上传必须拒绝。tier: unit。
   it('releases an object quota once when deletes overlap the expiry sweep', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-relay-delete-quota-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -361,8 +330,6 @@ describe('device-link relay wire contract', () => {
     expect(() => store.presignPut({ size: 100, ext: 'bin', contentType: 'application/octet-stream' }, base)).not.toThrow();
   });
 
-  // 公网入口的畸形 request-target 曾在鉴权前抛出未捕获异常；必须回400且仍能处理正常请求。
-  // 覆盖生产 HTTP、WS upgrade 与 ACME HTTP 回调，复用现有回环fixture，tier: unit。
   it('rejects malformed HTTP targets on relay, WebSocket and ACME ports without stopping the servers', async () => {
     const h = await setup();
     expect(await rawRequest(h.handle.port)).toMatch(/^HTTP\/1\.1 400 /);
@@ -377,7 +344,6 @@ describe('device-link relay wire contract', () => {
   });
   it('authenticates with CindyRelay credentials only and binds identity to the credential', async () => {
     const h = await setup();
-    // 没有凭证、凭证错误、用 Bearer 方案(可能是误发的账号 token)都在升级阶段 401。
     expect(await upgradeStatus(h.base)).toBe(401);
     expect(await upgradeStatus(h.base, `CindyRelay ${'x'.repeat(43)}`)).toBe(401);
     expect(await upgradeStatus(h.base, `Bearer ${h.ownerCredential}`)).toBe(401);
@@ -390,7 +356,6 @@ describe('device-link relay wire contract', () => {
       userId: OWNER_USER,
       capabilities: [],
     });
-    // REST 401 用专属错误码,不能是会触发 Desktop 刷新/登出 Cindy 账号的 UNAUTHORIZED 等。
     const rest = await api(h.base, 'GET', '/api/device-link/devices', { credential: 'y'.repeat(43) });
     expect(rest.status).toBe(401);
     expect(rest.json.error.code).toBe('RELAY_CREDENTIAL_INVALID');
@@ -407,11 +372,8 @@ describe('device-link relay wire contract', () => {
     const delivered = await host.waitFor((env) => env.kind === 'invoke' && env.id === 'req-1');
     expect(delivered.src).toBe('phone-1');
     expect(delivered.payload).toEqual({ channel: 'x', args: [] });
-    // 设备签名原样交给收件设备核对。
     expect((delivered as Envelope & { auth?: unknown }).auth).toEqual(auth);
 
-    // Unit: the optional remote-desktop op is business data, so deployed
-    // relay routing must preserve it and its boolean reply without an op allowlist.
     const editablePayload = {
       channel: 'device-link:remote-desktop:v1',
       args: [{ op: 'editableClick', lease: 'desktop-lease', sequence: 7 }],
@@ -427,8 +389,6 @@ describe('device-link relay wire contract', () => {
       expect(response.payload).toEqual({ ok: true, result: { editable } });
     }
 
-    // Remote recommendation protocol regression (unit): old/new response shapes
-    // must survive the real self-hosted relay; the prior test only sent requests.
     for (const [index, result] of [
       { prompt: null }, { prompt: null, retryable: true }, { prompt: 'Recovered recommendation' },
     ].entries()) {
@@ -441,7 +401,6 @@ describe('device-link relay wire contract', () => {
 
     const cases: Array<{ frame: Record<string, unknown>; code: string }> = [
       { frame: { v: 1, kind: 'invoke', id: 'req-2', dst: 'nobody', payload: {} }, code: 'DEVICE_OFFLINE' },
-      // 手机没开「允许被控」:控制类帧被拒,回程帧照常送达。
       { frame: { v: 1, kind: 'link-open', id: 'req-3', dst: 'phone-1', payload: {} }, code: 'REMOTE_DISABLED' },
       {
         frame: { v: 1, kind: 'invoke', id: 'req-4', dst: OWNER_DEVICE, sharedTask: { taskId: 't' }, payload: {} },
@@ -472,8 +431,6 @@ describe('device-link relay wire contract', () => {
 });
 
 describe('pairing and administration', () => {
-  // PR #7776：Nginx 后的来源必须按真实客户端隔离；默认不信任代理头，非法链不能绕过限流。
-  // 真实 startRelayServer + HTTP 入口，20 次无效申请后另一来源用合法加入码，旧实现会误拦为 429。
   it.each([
     [true, '203.0.113.20', '203.0.113.21', 200, undefined],
     [false, '203.0.113.20', '203.0.113.21', 429, undefined],
@@ -481,7 +438,6 @@ describe('pairing and administration', () => {
     [true, '203.0.113.20', '203.0.113.21', 429, '198.51.100.2'],
   ] as const)('isolates pairing sources only for explicit trusted proxies (%s, %s, %s, %s, peer=%s)', async (trustProxyHeaders, attacker, visitor, expected, peer) => {
     const h = await setup({ trustProxyHeaders });
-    // 保留真实 HTTP 处理，仅替换传输层报告的 peer，证明非回环来源不能自报代理头。
     if (peer) {
       const transport = Socket.prototype as unknown as { _getpeername(): { address: string } };
       vi.spyOn(transport, '_getpeername').mockReturnValue({ address: peer });
@@ -505,7 +461,6 @@ describe('pairing and administration', () => {
     const keys = deviceKeys(h, 'laptop-2');
     const request = { code, deviceId: 'laptop-2', deviceName: 'Laptop', platform: 'win32', appVersion: '1.0.0', ...keys };
 
-    // 账号不一致被拒,但加入码保留给正确的设备。
     const wrongAccount = await api(h.base, 'POST', '/api/device-link/relay/pair', { body: { ...request, accountUserId: 'someone-else' } });
     expect(wrongAccount.json.error.code).toBe('ACCOUNT_MISMATCH');
     const submitted = await api(h.base, 'POST', '/api/device-link/relay/pair', { body: { ...request, accountUserId: OWNER_USER } });
@@ -521,7 +476,6 @@ describe('pairing and administration', () => {
 
     const pending = await api(h.base, 'GET', '/api/device-link/relay/admin/pair-requests', { credential: h.ownerCredential });
     expect(pending.json.requests).toMatchObject([{ deviceId: 'laptop-2', verifyCode: submitted.json.verifyCode, ...keys }]);
-    // 同意必须附用户为申请里这把公钥签发的证书:没有证书、证书发给别的公钥都不算同意。
     const approvePath = `/api/device-link/relay/admin/pair-requests/${submitted.json.requestId}/approve`;
     expect((await api(h.base, 'POST', approvePath, { credential: h.ownerCredential, body: {} })).status).toBe(400);
     const otherKey = createRelaySigningKey(crypto).publicKey;
@@ -533,7 +487,6 @@ describe('pairing and administration', () => {
     const approved = await api(h.base, 'GET', pollPath, { headers: pollHeaders });
     expect(approved.json.status).toBe('approved');
     expect(approved.json.cert).toMatchObject({ deviceId: 'laptop-2', publicKey: keys.publicKey, role: 'member' });
-    // 凭证只给一次。
     expect((await api(h.base, 'GET', pollPath, { headers: pollHeaders })).json).toEqual({ status: 'expired' });
     const devices = await api(h.base, 'GET', '/api/device-link/devices', { credential: approved.json.credential });
     expect(devices.json.devices.map((d: { deviceId: string; isSelf: boolean }) => [d.deviceId, d.isSelf])).toEqual([
@@ -584,7 +537,6 @@ describe('pairing and administration', () => {
     expect(removed.json).toEqual({ deviceId: 'member-b', deleted: true });
     expect((await socketB.closed).code).toBe(4410);
     expect(await upgradeStatus(h.base, `CindyRelay ${memberB}`)).toBe(401);
-    // 成员可以让自己退出。
     expect((await api(h.base, 'DELETE', '/api/device-link/devices/member-a', { credential: memberA })).status).toBe(200);
   });
 
@@ -609,7 +561,6 @@ describe('joining through the shared client helpers (Desktop / Mobile path)', ()
     return parseRelayJoinLink(buildRelayJoinLink({ baseUrl: h.base, code, ownerPublicKey, pairSecret, app: 'cindycn' }))!;
   }
 
-  /** 所有者电脑的同意动作:签发证书并同意。 */
   async function approveAsOwner(h: Harness, requestId: string, deviceId: string) {
     const pending = await api(h.base, 'GET', '/api/device-link/relay/admin/pair-requests', { credential: h.ownerCredential });
     const request = pending.json.requests.find((r: { requestId: string }) => r.requestId === requestId);
@@ -647,14 +598,12 @@ describe('joining through the shared client helpers (Desktop / Mobile path)', ()
     await expect(declinedWait).rejects.toBeInstanceOf(RelayJoinError);
     await expect(declinedWait).rejects.toMatchObject({ code: 'REJECTED' });
 
-    // 用户停用中转:成员收到 4410(客户端据此停止重连并提示「中转已停用」)。
     const member = await connect(h, result.credential, false);
     await h.handle.close({ retire: true });
     expect((await member.closed).code).toBe(4410);
   });
 
   it('refuses a certificate from an owner other than the one in the join link', async () => {
-    // 链接里的所有者公钥与中转实际的用户不符(例如中转被换成别人的):证书核对失败,不能加入。
     const h = await setup();
     const info = await fetchRelayInfo(relayFetch, h.base);
     const link = await joinLink(h, createRelaySigningKey(crypto).publicKey);
@@ -677,8 +626,6 @@ describe('joining through the shared client helpers (Desktop / Mobile path)', ()
 });
 
 describe('media relay', () => {
-  // #7722：反向代理内部 Host 是回环地址，对外 HTTPS 地址必须用于上传和下载签名链接。
-  // 真实服务及媒体读写，代理仅将签名 URL 的路径/查询转发至回环端口，不信任客户端代理头。
   it('uses the configured public address for signed uploads, downloads and byte ranges', async () => {
     const publicUrl = 'https://relay.home.example/relay';
     const h = await setup({ publicUrl });
@@ -700,7 +647,6 @@ describe('media relay', () => {
       body: bytes,
     });
     expect(uploaded.status).toBe(200);
-    // 签名地址只能上传一次。
     expect((await proxyFetch(put.json.putUrl, { method: 'PUT', body: bytes })).status).toBe(409);
 
     const get = await api(h.base, 'POST', '/api/device-link/media/presign-get', {
@@ -738,7 +684,6 @@ describe('media relay', () => {
   });
 });
 
-/** agent-net 数据报帧:`[1][设备号长度][设备号][长度 2,大端][数据报]…`,线协议见 src/agentNet.ts。 */
 function agentNetFrame(deviceId: string, datagrams: Buffer[]): Buffer {
   const id = Buffer.from(deviceId, 'utf8');
   const parts = datagrams.flatMap((datagram) => [Buffer.from([datagram.length >> 8, datagram.length & 0xff]), datagram]);
@@ -811,10 +756,8 @@ describe('agent-net datagram relay (experimental)', () => {
     const phone = await openAgentNet(h, member);
     const batch = [Buffer.from([0xa0, 1, 2, 3]), Buffer.alloc(1400, 7)];
     owner.ws.send(agentNetFrame('member-phone', batch));
-    // 收到的帧里设备号换成了发件设备,数据报原样。
     expect(await phone.next()).toEqual(agentNetFrame(OWNER_DEVICE, batch));
 
-    // 发给不在线的设备、发给自己、文本帧、格式不对的帧都直接丢掉,不回错误、不断开。
     phone.ws.send(agentNetFrame('nobody', [Buffer.from([1])]));
     phone.ws.send(agentNetFrame('member-phone', [Buffer.from([1])]));
     phone.ws.send('{"kind":"push"}');
@@ -823,7 +766,6 @@ describe('agent-net datagram relay (experimental)', () => {
     expect(await owner.next()).toEqual(agentNetFrame('member-phone', [Buffer.from([9, 9])]));
     expect(phone.frames).toEqual([]);
 
-    // 同一台设备再连一条,旧的被顶掉,之后的帧送到新的那条。
     const again = await openAgentNet(h, member);
     expect(await phone.closed).toBe(4409);
     owner.ws.send(agentNetFrame('member-phone', [Buffer.from([5])]));
@@ -840,8 +782,6 @@ describe('agent-net datagram relay (experimental)', () => {
     expect(await agentNetUpgradeStatus(h.base, `CindyRelay ${member}`)).toBe(401);
   });
 
-  // 测试价值：验证自建 Device Link 中转同步透传可选 remoteDesktopEnabled（hello、presence-set、
-  // presence-changed、GET /devices），且旧端省略时不伪造 false（protocol-compatibility.md）。tier: unit。
   it('forwards optional remoteDesktopEnabled in presence and /devices while omitting it for legacy clients', async () => {
     const h = await setup();
     const member = await pair(h, 'member-desktop');

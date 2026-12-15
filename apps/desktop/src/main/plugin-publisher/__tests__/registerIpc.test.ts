@@ -40,6 +40,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../host.js', () => ({
   startInstalledPluginPublish: startInstalledMock,
+  readOwnedPublisherTransfer: snapshotForOwnerMock,
   getPluginPublisherConfirmBridge: vi.fn(() => ({ resolve: confirmResolveMock })),
   getPluginPublisherOrchestrator: vi.fn(() => ({
     snapshotForOwner: snapshotForOwnerMock,
@@ -75,8 +76,6 @@ beforeEach(() => {
 });
 
 describe('plugin-publisher IPC owner boundary', () => {
-  // #1541 reopens UI publishing to the organization. The renderer may only name an installed
-  // plugin: a file path (forgeable by an XSS) must never reach the publisher.
   it('starts UI publishing from an installed plugin and never accepts a file path', async () => {
     const sender = { id: 9 };
     await expect(handler('plugin-publisher:start-installed')({ sender }, { instanceId: 'local/demo' }))
@@ -121,13 +120,10 @@ describe('plugin-publisher IPC owner boundary', () => {
   it('hides status and cancel while the app-session boundary is pending', () => {
     boundaryPendingMock.mockReturnValue(true);
 
-    expect(handler('plugin-publisher:status')(event, 'transfer-1')).toEqual({
-      progress: null,
-    });
+    expect(() => handler('plugin-publisher:status')(event, 'transfer-1')).toThrow(/account changed/i);
     expect(handler('plugin-publisher:cancel')(event, 'transfer-1')).toEqual({
       cancelled: false,
     });
-    // Excludes checking a transfer before the account boundary settles.
     expect(snapshotForOwnerMock).not.toHaveBeenCalled();
     expect(cancelForOwnerMock).not.toHaveBeenCalled();
   });

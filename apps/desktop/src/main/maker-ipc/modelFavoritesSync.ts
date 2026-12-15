@@ -30,7 +30,6 @@ import {
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-/** Favorites plus the renderer-owned recently used list, both newest/display order. */
 export interface HostModelPreferences {
   favorites: RemoteModelFavorite[];
   recents: RecentModelHostItem[];
@@ -39,7 +38,6 @@ type FavoritesHostRequest = (mutation?: unknown, options?: { recents?: true }) =
   Promise<{ items: RemoteModelFavorite[]; recents?: RecentModelHostItem[] }>;
 let hostRequest: FavoritesHostRequest | null = null;
 
-/** Recents are a short renderer list (20 kept); anything larger is a malformed reply. */
 function parseRecentModels(value: unknown): RecentModelHostItem[] {
   if (!Array.isArray(value) || value.length > 64) throw new Error('Invalid recents snapshot');
   return value.map((item) => {
@@ -48,11 +46,6 @@ function parseRecentModels(value: unknown): RecentModelHostItem[] {
   });
 }
 
-/**
- * Main-side callers (plugin `/model-preferences`) reuse the same owner-fenced bridge as
- * device-link; errors carry the same IPC codes. Throws DEVICE_LINK_UNAVAILABLE before
- * registration.
- */
 export async function readHostModelPreferences(): Promise<HostModelPreferences> {
   if (!hostRequest) throwIpcError('DEVICE_LINK_UNAVAILABLE', 'Favorites host not ready');
   const reply = await hostRequest(undefined, { recents: true });
@@ -62,14 +55,11 @@ export async function applyHostModelFavorite(mutation: ModelFavoriteMutation): P
   if (!hostRequest) throwIpcError('DEVICE_LINK_UNAVAILABLE', 'Favorites host not ready');
   return (await hostRequest(mutation)).items;
 }
-/** Cloud settings: reads, or applies one mutation, over the same host bridge. */
 export async function requestModelFavorites(mutation?: unknown): Promise<RemoteModelFavorite[]> {
   if (!hostRequest) throwIpcError('DEVICE_LINK_UNAVAILABLE', 'Favorites host not ready');
   return (await hostRequest(mutation)).items;
 }
 
-/** The existing renderer store is authoritative. Dispatch once to ONE owner-fenced
- * app window and acknowledge persisted results, never maintain a second database. */
 export function registerModelFavoritesSync(
   broadcast: (channel: string, payload: unknown) => void,
 ): void {

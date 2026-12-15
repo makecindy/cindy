@@ -1,11 +1,7 @@
-/**
- * Lightweight quota observation & capacity estimate queries for local subscriptions.
- *
- * Kept intentionally free of pricing/catalog/override-store imports so account pool runtimes
- * (`subscription-accounts/runtime.ts`, `plugin-engine-accounts/runtime.ts`, `quota-overview/service.ts`)
- * stay decoupled from model-pricing modules.
- */
+import { randomUUID } from 'node:crypto';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   effectivePluginWindowMinutes,
@@ -26,6 +22,8 @@ import {
   createWarmingCapacityEstimate,
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
+  type CodexCapacitySource,
+  type GoogleCapacityPlan,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   isXaiWeeklyUsageCurrent,
@@ -47,6 +45,7 @@ const WEEK_MINUTES = 10_080;
 const FIVE_HOUR_MINUTES = 300;
 
 export interface LiveCapacityWindow {
+  quotaSource?: CodexCapacitySource;
   poolKey: string;
   poolLabel?: string;
   windowMinutes: number;
@@ -84,11 +83,7 @@ const defaultStore = new SubscriptionCapacityStore();
 let cachedPluginWindowsOwner = '';
 const latestPluginWindowsByAccount = new Map<string, readonly PluginQuotaWindow[]>();
 
-/** Local foreground turns. A quota snapshot that arrives while a turn runs on the same account, or
- * after it ends but before its usage is recorded, must not book the turn's own consumption as
- * external usage: it holds the baseline until the turn is recorded. */
 const CAPACITY_TURN_IN_FLIGHT_TTL_MS = 4 * 60 * 60_000;
-/** Turn usage is recorded asynchronously after the turn ends (model and price lookups). */
 const CAPACITY_TURN_SETTLE_MS = 2 * 60_000;
 
 interface InFlightCapacityTurn {
@@ -99,6 +94,8 @@ interface InFlightCapacityTurn {
   startedAtMs: number;
   generation: number;
   pendingBookings: number;
+  bookedThroughMs?: number;
+  bookingSpanStartMs?: number;
   finalReceived: boolean;
   settleByMs?: number;
   settledScope?: string | null;
@@ -110,6 +107,7 @@ interface CapacitySessionTurns {
 }
 
 let inFlightTurnsOwner = '';
+let inFlightTurnTrackerId = randomUUID();
 const inFlightTurnBySession = new Map<string, CapacitySessionTurns>();
 
 function capacityTurnFamily(
@@ -118,7 +116,6 @@ function capacityTurnFamily(
   agentKind: string | null | undefined,
 ): string | null {
   const id = providerId?.trim();
-  // An ACP engine signs in on its own: only a plugin engine's accounts are its to spend.
   if (agentKind === 'acp' && !(id && parsePluginEngineProviderId(id))) return null;
   if (id) {
     const pluginRef = parsePluginEngineProviderId(id);
@@ -132,16 +129,11 @@ function capacityTurnFamily(
   if (id && id !== 'xd') return null;
   if (model?.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
   if (model?.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model)) return 'xai';
-  // 默认路由没有显式供应商：与轮次落账的缺省一致，Claude 记 'anthropic'，Codex 走隐式订阅池。
   if (agentKind === 'claude-code') return 'claude';
   if (agentKind === 'codex') return 'codex';
   return null;
 }
 
-/**
- * The account an in-flight turn will be recorded against, resolved as the turn-usage recorders do:
- * the provider route is captured at turn start; unresolved accounts hold their family.
- */
 function inFlightTurnAccountScope(sessionId: string, turn: InFlightCapacityTurn): string | null | undefined {
   const model = turn.model ?? '';
   try {
@@ -163,19 +155,17 @@ function currentInFlightTurns(nowMs = Date.now()): Map<string, CapacitySessionTu
   try {
     owner = activeOwnerScopeKey();
   } catch {
-    // Without a configured owner there is nothing to scope the markers to; hold no baseline.
     return null;
   }
   if (owner !== inFlightTurnsOwner) {
     inFlightTurnsOwner = owner;
+    inFlightTurnTrackerId = randomUUID();
     inFlightTurnBySession.clear();
   }
-  // A turn whose end event was missed, or whose usage is never recorded, must not hold the
-  // baseline forever.
   for (const [sessionId, turns] of inFlightTurnBySession) {
     for (const turn of turns.held) {
       if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS
-        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs)) {
+        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs && turn.pendingBookings <= 0)) {
         removeCapacityTurn(turns, turn);
       }
     }
@@ -184,7 +174,6 @@ function currentInFlightTurns(nowMs = Date.now()): Map<string, CapacitySessionTu
   return inFlightTurnBySession;
 }
 
-/** A foreground local turn started for this session's provider. */
 export function markLocalCapacityTurnInFlight(
   sessionId: string | null | undefined,
   providerId: string | null | undefined,
@@ -252,19 +241,19 @@ function boundCapacityTurnSettlement(sessionId: string, turn: InFlightCapacityTu
   turn.settleByMs = Date.now() + CAPACITY_TURN_SETTLE_MS;
 }
 
-/** Idle status and errors bound the wait; neither proves the final usage event has arrived. */
 export function settleLocalCapacityTurn(sessionId: string, generation?: number): void {
   if (generation === undefined) return;
   const turn = capacityTurnForEvent(currentInFlightTurns()?.get(sessionId), generation);
   if (turn) boundCapacityTurnSettlement(sessionId, turn);
 }
 
-/** Capture the exact foreground hold before any async recording or delivery side effects. */
 export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number): (() => void) | undefined {
   if (generation === undefined) return;
   const turns = currentInFlightTurns()?.get(sessionId);
   const turn = capacityTurnForEvent(turns, generation);
   if (!turns || !turn) return;
+  if (turn.pendingBookings === 0) turn.bookingSpanStartMs = turn.bookedThroughMs ?? turn.startedAtMs;
+  turn.bookedThroughMs = Date.now();
   turn.pendingBookings += 1;
   turn.finalReceived ||= final;
   return () => {
@@ -274,24 +263,41 @@ export function beginLocalCapacityBooking(sessionId: string, final: boolean, gen
   };
 }
 
-/** The session closed: nothing of it is in flight any more. */
 export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefined): void {
   if (!sessionId) return;
   currentInFlightTurns()?.delete(sessionId);
 }
 
-function isLocalCapacityTurnInFlight(family: string | null, accountScopeKey: string): boolean {
-  if (!family) return false;
+function capacityTurnUnbookedSinceMs(turn: InFlightCapacityTurn): number {
+  return turn.pendingBookings > 0 && turn.bookingSpanStartMs !== undefined
+    ? turn.bookingSpanStartMs
+    : turn.bookedThroughMs ?? turn.startedAtMs;
+}
+
+export function localCapacityBookingSpanStartMs(sessionId: string): number | undefined {
+  let spanStartMs: number | undefined;
+  for (const turn of currentInFlightTurns()?.get(sessionId)?.held ?? []) {
+    if (turn.pendingBookings <= 0 || turn.bookingSpanStartMs === undefined) continue;
+    spanStartMs = spanStartMs === undefined ? turn.bookingSpanStartMs : Math.min(spanStartMs, turn.bookingSpanStartMs);
+  }
+  return spanStartMs;
+}
+
+function localCapacityTurnsUnbookedSinceMs(family: string | null, accountScopeKey: string): number | null {
+  if (!family) return null;
   const turns = currentInFlightTurns();
-  if (!turns) return false;
+  if (!turns) return null;
+  let unbookedSinceMs: number | null = null;
   for (const [sessionId, sessionTurns] of turns) {
     for (const turn of sessionTurns.held) {
       if (turn.family !== family) continue;
       const scope = turn.settledScope !== undefined ? turn.settledScope : inFlightTurnAccountScope(sessionId, turn);
-      if (scope === null || scope === accountScopeKey) return true;
+      if (scope !== null && scope !== accountScopeKey) continue;
+      const sinceMs = capacityTurnUnbookedSinceMs(turn);
+      unbookedSinceMs = unbookedSinceMs === null ? sinceMs : Math.min(unbookedSinceMs, sinceMs);
     }
   }
-  return false;
+  return unbookedSinceMs;
 }
 
 function ensurePluginWindowsOwner(): void {
@@ -306,6 +312,14 @@ export function getSubscriptionCapacityStore(): SubscriptionCapacityStore {
   return defaultStore;
 }
 
+function isAntigravityPluginCapacityScope(scopeKey: string): boolean {
+  if (!scopeKey.startsWith('plugin:')) return false;
+  const rest = scopeKey.slice('plugin:'.length);
+  const lastColon = rest.lastIndexOf(':');
+  if (lastColon <= 0) return false;
+  return isAntigravityProviderId(`acp-plugin:${rest.slice(0, lastColon)}`);
+}
+
 export function resolveObservedPluginCapacityPool(
   scopeKey: string,
   model: string,
@@ -316,7 +330,11 @@ export function resolveObservedPluginCapacityPool(
   if (!cached) return undefined;
   const live = livePluginCapacityWindows(cached, nowMs);
   const pools = pluginCapacityWindows(live);
-  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, { strictModelMatch: true });
+  const selected = selectPluginWindowsForModel(cached, { id: model }, nowMs, {
+    strictModelMatch: true,
+    includeExpired: false,
+    ...(isAntigravityPluginCapacityScope(scopeKey) ? { knownMultiPool: true } : {}),
+  });
   if (selected.windows.length === 0) return null;
   const groupKey = selected.groupName ? capacityGroupPoolKey(selected.groupName) : null;
   const pool = pools.length === 1 ? pools[0] : pools.find((entry) => entry.poolKey === groupKey);
@@ -368,11 +386,6 @@ export function resolveLocalPluginAccountId(
   return 'default';
 }
 
-/**
- * The account a task on this provider runs on: its pool binding, else the provider's own account.
- * A pooled task is always bound once it starts (subscription-accounts/agent.ts); one without a
- * binding started on the provider's own sign-in, outside the pool.
- */
 export function resolveLocalSubscriptionAccountId(
   poolRef: SubscriptionPoolProviderRef,
   sessionId?: string | null,
@@ -395,11 +408,6 @@ export type CapacityTurnAccount =
   | { family: 'codex'; accountScopeKey: string; accountId: string; providerId: string; ownAccount: string }
   | { family: 'claude' | 'xai'; accountScopeKey: string };
 
-/**
- * The local subscription account a turn on this route spends: undefined when the route spends no
- * local subscription, null when it does but the account cannot be told apart. Turn recording and
- * in-flight holds both go through here, so a hold covers exactly the account a turn is booked to.
- */
 export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTurnAccount | null | undefined {
   const providerId = route.providerId?.trim() || null;
   const model = route.model?.trim() || '';
@@ -418,13 +426,10 @@ export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTu
         }
       : null;
   }
-  // An ACP engine signs in on its own; a non-plugin provider on its session (e.g. after the task
-  // switched agents) is not the account it spent.
   if (route.agentKind === 'acp') return undefined;
 
   const poolRef = resolveSubscriptionPoolProvider(providerId);
   if (poolRef) {
-    // Paid BYOK Anthropic/OpenAI API-key turns must never pollute subscription pools.
     if (isProviderApi || poolRef.apiKey) return undefined;
     const accountId = resolveLocalSubscriptionAccountId(poolRef, sessionId);
     if (!accountId) return null;
@@ -469,15 +474,17 @@ export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTu
 export function clearClaudeAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  reason?: string,
 ): boolean {
-  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId));
+  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId), reason);
 }
 
 export function clearCodexAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  reason?: string,
 ): boolean {
-  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId));
+  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId), reason);
 }
 
 export function clearPluginEngineAccountCapacity(
@@ -489,7 +496,7 @@ export function clearPluginEngineAccountCapacity(
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   ensurePluginWindowsOwner();
   latestPluginWindowsByAccount.delete(scopeKey);
-  store.clearAccount(scopeKey);
+  store.clearAccount(scopeKey, 'account-removed');
 }
 
 export function clearXaiAccountCapacity(
@@ -497,7 +504,7 @@ export function clearXaiAccountCapacity(
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   if (isAppSessionBoundaryPending()) return;
-  if (store.clearAccount(xaiCapacityAccountKey(providerId))) store.flush();
+  if (store.clearAccount(xaiCapacityAccountKey(providerId), 'usage-snapshot-cleared')) store.flush();
 }
 
 function epochSecondsToMs(value: number | null | undefined): number | null {
@@ -551,12 +558,14 @@ export function extractCodexCapacityWindows(
   const genericBucket = buckets && Object.keys(buckets).length > 0
     ? selectCodexGenericCapacityBucket(codex, null, nowMs)
     : codex;
-  const primaryBucket = genericBucket ?? codex.webSnapshot;
-  const chosen = selectCodexCapacityWindow(genericBucket, nowMs)
-    ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
+  const genericWindow = selectCodexCapacityWindow(genericBucket, nowMs);
+  const primaryBucket = genericWindow ? genericBucket : codex.webSnapshot;
+  const chosen = genericWindow ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
   if (!chosen) return [];
   const { poolKey, windowMinutes, usedPercent, resetsAtMs } = chosen;
-  const out: LiveCapacityWindow[] = [{ poolKey, windowMinutes, usedPercent, resetsAtMs, percentPrecision: 'integer' }];
+  const quotaSource: CodexCapacitySource = !genericWindow || primaryBucket?.source === 'openai-web'
+    ? 'openai-web' : 'codex-app-server';
+  const out: LiveCapacityWindow[] = [{ poolKey, windowMinutes, usedPercent, resetsAtMs, percentPrecision: 'integer', quotaSource }];
   if (options?.includeShort && poolKey !== CAPACITY_FIVE_HOUR_POOL_KEY && primaryBucket) {
     for (const slot of ['primary', 'secondary'] as const) {
       const win = primaryBucket[slot];
@@ -572,6 +581,7 @@ export function extractCodexCapacityWindows(
         windowMinutes: mins,
         usedPercent: win.usedPercent,
         resetsAtMs: shortResetMs,
+        quotaSource,
         percentPrecision: 'integer',
       });
       break;
@@ -608,8 +618,10 @@ function livePluginCapacityWindows(
   windows: readonly PluginQuotaWindow[] | undefined,
   nowMs: number,
 ): PluginQuotaWindow[] {
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return (windows ?? []).filter(
     (row) =>
+      (!hasResolvedModelScopes || row.models?.length !== 0) &&
       typeof row.remainingPercent === 'number' &&
       Number.isFinite(row.remainingPercent) &&
       (row.resetsAt === undefined || row.resetsAt > nowMs),
@@ -643,7 +655,6 @@ function pluginCapacityWindows(
     return null;
   };
 
-  // Readers look an estimate up with the same test (`capacityIsPerQuotaGroup`): keep them in step.
   if (capacityIsPerQuotaGroup(groupNames)) {
     const grouped = new Map<string, { label: string; rows: PluginQuotaWindow[] }>();
     raw.forEach((row, index) => {
@@ -733,7 +744,9 @@ function observeLiveWindows(
   family: string | null = null,
 ): void {
   if (isAppSessionBoundaryPending() || windows.length === 0) return;
-  const localTurnInFlight = isLocalCapacityTurnInFlight(family, accountScopeKey);
+  currentInFlightTurns();
+  const turnTrackerId = inFlightTurnTrackerId;
+  const unbookedSinceMs = localCapacityTurnsUnbookedSinceMs(family, accountScopeKey);
   for (const w of windows) {
     store.observeQuota({
       accountScopeKey,
@@ -743,8 +756,10 @@ function observeLiveWindows(
       resetsAtMs: w.resetsAtMs,
       windowMinutes: w.windowMinutes,
       atMs,
+      ...(w.quotaSource && { quotaSource: w.quotaSource }),
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
-      ...(localTurnInFlight ? { localTurnInFlight } : {}),
+      localTurnTrackerId: turnTrackerId,
+      ...(unbookedSinceMs !== null ? { localTurnInFlight: true, localTurnsUnbookedSinceMs: unbookedSinceMs } : {}),
     });
   }
 }
@@ -799,20 +814,40 @@ export function observeCodexProviderCapacityQuota(
   }
 }
 
+function codexCapacityProviderAccount(providerId: string): string | null {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  return ref ? resolveLocalSubscriptionAccountId(ref) : providerId === 'openai' ? 'default' : null;
+}
+
+export function reconcileCodexProviderCapacityAccount(providerId: string | undefined, accountId: string | null, cachedAccountId: string | null): boolean {
+  if (isAppSessionBoundaryPending()) return false;
+  const id = codexCapacityProviderAccount(providerId ?? 'openai');
+  return !!id && defaultStore.reconcileCodexAccount(codexCapacityAccountKey(id), accountId, cachedAccountId);
+}
+
 export function clearCodexProviderCapacityQuota(
   providerId: string | null | undefined,
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   const effectiveProvider = providerId?.trim() || 'openai';
-  const poolRef = resolveSubscriptionPoolProvider(effectiveProvider);
-  if (poolRef) {
-    const accountId = resolveLocalSubscriptionAccountId(poolRef);
-    if (accountId) clearCodexAccountCapacity(accountId, store);
-    return;
+  const accountId = codexCapacityProviderAccount(effectiveProvider);
+  if (accountId) clearCodexAccountCapacity(accountId, store, 'usage-snapshot-cleared');
+}
+
+export function reconcilePluginCapacityPlan(
+  engineKey: string, accountId: string, email: string, label: string, atMs: number,
+): GoogleCapacityPlan | undefined {
+  if (!isAntigravityProviderId(`acp-plugin:${engineKey}`) || isAppSessionBoundaryPending()) return;
+  const tier = /^(?:google\s+(?:ai\s+)?)?(pro|ultra)$/i.exec(label.trim())?.[1]?.toLowerCase();
+  if (!tier) return;
+  const scope = pluginCapacityAccountKey(engineKey, accountId);
+  const previous = defaultStore.googlePlan(scope);
+  const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs);
+  if (previous && previous !== plan) {
+    ensurePluginWindowsOwner();
+    latestPluginWindowsByAccount.delete(scope);
   }
-  if (effectiveProvider === 'openai') {
-    clearCodexAccountCapacity('default', store);
-  }
+  return plan;
 }
 
 export function observePluginEngineCapacityQuota(
@@ -821,9 +856,14 @@ export function observePluginEngineCapacityQuota(
   usage: GhostHarnessUsage | null | undefined,
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
+  observedPlan?: GoogleCapacityPlan,
 ): void {
   if (isAppSessionBoundaryPending() || !usage) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
+  if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
+    const plan = store.googlePlan(scopeKey);
+    if (plan !== observedPlan || (plan && !(usage.updatedAt > plan.changedAtMs && usage.updatedAt <= nowMs))) return;
+  }
   ensurePluginWindowsOwner();
   if (usage.windows?.length) {
     latestPluginWindowsByAccount.set(scopeKey, usage.windows);
@@ -831,20 +871,14 @@ export function observePluginEngineCapacityQuota(
   observeLiveWindows(
     scopeKey,
     extractPluginCapacityWindows(usage, nowMs, { includeShort: true }),
-    pluginUsageObservedAtMs(usage, nowMs),
+    observedPlan ? usage.updatedAt : pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
   );
 }
 
-/** Older stamps are not trusted as reading times (e.g. a plugin reporting seconds). */
 const PLUGIN_USAGE_MAX_READING_AGE_MS = 24 * 60 * 60_000;
 
-/**
- * Plugins hand back cached readings, so a reading is dated by when its source was checked: one
- * taken before turns that are already recorded is then skipped as lagging instead of being paired
- * with their spend, which it does not reflect yet.
- */
 function pluginUsageObservedAtMs(usage: GhostHarnessUsage, nowMs: number): number {
   const checkedAt = usage.updatedAt;
   return Number.isFinite(checkedAt) && checkedAt > nowMs - PLUGIN_USAGE_MAX_READING_AGE_MS

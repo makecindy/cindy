@@ -1,6 +1,7 @@
 import { SETTINGS_SEARCH_ENTRIES } from '../../../src/renderer/components/settings/settingsSearchCatalog';
 import { SettingsView } from '../../../src/renderer/components/settings/SettingsView';
-import { ctx, mountPage, subscription, forbid } from '../../ui-page/harness';
+import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
+import { ctx, mountPage, registerHost, subscription, forbid } from '../../ui-page/harness';
 import { WallpaperSettingsProvider } from '../../../src/renderer/hooks/useWallpaperSettings';
 import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../../src/shared/subagentModelSettings';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
@@ -25,6 +26,22 @@ const emptyDirectory = { bytes: 0, fileCount: 0 };
 const visibilityWrites: unknown[] = [];
 Object.assign(window, { visibilityWrites });
 
+if (ctx.data.customAuxiliary) {
+  const refresh = beginProvidersRefresh();
+  commitProvidersSnapshot(refresh, {
+    dataOwnerId: refresh.owner.dataOwnerId, ownerGeneration: refresh.owner.generation, providers: [], providerOrder: [],
+  });
+  registerHost({
+    modelGroups: { get: read({ routes: [] }), decisions: read([]) },
+    maker: {
+      auth: { getState: read({ authenticated: false }), onStateChanged: subscription('auth-state'), onLoginProgress: subscription('login-progress') },
+      requestProviderModelsAutoRefresh: read(undefined),
+      auxiliaryModelHealthGet: read({ status: 'ok' }),
+      auxiliaryModelRouteHealthGet: read([]),
+    },
+  });
+}
+
 void mountPage({
   route: `/settings?tab=${ctx.data.routeTab ?? ctx.data.tab}`,
   host: {
@@ -45,7 +62,7 @@ void mountPage({
           : forbid('appearance.setPatch'),
       },
     } : {}),
-    platform: ctx.data.tab === 'agent-island' ? 'darwin' : ctx.platform, osRelease: '24.0.0',
+    platform: ctx.data.tab === 'agent-island' ? 'darwin' : ctx.platform, osRelease: ctx.data.osRelease ?? '24.0.0',
     agentIsland: { getDisplayOptions: read([]) },
     appVersion: '0.0.0', appDisplayVersion: 'UI fixture', supportsBetaUpdateChannel: true,
     taskManagement: { read: read({ enabled: ctx.data.tab === 'storage' || !!ctx.data.archiveEnabled, days: 7 }),
@@ -68,7 +85,7 @@ void mountPage({
     localThemes: { list: read({ success: true, themes: [] }), listSync: () => ({ success: true, themes: [] }) },
     onAuthStateChange: subscription('authState'),
     skillhub: { scan: read({ success: true, skills: [], sources: [] }), onLocalStateChanged: subscription('skills') },
-    appShortcuts: { getState: async () => ({ platform: ctx.platform, overrides: {}, globalFailures: [] }), onChanged: subscription('shortcuts') },
+    appShortcuts: { getState: () => ({ platform: ctx.platform, overrides: ctx.data.awayOverride ? { 'away-guard': { code: 'KeyK', ctrl: true, shift: true, meta: false, alt: false } } : {}, globalFailures: [] }), onChanged: subscription('shortcuts') },
     localDb: {
       orcaWorkflows: { getCollaborationSettings: read({ workerSoftLimit: 4, workerHardLimit: 16, isCustomized: false }) },
       sessions: { list: read([]) },
@@ -112,6 +129,7 @@ void mountPage({
     worktreeRecycle: { list: read([]) },
     cindyMediaStorage: { stats: read({ success: true, blobs: { totalCount: 0, totalBytes: 0, cacheCount: 0, cacheBytes: 0 }, legacy: emptyDirectory, fixedCaches: { legacyImages: emptyDirectory, chatAttachments: emptyDirectory }, deadDirs: [] }) },
     voiceInput: {
+      onEvent: () => () => {},
       getDataSnapshot: () => ({ settings: voiceSettings, dictionaryEntries: [], history: [], usageStats: {} }),
       getHistory: () => [], setGlobalShortcut: read({ ok: true }),
       speakerFilter: { getStatus: read({ supported: true, modelState: 'missing', downloadedBytes: 0, totalBytes: 28925018, enrolled: false }), onStatusChanged: subscription('speaker-status') },

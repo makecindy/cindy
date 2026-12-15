@@ -1,12 +1,3 @@
-/**
- * 启动期未暂停排队消息自动恢复 —— 应用重启后，自动找出上次运行前已在排队、
- * 未被用户显式停止/暂停且前方没有未处理中断轮次的活跃任务，按错峰步长自动
- * 解锁并续跑。
- *
- * 零 Electron 依赖：由 Desktop 主进程与 Node Host 共用，各自注入 DB 查询、
- * 资格复核、定时器与账号边界校验。
- */
-
 export const STARTUP_QUEUED_RESUME_STAGGER_STEP_MS = 1_500;
 export const STARTUP_QUEUED_RESUME_STAGGER_MAX_MS = 30_000;
 
@@ -14,7 +5,6 @@ export interface StartupQueuedInputResumeDeps {
   isCurrent(): boolean;
   listCandidateSessionIds(): Promise<readonly string[]>;
   ensureQueueRestored(sessionId: string): Promise<void>;
-  /** Filter out inactive, archived, interrupted-turn, worker, shared, blocked-bot or quota-waiting sessions. */
   isEligible(sessionId: string): Promise<boolean>;
   resumeSessionQueue(sessionId: string): boolean;
   setTimer(fn: () => void, delayMs: number): unknown;

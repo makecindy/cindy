@@ -42,8 +42,6 @@ function sync() {
   }
   previousAccount = accountKey;
   if (accountKey && accountChanged) void hydrateMessageReadingPositions(accountKey);
-  // The relay owner listener starts its native storage read synchronously. Sample
-  // the resolved route, including when it changed while this continuation waited.
   void waitForSelfHostedRelayRoute().then(() => {
     if (generation === mine) return activateColdStartScope(accountKey, coldStartRelayKey(getActiveSelfHostedRelay()));
   });

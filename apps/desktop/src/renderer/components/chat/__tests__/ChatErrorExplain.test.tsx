@@ -91,7 +91,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
         error: 'This request was flagged for possible cybersecurity risk.',
         reason: 'provider-safety-refusal',
         providerId: 'anthropic',
-        expectedHeadline: 'Anthropic 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送',
+        expectedHeadline: 'Anthropic 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试',
         expectedTitle: '为什么回复被拦截',
         expectedSummaryPart: 'Anthropic 内置的安全与内容策略',
       },

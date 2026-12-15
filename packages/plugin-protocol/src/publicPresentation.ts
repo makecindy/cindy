@@ -6,7 +6,6 @@ import {
   string,
 } from "./internal/parse.js";
 
-/** Anonymous display contract. Deliberately excludes manifests, packages and owner identity. */
 export interface PublicPluginPresentation {
   schemaVersion: 1;
   pluginId: string;
@@ -15,7 +14,6 @@ export interface PublicPluginPresentation {
   author: string | null;
   version: string;
   publishedAt: string;
-  /** Current verified raster icon, embedded without a storage URL; absent on older servers. */
   icon?: string | null;
 }
 

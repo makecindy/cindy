@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit: real invitation hook, bot-group-chat §10 account/explicit-accept contract.
-// No earlier mobile hook existed. Minimal failures: double tap, late owner result, lost POST receipt.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -119,7 +117,6 @@ it.each([['INVITATION_UNAVAILABLE', 'invalid'], ['ADDRESS_NOT_FOUND', 'invalid']
   h.preview.mockRejectedValueOnce(Object.assign(new Error('redacted'), { code })); await render();
   expect(model.error).toBe(expected); expect(model.preview).toBeUndefined(); expect(h.accept).not.toHaveBeenCalled();
 });
-// A public address disabled after preview is a definite server refusal, not an unconfirmed join to retry.
 it('ends a join refused by ADDRESS_UNAVAILABLE as invalid instead of uncertain', async () => {
   await render(); h.accept.mockRejectedValueOnce(Object.assign(new Error('redacted'), { code: 'ADDRESS_UNAVAILABLE' }));
   await act(async () => model.accept()); expect(model.error).toBe('invalid'); expect(model.preview).toBeUndefined();
@@ -130,8 +127,6 @@ it('does not use a late acceptance receipt after account replacement', async () 
   await act(async () => old.resolve({ groupId: 'old-group' })); expect(model.phase).toBe('preview'); expect(h.close).not.toHaveBeenCalled();
   props.visible = false; await render(); await act(async () => model.closed()); expect(h.joined).not.toHaveBeenCalled();
 });
-// Review regression: native controls can deliver a queued callback after an
-// owner change or before the joining-disabled state reaches the native view.
 it.each(['close', 'edit', 'read', 'setInput'] as const)('ignores stale %s controls from the previous account', async control => {
   props.link = undefined; await render();
   await act(async () => model.setInput(token)); await act(async () => model.read());
@@ -165,7 +160,6 @@ it('keeps an empty input idle and rejects malformed manual input before HTTP', a
   expect(model.error).toBe('format'); expect(h.preview).not.toHaveBeenCalled();
 });
 
-// The external-link surface remains read-only even when token parsing fails.
 it.each([false, true])('keeps malformed invitation entry editable only for manual paste (manual=%s)', async manual => {
   props.link = manual ? undefined : 'https://example.invalid/broken';
   await act(async () => root.render(createElement(ChatInviteSheet, props)));
@@ -199,8 +193,6 @@ it('retains a manual target through authentication hiding, but re-reads it for t
   expect(h.joined).not.toHaveBeenCalled();
 });
 
-// D5/D11: shared IDs must resolve within the original 15s read window, and the
-// actual invitation hook must fence cancellation/account changes before preview.
 it('resolves a shared link at its own endpoint and reuses the normalized token during acceptance retry', async () => {
   const link = `https://untrusted.example.test/chat-invite/${'s'.repeat(32)}`;
   props.link = undefined; props.onTargetChange = vi.fn(); await render();

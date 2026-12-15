@@ -1,21 +1,8 @@
 // @vitest-environment jsdom
-/**
- * 任务正跑在供应商组里的某台电脑上时，模型列表把那台聚合在组那一项下(provider-groups.md §10，
- * 2026-10-11 用户反馈：组把任务换到 grok-bot-vm 后，那台在模型列表里单独出现、还被选中，分不清)。
- *
- * 场景：Mac Mini 把 Anthropic 建成了组(Mac Mini 自己 + grok-bot-vm)，任务被组分到 grok-bot-vm 上运行。
- *   1. 归组的任务：grok-bot-vm 的 Anthropic 不单独出现，打开停在组那一项，当前模型显示为选中；在组那一项里
- *      选模型 = 留在 grok-bot-vm 只换模型(带那台上的供应商 id)，不把 Agent 挪到 Mac Mini；
- *   2. 没归组、只是直接用着那台的任务：同样收进组里，但组那一项不显示为正在用，选它照旧是挪过去；
- *   3. 组所在电脑离线(组那一项不在)：那台照常单独显示、照常选中；
- *   4. 归组的任务就在这台电脑上运行：打开同样先停在组那一项，在里面选模型留在这台；
- *   5. 远程控制 Mac Mini 上的任务(组就建在被控电脑上)：同样问得到归组，在组那一项里选模型留在 grok-bot-vm。
- */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -104,7 +91,6 @@ const catalogs = vi.hoisted(() => {
             autoSwitch: true,
             members: [
               member('local', 'local', null, 'anthropic'),
-              // 第二个订阅账号：那台上的供应商 id 带随机后缀。
               member('device:vm:anthropic-9z', 'device', 'vm', 'anthropic-9z'),
               member('device:desk:anthropic-local', 'device', 'desk', 'anthropic-local'),
             ],
@@ -194,7 +180,6 @@ async function renderTask(options: {
       },
     }),
   );
-  // 等「这个任务归哪个组」读回来。
   await act(async () => {});
   return { onRelocate, onProviderChange, readProviderGroup };
 }
@@ -222,7 +207,6 @@ describe('任务正跑在组里的某台电脑上', () => {
   it('归组的任务：那台收进组里，打开停在组那一项并选中当前模型', async () => {
     await renderTask({ bound: true });
     expect(screen.queryByRole('button', { name: 'Anthropic · grok-bot-vm' })).toBeNull();
-    // 那台电脑上不在组里的供应商照常列出。
     expect(screen.getByRole('button', { name: 'FP · grok-bot-vm' })).toBeTruthy();
     expect(screen.getByRole('button', { name: GROUP }).getAttribute('aria-pressed')).toBe('true');
     expect(row('Opus').getAttribute('aria-selected')).toBe('true');
@@ -283,7 +267,6 @@ describe('任务正跑在组里的某台电脑上', () => {
 
   it('远程控制被控电脑上归组的任务：组那一项是被控电脑自己的供应商，在里面选模型留在 grok-bot-vm', async () => {
     const onRelocate = vi.fn(async () => true);
-    // 被控电脑回答「归它自己建的组」：位置是任务所在电脑视角，null = 被控电脑自己的供应商。
     const readProviderGroup = vi.fn(async () => ({ deviceId: null, providerId: 'anthropic' }));
     render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',
@@ -316,18 +299,6 @@ describe('任务正跑在组里的某台电脑上', () => {
   });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：渲染真实 `ModelSelectorContent`；当选中的合并供应商路由(`sroute:`)当前由另一台电脑/共享来源承载时，
- *   行内与配置浮层的推理档位与 Fast 开关必须跟实时选中状态一致，调整档位/Fast 后调用 live 回调且 UI 停在用户选的值、不弹回默认档。
- * - Bug／规则依据：回归 PR #12593 引入 `browsingSelectionCatalog` 后 `browsingLiveCatalog` 仍用 `browsingSelectedCatalog`，
- *   导致 `selectedEffort` / `fastMode` 被置空，选完档位后实际生效但 UI 立刻回弹。
- * - 现有覆盖缺口：相邻测试未覆盖合并供应商路由的当前成员在远端设备时，草稿与进行中任务里调整思考深度与 Fast 的 UI 同步。
- * - 最小失败输入：合并供应商路由包含远端成员 `vm:anthropic-9z` 与本机成员 `anthropic-local`，当前选中路由 `sr:opus` 且
- *   `remoteAgent.selectedDeviceId = 'vm'`；在浮层里把档位从 `high` 改到 `max` 并开启 Fast。
- * - tier：unit（jsdom 组件测试）。
- * - 实测耗时：单独运行约 3.2s（pnpm --dir apps/desktop exec vitest run src/renderer/__tests__/modelSelectorProviderGroupCurrentTask.test.tsx）。
- */
 describe('合并供应商路由的当前成员在其他电脑上时，实时档位与 Fast 与面板同步', () => {
   const routeConfig = {
     sourceRoutes: [
@@ -419,7 +390,6 @@ describe('合并供应商路由的当前成员在其他电脑上时，实时档�
       expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('最高');
       expect(within(selectedOpus()).getByText('最高')).toBeTruthy();
 
-      // 速度档 = 拉杆下面的分段单选:标准 / 快速,固定这个顺序。
       const speed = () => [...document.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]')] as HTMLButtonElement[];
       expect(speed()).toHaveLength(2);
       expect(speed()[1]!.getAttribute('aria-checked')).toBe('false');

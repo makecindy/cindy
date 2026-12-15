@@ -1,26 +1,3 @@
-/**
- * remarkStrictInlineMath — 在 micromark 词法层收紧 remark-math 的 inline math 规则。
- *
- * 背景:micromark-extension-math 默认的 `mathText` 沿用 code-span 语义,允许内容
- * 首尾空白、跨行、横跨反引号与 Markdown 链接。此前在 AST 层事后把松散配对降级成
- * 纯文本 `Text` 节点,虽然挡住了 KaTeX 误渲染,但两个货币 `$` 之间夹着的行内代码、
- * 链接、加粗等(如「$11,629.25 … `GST31032027` … [链接](url) … NZ$5M」)已经在词法
- * 阶段被吞成裸文本,降级后永久丢失格式;前面一个货币 `$5` 也会抢走同一行后方真实
- * `$x+1$` 公式的开定界符。
- *
- * 本插件紧随 `remarkMath` 注册,在 parse 阶段替换其 `text[36]` (`mathText`)
- * construct,将与移动端 parser (`apps/mobile messageMarkdown.ts`) 同口径的严格规则
- * 前移到分词期——不满足时直接返回 `nok`,由 micromark 回退把开 `$` 当普通字符继续
- * 正常解析后续 Markdown:
- *
- * - 单 `$`(Pandoc 紧贴规则):开 `$` 后与闭 `$` 前均不得为空白;内容不得跨行、不得含
- *   反引号 `` ` `` 或其它 `$` 序列;闭 `$` 后不得紧跟 ASCII 数字(`$5和$10`、`NZ$5M`)。
- * - 双 `$$` 及以上行内形态:允许首尾空白与后接数字(`$$ a + b $$`),仍禁止纯空白、
- *   跨行、反引号及不匹配的 `$` 序列。
- *
- * 只替换 inline `mathText`;块级 display math (`mathFlow`, `$$` 围栏)保持原样。
- */
-
 import type { Plugin } from 'unified';
 import type { Root } from 'mdast';
 import type {
@@ -38,8 +15,6 @@ const DOLLAR_SIGN = 36;
 const SPACE = 32;
 const BACKTICK = 96;
 
-// `micromark-extension-math` 是 remark-math 的传递依赖,不会在 desktop 直接 import;
-// 其扩展的 math token 名由 mdast-util-math 在运行期消费,此处统一收口为 Token['type']。
 const TOKEN_MATH_TEXT = 'mathText' as Token['type'];
 const TOKEN_MATH_TEXT_SEQUENCE = 'mathTextSequence' as Token['type'];
 const TOKEN_MATH_TEXT_DATA = 'mathTextData' as Token['type'];
@@ -157,8 +132,6 @@ function tokenizeStrictMathText(
       return sequenceClose;
     }
 
-    // 与移动端 `[^$`\n]` 口径对齐:行内公式内不允许其它长度的 `$` 序列,同时
-    // 保证任意 `$` 序列都在遇到下一个 `$` 时立即收敛,维持严格 O(n) 线性时间。
     if (size !== sizeOpen) {
       return nok(code);
     }
@@ -181,8 +154,6 @@ function resolveStrictMathText(events: Event[]): Event[] {
   let tailExitIndex = events.length - 4;
   let headEnterIndex = 3;
 
-  // 双 dollar 行内公式(`$$ a + b $$`)沿用 micromark-extension-math 规则剥掉
-  // 首尾各一格 space padding。
   if (
     headEnterIndex < tailExitIndex &&
     events[headEnterIndex][1].type === 'space' &&
@@ -200,7 +171,6 @@ function resolveStrictMathText(events: Event[]): Event[] {
     }
   }
 
-  // 把正文内相邻的 space 与 mathTextData 合并为单个 mathTextData,供 mdast-util-math 消费。
   let index = headEnterIndex - 1;
   tailExitIndex += 1;
   let enter: number | undefined;

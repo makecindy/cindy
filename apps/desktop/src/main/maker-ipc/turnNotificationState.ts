@@ -1,24 +1,8 @@
-/**
- * Unified turn-level notification policy ("turn silence"), shared by Desktop Main
- * and the Node Host (Electron-free).
- *
- * Replaces scheduler-only silence checks with a general per-session active-turn
- * policy that covers scheduled runs, `send_to_session(..., silent: true)`,
- * Orca `send_to_lead(..., silent: true)`, and in-turn `silence_current_turn` /
- * `notify_current_turn` tool calls.
- *
- * Safety invariants (fail-safe):
- * - Only successful non-continuation `done` events can be silenced; terminal
- *   errors and user interaction requests (permission / ask_user / plan_review /
- *   input_handoff) are never silenced.
- * - State lives in memory only: a process crash/restart defaults back to normal
- *   notification rather than dropping an alert.
- * - Human intervention (new prompt, steer, continue) immediately restores normal
- *   notification and cancels any pending quiet auto-archive for that turn.
- */
-
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
+import type { MessageSourceSendToSessionHint } from '@cindy/maker-shared/message-source';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 
 export type TurnNotificationMode = 'notify' | 'silent';
@@ -50,24 +34,17 @@ export function stampTurnCompletionPolicy(
 }
 
 export interface QuietTurnArchivePolicy {
-  /** Host epoch ms captured when the silent task or turn started. */
   startedAtMs: number;
-  /** True when the session was newly created solely for this silent dispatch. */
   createdForSilentDispatch: boolean;
-  /** Prior `archived_at` preserved if an archived session was restored for a quiet turn. */
   priorArchivedAt?: number | null;
 }
 
 export interface TurnNotificationRecord {
   sessionId: string;
   mode: TurnNotificationMode;
-  /** Explicit per-turn override (`send_to_session(silent)`, `silence_current_turn`, `notify_current_turn`). */
   explicitOverride?: TurnNotificationMode;
-  /** Host project key (`local:<dir>` / `remote:<host>:<dir>`) for dynamic project-level Do-Not-Disturb. */
   projectKey?: string | null;
-  /** True when the turn was dispatched with `silent: true` (skipped upfront list/snooze bump). */
   presetSilent: boolean;
-  /** Unique token identifying this silent turn for `SilencedRelayHoldRegistry`. */
   turnToken: string;
   clientId?: string;
   turnGeneration?: number | null;
@@ -81,10 +58,6 @@ export interface BeginTurnNotificationInput {
   clientId?: string;
   turnGeneration?: number | null;
   quietArchive?: QuietTurnArchivePolicy;
-  /**
-   * When an automatic continuation (silent-stop / transient reconnect auto-resume)
-   * re-dispatches the same logical turn, preserve its active mode and quietArchive.
-   */
   preserveExistingForAutoResume?: boolean;
 }
 
@@ -118,8 +91,8 @@ export interface TurnNotificationRegistry {
 }
 
 export interface TurnNotificationRegistryOptions {
+  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin'>[];
   createToken?: () => string;
-  /** Dynamic check for project-level Do-Not-Disturb (Plan B: silences normal completions while preserving error/interaction alerts). */
   isProjectKeyMuted?: (projectKey: string) => boolean;
 }
 
@@ -132,6 +105,8 @@ export function createTurnNotificationRegistry(
       : (optionsOrCreateToken?.createToken ?? (() => `silent-turn:${randomUUID()}`));
   const isProjectKeyMuted =
     typeof optionsOrCreateToken === 'object' ? optionsOrCreateToken?.isProjectKeyMuted : undefined;
+  const pendingQueue = typeof optionsOrCreateToken === 'object' ? optionsOrCreateToken.pendingQueue : undefined;
+  const continuations = new Map<string, { clientId: string; policy: QuietTurnArchivePolicy }>();
   const records = new Map<string, TurnNotificationRecord>();
   const listeners = new Set<(event: TurnNotificationChangeEvent) => void>();
 
@@ -146,7 +121,6 @@ export function createTurnNotificationRegistry(
       try {
         listener(event);
       } catch {
-        // Best-effort observer notification; never disrupt turn lifecycle.
       }
     }
   };
@@ -164,6 +138,10 @@ export function createTurnNotificationRegistry(
         records.set(sessionId, preserved);
         return preserved;
       }
+      const next = continuations.get(sessionId);
+      continuations.delete(sessionId);
+      const quietArchive = input.quietArchive ?? (input.mode === 'silent' && input.presetSilent &&
+        next && next.clientId === input.clientId ? next.policy : undefined);
       const wasSilent = existing ? resolveMode(existing) === 'silent' : false;
       const projectKey = input.projectKey !== undefined ? input.projectKey : existing?.projectKey;
       const record: TurnNotificationRecord = {
@@ -175,7 +153,7 @@ export function createTurnNotificationRegistry(
         turnToken: createToken(),
         ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
         ...(input.turnGeneration !== undefined ? { turnGeneration: input.turnGeneration } : {}),
-        ...(input.quietArchive ? { quietArchive: { ...input.quietArchive } } : {}),
+        ...(quietArchive ? { quietArchive: { ...quietArchive } } : {}),
       };
       records.set(sessionId, record);
       const nowSilent = resolveMode(record) === 'silent';
@@ -218,13 +196,13 @@ export function createTurnNotificationRegistry(
     },
 
     setMode(sessionId, mode) {
+      if (mode === 'notify') continuations.delete(sessionId);
       const existing = records.get(sessionId);
       if (existing) {
         const before = resolveMode(existing);
         existing.mode = mode;
         existing.explicitOverride = mode;
         if (mode === 'notify') {
-          // Explicit request to notify the user cancels auto-archive so the task stays open.
           existing.quietArchive = undefined;
         }
         if (before !== mode) {
@@ -251,6 +229,7 @@ export function createTurnNotificationRegistry(
     },
 
     onUserAction(sessionId) {
+      continuations.delete(sessionId);
       const existing = records.get(sessionId);
       if (!existing) return;
       const wasSilent = resolveMode(existing) === 'silent';
@@ -264,6 +243,7 @@ export function createTurnNotificationRegistry(
     },
 
     noteUserInteraction(sessionId) {
+      continuations.delete(sessionId);
       const record = records.get(sessionId);
       if (!record?.presetSilent) return false;
       record.quietArchive = undefined;
@@ -306,16 +286,25 @@ export function createTurnNotificationRegistry(
       }
       records.delete(sessionId);
       const silenced = outcome === 'done' && resolveMode(record) === 'silent';
+      let quietArchive = silenced ? record.quietArchive : undefined;
+      const queue = quietArchive && pendingQueue?.(sessionId);
+      if (quietArchive && queue?.length) {
+        if (queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
+          continuations.set(sessionId, { clientId: queue[0].clientId, policy: quietArchive });
+        }
+        quietArchive = undefined;
+      }
       emit({ type: 'settled', sessionId, turnToken: record.turnToken, silenced });
       return {
         silenced,
         presetSilent: record.presetSilent,
         turnToken: record.turnToken,
-        ...(silenced && record.quietArchive ? { quietArchive: record.quietArchive } : {}),
+        ...(quietArchive ? { quietArchive } : {}),
       };
     },
 
     clearSession(sessionId) {
+      continuations.delete(sessionId);
       const record = records.get(sessionId);
       if (!record) return;
       records.delete(sessionId);
@@ -323,6 +312,7 @@ export function createTurnNotificationRegistry(
     },
 
     clearAll() {
+      continuations.clear();
       const prev = [...records.values()];
       records.clear();
       for (const record of prev) {
@@ -339,10 +329,6 @@ export function createTurnNotificationRegistry(
   };
 }
 
-/**
- * Pure check against event metadata + scheduler live probe (does not require
- * access to the turn registry instance; works in IM relays, Host, and Island).
- */
 export function isEventMarkedSilentCompletion(
   event: Pick<AgentEvent, 'turnOrigin' | 'agentMeta'> | undefined,
 ): boolean {
@@ -350,7 +336,6 @@ export function isEventMarkedSilentCompletion(
   return event.agentMeta?.silentCompletion === true || isSilencedSchedulerTurn(event.turnOrigin);
 }
 
-/** Live host turn-silence probe for modules that observe turns without importing register.ts (IM/Hook relays). */
 let turnSilenceProbe: ((sessionId: string) => boolean) | null = null;
 
 export function setTurnSilenceProbe(probe: ((sessionId: string) => boolean) | null): void {
@@ -371,12 +356,8 @@ export function isSilencedTurnEvent(
   return isEventMarkedSilentCompletion(event) || isTurnSilencedByProbe(sessionId);
 }
 
-/**
- * Per-turn wire-only notice attached to preset-silent dispatches (never enters
- * system prompt, DB transcript, or queued visible text).
- */
 export function buildSilentTurnWireNote(
-  hint?: { agentKind: 'claude-code' | 'codex' | 'pi' },
+  hint?: Pick<MessageSourceSendToSessionHint, 'agentKind'>,
 ): string {
   const notifyCall = hint?.agentKind === 'pi'
     ? 'cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"notify_current_turn","args":{}}'

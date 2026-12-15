@@ -4,8 +4,6 @@ import { invitationBrandMark } from './invitationMark.js';
 export { invitationHtml, invitationCss, invitationScript, providerShareInvitationHtml, providerShareInvitationCss,
   providerShareInvitationScript, invitationBrandMark };
 
-/** Same handoff, locales, accessibility and themes as V1. Only the V2 receipt
- * syntax and public service prefix differ. No invitation reaches this server. */
 export function agentNetInvitationAsset(kind: 'shared-task' | 'provider-share', asset: string): { type: string; body: string | Buffer } | null {
   if (asset === 'mark.png') return { type: 'image/png', body: invitationBrandMark };
   if (asset === 'join') return { type: 'text/html; charset=utf-8', body: kind === 'shared-task' ? invitationHtml : providerShareInvitationHtml };

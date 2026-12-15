@@ -2,7 +2,6 @@ import { eq } from 'drizzle-orm';
 import type { getDbClient } from '../client/current.js';
 import { botGroupMembers, botGroups } from '../schema.js';
 
-/** Only local lane metadata is written. Chat Server owns the members and messages. */
 export async function ensureBotGroupLaneRoom(
   client: ReturnType<typeof getDbClient>,
   room: { id: string; name: string },

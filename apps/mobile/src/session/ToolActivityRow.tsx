@@ -73,8 +73,6 @@ export const toolActivityStyles = (colors: ThemeColors) => ({
   },
 });
 
-/** 桌面同款紧凑 spinner：LoaderCircle 弧形图标、1 秒一圈。
- * 固定外框避免运行态/完成态切换时发生布局位移。 */
 export function CompactActivityIndicator({ color, size }: { color: string; size: number;
 }) {
   const animate = useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
@@ -107,7 +105,6 @@ export function CompactActivityIndicator({ color, size }: { color: string; size:
   );
 }
 
-/** 工具动作图标优先表达运行态；结束后再区分失败与成功。 */
 export function ToolRowStatusIcon({
   hasError,
   status,

@@ -1,12 +1,3 @@
-/**
- * Best-effort Git bootstrap for newly opened local project folders.
- *
- * Empty non-Git folders are initialized only after the user opts into Git
- * safety snapshots, so Codex file rewind can anchor to a real HEAD without
- * silently mutating default-off projects. Non-empty folders are left untouched
- * until a future explicit-confirmation flow exists.
- */
-
 import { promises as nativeFs, type BigIntStats } from 'node:fs';
 import { operationFileSystem } from '../utils/operationFileSystem';
 import { operationCheckpoint, operationWait } from '../utils/operationBudget';

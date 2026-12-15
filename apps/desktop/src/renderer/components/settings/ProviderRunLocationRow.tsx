@@ -20,10 +20,6 @@ import { useProvidersPageApi } from './providersPageApi';
 
 type LocatedProvider = ProviderView & { runLocation?: string };
 
-/**
- * 「运行于 [电脑]」：同一个供应商只占模型列表一项，运行位置在供应商详情头的副标题行里选，和伙伴选设备
- * 一样，不另占一行。没有其他电脑提供这个供应商时不出现。
- */
 function ProviderRunLocationPicker({
   provider,
   candidates,
@@ -33,7 +29,6 @@ function ProviderRunLocationPicker({
   provider: LocatedProvider;
   candidates: readonly RunLocationCandidate[];
   location: string;
-  /** 借用时选择器就是整行副标题，前面不加分隔点。 */
   standalone: boolean;
 }) {
   const pageApi = useProvidersPageApi();
@@ -41,13 +36,11 @@ function ProviderRunLocationPicker({
   if (candidates.length === 0) return null;
   const localUsable = provider.connected && !provider.suspended;
   const remote = candidates.find((candidate) => candidate.deviceId === location);
-  // Another computer runs this provider only because the user chose it here; never automatically.
   const hint = remote
     ? t('settings.providers.detail.runLocation.pinned', { device: remote.name })
     : t('settings.providers.detail.runLocation.local');
   const choose = (next: string) => {
     if (next === location) return;
-    // 选回这台电脑就删掉覆盖：默认就是这台电脑。
     void pageApi.maker
       .setProviderRunLocation({ providerId: provider.id, location: next === RUN_LOCATION_LOCAL ? null : next })
       .catch(() => toast.error(t('settings.providers.detail.runLocation.writeFailed')));
@@ -85,15 +78,10 @@ function ProviderRunLocationPicker({
   );
 }
 
-/** 借用时那台电脑开放的模型数，左栏计数与详情用同一口径。 */
 export function borrowedProviderModelCount(catalog: BorrowedProviderCatalog): number {
   return readOnlyProviderModels(catalog.provider, catalog.modelVisibilityOverrides).length;
 }
 
-/**
- * 借用另一台电脑时的模型区：清单、开关与刷新都属于「运行于」那台电脑，本机没登录也照常显示。
- * 开关与排序由那台电脑决定，这里只读；刷新重新读取那台电脑的目录，不调用本机的 CLI。
- */
 export function BorrowedProviderModels({ catalog, device }: {
   catalog: BorrowedProviderCatalog;
   device: RunLocationCandidate;
@@ -109,7 +97,6 @@ export function BorrowedProviderModels({ catalog, device }: {
     pending.current = true;
     const owner = getDataOwnerGeneration();
     let failed = false;
-    // 预取会吞掉读取异常；订阅共享目录的实际结果，不为判断成败再发一次请求。
     const unsubscribe = subscribeDeviceProviders(device.deviceId, (event) => {
       failed = event.status === 'error';
     });
@@ -125,7 +112,6 @@ export function BorrowedProviderModels({ catalog, device }: {
       toast.error(t('settings.providers.models.refreshFailed'), {
         action: {
           label: t('settings.providers.button.retry'),
-          // 失败会清掉目录并卸载模型区；重试仍属于原电脑，且不能跨账号继续。
           onClick: () => { if (isDataOwnerGenerationCurrent(owner)) void refresh(); },
         },
       });
@@ -153,10 +139,6 @@ export function BorrowedProviderModels({ catalog, device }: {
   );
 }
 
-/**
- * 供应商详情头的副标题，带「运行于」。借用另一台电脑时副标题只剩「运行于 <电脑>」：不提本机的登录状态，
- * 也不置灰任何东西。
- */
 export function ProviderRunLocationSubtitle({ provider, subtitle }: { provider: ProviderView; subtitle: ReactNode }) {
   const { candidates, location, borrowed } = useProviderBorrow(provider);
   return (
@@ -173,10 +155,6 @@ export function ProviderRunLocationSubtitle({ provider, subtitle }: { provider: 
   );
 }
 
-/**
- * 供应商详情头的第三行，只是状态：自己的其他电脑现在能用这个供应商——这台电脑允许同账号设备控制，
- * 且这个供应商打开了「允许被远程调用」(2026-11-18 起唯一的开关)。这里没有开关。
- */
 export function ProviderOwnComputersStatus({ provider }: { provider: ProviderView }) {
   const { t } = useTranslation();
   const { borrowed } = useProviderBorrow(provider);

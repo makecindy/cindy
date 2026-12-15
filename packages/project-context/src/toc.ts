@@ -1,27 +1,3 @@
-/**
- * TOC renderer + writer.
- *
- * Generates `.cindy/project-knowledge/TOC.md`, a pre-rendered index of all
- * module/concern knowledge files plus per-entry short summaries. Consumers use
- * it as the stable on-demand entrypoint; Cindy Desktop injects only its path at
- * session-create time instead of preloading the full body.
- *
- * Why pre-render (vs. dynamic extraction in the consumer):
- *   - Knowledge files are themselves CI-generated artifacts (update / refresh
- *     run on a single bot machine, output committed to git). TOC.md follows the
- *     exact same lifecycle: regenerated alongside .md, committed to git,
- *     distributed to users via pull. No drift, no per-user IO at session start.
- *   - PR review surfaces summary regressions (e.g. agent leaking meta-narration
- *     into "是什么") in the TOC.md diff, before users see bad data.
- *   - Consumers stay trivial: confirm TOC.md exists, then expose its stable path.
- *
- * Source of truth for each summary is the FIRST PARAGRAPH of the `## 是什么` H2
- * section in the module's .md. If that section is missing or empty, the entry
- * is rendered with a "(摘要缺失)" placeholder — explicit signal of a knowledge
- * file that doesn't follow the contract, rather than silently substituting some
- * other paragraph (which historically captured leaked meta-narration).
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
@@ -29,22 +5,15 @@ import matter from 'gray-matter';
 import { CONTEXT_DIR, type ResolvedPaths } from './config.js';
 import { readManifest } from './manifest.js';
 
-/** Output TOC byte cap. ~2.5k tokens. Beyond this we truncate summaries (table kept). */
 const MAX_TOC_BYTES = 10 * 1024;
-/** Per-entry summary char cap. ~120 Chinese chars. */
 const SUMMARY_MAX_CHARS = 240;
 
 export interface RenderTocResult {
   body: string;
   truncated: boolean;
-  /** Entry count actually rendered (may be fewer than manifest if entries lack id/path). */
   entries: number;
 }
 
-/**
- * Read manifest + each knowledge .md, render the TOC markdown body. Does not
- * include any transport wrapper (e.g. XML tag) — that is the consumer's choice.
- */
 export function renderToc(paths: ResolvedPaths): RenderTocResult {
   const manifest = readManifest(paths.manifestPath);
   const entries = manifest.entries ?? [];
@@ -66,7 +35,6 @@ export function renderToc(paths: ResolvedPaths): RenderTocResult {
       const raw = fs.readFileSync(mdPath, 'utf8');
       summary = extractSummary(raw);
     } catch {
-      // Missing/unreadable file — leave summary empty; downstream renders "(摘要缺失)".
     }
     const coversCell = (entry.covers ?? []).map((c) => `\`${c}\``).join(', ') || '—';
     const relPathPosix = path.posix.join(CONTEXT_DIR, entry.path.replace(/\\/g, '/'));
@@ -83,10 +51,6 @@ export function renderToc(paths: ResolvedPaths): RenderTocResult {
   return { body, truncated, entries: rows.length };
 }
 
-/**
- * Render + atomic-write TOC.md to `paths.tocPath`. Returns the result. Safe to
- * call from init/update/refresh after manifest has been written.
- */
 export function writeToc(paths: ResolvedPaths): RenderTocResult {
   const result = renderToc(paths);
   const tmpPath = `${paths.tocPath}.tmp`;
@@ -96,13 +60,6 @@ export function writeToc(paths: ResolvedPaths): RenderTocResult {
   return result;
 }
 
-/**
- * Extract the first paragraph of `## 是什么` (Chinese). Returns empty string when
- * the section is absent or its first paragraph is empty — caller decides how to
- * present that (we standardize on a visible "(摘要缺失)" placeholder).
- *
- * Truncation prefers a sentence boundary (。；; .) before the cap.
- */
 function extractSummary(raw: string): string {
   let body: string;
   try {
@@ -181,8 +138,6 @@ function assembleBody(
     return { body, truncated: false };
   }
 
-  // Over cap: drop summary entries from the tail; keep the full table (it's the
-  // path index agents use to locate files).
   while (summaries.length > 0 && Buffer.byteLength(body, 'utf8') > MAX_TOC_BYTES) {
     summaries.pop();
     body =

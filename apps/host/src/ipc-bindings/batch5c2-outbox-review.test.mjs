@@ -1,10 +1,3 @@
-/**
- * Review regressions for the group outbox. Tier: in-process integration, with
- * real loopback HTTP, the Host family/runtime, Desktop document admission, and
- * an isolated profile/SQLite ledger. A fake delivery port records sends.
- * Failure inputs: one parent-adopted or revisionless row, one failed/paused
- * ledger read, or one vanished document with an outstanding execution.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -376,7 +369,6 @@ test('renderer crash releases a completed claim and keeps an in-flight send sing
   try {
     await started.promise;
     await b.crash();
-    // Even a complete client disconnect and lease expiry cannot unlock the service call.
     h.advanceClock(61_000);
     await assert.rejects(c.command('claim', identity(sending)), /OUTBOX_NOT_CLAIMABLE/);
     h.onPublication(settled.resolve);

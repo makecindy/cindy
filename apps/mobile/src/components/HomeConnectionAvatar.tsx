@@ -13,7 +13,6 @@ import {
 } from '@/theme/tokens';
 import { AVATAR_DIMENSION, MobileUserAvatar } from './MobileUserAvatar';
 
-// Keeps the comet mounted while it finishes fading out on connect, mirroring Desktop SendButton.
 const COMET_SETTLE_MS = motionDuration.base * 2;
 const COMET_SEGMENTS = 20;
 const COMET_START_DEG = -238;
@@ -83,12 +82,10 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
   connection: AvatarConnection;
   retryOnline: boolean;
   visible: boolean;
-  /** `glass` lets monogram initials sit directly on the iOS Liquid Glass disc without a double backing circle. */
   surface?: 'glass' | 'plain';
 }) {
   const { mode, colorBlindFriendly } = useTheme();
   const palette = resolveHomeAvatarRingPalette(mode, colorBlindFriendly);
-  // Toolbar and drawer avatars can mount together; SVG paint ids are document-wide on some renderers.
   const gradientKey = useId().replace(/[^A-Za-z0-9_-]/g, '');
   const cometBloomId = `home-avatar-bloom-${gradientKey}`;
   const canAnimate = useLoopingAnimation(visible);
@@ -108,7 +105,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
   const waiting = !offline && !connected;
   const monochrome = !connected;
 
-  // Derive settling in the same commit that clears waiting so the comet keeps turning as it fades out.
   const [prevWaiting, setPrevWaiting] = useState(waiting);
   const [settling, setSettling] = useState(false);
   if (prevWaiting !== waiting) {
@@ -166,7 +162,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
     };
   }, [canAnimate, cometAlpha, connected, reduceMotion, scale, turn, waiting]);
 
-  // Stop the infinite comet loop once settling completes so idle avatars burn zero frames.
   useEffect(() => {
     if (!showComet) {
       cancelAnimation(turn);
@@ -174,8 +169,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
     }
   }, [showComet, turn]);
 
-  // Cancel any in-flight rotation on unmount only; putting this cleanup in the showComet
-  // effect above would cancel a newly started loop right after useLayoutEffect on false → true.
   useEffect(() => () => {
     cancelAnimation(turn);
   }, [turn]);

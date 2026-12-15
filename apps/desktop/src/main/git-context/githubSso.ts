@@ -21,13 +21,6 @@ function parseSafeGithubSsoUrl(raw: string): { url: string; organization?: strin
   }
 }
 
-/**
- * Parse GitHub's `X-GitHub-SSO` response header without leaking arbitrary URLs.
- *
- * Examples:
- * - `required; url=https://github.com/orgs/acme/sso?authorization_request=...`
- * - `partial-results; organizations=12345,67890`
- */
 export function parseGithubSsoHeader(header: string | null | undefined): ParsedGithubSsoHeader | null {
   if (typeof header !== 'string') return null;
   const trimmed = header.trim();
@@ -85,11 +78,6 @@ export function isGraphqlSamlSsoErrorEntry(entry: unknown): boolean {
   );
 }
 
-/**
- * Detect SAML SSO enforcement in a GitHub GraphQL HTTP 200 payload (`errors` array) when no
- * usable partial `data` was returned (partial multi-PR batches handle per-item errors individually).
- * Returns the organization login when present, or `''` if enforced without a named org.
- */
 export function extractGraphqlSamlSsoOrganization(data: unknown): string | null {
   if (!data || typeof data !== 'object' || !Array.isArray((data as { errors?: unknown }).errors)) {
     return null;

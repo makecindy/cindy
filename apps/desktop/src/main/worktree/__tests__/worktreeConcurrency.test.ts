@@ -1,25 +1,20 @@
-/**
- * Test value (engineering-conventions §3.2)
- * Basis: worktree concurrency governance (symlink realpath serialization, per-repo Multibox
- * exclusion with cross-repo concurrency up to MULTIBOX_MAX_CONCURRENCY, non-starving waiter
- * wake-up, and abortable queue waiting).
- * Coverage gap: previous tests enforced a global Multibox cap of 1 across all repos, which
- * allowed one slow 1M-file repo to head-of-line block unrelated lightweight repos.
- * Minimal failing input: two concurrent Multibox ops on distinct repos (must overlap), a third
- * distinct repo (must queue), same-repo symlink alias (must serialize), and a queued same-repo
- * waiter ahead of an eligible distinct-repo waiter when another repo finishes.
- * Tier: unit (temp dir for realpath/symlink only; no git subprocesses or timers >= 100ms).
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { acquireLocalWorkBudget } from '../../../../../../scripts/shared/local-work-budget.mjs';
+import { runWithLowPriorityGit } from '../gitPriority.js';
+
+vi.mock('../../../../../../scripts/shared/local-work-budget.mjs', () => ({
+  acquireLocalWorkBudget: vi.fn(async () => ({ workers: 1, release: async () => {} })),
+}));
 
 import {
   isMultiboxHeavyOpQueueBusy,
   isRepoWorktreeQueueBusy,
   isWorktreeCreationQueueBusy,
   resetWorktreeConcurrencyForTest,
+  withCheckoutQueue,
   withMultiboxHeavyOpQueue,
   withRepoWorktreeQueue,
 } from '../worktreeConcurrency.js';
@@ -37,6 +32,7 @@ function deferred<T = void>() {
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.clearAllMocks();
   resetWorktreeConcurrencyForTest();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -45,13 +41,40 @@ afterEach(async () => {
 });
 
 describe('worktreeConcurrency', () => {
+  it('uses foreground capacity for checkout and releases background claims on failure', async () => {
+    const release = vi.fn(async () => {});
+    vi.mocked(acquireLocalWorkBudget).mockResolvedValueOnce({ workers: 1, release })
+      .mockResolvedValueOnce({ workers: 1, release });
+    await withCheckoutQueue(async () => undefined);
+    expect(acquireLocalWorkBudget).toHaveBeenCalledWith(expect.objectContaining({ label: 'git', interactive: true }));
+    await expect(runWithLowPriorityGit(() =>
+      withMultiboxHeavyOpQueue(async () => { throw new Error('failed checkout'); }),
+    )).rejects.toThrow('failed checkout');
+    expect(acquireLocalWorkBudget).toHaveBeenLastCalledWith(expect.objectContaining({ interactive: false }));
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases both queue and budget when cancelled during admission', async () => {
+    const abort = new AbortController();
+    const work = vi.fn(async () => {});
+    const release = vi.fn(async () => {});
+    vi.mocked(acquireLocalWorkBudget).mockImplementationOnce(async () => {
+      abort.abort(new Error('stop'));
+      return { workers: 1, release };
+    });
+    await expect(withCheckoutQueue(work, abort.signal)).rejects.toThrow('stop');
+    expect(work).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+    await withCheckoutQueue(work);
+    expect(work).toHaveBeenCalledOnce();
+  });
   it('serializes symlink aliases to the same repository in FIFO order and supports early release', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wt-concurrency-'));
     tempDirs.push(root);
     const realRepo = path.join(root, 'repo-real');
     const aliasRepo = path.join(root, 'repo-link');
     await fs.mkdir(realRepo);
-    await fs.symlink(realRepo, aliasRepo, 'dir');
+    await fs.symlink(realRepo, aliasRepo, 'junction');
 
     const order: string[] = [];
     const firstGate = deferred();
@@ -85,11 +108,9 @@ describe('worktreeConcurrency', () => {
       },
     );
 
-    // Wait for async fs.realpath canonicalization and entry into the waiter queue.
     await secondQueued.promise;
     expect(order).toEqual(['first:start']);
 
-    // Releasing queue early unblocks second while first finishes remaining post-queue work.
     releaseFirstQueue();
     await secondEntered.promise;
     await second;
@@ -108,11 +129,10 @@ describe('worktreeConcurrency', () => {
     const repoB = path.join(root, 'repo-b');
     const repoC = path.join(root, 'repo-c');
     await fs.mkdir(repoA);
-    await fs.symlink(repoA, repoAAlias, 'dir');
+    await fs.symlink(repoA, repoAAlias, 'junction');
     await fs.mkdir(repoB);
     await fs.mkdir(repoC);
 
-    // Non-Multibox across different repos runs concurrently.
     const aEntered = deferred();
     const bEntered = deferred();
     const releaseBoth = deferred();
@@ -128,8 +148,6 @@ describe('worktreeConcurrency', () => {
     releaseBoth.resolve();
     await Promise.all([nonMbA, nonMbB]);
 
-    // First Multibox op on repoA occupies 1 of 2 global slots: repoA (and its alias)
-    // is busy, while an unrelated repoB is NOT blocked.
     const mbA1Entered = deferred();
     const mbA1Release = deferred();
     const mbA2Queued = deferred();
@@ -156,7 +174,6 @@ describe('worktreeConcurrency', () => {
     expect(await isWorktreeCreationQueueBusy(repoAAlias, true)).toBe(true);
     expect(await isWorktreeCreationQueueBusy(repoB, true)).toBe(false);
 
-    // A second op on repoA (via symlink alias) still serializes even with a free global slot.
     const mbA2 = withMultiboxHeavyOpQueue(
       async () => {
         order.push('a2:start');
@@ -166,7 +183,6 @@ describe('worktreeConcurrency', () => {
     );
     await mbA2Queued.promise;
 
-    // A distinct repoB runs concurrently with repoA without head-of-line blocking.
     const mbB = withMultiboxHeavyOpQueue(
       async () => {
         order.push('b:start');
@@ -178,7 +194,6 @@ describe('worktreeConcurrency', () => {
     );
     await mbBEntered.promise;
 
-    // Now both global slots (repoA + repoB) are full, so a 3rd repo queues.
     expect(isMultiboxHeavyOpQueueBusy()).toBe(true);
     expect(await isWorktreeCreationQueueBusy(repoC, true)).toBe(true);
     expect(await isWorktreeCreationQueueBusy(repoC, false)).toBe(false);
@@ -194,14 +209,11 @@ describe('worktreeConcurrency', () => {
     );
     await mbCQueued.promise;
 
-    // Releasing repoB must wake eligible repoC immediately even though repoA's waiter
-    // (mbA2) is ahead of repoC in the queue while repoA is still active.
     mbBRelease.resolve();
     await mbB;
     await mbCEntered.promise;
     expect(order).toEqual(['a1:start', 'b:start', 'b:end', 'c:start']);
 
-    // Finishing repoA wakes mbA2 once repoA is free (and repoC releases the other slot).
     mbCRelease.resolve();
     await mbC;
     mbA1Release.resolve();
@@ -234,7 +246,6 @@ describe('worktreeConcurrency', () => {
     await expect(third).resolves.toBe('third-ran');
     expect(await isRepoWorktreeQueueBusy(repo)).toBe(false);
 
-    // Same guarantee for Multibox heavy-op queue (test with limit=1 to queue immediately).
     resetWorktreeConcurrencyForTest(1);
     const mbEntered = deferred();
     const mbRelease = deferred();

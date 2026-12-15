@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createDownloadProgressReporter 把下载器原始回调转成各下载界面显示的
- *   DownloadProgress（阶段、字节、百分比、速度、剩余时间、重试原因）。
- * - Bug／规则依据：2026-11-17 GitHub CLI 安装停在 93% 而界面无任何提示；
- *   verified-downloads.md「下载进度与界面」：进度不倒退、重试需说明原因、取消后不复活。
- * - 现有覆盖缺口：新模块；此前只有更新包的 ProgressNormalizer 做了防倒退，其余界面各自处理。
- * - 最小失败输入：服务器忽略 Range 后从 0 重下；龟速超时后的重试；取消后迟到的进度回调。
- * - tier：unit，纯内存，注入时钟。
- */
 import { describe, expect, it } from 'vitest';
 import type { DownloadProgress } from '../../../shared/downloadProgress';
 import { createDownloadProgressReporter, DownloadError } from '../index';
@@ -40,8 +30,7 @@ describe('download progress reporter', () => {
   it('never moves bytes or percent backwards when an attempt restarts from zero', () => {
     const h = harness(0);
     h.progress(600);
-    h.progress(50); // the server ignored Range on the next attempt
-    // The bar holds, but time left (PR #10938 review) follows the 950 bytes still to fetch.
+    h.progress(50);
     expect(h.last()).toMatchObject({
       phase: 'downloading',
       loaded: 600,
@@ -69,7 +58,7 @@ describe('download progress reporter', () => {
       speedBps: 0,
       etaSeconds: null,
     });
-    h.progress(450); // first event of the next attempt is shown at once
+    h.progress(450);
     expect(h.last()).toMatchObject({ phase: 'downloading', attempt: 2, loaded: 450 });
     expect(h.last().retryReason).toBeUndefined();
   });

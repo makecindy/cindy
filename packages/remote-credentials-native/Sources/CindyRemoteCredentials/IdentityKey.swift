@@ -36,7 +36,6 @@ public struct IdentityPublicKey: Codable, Equatable, Sendable {
     let xBytes = try Data(canonicalBase64URL: x), yBytes = try Data(canonicalBase64URL: y)
     guard xBytes.count == 32, yBytes.count == 32 else { throw CredentialError.invalidIdentity }
     let raw = Data([4]) + xBytes + yBytes
-    // CryptoKit validates that the point is on P-256 before Security import.
     guard (try? P256.Signing.PublicKey(x963Representation: raw)) != nil else {
       throw CredentialError.invalidIdentity
     }
@@ -48,13 +47,11 @@ public struct IdentityPublicKey: Codable, Equatable, Sendable {
   }
 
   public var thumbprint: String {
-    // Only validated base64url coordinates are accepted by the directory.
     let canonical = "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"\(x)\",\"y\":\"\(y)\"}"
     return Data(SHA256.hash(data: Data(canonical.utf8))).base64URL
   }
 }
 
-/// Private keys remain native. This type exposes no private-key export method.
 public final class IdentityKey {
   let key: SecKey
   public let publicKey: IdentityPublicKey
@@ -69,7 +66,6 @@ public final class IdentityKey {
     _ = try publicKey.securityKey()
   }
 
-  /// Ephemeral keys and test keys only; persistent installation keys use Keychain.
   public static func ephemeral() throws -> IdentityKey {
     guard let key = SecKeyCreateRandomKey([
       kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
@@ -78,8 +74,6 @@ public final class IdentityKey {
     return try IdentityKey(key: key)
   }
 
-  /// Exact server challenge bytes, never a JSON reserialization. Caller first
-  /// validates the directory origin, purpose, account, key and expiry.
   func signChallenge(_ message: Data) throws -> String {
     guard let der = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256,
       message as CFData, nil) as Data? else { throw CredentialError.unavailable }

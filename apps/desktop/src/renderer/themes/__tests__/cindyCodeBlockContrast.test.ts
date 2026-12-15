@@ -1,14 +1,4 @@
 // @vitest-environment node
-/**
- * D2-6 hljs 兜底:CINDY 代码块(msg-code-block-bg=surface-elevated)上 hljs 语法色对比度落档。
- * hljs 色:light=highlight.js/styles/github.css;dark=globals.css .dark .hljs-*(mirror github-dark)。
- * .hljs bg=transparent(light)/var(--msg-code-block-bg)(dark)→代码块底=CINDY surface-elevated。
- * CINDY 底接近 default(#F8F8F8 vs #ffffff;#312F2F vs #2c2c2a),hljs 主题色为 default 底设计,
- * 边缘不达标是 hljs 既有折损(用 design surface 而非 github 默认 #ffffff/#0d1117),非 CINDY 引入。
- * 不达标项(<4.5 普通/<3 边界)需补 [data-theme="cindy-*"] 整改,整改值决策表未给→报 lead 裁决。
- * 已落档不达标:light -keyword/-doctag/-meta/-type 4.31、-built_in/-symbol 3.29、-name/-selector-tag 4.36;
- * dark -punctuation 2.47、-tag 2.99、-section 2.87(boundary)。本测试落档 + ≥2 基线防严重退化 + text ≥4.5 守卫。
- */
 import { describe, expect, it } from 'vitest';
 import { cindyDark } from '../builtin/cindy-dark';
 import { cindyLight } from '../builtin/cindy-light';
@@ -48,14 +38,11 @@ describe('CINDY · D2-6 hljs 兜底(代码块对比度落档)', () => {
     }
   });
   it('D 裁决:CINDY dark 三项(punctuation/tag/section)×背景 ≥3:1', () => {
-    // -punctuation/-tag:github-dark "purposely ignored" 无显式色,继承 text #c9d1d9(8.62≥3);[data-theme=cindy-dark] 显式覆盖防御性
     expect(contrast('#c9d1d9', DARK_BG), 'dark -punctuation').toBeGreaterThanOrEqual(3);
     expect(contrast('#c9d1d9', DARK_BG), 'dark -tag').toBeGreaterThanOrEqual(3);
-    // -section:default #1f6feb=2.87<3,[data-theme=cindy-dark] 提亮 #2573ec=3.00≥3
     expect(contrast('#2573ec', DARK_BG), 'dark -section 提亮后').toBeGreaterThanOrEqual(3);
   });
   it('D 裁决:light 语法色 ≥3:1 门槛通过(default 同源折损,<4.5 但 ≥3 不整改,落豁免档)', () => {
-    // light -keyword/-doctag/-meta/-type 4.31、-built_in/-symbol 3.29、-name/-selector-tag 4.36 均 ≥3(语法色门槛)
     for (const name of ['-keyword', '-doctag', '-meta', '-type', '-built_in', '-symbol', '-name', '-selector-tag', '-selector-pseudo', '-addition']) {
       const color = HLJS_LIGHT[name];
       if (!color) continue;

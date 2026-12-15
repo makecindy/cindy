@@ -1,13 +1,6 @@
-/**
- * makerChatStore.mirrorSessionFields 单测(device-link fastMode 回流镜像)。
- * fast 开关读 chat in-memory;被控端 sessions:patched{fastMode} 回流时必须镜像进来,
- * 才能跨端同步(之前只更新分片/serverSession、不灌 chat-mem → 开关不同步)。
- * 幂等(值未变 = no-op,不与本机乐观切换打架);patch 不含 fastMode 时不动。
- */
 import { describe, it, expect } from 'vitest';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 
-// 模块级 sessions Map 跨用例持久 → 每个用例用唯一 sessionId 隔离。
 let n = 0;
 const sid = () => `mirror-test-${n++}`;
 
@@ -24,8 +17,8 @@ describe('makerChatStore.mirrorSessionFields', () => {
     const s = sid();
     makerChatStore.mirrorSessionFields(s, { fastMode: true });
     const snap1 = makerChatStore.getSnapshot(s);
-    makerChatStore.mirrorSessionFields(s, { fastMode: true }); // 同值
-    expect(makerChatStore.getSnapshot(s)).toBe(snap1); // 引用不变 = 未触发更新
+    makerChatStore.mirrorSessionFields(s, { fastMode: true });
+    expect(makerChatStore.getSnapshot(s)).toBe(snap1);
   });
 
   it('patch 不含 fastMode(或非 boolean)→ 不动 fastMode', () => {
@@ -33,7 +26,7 @@ describe('makerChatStore.mirrorSessionFields', () => {
     makerChatStore.mirrorSessionFields(s, { fastMode: true });
     makerChatStore.mirrorSessionFields(s, { title: 'x' } as { fastMode?: unknown });
     makerChatStore.mirrorSessionFields(s, { fastMode: 'yes' } as { fastMode?: unknown });
-    expect(makerChatStore.getSnapshot(s).fastMode).toBe(true); // 仍是上次的 true
+    expect(makerChatStore.getSnapshot(s).fastMode).toBe(true);
   });
 
   it('切换意图只进入展示槽,不改真实 reducer agentKind/sdkSessionId', () => {

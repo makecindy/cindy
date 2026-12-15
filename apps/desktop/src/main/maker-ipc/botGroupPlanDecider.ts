@@ -1,9 +1,3 @@
-/**
- * The organizer's forced 要不要分工 decision on Cindy's auxiliary model chain
- * (docs/product-rules/bot-group-chat.md §7.2). A reply that fails validation makes
- * the chain try its next candidate; nothing usable means null.
- */
-
 import type { UtilityTextRequestOptions } from '../utility-model/oneShotCandidates.js';
 import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
 import {
@@ -14,19 +8,8 @@ import {
   type PlanDecisionInput,
 } from './botGroupDivision.js';
 
-/**
- * The automatic decision gates every unaddressed message: its replies wait until it answers.
- * It is therefore bounded to 8 seconds in total: the first candidate gets at most 5 seconds,
- * whatever remains (about 3 seconds) is left for a fallback, and no candidate is dispatched
- * after the budget. Running out counts as 「不要」 like any other failure, so the message is
- * answered as an ordinary discussion (the rule itself is unchanged).
- */
 export const AUTO_PLAN_DECISION_CANDIDATE_TIMEOUT_MS = 5_000;
 export const AUTO_PLAN_DECISION_BUDGET_MS = 8_000;
-/**
- * An explicit 分工 request (or revising a proposal) must produce steps and the user is waiting for
- * exactly that, so it keeps the longer per-candidate budget.
- */
 const EXPLICIT_PLAN_DECISION_TIMEOUT_MS = 20_000;
 const PLAN_DECISION_MAX_TOKENS = 800;
 

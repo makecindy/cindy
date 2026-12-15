@@ -47,7 +47,6 @@ describe('OwnedInFlight', () => {
     const fromB = inFlight.run('b', () => forB.promise);
     forA.resolve('a');
     await Promise.resolve();
-    // A's late settle must not clear B's read: another B caller still joins it.
     let restarted = false;
     const again = inFlight.run('b', () => {
       restarted = true;

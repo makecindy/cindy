@@ -8,7 +8,6 @@ export function isAbsoluteDirectorySetting(value: unknown, maxLength = 32_768): 
     && !value.includes('\0') && !value.split(process.platform === 'win32' ? /[\\/]/ : '/').includes('..');
 }
 
-/** Resolve through a missing suffix so missing directories do not hide redirects in a parent. */
 export async function locateDirectory(candidate: string): Promise<{ physical: string; exists: boolean }> {
   const suffix: string[] = [];
   let current = candidate;
@@ -21,7 +20,6 @@ export async function locateDirectory(candidate: string): Promise<{ physical: st
       return { physical: path.join(physical, ...suffix), exists: suffix.length === 0 };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      // A dangling link is a redirect, even when its destination is missing.
       if (await fs.lstat(current).then(() => true, (cause: NodeJS.ErrnoException) => {
         if (cause.code === 'ENOENT') return false;
         throw cause;
@@ -69,7 +67,6 @@ export function isOwnerDirectoryPath(candidate: string, ownerRoot: string, owner
       if (relative.split(path.sep)[0] !== ownerKey) return false;
     }
   }
-  // Pickers may keep managed workspaces outside the profile, with their own account suffix.
   const parts = candidate.split(path.sep);
   return parts.every((segment, index) => {
     const namespace = segment.toLowerCase();

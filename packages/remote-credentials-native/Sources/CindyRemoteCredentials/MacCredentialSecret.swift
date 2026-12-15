@@ -4,10 +4,6 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// The standalone helper uses the login Keychain, which cannot enforce
-/// SecAccessControl biometric constraints. For biometric entries the Keychain
-/// stores only ciphertext and a hardware-wrapped Secure Enclave key. The actual
-/// key agreement (not a separate evaluatePolicy Boolean) authorizes decryption.
 enum MacCredentialSecret {
   private struct Envelope: Codable {
     let version: Int

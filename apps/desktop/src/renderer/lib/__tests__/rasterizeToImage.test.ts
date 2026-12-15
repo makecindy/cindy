@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * rasterizeToImage — 导出倍率收敛与 SVG 固有尺寸解析的单测。
- *
- * 这两段纯计算是「复制为图片」大图内存保护的核心(默认 4096 边长 + 4096²
- * 输出像素预算);canvas / clipboard 等浏览器 API 行为不在 jsdom 里模拟,
- * 由运行时验证覆盖。
- */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -63,9 +56,6 @@ describe('svgToPngBlob XML contract', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) =>
       callback(blob),
     );
-    // Namespace is inferred at the foreignObject HTML integration point.
-    // Explicit xmlns from real Mermaid is covered in Chromium; JSDOM's XML
-    // serializer incorrectly duplicates that attribute.
     await expect(
       svgToPngBlob(
         '<svg viewBox="0 0 100 50"><foreignObject width="100" height="50"><div>第一行<br>第二行&nbsp;&amp;</div></foreignObject></svg>',
@@ -79,8 +69,6 @@ describe('svgToPngBlob XML contract', () => {
     expect(decoded?.documentElement.getAttribute('style')).toContain(
       'font-family: Arial, sans-serif',
     );
-    // Actual image decoding, canvas encoding and visible label pixels are covered
-    // by scripts/check-mermaid-copy.mjs with real production components/Chromium.
   });
 });
 
@@ -129,15 +117,12 @@ describe('computeExportScale', () => {
   });
 
   it('大图按 4096 边长收敛倍率', () => {
-    // 2048 宽 → 3x 会到 6144,超上限;收敛到 4096/2048 = 2
     expect(computeExportScale(2048, 100)).toBe(2);
-    // 以长边为准
     expect(computeExportScale(100, 2048)).toBe(2);
   });
 
   it('内容本身超过上限时允许任意小的缩小倍率,maxEdge 是硬上限', () => {
     expect(computeExportScale(8192, 100)).toBe(EXPORT_MAX_EDGE_PX / 8192);
-    // 超长内容(>40960px)不得为可读性抬倍率突破边长上限(review P1)
     expect(computeExportScale(1_000_000, 100)).toBe(EXPORT_MAX_EDGE_PX / 1_000_000);
     expect(1_000_000 * computeExportScale(1_000_000, 100)).toBeLessThanOrEqual(EXPORT_MAX_EDGE_PX);
   });
@@ -253,12 +238,10 @@ describe('domToPngBlob font embed CSS idle eviction', () => {
     await domToPngBlob(node, { background: '#ffffff' });
     expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(1);
 
-    // The second export resets the idle TTL, so another export before the refreshed deadline still hits cache.
     await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS - 1_000);
     await domToPngBlob(node, { background: '#ffffff' });
     expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(1);
 
-    // Once idle past the TTL, the cached CSS string is dropped so memory can be reclaimed.
     await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS + 1);
     await domToPngBlob(node, { background: '#ffffff' });
     expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(2);

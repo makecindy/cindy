@@ -22,8 +22,13 @@ import {
   clearRemoteAgentCatalogRefreshCooldowns,
   REMOTE_CATALOG_FETCH_CONCURRENCY,
   REMOTE_CATALOG_REFRESH_TTL_MS,
+  SHARE_CATALOG_RETRY_COOLDOWN_MS,
   useRemoteAgentCatalogsWithStatus,
 } from '@/session/useRemoteAgentCatalogs';
+import {
+  resetDeviceResponsivenessTracking,
+  unresponsiveDevicesStore,
+} from '@/device-link/unresponsiveDevicesStore';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 
 const provider = (id: string, name: string) => ({
@@ -38,7 +43,7 @@ const provider = (id: string, name: string) => ({
 
 const link = vi.hoisted(() => ({
   invoke: vi.fn(),
-  openLink: vi.fn(async () => undefined),
+  openLink: vi.fn(async (_deviceId: string) => undefined),
   readDeviceList: vi.fn(),
   connectionEpoch: 1,
   rosterVersion: 0,
@@ -99,7 +104,6 @@ async function render(props: Parameters<typeof useRemoteAgentCatalogsWithStatus>
   await act(async () => {
     root.render(<Probe {...props} />);
   });
-  // 让设备清单、目录与分享读取的 promise 链跑完。
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 }
 
@@ -137,8 +141,6 @@ afterEach(async () => {
 });
 
 describe('remote Agent catalogs with provider shares', () => {
-  // #11693: the stored model can belong to a different execution computer. The controlled
-  // computer's recovery must never suppress or restart that model's read (unit, real hook).
   it('resumes the retained model on the execution computer while the controlled computer is recovering', async () => {
     const route = { agent: 'claude-code' as const, providerId: 'off', modelId: 'off-model' };
     const props = { enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['studio'], keepOnly: true,
@@ -157,8 +159,6 @@ describe('remote Agent catalogs with provider shares', () => {
       providers: [{ id: 'off', models: { 'claude-code': [{ id: 'off-model' }] } }] });
   });
 
-  // #11693, unit: the raw catalog can offer the saved model via OpenAI even when the
-  // execution computer does not share it. Exercise both the picker and the pre-send check.
   it.each([
     { enabled: false, ids: ['saved'], expected: 'off' },
     { enabled: true, ids: ['other'], expected: 'off' },
@@ -228,19 +228,10 @@ describe('remote Agent catalogs with provider shares', () => {
       ['studio', 'Studio Mac', ['studio-provider']],
       ['share:share-1', '来自 Magi 的分享', ['anthropic']],
     ]);
-    // 模型列表分组标题 = 「{供应商} · 来自 {分享者} 的分享」,不写分享者的电脑名(产品规则 §5.1、§6)。
     expect(i18n.t('models.unified.remoteProvider', { provider: 'Anthropic', device: latest[1].name }))
       .toBe('Anthropic · 来自 Magi 的分享');
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：useRemoteAgentCatalogs 的 share catalog 缓存；受控 host 的 model-catalog push 后重新读取。
-   * - Bug/规则依据：providerShareRuntime.changed → maker:model-catalog:changed 是真实 producer，Mobile 之前漏消费。
-   * - 现有覆盖缺口：既有测试只覆盖显式 deny/expiry 与初始读取，不覆盖该 push 的版本失效。
-   * - 最小失败输入：controlled version 0→1，远端分享状态变 paused；不刷新会继续显示旧 share 行。
-   * - tier：unit（jsdom + mock DeviceLinkContext）。
-   */
   it('refreshes only the controlled host share catalog on a model-catalog push', async () => {
     const props = { enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] };
     await render(props);
@@ -267,15 +258,6 @@ describe('remote Agent catalogs with provider shares', () => {
     expect(latest.map((catalog) => catalog.deviceId)).toContain('studio');
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：useRemoteAgentCatalogs 收到受控 host 的分享清单变化 push 后，模型选择器里的分享行。
-   * - Bug/规则依据：Android 实测(2026-11-23)分享者电脑上线/离线时，push 先清空显示、约 2 秒后重读才回来，
-   *   分享一会儿有一会儿无；用户裁决「保留并标注」。
-   * - 现有覆盖缺口：上一条只看重读完成后的结果，不看重读期间与重读失败时显示什么。
-   * - 最小失败输入：version 0→1 且重读未返回 → 分享行仍在；重读返回离线 → 标「暂时离线」；再次 push 且重读失败 → 不再留旧行。
-   * - tier：unit（jsdom + mock DeviceLinkContext）。
-   */
   it('keeps the shown share through a change push until the re-read answers, and drops it if that read fails', async () => {
     const props = { enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] };
     await render(props);
@@ -399,7 +381,6 @@ describe('remote Agent catalogs with provider shares', () => {
     await act(async () => {
       root.render(<Probe enabled controlledDeviceId="other-host" keepDeviceIds={[]} />);
     });
-    // Must NEVER flash settled=true on the switch frame before other-host finishes loading.
     expect(settledHistory.every((value) => value === false)).toBe(true);
     expect(latestSettled).toBe(false);
 
@@ -466,7 +447,6 @@ describe('remote Agent catalogs with provider shares', () => {
     expect(providerCallsBefore).toBe(1);
     expect(shareCallsBefore).toBe(1);
 
-    // Picker closes after selecting a model on studio/share: keepOnly flips false -> true.
     await render({
       enabled: true,
       controlledDeviceId: 'controlled',
@@ -502,7 +482,6 @@ describe('remote Agent catalogs with provider shares', () => {
 
       await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
       expect(maxInFlight).toBe(REMOTE_CATALOG_FETCH_CONCURRENCY);
-      // Kept device is prioritized into the first batch.
       expect(link.invoke.mock.calls.some(([id, ch]) => id === 'remote-6' && ch === 'maker:provider:list')).toBe(true);
       while (gates.length > 0) {
         await act(async () => {
@@ -515,12 +494,10 @@ describe('remote Agent catalogs with provider shares', () => {
       const callsAfterFirst = link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list').length;
       expect(callsAfterFirst).toBe(6);
 
-      // Re-enabling within cooldown TTL skips redundant refreshes for already-cached devices.
       await render({ enabled: false, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
       await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
       expect(link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list')).toHaveLength(callsAfterFirst);
 
-      // Advancing past cooldown TTL permits background refresh again.
       vi.setSystemTime(1_000_000 + REMOTE_CATALOG_REFRESH_TTL_MS + 1);
       await render({ enabled: false, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
       await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
@@ -557,7 +534,6 @@ describe('remote Agent catalogs with provider shares', () => {
     await act(async () => { root.render(<Pair {...props} />); });
     for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 
-    // Both mounted instances must share a single inflight share refresh RPC.
     const afterShareCalls = link.invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL).length;
     expect(afterShareCalls - beforeShareCalls).toBe(1);
 
@@ -568,5 +544,171 @@ describe('remote Agent catalogs with provider shares', () => {
     for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
     expect(latestA.find((c) => c.deviceId === 'share:share-1')?.name).toBe('来自 Magi 的分享 · 暂时离线');
     expect(latestB.find((c) => c.deviceId === 'share:share-1')?.name).toBe('来自 Magi 的分享 · 暂时离线');
+  });
+
+  it('skips unresponsive peers so healthy peers behind them load immediately and fetches once recovered', async () => {
+    resetDeviceResponsivenessTracking();
+    const deadPeers = ['dead-1', 'dead-2', 'dead-3', 'dead-4'];
+    for (const id of deadPeers) unresponsiveDevicesStore.markUnresponsive(id);
+    link.readDeviceList.mockResolvedValue({
+      devices: [
+        device('controlled', 'Home Mac'),
+        ...deadPeers.map((id) => device(id, id)),
+        device('healthy', 'Healthy Mac'),
+      ],
+    });
+    link.openLink.mockImplementation(async (deviceId: string) => {
+      if (deadPeers.includes(deviceId) && unresponsiveDevicesStore.has(deviceId)) {
+        return new Promise<undefined>(() => undefined);
+      }
+      return undefined;
+    });
+    link.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) return { shares: [] };
+      return { providers: [provider(`${deviceId}-provider`, deviceId)] };
+    });
+
+    try {
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [], keepOnly: false });
+      expect(link.openLink).toHaveBeenCalledWith('healthy');
+      for (const id of deadPeers) {
+        expect(link.openLink).not.toHaveBeenCalledWith(id);
+        expect(latest.find((c) => c.deviceId === id)?.status).toBe('error');
+      }
+      expect(latest.find((c) => c.deviceId === 'healthy')?.status).toBe('ready');
+
+      await act(async () => {
+        unresponsiveDevicesStore.clearUnresponsive('dead-2');
+      });
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(link.openLink).toHaveBeenCalledWith('dead-2');
+      expect(latest.find((c) => c.deviceId === 'dead-2')?.status).toBe('ready');
+    } finally {
+      await act(async () => {
+        resetDeviceResponsivenessTracking();
+      });
+    }
+  });
+
+  it('prioritizes kept and confirmed-online peers ahead of unknown peers when capping concurrency', async () => {
+    const order: string[] = [];
+    const gates: Array<() => void> = [];
+    link.readDeviceList.mockResolvedValue({
+      devices: [
+        device('controlled', 'Home Mac'),
+        device('unknown-1', 'Unknown 1'),
+        device('unknown-2', 'Unknown 2'),
+        device('unknown-3', 'Unknown 3'),
+        device('unknown-4', 'Unknown 4'),
+        device('online-peer', 'Online Peer'),
+        device('kept-peer', 'Kept Peer'),
+      ],
+    });
+    link.getPresenceAvailability.mockImplementation((deviceId) => (deviceId === 'online-peer' ? true : null));
+    link.invoke.mockImplementation((deviceId: string, channel: string) => {
+      if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) return Promise.resolve({ shares: [] });
+      order.push(deviceId);
+      return new Promise((resolve) => {
+        gates.push(() => resolve({ providers: [provider(`${deviceId}-p`, deviceId)] }));
+      });
+    });
+
+    await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['kept-peer'], keepOnly: false });
+    expect(order.slice(0, 2)).toEqual(['kept-peer', 'online-peer']);
+    while (gates.length > 0) {
+      await act(async () => {
+        gates.shift()!();
+        await Promise.resolve();
+      });
+    }
+  });
+
+  it('retries an empty online share catalog via retry-share-directory and forced refresh with fallback and cooldown', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(2_000_000);
+      let shareReadCount = 0;
+      let finishRetryRefresh!: (value: unknown) => void;
+      const pluginShare = {
+        ...receivedShare,
+        agentDeviceId: 'share:plugin-1',
+        shareId: 'plugin-1',
+        providerId: 'acp-plugin:demo:engine',
+        providerLabel: 'Demo Plugin',
+        catalog: null,
+      };
+      const offlineShare = {
+        ...receivedShare,
+        agentDeviceId: 'share:offline-1',
+        shareId: 'offline-1',
+        hostOnline: false,
+        catalog: null,
+      };
+      link.invoke.mockImplementation((deviceId: string, channel: string, args?: unknown[]) => {
+        if (channel === 'maker:provider:list') {
+          return Promise.resolve({ providers: [provider(`${deviceId}-p`, deviceId)] });
+        }
+        if (channel === 'maker:model-catalog:read') {
+          expect(args).toEqual([{ op: 'retry-share-directory', agentDeviceId: 'share:share-1' }]);
+          return Promise.reject(Object.assign(new Error('[INVALID_PARAMS] Invalid model catalog read'), { code: 'INVALID_PARAMS' }));
+        }
+        if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) {
+          shareReadCount += 1;
+          if (shareReadCount === 1) {
+            return Promise.resolve({
+              ready: true,
+              shares: [{ ...receivedShare, catalog: null }, pluginShare, offlineShare],
+            });
+          }
+          if (shareReadCount === 2) {
+            return new Promise((resolve) => { finishRetryRefresh = resolve; });
+          }
+          return Promise.resolve({
+            ready: true,
+            shares: [receivedShare, pluginShare, offlineShare],
+          });
+        }
+        throw new Error(`unexpected ${deviceId} ${channel}`);
+      });
+
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] });
+      const initial = latest.find((c) => c.deviceId === 'share:share-1');
+      expect(initial?.status).toBe('error');
+      expect(typeof initial?.onRetry).toBe('function');
+      expect(latest.find((c) => c.deviceId === 'share:plugin-1')?.onRetry).toBeUndefined();
+      expect(latest.find((c) => c.deviceId === 'share:offline-1')?.onRetry).toBeUndefined();
+
+      await act(async () => {
+        initial!.onRetry!();
+        initial!.onRetry!();
+      });
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(latest.find((c) => c.deviceId === 'share:share-1')?.status).toBe('loading');
+      expect(shareReadCount).toBe(2);
+
+      await act(async () => {
+        finishRetryRefresh({ ready: true, shares: [{ ...receivedShare, catalog: null }, pluginShare, offlineShare] });
+        await Promise.resolve();
+      });
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(latest.find((c) => c.deviceId === 'share:share-1')?.status).toBe('error');
+
+      await act(async () => {
+        latest.find((c) => c.deviceId === 'share:share-1')!.onRetry!();
+      });
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(shareReadCount).toBe(2);
+
+      vi.setSystemTime(2_000_000 + SHARE_CATALOG_RETRY_COOLDOWN_MS + 1);
+      await act(async () => {
+        latest.find((c) => c.deviceId === 'share:share-1')!.onRetry!();
+      });
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(shareReadCount).toBe(3);
+      expect(latest.find((c) => c.deviceId === 'share:share-1')?.status).toBe('ready');
+      expect(latest.find((c) => c.deviceId === 'share:share-1')?.providers).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

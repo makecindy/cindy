@@ -15,8 +15,6 @@ describe('isCodexOAuthReconnectRequired', () => {
   });
 
   it('matches every codex-rs permanent refresh failure sentence variant', () => {
-    // codex-rs login/src/auth/manager.rs 的 REFRESH_TOKEN_*_MESSAGE 家族:
-    // 共享前缀 "access token could not be refreshed",全部为永久失败、需重登。
     const variants = [
       'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
       'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.',

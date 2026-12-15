@@ -312,7 +312,7 @@ describe('generic authorization through the signed Host bridge', () => {
       code: 'synthetic-callback',
     });
     await browser;
-    h.card.finish(true); // CLI exchange/store/probe has completed.
+    h.card.finish(true);
     await expect(assisting).resolves.toEqual({ accepted: true });
     for (const secret of ['synthetic-callback', request.state, request.url, request.callbackUrl])
       expect(JSON.stringify([h.wire, h.events])).not.toContain(secret);

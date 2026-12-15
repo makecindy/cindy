@@ -1,14 +1,11 @@
 import { taskListResizeBounds, taskListWidth } from './taskListWidth';
 import { safeWindowRect, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
 
-/** Navigation consumes space only when the remaining conversation is comfortably usable. */
 export function sessionPaneLayout(g: WindowGeometry, requestedWidth: number | null = null) {
   const safe = safeWindowRect(g);
   const division = windowDivision(g);
   const splitAtFold = division?.axis === 'vertical' && division.first.width >= 240 && division.second.width >= 320;
   const persistent = !!splitAtFold || (!division && g.regularWidth && safe.width >= 760 && safe.height >= 480);
-  // An actual reserved hinge cannot move. Flat windows can trade space between
-  // the list and conversation without losing either pane's usable minimum.
   const resizeBounds = persistent && !splitAtFold ? taskListResizeBounds(safe.width - 400) : null;
   const sidebarWidth = splitAtFold ? division!.first.width : resizeBounds
     ? taskListWidth(requestedWidth, resizeBounds) : 0;

@@ -1,10 +1,8 @@
-/** Browsing labels for the public marketplace. Keep classification stable across display languages. */
 export const pluginMarketCategories = [
   'all', 'productivity', 'communication', 'creative', 'knowledge', 'development', 'assistant', 'lifestyle', 'other',
 ] as const;
 export type PluginMarketCategory = typeof pluginMarketCategories[number];
 
-// Older servers omit the category. Keep their known catalog browsable during rollout.
 const publicPlugins = {
   productivity: [
     'closeloop', 'compact-file-browser', 'conversation-map', 'dialogue-cleaner', 'dida365-tasks', 'elyoffice',

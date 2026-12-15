@@ -1,7 +1,6 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
-import { isIpcError } from '../../../shared/ipc-errors.js';
 import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { getDbClient } from '../client/current.js';
@@ -15,7 +14,6 @@ export type EnsureBotChannelLaneResult =
   | { ok: true; sessionId: string; created: boolean }
   | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL'; message: string };
 
-/** Read-only lookup of an active IM channel lane (`role = 'channel'`). */
 export async function findBotChannelLaneSession(botId: string, routeKey: string): Promise<string | null> {
   return findBotOwnedLaneSession(botId, routeKey, 'channel');
 }
@@ -24,7 +22,6 @@ async function findBotOwnedLaneSession(
   botId: string,
   routeKey: string,
   role: 'channel',
-  status: 'active' | 'archived' = 'active',
 ): Promise<string | null> {
   const [existing] = await getDbClient()
     .drizzle.select({ sessionId: botSessionLinks.sessionId })
@@ -36,7 +33,7 @@ async function findBotOwnedLaneSession(
       eq(botSessionLinks.routeKey, routeKey),
       isNull(botSessionLinks.archivedAt),
       eq(sessions.source, 'bot'),
-      eq(sessions.status, status),
+      eq(sessions.status, 'active'),
     ))
     .orderBy(desc(sessions.updatedAt))
     .limit(1);
@@ -46,40 +43,9 @@ async function findBotOwnedLaneSession(
 export function createBotChannelLanes(ports: {
   captureOwner(): { userDataDir: string; assertCurrent(): void };
   primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
-  restore(id: string): Promise<unknown>;
   syncLane(id: string): Promise<void>; syncLinked(id: string): Promise<void>;
-  onDeletedArchive(id: string): void; created(id: string): void;
+  created(id: string): void;
 }) {
-  /**
-   * The owner can archive these lanes from the task list. Like an archived automation
-   * target, the next trigger resumes the same Session (and its context) instead of
-   * starting another one. Only a lane deleted meanwhile falls through to a new Session;
-   * any other failure propagates so the caller retries rather than losing the context.
-   */
-  async function resumeArchivedBotOwnedLaneSession(
-    botId: string,
-    routeKey: string,
-    role: 'channel',
-  ): Promise<string | null> {
-    const archived = await findBotOwnedLaneSession(botId, routeKey, role, 'archived');
-    if (!archived) return null;
-    try {
-      await ports.restore(archived);
-    } catch (error) {
-      if (!(isIpcError(error) && error.code === 'NOT_FOUND')) throw error;
-      ports.onDeletedArchive(archived);
-      return null;
-    }
-    return archived;
-  }
-
-  /**
-   * The Bot's hidden lane for one personal-IM group / topic (or an admitted guest
-   * DM) once the whole connection is handed to the Bot. Same Profile, Home
-   * workspace, model chain and permission profile as the canonical Chat; never a
-   * second canonical Session. Channel work retains its ordinary task-list entry. Route keys:
-   * `im:<channel>:<botContextId>:g:<chatId>[:t:<threadId>]` / `…:dm:<userId>`.
-   */
   async function ensureBotChannelLaneSession(input: {
     botId: string;
     routeKey: string;
@@ -92,8 +58,7 @@ export function createBotChannelLanes(ports: {
     const owner = ports.captureOwner();
     const client = getDbClient();
     const db = client.drizzle;
-    const existing = await findBotOwnedLaneSession(input.botId, input.routeKey, role)
-      ?? await resumeArchivedBotOwnedLaneSession(input.botId, input.routeKey, role);
+    const existing = await findBotOwnedLaneSession(input.botId, input.routeKey, role);
     if (existing) {
       await ports.syncLane(existing);
       owner.assertCurrent();

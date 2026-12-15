@@ -20,7 +20,6 @@ vi.mock('@/features/bots/BotCollaborationCard', async (importOriginal) => ({
   BotSessionTaskMessageTrace: () => null,
 }));
 vi.mock('@/features/learn/LearnStatusCard', () => ({ LearnStatusCard: () => null }));
-// The original task's live identity; the receipt must not take status or text from it.
 vi.mock('../BotSessionTaskLink', () => ({
   useBotTaskSession: () => ({
     row: live.row, resolved: true, stale: false, targetId: 'child', session: null, sourceDeviceId: undefined,
@@ -48,7 +47,6 @@ it('keeps the execution result and its files in the receipt, without replacing i
   expect(mapped.systemCardType).toBe('bot-session-task-result');
   expect(mapped.systemCardData).toMatchObject({ role: 'delegation-result', delegationId: 'task-1' });
   const { container } = render(<SystemCard cardType={mapped.systemCardType!} data={mapped.systemCardData} />);
-  // A standalone fallback receipt starts collapsed: the summary line, then the result on demand.
   const toggle = screen.getByRole('button', { name: /bots\.collab\.expandResult/ });
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(resultLinks(container)).toHaveLength(0);

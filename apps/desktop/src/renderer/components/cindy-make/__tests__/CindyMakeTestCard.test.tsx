@@ -651,7 +651,6 @@ describe('completion card in the input area', () => {
       />,
     );
     const switchPersonal = await screen.findByRole('button', { name: 'cindyMake.versions.switchPersonal' });
-    // The label is visible before the asynchronous version list enables it.
     expect((switchPersonal as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(switchPersonal);
     expect(switchVersion).not.toHaveBeenCalled();

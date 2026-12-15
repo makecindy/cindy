@@ -60,7 +60,6 @@ import { useTranslation } from 'react-i18next';
 import { QuotaHoverCard as UsageCard, type QuotaHoverCardProps } from '../QuotaHoverCard';
 import { buildClaudeUsageCard, buildKimiUsageCard } from '../usageCardModel';
 
-// Exercise the Claude adapter and the shared card together, retaining all existing edge cases.
 function QuotaHoverCard({
   snapshot,
   ...props
@@ -85,7 +84,6 @@ function makeSnapshot(
   };
 }
 
-/** 按周窗口进度构造稳定输入，便于精确覆盖趋势百分点边界。 */
 function weeklyAtProgress(utilization: number, progress: number) {
   return {
     utilization,
@@ -94,8 +92,6 @@ function weeklyAtProgress(utilization: number, progress: number) {
 }
 
 describe('QuotaHoverCard', () => {
-  // F13 unit: a failed quota read must replace the waiting copy, retain usable
-  // counters, and expose a working retry action (not covered by quota warnings).
   it('shows a retryable read failure without clearing the other usage sections', () => {
     const retry = vi.fn();
     const account = {
@@ -164,7 +160,6 @@ describe('QuotaHoverCard', () => {
       expect(row.parentElement).toBe(grid);
       expect(row.classList.contains('grid-cols-subgrid')).toBe(true);
     }
-    // 窄宽度:标题与倒计时列都可收缩截断,只有百分比保持完整,不把余量挤出容器。
     expect(grid.className).toContain(
       'grid-cols-[minmax(0,max-content)_minmax(48px,1fr)_max-content_minmax(0,max-content)]',
     );
@@ -211,7 +206,6 @@ describe('QuotaHoverCard', () => {
     expect(screen.queryByText('剩余 96%')).toBeNull();
     expect(isInaccessible(screen.getByText('1小时 5分钟'))).toBe(true);
     expect(isInaccessible(screen.getByText('1小时 5分钟后重置'))).toBe(false);
-    // An elapsed window has no duration to show, so it keeps the pending notice.
     expect(screen.getByText('等待重置数据更新')).toBeTruthy();
   });
 
@@ -803,7 +797,6 @@ describe('QuotaHoverCard', () => {
     expect(screen.getByText('quotaCard.staleData:5')).toBeTruthy();
   });
 
-  // 共享告警谓词把任何非 normal severity 视为告警，卡片的防御性映射不得降级。
   it.each([
     { severity: 'warning', utilization: 50, expected: 'warn' },
     { severity: undefined, utilization: 50, expected: 'normal' },
@@ -863,7 +856,6 @@ describe('QuotaHoverCard', () => {
       />,
     );
 
-    // 有效窗口照常渲染；脏容器与脏字符串字段不产生分模型窗口、套餐徽章或限额行。
     expect(screen.getByText('5 小时')).toBeTruthy();
     expect(screen.getAllByRole('progressbar')).toHaveLength(1);
     expect(screen.queryByTestId('quota-plan-badge')).toBeNull();
@@ -910,7 +902,6 @@ describe('QuotaHoverCard', () => {
   });
 
   it('keeps an over-limit off-current-model scoped weekly window visible and critical', () => {
-    // 非当前模型的分模型周限爆量时,卡片必须可见地告警(不依赖 rateLimitStatus)——补 issue 1300 review advisory。
     render(
       <QuotaHoverCard
         snapshot={makeSnapshot({
@@ -978,7 +969,6 @@ describe('QuotaHoverCard', () => {
       />,
     );
 
-    // 没有观测时刻就无法把利用率钉在时间轴上;不算节奏,避免趋势随重渲染自跳档。
     expect(screen.queryByTestId('quota-pace')).toBeNull();
   });
 
@@ -1015,7 +1005,6 @@ describe('QuotaHoverCard', () => {
   });
 
   it('renders no pace for a scoped-only weekly snapshot', () => {
-    // 分模型周限有意不做节奏预测（计划范围决定）。
     render(
       <QuotaHoverCard
         snapshot={makeSnapshot({
@@ -1072,8 +1061,6 @@ describe('QuotaHoverCard', () => {
   });
 });
 
-// Unit/jsdom: the Kimi adapter and real card must agree on remaining direction
-// and avoid rendering a contradictory empty-state message below a valid quota.
 it('renders returned Kimi windows without a fabricated empty state or token total', () => {
   function KimiCard() {
     const { t } = useTranslation();
@@ -1086,9 +1073,6 @@ it('renders returned Kimi windows without a fabricated empty state or token tota
   expect(screen.getAllByRole('progressbar')).toHaveLength(2);
 });
 
-// Regression / unit: routing map and multi-member QuotaHoverCards receive `pool` so they render
-// dual-layer summary bars when all accounts are 5h-blocked, member capacity shares, pool-total
-// expiring percentage, and the recovery forecast.
 it('renders dual-layer pool summary, member shares, pool-total expiring %, and recovery forecast when pool is provided', () => {
   const pool = computeWeightedQuotaPool(
     [

@@ -3,8 +3,6 @@ import { resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-// Execute the real page cleanup without mounting unrelated network/UI services.
-// The audio session represents the already-playing remote desktop PiP.
 function pageCleanup(page: string, recording: boolean, starting: boolean) {
   const source = ts.createSourceFile(
     page,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { botGroupPictureUrl } from '@cindy/maker-shared/botGroupChat';
 
 import type {
   RemoteCollectionItem,
@@ -14,7 +15,6 @@ import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue.js';
 
 export const TEAMMATES_REMOTE_COLLECTION_ID = 'teammates';
 export const BOT_REMOTE_RESOURCE_KIND = 'bot';
-/** Link to an open task this teammate looks after; controllers draw the follow mark from it. */
 export const BOT_FOLLOWING_LINK_REL = 'following';
 
 export const TEAMMATES_TITLE: RemoteLocalizedText = {
@@ -45,7 +45,7 @@ const STATUS_COPY: Readonly<Record<string, RemoteResourceStatus>> = {
   archived: {
     label: {
       fallback: 'Archived',
-      translations: { 'zh-CN': '已归档', 'zh-TW': '已封存', ja: 'アーカイブ済み', ko: '보관됨' , "es":"Archivado","fr":"Archivé","de":"Archiviert","pt-PT":"Arquivado","pt-BR":"Arquivado","id":"Diarsipkan","zh-Hant-x-lzh":"已封存","zh-Hans-x-lzh":"已归档"},
+      translations: { 'zh-CN': '已归档', 'zh-TW': '已歸檔', ja: 'アーカイブ済み', ko: '보관됨' , "es":"Archivado","fr":"Archivé","de":"Archiviert","pt-PT":"Arquivado","pt-BR":"Arquivado","id":"Diarsipkan","zh-Hant-x-lzh":"已封存","zh-Hans-x-lzh":"已归档"},
     },
     tone: 'neutral',
   },
@@ -96,6 +96,7 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.activityAt,
     source.canonicalSessionId ?? '',
     source.needsAttention ? 1 : 0,
+    source.hasPendingChoice ? 1 : 0,
     source.inboxSnooze?.snoozedUntil ?? '',
     source.inboxSnooze?.snoozedAt ?? '',
     source.inboxSnooze?.userSendAt ?? '',
@@ -103,7 +104,6 @@ function sourceRevision(source: BotRemoteResourceSource): string {
   ].join(':');
 }
 
-/** Short stand-in for the followed task list, so revisions stay small however many tasks. */
 function followingDigest(sessionIds: readonly string[]): string {
   if (!sessionIds.length) return '';
   return createHash('sha256').update(sessionIds.join('\n')).digest('hex').slice(0, 16);
@@ -120,13 +120,13 @@ export function botRemoteCollectionItemFromSource(
     ref: resourceRef(source.id),
     display: {
       title: source.name,
-      teammateActivity: { phase: source.needsAttention ? 'error'
+      teammateActivity: { ...(source.hasPendingChoice ? { hasPendingChoice: true } : {}), phase: source.needsAttention ? 'error'
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
-      // Read position kept on this computer; also tells controllers the `read` action exists.
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
-      // Sent whenever the conversation exists: it also tells controllers this row can be snoozed.
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
+      pinned: Boolean(source.pinnedAt),
+      ...(source.pinnedAt ? { pinnedAt: source.pinnedAt } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
@@ -135,9 +135,11 @@ export function botRemoteCollectionItemFromSource(
           ? 'asset'
           : isManagedBotAvatarUrl(source.avatar)
             ? 'media'
-            : source.avatar
-              ? 'emoji'
-              : 'text',
+            : botGroupPictureUrl(source.avatar)
+              ? 'image'
+              : source.avatar
+                ? 'emoji'
+                : 'text',
         value: source.avatar,
         fallbackText,
         color: source.avatarColor,
@@ -160,16 +162,14 @@ export function botRemoteCollectionItemFromSource(
   };
 }
 
-/** Match the authoritative desktop roster: hidden rows stay recoverable on desktop only. */
 export function visibleBotRemoteResourceSources(
   sources: readonly BotRemoteResourceSource[],
 ): BotRemoteResourceSource[] {
   return sources
-    // A demoted copy runs on its home computer; listing it here would duplicate it on other devices.
     .filter(source => isBotVisibleRemotely(source) && !isCompanionShadowed(source.id))
     .sort((left, right) => {
       const pinned = Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt));
-      return pinned || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
+      return pinned || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
     });
 }
 

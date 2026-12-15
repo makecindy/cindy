@@ -1,8 +1,7 @@
-/**
- * xdt-helper/create_worker.ts —— 在 active workflow 内创建新 worker session。
- */
-
+import type { SavedTeamWorkerCreation } from '../orca/savedTeamCreation.js';
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -11,7 +10,6 @@ import { okPayload, errorPayload } from './_payload.js';
 
 const WORKER_LABEL_PATTERN = /^[a-z0-9_-]+$/i;
 
-/** Worker 数量闸的结构化快照；批量编排据此生成稳定汇总。 */
 export interface WorkerLimitSnapshot {
   workerHardLimit: number;
   occupiedSlots: number;
@@ -27,6 +25,7 @@ type CreateWorkerErrorCode =
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'NO_PROVIDER_FOR_AGENT'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'DEVICE_LINK_ACCESS_REVOKED'
   | 'REMOTE_AGENT_DEVICE_UNREACHABLE'
   | 'REMOTE_AGENT_SHARE_PAUSED'
   | 'REMOTE_AGENT_SHARE_REMOVED'
@@ -38,21 +37,20 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
-  | 'DELIVERY_UNKNOWN';
+  | 'DELIVERY_UNKNOWN'
+  | 'USER_CANCELLED'
+  | 'CONFIRM_TIMEOUT'
+  | 'PERMISSION_DENIED'
+  | 'TEAM_ENDED_SKIPPED'
+  | 'CONFLICT';
 
-/** agent_device_id 里表示「这台电脑」(任务所在电脑)的取值。 */
 export const LOCAL_AGENT_DEVICE = 'local';
 
-/** MCP 的 agent_device_id → host 的 agentDeviceId：`local` = null(任务所在电脑)，省略 = 不带(跟 Lead)。 */
 export function toHostAgentDeviceId(value: string | undefined): { agentDeviceId?: string | null } {
   if (value === undefined) return {};
   return { agentDeviceId: value === LOCAL_AGENT_DEVICE ? null : value };
 }
 
-/**
- * Resolve `provider_device_id` + compat alias `agent_device_id` into host `agentDeviceId`
- * (`"local"` → `null`; omitted → `undefined`). Rejects blank strings or conflicting values.
- */
 export function resolveProviderDevicePatch(
   providerDeviceId: string | undefined,
   agentDeviceId: string | undefined,
@@ -84,7 +82,7 @@ export interface WorkerCreationResolved {
   fastMode: boolean | 'ultrafast';
 }
 export interface WorkerCreationDefaults {
-  source: 'memory' | 'original-policy' | 'explicit';
+  source: 'memory' | 'original-policy' | 'explicit' | 'remote-default';
   fallbackReason?: string;
 }
 export interface CreateWorkerSuccessData {
@@ -106,7 +104,7 @@ export type CreateWorkerControlResult = ControlResult<CreateWorkerSuccessData, C
   limit?: WorkerLimitSnapshot;
 };
 
-export interface CreateWorkerDeps {
+export interface CreateWorkerDeps extends OrcaRosterReceipt {
   sessionId: string | undefined;
   vendorOptions?: Record<string, unknown>;
   getSessionContext?: () => {
@@ -121,27 +119,20 @@ export interface CreateWorkerDeps {
     model?: string;
     providerId?: string;
     modelGroup?: string;
-    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
     fast?: boolean | 'ultrafast';
     label: string;
     workingDir?: string;
     worktree?: { sourceBranch?: string };
     executionDeviceId?: string;
-    /** Worker 的 Agent 所在位置：null = 任务所在电脑；省略 = 跟 Lead。 */
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
     retryRejectedInitialTask?: boolean;
+    savedTeam?: SavedTeamWorkerCreation;
   }) => Promise<CreateWorkerControlResult>;
 }
 
-/**
- * 图片地址列表的共享形状（send_to_worker / create_worker / create_workers 共用）。
- * 要求扁平字符串数组；实测两类误传形态自愈而不是报参数错（glm 等 openai-completions 兼容层
- * 把数组参数序列化成 <item> 重复标签，单元素时会折叠成标量）：
- * 1. 多套一层：[[a],[b]] → 拍平；
- * 2. XML 风格包装：{item:[a,b]} → 取 item；单元素折叠 {item:a} → [a]；裸标量 a → [a]。
- */
 export const imagesListSchema = z.preprocess(
   (value) => {
     if (Array.isArray(value)) {
@@ -161,7 +152,6 @@ export const imagesListSchema = z.preprocess(
   z.array(z.string().min(1)).max(8),
 );
 
-/** 单个 worker 的稳定输入 schema；create_worker/create_workers 共用。 */
 export const createWorkerSpecSchema = z.object({
   role: z
     .string()
@@ -171,7 +161,7 @@ export const createWorkerSpecSchema = z.object({
   agent: z
     .enum(['claude-code', 'codex', 'pi', 'acp'])
     .optional()
-    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
+    .describe('可选，跨电脑有 remote_worker_default 时省略即可使用该默认值。其他情况省略时使用适用的手工组合，无法确定时需指定 agent。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
   model: z
     .string()
     .optional()
@@ -191,7 +181,7 @@ export const createWorkerSpecSchema = z.object({
     .optional()
     .describe('可选，自定义路由 / 模型组 id(取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id；跨电脑建 Worker 时先查目标 execution_device_id 的 list_available_models)。按路由自动选路并持续托管该 Worker；不能与 agent / model / provider_id / agent_device_id 同传，可搭配 execution_device_id / effort / fast。'),
   effort: z
-    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
     .optional()
     .describe('可选, reasoning/thinking 强度。Codex GPT worker 支持 low/medium/high/xhigh，部分模型(如 GPT-5.6 Sol)还支持 max/ultra；Claude 支持到 max。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选档。'),
   fast: z
@@ -232,7 +222,6 @@ export const createWorkerSpecSchema = z.object({
 
 export type CreateWorkerSpec = z.infer<typeof createWorkerSpecSchema>;
 
-/** 校验 create_worker / create_workers 里的 model_group 互斥约束（允许与 execution_device_id 同传，由运行设备按其本地路由解析）。 */
 export function validateCreateWorkerModelGroup(
   spec: Pick<CreateWorkerSpec, 'model_group' | 'agent' | 'model' | 'provider_id' | 'agent_device_id' | 'execution_device_id'>,
 ): string | null {
@@ -248,7 +237,6 @@ export function validateCreateWorkerModelGroup(
   return null;
 }
 
-/** 满载时可行动作：批量与单条创建共用同一份建议，避免两套口径。 */
 export function hardLimitSuggestions(): string[] {
   return [
     '在协同设置中提高 Worker hard limit 后，只重试未创建项。',
@@ -257,12 +245,10 @@ export function hardLimitSuggestions(): string[] {
   ];
 }
 
-/** 满载创建失败时给用户的现成句子：既有 Worker 不受影响，说明剩余与可行动作。 */
 export function hardLimitUserReport(limit: WorkerLimitSnapshot): string {
   return `已到 Worker 数量上限 ${limit.workerHardLimit}（已占用 ${limit.occupiedSlots} 个槽位，剩余 ${limit.remainingSlots} 个）。既有 Worker 不受影响，可以继续通过 send_to_worker 派活；要再加 Worker，需在协同设置里提高上限，或归档不再需要的 Worker 释放名额。`;
 }
 
-/** MCP payload 使用 snake_case，host 内部继续使用 camelCase。 */
 export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Record<string, number> | undefined {
   if (!limit) return undefined;
   return {
@@ -272,8 +258,11 @@ export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Re
   };
 }
 
+export const REMOTE_WORKER_DEFAULT_HINT = '跨电脑派活前先查 get_workspace_info。若有 remote_worker_default，普通 Worker 优先用该默认配置，优先级高于自动匹配的路由和手工记忆。传 execution_device_id 和任务参数，省略 agent、model、provider_id、agent_device_id、model_group 和 effort，由任务所在电脑填入默认值。用户指定的参数照传。默认模型不可用时告知用户，不要自行替换。';
+
 const DESCRIPTION = [
   '在当前 workflow 内创建新 worker session。',
+  REMOTE_WORKER_DEFAULT_HINT,
   '注:create_worker 建的是 Orca worker(session 级、持久、UI 可见),不是 subagent。若用户要的是 subagent(一次性、用完即弃),请用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task 工具),不要用 create_worker。' +
   'Orca worker 永远不是 subagent 的替代品;你没有原生 subagent 机制时,如实告知用户并请他决定,不要拿 worker 顶替。',
   '用户一次要求创建 2 个及以上 Worker 时必须改用 create_workers；不要并行或连续多次调用 create_worker。',
@@ -306,8 +295,14 @@ const DESCRIPTION = [
   '- 选了 tier=budget (openai-codex/ 或 codex/ 前缀模型) 但当前 Codex 不在 API key 模式 → 返 BUDGET_MODEL_REQUIRES_API_MODE: 应如实告知用户「该模型需切换到 API key 模式才能使用」, 不要擅自改用官方版顶替 (除非用户明确同意)。',
   '- 该 agent 没有任何已连接的模型供应商 (provider) → 返 NO_PROVIDER_FOR_AGENT: 应如实把 message 转告用户 (去「设置 → 模型供应商」连接一个支持该 agent 的供应商), 或按 message 建议改用「已连接供应商的另一个 agent」创建 worker; 不要反复重试同一 agent。',
   '- Worker 解析出的精确 provider + model 路由当前不可用 → 返 PROVIDER_ROUTE_UNAVAILABLE: 应如实把 message 转告用户并调整模型或供应商; 不要按“完全没有供应商”处理，也不要反复重试同一路由。',
+  '- DEVICE_LINK_ACCESS_REVOKED 表示模型电脑已撤销任务电脑的访问权限。请告知用户可在模型电脑上重新允许访问后重试。',
   '- 指定的运行设备或 agent_device_id 那台离线 / 未开启远程控制 → 返 REMOTE_AGENT_DEVICE_UNREACHABLE(分享来的供应商不可用 → REMOTE_AGENT_SHARE_*)；运行设备版本过旧 → 返 UNSUPPORTED_CAPABILITY。都不会改在本机创建：如实告知用户，由用户决定换设备或改在本机。',
 ].join('\n');
+
+export function createdWorkerRosterMember(workerId: string, label: string, role: string) {
+  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  return { workerId, label: normalizedLabel.ok ? normalizedLabel.value : label, role: role.trim() };
+}
 
 export function registerCreateWorkerTool(
   registry: XdtHelperToolRegistry,
@@ -340,6 +335,7 @@ export function registerCreateWorkerTool(
       if (modelGroupError) {
         return errorPayload('INVALID_PARAMS', modelGroupError);
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
@@ -372,6 +368,7 @@ export function registerCreateWorkerTool(
             : {}),
         });
       }
+      receipt?.confirmMembers([createdWorkerRosterMember(result.workerId, label, role)]);
       return okPayload({
         worker_id: result.workerId,
         worker_session_id: result.workerSessionId,
@@ -391,7 +388,6 @@ export function registerCreateWorkerTool(
   });
 }
 
-/** 首条任务的真实状态；创建成功不等于任务已经在跑，更不等于完成。 */
 export type InitialTaskState = 'none' | 'delivered' | 'queued' | 'unknown' | 'not_delivered';
 
 export function initialTaskState(
@@ -407,7 +403,6 @@ export function initialTaskState(
   return result.dispatched === false || outcome ? 'not_delivered' : 'unknown';
 }
 
-/** Worker 能看到 Lead 的哪些文件；按创建参数与实际落点判定，不猜。 */
 export type WorkerFileAccess =
   | 'lead_working_directory'
   | 'own_worktree'
@@ -425,10 +420,6 @@ const HANDOFF_HINTS: Record<Exclude<WorkerFileAccess, 'lead_working_directory'>,
     'text, and hand code over through a pushed branch.',
 };
 
-/**
- * 交接事实：首条任务的状态，以及这个 Worker 与 Lead 的文件关系。2026-11-10 现场：五个 Worker
- * 创建成功即被说成「在跑」，随后全部因读不到任务说明文件而受阻。
- */
 export function workerHandoffPayload(
   spec: { initial_task?: string; working_dir?: string },
   result: CreateWorkerSuccessData,
@@ -447,7 +438,6 @@ export function workerHandoffPayload(
   };
 }
 
-/** Both tools expose the host's actual route, never echo a guessed model or Agent. */
 export function workerCreationRoutePayload(result: CreateWorkerSuccessData, requestedAgent?: ControlWorkerEngine) {
   return {
     agent: result.resolved?.agent ?? requestedAgent,

@@ -6,7 +6,6 @@ import { HostProfileInUseError } from './agent/profile-coexistence.js';
 import { HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
 import { HostCrossRegionPersonalAccountError } from './auth/region-policy.js';
 
-/** The saved session's account is not the account of the data this Host opens. */
 export class HostAccountMismatchError extends Error {
   constructor() {
     super('The signed-in account does not match the active Host profile');
@@ -14,7 +13,6 @@ export class HostAccountMismatchError extends Error {
   }
 }
 
-/** There is account data but no saved session: an ordinary signed-out start, not a failure. */
 export class HostSignInRequiredError extends Error {
   constructor() {
     super('Sign in with `cindy-host login` before opening account data');
@@ -22,20 +20,12 @@ export class HostSignInRequiredError extends Error {
   }
 }
 
-/** A transport failure of the auth client (no response): the sign-in service was not reached. */
 function isSignInServiceUnreachable(error: unknown): boolean {
   if (error instanceof HostRefreshDeferredError) return error.networkFailure;
   return error instanceof AuthApiError && error.statusCode === 0
     && (error.code === 'NETWORK_ERROR' || error.code === 'REQUEST_TIMEOUT');
 }
 
-/**
- * Why a start failed, for the windows (auth state `hostUnavailable`), or null when the start ended as an
- * ordinary signed-out state: no saved session, a session the server rejected or that is gone, a personal
- * account of another region. The same three are what ends a session at runtime (main.ts refreshAuthSession).
- * Decided only from error types and explicit codes, never from message text: the text can carry paths,
- * pids or account details and stays in `runtime.detail`.
- */
 export function classifyHostStartFailure(error: unknown): HostStartFailureReason | null {
   if (error instanceof HostSignInRequiredError || error instanceof HostSessionMissingError
     || error instanceof HostCrossRegionPersonalAccountError || isDefinitiveRefreshError(error)) return null;

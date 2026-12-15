@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createAgentNetRemoteSwitch(...).handle / recover / onLocalChange(dispatch 与本机开关
- *   调用的同一个对象);观察被切电脑最终的 Agent-Net 开关值、待确认记录与「由谁打开」记录，以及回给发起端的错误码。
- * - 规则依据：docs/product-rules/agent-net.md「远程切换其他电脑的连接方式」(2026-11-12 用户确认)——
- *   打开后期限内没经 Agent-Net 收到同一发起端确认就由被切电脑自己退回；本机的人改开关以人为准；
- *   应用中途退出后启动即退回；打不开时不切。
- * - 现有覆盖缺口：新增能力，无相邻测试；dispatch 准入(同账号 / 远程控制 / 撤销)沿用已有 dispatch 测试。
- * - 最小失败输入：set(enabled) 后不 confirm 并越过期限；confirm 来自另一台电脑或经 Device Link；
- *   待确认期间本机改开关；记录的 pid 已不在时 recover。
- * - tier：unit(内存端口 + 假时钟，不碰文件、网络与 Electron)。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_NET_SWITCH_CONFIRM_MS } from '@cindy/device-link';
 
@@ -54,7 +42,6 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('remote Agent-Net switch on the switched computer', () => {
-  // 独立审查 #10095：V2-only 网络不受 Beta 开关影响，远程关闭不能伪装成切回 V1。
   it('refuses a switch-back on an Agent-Net-only relay even when the user preference is not strict', async () => {
     const { service, settings, apply } = setup({ enabled: true, relayOnly: true });
     expect(service.status()).toMatchObject({ disableBlocked: 'V2_ONLY_RELAY' });
@@ -64,7 +51,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  // 2026-11-12 用户裁决：本机选择仅使用 Agent-Net 后，必须先在本机解除，远程关闭不能降级连接。
   it('requires the target to release its encrypted-only choice before a remote disable', async () => {
     const { service, settings, apply } = setup({ enabled: true, onlyEncrypted: true });
     const disable = () => service.handle({ action: 'set', enabled: false, switchId: SWITCH }, CONTROLLER, 'Studio Mac');
@@ -91,7 +77,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
   it('answers before switching, then goes back by itself when no confirmation arrives', async () => {
     const { settings, turnOn } = setup();
     await expect(turnOn()).resolves.toMatchObject({ switchId: SWITCH, enabled: true, confirmWithinMs: AGENT_NET_SWITCH_CONFIRM_MS + APPLY_DELAY_MS });
-    // 回答时还没切：切换会重启承载回答的连接。
     expect(settings.agentNetEnabled).toBe(false);
     expect(settings.agentNetChangedBy).toMatchObject({ deviceId: CONTROLLER, deviceName: 'Studio Mac', enabled: true });
     await vi.advanceTimersByTimeAsync(APPLY_DELAY_MS);
@@ -111,9 +96,7 @@ describe('remote Agent-Net switch on the switched computer', () => {
     await expect(confirm(CONTROLLER)).resolves.toMatchObject({ confirmed: true });
     await vi.advanceTimersByTimeAsync(AGENT_NET_SWITCH_CONFIRM_MS * 2);
     expect(settings).toMatchObject({ agentNetEnabled: true, agentNetPendingSwitch: null });
-    // 「由谁打开」保留到本机再改。
     expect(settings.agentNetChangedBy).toMatchObject({ enabled: true });
-    // 计时回调被队列/启动工作推迟时，过期记录也不能接受确认。
     const expired = setup({ enabled: true, pending: { switchId: SWITCH, controllerId: CONTROLLER, previous: false, deadlineAt: Date.now() - 1, pid: 100 } });
     expired.agentNetLinks.add(CONTROLLER);
     await expect(expired.service.handle({ action: 'confirm', switchId: SWITCH }, CONTROLLER, 'Studio Mac')).rejects.toThrow('[AGENT_NET_SWITCH_STALE]');
@@ -135,7 +118,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     await turnOn();
     await service.onLocalChange();
     await vi.advanceTimersByTimeAsync(APPLY_DELAY_MS + AGENT_NET_SWITCH_CONFIRM_MS);
-    // 还没执行的打开被跳过，期限到了也不再改开关。
     expect(settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null, agentNetChangedBy: null });
   });
 
@@ -147,7 +129,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     expect(settings).toMatchObject({ agentNetEnabled: true, agentNetPendingSwitch: null, agentNetChangedBy: null });
   });
 
-  // 独立重审 E：dev/release 共用 profile；另一实例的本机开关也必须取消尚未执行的远程关闭。
   it('honors a local change in another instance before the delayed remote disable starts', async () => {
     const { service, anotherInstance, settings, apply } = setup({ enabled: true });
     await service.handle({ action: 'set', enabled: false, switchId: SWITCH }, CONTROLLER, 'Studio Mac');
@@ -169,7 +150,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     const { service, settings, turnOn } = setup();
     await turnOn();
     await expect(service.handle({ action: 'set', enabled: true, switchId: 'switch-0002' }, 'other', 'x')).rejects.toThrow('[AGENT_NET_SWITCH_BUSY]');
-    // 关闭总是可以，并取消还没执行的打开。
     await expect(service.handle({ action: 'set', enabled: false, switchId: 'switch-0003' }, 'other', 'x')).resolves.toMatchObject({ confirmWithinMs: null });
     await vi.advanceTimersByTimeAsync(APPLY_DELAY_MS + AGENT_NET_SWITCH_CONFIRM_MS);
     expect(settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null, agentNetChangedBy: null });
@@ -200,7 +180,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     expect(settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null });
   });
 
-  // 独立重审 REPRO C：归因落盘失败发生在关闭回调创建之前，不能丢掉原期限。
   it('retains automatic recovery when recording a pending disable fails', async () => {
     const { service, settings, turnOn, writeChangedBy } = setup();
     await turnOn();
@@ -221,7 +200,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     expect(settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null });
   });
 
-  // 本机保存/重连失败不是成功接管，不能提前清掉未确认远程打开的恢复记录。
   it('retains recovery when applying the local selection fails', async () => {
     const { service, settings, turnOn } = setup();
     await turnOn();
@@ -232,7 +210,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     expect(settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null });
   });
 
-  // 本机请求在恢复执行中排队，恢复和取消均失败时仍须兜底；已有用例没有这次队列交错。
   it('rearms recovery when both an in-flight restore and its queued local cancellation fail', async () => {
     const { service, settings, turnOn, apply, writePending } = setup();
     await turnOn();
@@ -260,7 +237,6 @@ describe('remote Agent-Net switch on the switched computer', () => {
     expect(restarted.settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null });
   });
 
-  // #10095 discussion_r4546598399：一次恢复失败不能留下只有重启才能重试的 pending。
   it('retries a failed automatic restore and rejects late confirmation while restoring', async () => {
     const { service, settings, turnOn, apply, agentNetLinks } = setup();
     await turnOn();

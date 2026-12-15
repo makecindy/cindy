@@ -1,19 +1,3 @@
-/**
- * Lightweight best-effort router port mapping (NAT-PMP RFC 6886 with UPnP IGD v1/v2 fallback).
- *
- * Home and SOHO routers frequently support NAT-PMP or UPnP IGD. Requesting an explicit UDP mapping
- * for the local Agent-Net socket opens a stable external `publicIP:port` candidate even behind
- * address/port-restricted NATs or short router UDP timeouts.
- *
- * Design invariants:
- * - Zero external dependencies (pure Node `dgram`, `http`, `net`, `os`, `child_process`).
- * - Completely non-blocking and bounded in time: never stalls transport startup or candidate flow.
- * - Strict SSRF boundary: UPnP SSDP replies must originate from the discovered default gateway IP,
- *   and both `LOCATION` and `controlURL` must be plain `http:` on that exact gateway IP (same `host:port`
- *   for `controlURL`, no embedded credentials).
- * - All timers are `.unref()`'d and mappings are serialized per session and released best-effort on
- *   port/gateway change or close.
- */
 import dgram from 'node:dgram';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
@@ -79,14 +63,11 @@ export function isPrivateIpv4(address: string): boolean {
     || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
 }
 
-/** Strict LAN IPv4 check (RFC 1918 + CGNAT, excludes loopback and link-local). */
 export function isLanGatewayIpv4(address: string): boolean {
   if (!isIPv4(address)) return false;
   const [a, b] = address.split('.').map(Number);
   return a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128);
 }
-
-// ─── NAT-PMP (RFC 6886) wire codecs ─────────────────────────────────────────
 
 export function buildNatPmpExternalAddressRequest(): Buffer {
   return Buffer.from([NAT_PMP_VERSION, NAT_PMP_OP_EXTERNAL_ADDR]);
@@ -133,7 +114,7 @@ async function natPmpExchange(gatewayIp: string, request: Buffer): Promise<Buffe
       settled = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      try { socket.close(); } catch { /* ignore */ }
+      try { socket.close(); } catch { }
       resolve(value);
     };
     socket.on('error', () => finish(null));
@@ -177,7 +158,7 @@ async function defaultReleaseNatPmp(gatewayIp: string, internalPort: number): Pr
   if (!isLanGatewayIpv4(gatewayIp)) return;
   await new Promise<void>((resolve) => {
     const socket = dgram.createSocket('udp4');
-    const done = () => { try { socket.close(); } catch { /* ignore */ } resolve(); };
+    const done = () => { try { socket.close(); } catch { } resolve(); };
     socket.on('error', done);
     socket.bind(0, () => {
       try { socket.send(buildNatPmpMapRequest(internalPort, 0, 0), NAT_PMP_PORT, gatewayIp, done); }
@@ -185,8 +166,6 @@ async function defaultReleaseNatPmp(gatewayIp: string, internalPort: number): Pr
     });
   });
 }
-
-// ─── UPnP IGD (SSDP + SOAP) fallback ────────────────────────────────────────
 
 const UPNP_SERVICE_TYPES = [
   'urn:schemas-upnp-org:service:WANIPConnection:2',
@@ -254,7 +233,7 @@ async function discoverUpnpLocation(gatewayIp: string): Promise<string | null> {
       settled = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      try { socket.close(); } catch { /* ignore */ }
+      try { socket.close(); } catch { }
       resolve(value);
     };
     socket.on('error', () => finish(null));
@@ -273,8 +252,8 @@ async function discoverUpnpLocation(gatewayIp: string): Promise<string | null> {
           `M-SEARCH * HTTP/1.1\r\nHOST: ${SSDP_MULTICAST}:${SSDP_PORT}\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: ${st}\r\n\r\n`,
           'utf8',
         );
-        try { socket.send(payload, SSDP_PORT, SSDP_MULTICAST); } catch { /* ignore */ }
-        try { socket.send(payload, SSDP_PORT, gatewayIp); } catch { /* ignore */ }
+        try { socket.send(payload, SSDP_PORT, SSDP_MULTICAST); } catch { }
+        try { socket.send(payload, SSDP_PORT, gatewayIp); } catch { }
       }
       timer = setTimeout(() => finish(null), SSDP_TIMEOUT_MS);
       timer.unref();
@@ -387,8 +366,6 @@ async function defaultTryUpnp(gateway: PortMapGateway, internalPort: number, lif
   };
 }
 
-// ─── Default gateway discovery ──────────────────────────────────────────────
-
 function execText(file: string, args: string[], timeoutMs = 1_000): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stdout) => {
@@ -456,8 +433,6 @@ async function defaultDiscoverGateway(): Promise<PortMapGateway | null> {
   return null;
 }
 
-// ─── Managed port mapping lifecycle ─────────────────────────────────────────
-
 export interface PortMapSession {
   refresh(internalPort: number): void;
   current(): PortMappingResult | null;
@@ -477,11 +452,6 @@ function sameGateway(a: { gatewayIp: string; localIp: string }, b: { gatewayIp: 
   return a.gatewayIp === b.gatewayIp && a.localIp === b.localIp;
 }
 
-/**
- * Manages a single UDP port mapping with serialized acquire/release cycles, half-lifetime renewal,
- * bounded backoff retry on transient failures, gateway-aware invalidation, and clean teardown.
- * Never throws; calls `onMapped` whenever the mapped external endpoint changes (or clears to null).
- */
 export function createPortMapSession(
   onMapped: (mapping: PortMappingResult | null) => void,
   deps: PortMapDeps = {},
@@ -505,7 +475,7 @@ export function createPortMapSession(
   };
 
   const emit = (next: PortMappingResult | null) => {
-    try { onMapped(next); } catch { /* ignore listener errors */ }
+    try { onMapped(next); } catch { }
   };
 
   const scheduleWake = (delayMs: number) => {
@@ -524,8 +494,6 @@ export function createPortMapSession(
     const nowMs = Date.now();
     if (active) {
       if (nowMs < active.expiresAtMs) {
-        // Transient renewal failure while the current router lease is still valid: keep announcing it
-        // and retry before actual expiry.
         const remainingMs = active.expiresAtMs - nowMs;
         const retryMs = remainingMs <= MIN_RENEW_MS * 2
           ? Math.max(MIN_RENEW_MS, remainingMs)
@@ -544,8 +512,6 @@ export function createPortMapSession(
   };
 
   const releaseDetached = async (prev: ActivePortMapping, currentGateway: PortMapGateway | null) => {
-    // Same gateway: await so release finishes before any subsequent add on that gateway;
-    // different/unreachable gateway: fire-and-forget so network changes never stall on a dead router.
     if (currentGateway && prev.gatewayIp === currentGateway.gatewayIp) {
       await prev.release().catch(() => undefined);
     } else {
@@ -657,8 +623,6 @@ export function createPortMapSession(
             if (desiredPort !== targetPort) {
               await next.release().catch(() => undefined);
             } else {
-              // Same port refreshed while in flight: hold rather than deleting a mapping that may still match
-              // the active gateway on the next serialized iteration.
               uncommitted = next;
             }
           }

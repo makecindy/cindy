@@ -24,7 +24,6 @@ type CindyHandheldNative = {
   available?: boolean;
   configure(config: HandheldNativeConfig): Promise<void>;
   setCapturing(value: boolean): Promise<void>;
-  /** Optional on older Android binaries. Only the focused existing-task page registers. */
   setSessionControls?(config: { scope: string; sendTarget: string } | null): Promise<void>;
   getDisplays(): HandheldDisplay[];
   getCurrentDisplayId(): Promise<number>;
@@ -35,5 +34,4 @@ type CindyHandheldNative = {
   addListener(event: 'onSessionSend', listener: (event: { scope: string }) => void): EventSubscription;
 };
 
-/** Android-only; older binaries and other platforms get null and hide handheld mode. */
 export const cindyHandheld = requireOptionalNativeModule<CindyHandheldNative>('CindyHandheld');

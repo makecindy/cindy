@@ -74,22 +74,17 @@ describe('LoginBrandStage custom enterprise splash', () => {
     expect(img.getAttribute('src')).toBe(SAMPLE_SPLASH.lightSrc);
     expect(screen.queryByTestId('login-brand-canvas')).toBeNull();
 
-    // Dark mode switches to darkSrc
     darkState.isDark = true;
     rerender(<LoginBrandStage />);
     expect((screen.getByTestId('org-splash-artwork') as HTMLImageElement).getAttribute('src')).toBe(
       SAMPLE_SPLASH.darkSrc,
     );
 
-    // Image load error immediately falls back to default Cindy canvas
     fireEvent.error(screen.getByTestId('org-splash-artwork'));
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
     expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
   });
 
-  // Regression for PR #15452: the status overlay can finish before the brand fade.
-  // Verify the real brand stage retains the image and background until exit, but
-  // never reuses them on a later account cover (unit, no animation timer).
   it('keeps the enterprise artwork during the first brand fade but not a later cover', () => {
     window.electronAPI = { authGetOrgSplashSync: () => SAMPLE_SPLASH } as typeof window.electronAPI;
     const first = render(<LoginBrandStage />);
@@ -107,8 +102,6 @@ describe('LoginBrandStage custom enterprise splash', () => {
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
   });
 
-  // Unit regression for PR #15452: render a single-theme image with only its own
-  // background, or an explicit receiving-theme background that must win.
   it.each([
     { dark: true, missing: { darkSrc: null, bgDark: null }, expected: 'rgb(250, 249, 245)' },
     { dark: false, missing: { lightSrc: null, bgLight: null }, expected: 'rgb(16, 16, 20)' },

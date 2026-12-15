@@ -6,8 +6,6 @@ export default {
   cases: { default: { about: 'Approved task plugin launcher inside an Electron drag region (#13151)' } },
   async check(page, ui) {
     const button = page.getByRole('button', { name: await ui.t('pluginUi.menu'), exact: true });
-    // Native Electron contract (#13151): a DOM click alone bypasses the OS drag region.
-    // Assert the rendered hit-region property as well as opening the real menu.
     if (await button.evaluate(el => getComputedStyle(el).getPropertyValue('-webkit-app-region')) !== 'no-drag')
       throw new Error('Plugin menu trigger must opt out of the native window drag region');
     if (await page.getByTestId('drag-header').evaluate(el => getComputedStyle(el).getPropertyValue('-webkit-app-region')) !== 'drag')

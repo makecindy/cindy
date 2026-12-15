@@ -1,9 +1,3 @@
-/**
- * session-provider-store 启动派发边界单测(Refs #4154)。
- * 不变量:三态 id / null / undefined —— 把 undefined 折叠成 null 会清掉
- * learn-host 等在 createSession 之前自行写好 store 的路径。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -73,7 +67,6 @@ describe('freezeSessionProviderAtStart', () => {
     freezeSessionProviderAtStart('s-untouched', undefined);
     expect(hasSessionProvider('s-untouched')).toBe(false);
 
-    // learn-host / cardActionHandler 会在 createSession 之前自己写 store。
     setSessionProvider('s-preset', 'my-relay');
     freezeSessionProviderAtStart('s-preset', undefined);
     expect(getSessionProvider('s-preset')).toBe('my-relay');
@@ -86,10 +79,6 @@ describe('freezeSessionProviderAtStart', () => {
   });
 });
 
-/**
- * 接线本身也要钉住,否则删掉调用点这组三态断言照样全绿。钩子早于
- * `agent.startSession` 那半由 maker-core 的 order 断言保证,这里不重复。
- */
 describe('启动边界接线', () => {
   it('冻结挂在 prepareStartOptions 内,且排在账号就绪门之后', () => {
     const makerHostSource = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8');

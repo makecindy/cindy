@@ -9,6 +9,7 @@ import {
   watchAwayGuardInput,
   watchPrivacyInput,
 } from '../privacyInput';
+import { isSystemLockShortcutHeld } from '../systemLockShortcut';
 
 vi.mock('../inputHost', () => ({ resolveDesktopInputBinary: vi.fn() }));
 const platform = process.platform;
@@ -41,8 +42,6 @@ it('requires native acknowledgement and parses split status words without exposi
   f.line('rea');
   f.line('dy\n');
   const monitor = await starting;
-  // 2026-11-14: pointer movement wakes the privacy screen's notice. Unknown words end
-  // the privacy screen, so this word must be understood, and it never counts as input.
   f.line('pointer\n');
   expect(pointer).toHaveBeenCalledOnce();
   expect(f.local).not.toHaveBeenCalled();
@@ -114,13 +113,6 @@ it('waits for actual process close after EOF or fallback kill, including repeate
   expect(f.failed).not.toHaveBeenCalled();
 });
 
-// Away guard (Settings → Keep working while away): Main may remove the masks only
-// after the helper itself confirmed the OS lock; a release never claims a lock.
-// The fixed lock-failed word reaches Main's log so a failed lock can be diagnosed
-// (2026-11-14: the away cover reported failures with no cause); Windows sends none.
-// A helper asked to lock that exits without confirming it failed that lock: since
-// 2026-12-05 a helper gone without a lock request is restarted instead, so the two must
-// not look alike (a restarted helper would otherwise race the held cover's verification).
 it.each([
   ['lock', 'locked', true, undefined],
   ['lock', 'lock-failed timeout', false, 'timeout'],
@@ -138,8 +130,6 @@ it.each([
   const finishing = command === 'lock' ? monitor.lock() : monitor.stop().then(() => false);
   expect(f.child.stdin.write).toHaveBeenLastCalledWith(`${command}\n`);
   f.line(`${reply}\n`);
-  // A confirmed lock is reported at once: the helper is already exiting by itself, and
-  // Main must not wait for (or kill) it before removing masks.
   if (!locked) f.child.emit('close');
   await expect(finishing).resolves.toBe(locked);
   if (failure) expect(ended).toHaveBeenCalledExactlyOnceWith(locked, failure);
@@ -150,9 +140,6 @@ it.each([
   expect(ended).toHaveBeenCalledOnce();
 });
 
-// New Windows mode must not accept the ordinary ready emitted by old helpers.
-// Unit: production startup parser + fake stdio/timers, no native process.
-// Standalone vitest duration: 1.28 s on 2026-11-11.
 it.each(['ready', 'away-ready'])('Windows away startup requires its own acknowledgement: %s', async (word) => {
   vi.useFakeTimers();
   Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -177,9 +164,6 @@ it.each(['ready', 'away-ready'])('Windows away startup requires its own acknowle
   }
 });
 
-// Greptile r4534014236: a failed lock must keep the native physical-input fence.
-// Real monitor lock entry, fake stdio/timers; previous timeout killed the helper.
-// tier: unit; standalone duration: 0.925 s on 2026-11-11.
 it('keeps Windows away helper alive when lock confirmation times out', async () => {
   vi.useFakeTimers();
   Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -197,10 +181,6 @@ it('keeps Windows away helper alive when lock confirmation times out', async () 
   expect(f.local).toHaveBeenCalledWith(true);
   f.child.emit('close');
 });
-// A stalled Main can receive startup and termination in one pipe delivery.
-// The service has not assigned its awaited monitor yet: notifying it here can
-// access that binding before initialization, or publish an already-dead shield.
-// Unit regression through the real watcher; existing tests awaited ready first.
 it.each(['locked', 'lock-failed', 'lock-failed timeout', 'released', ''])(
   'does not publish an away guard that reports %s during startup',
   async (reply) => {
@@ -211,8 +191,6 @@ it.each(['locked', 'lock-failed', 'lock-failed timeout', 'released', ''])(
     const rejected = expect(starting).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
     await Promise.resolve();
     f.line(`ready\n${reply}\n`);
-    // Let startup observe the terminal status before close can mark it finished.
-    // The empty reply separately covers ready and close arriving together.
     if (reply) await Promise.resolve();
     f.child.emit('close');
     await rejected;
@@ -220,8 +198,6 @@ it.each(['locked', 'lock-failed', 'lock-failed timeout', 'released', ''])(
   },
 );
 
-// macOS 27.3 regression: the helper identifies a missing grant before exiting.
-// Unit, real watcher with fake stdio: the settings UI needs that specific reason.
 it('keeps the macOS permission denial when the away helper closes before ready', async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   const f = fixture();
@@ -232,12 +208,6 @@ it('keeps the macOS permission denial when the away helper closes before ready',
   await expect(starting).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
 });
 
-// Production entry: resolveLinuxX11PrivacyInputScript & readLinuxX11PrivacyInputSupport in privacyInput.ts.
-// Basis: Linux X11 privacy screen uses XInput2 slave-device isolation via linux-x11-privacy-input.py
-// (packaged under resources/tools/remote-desktop) and must fail closed on Wayland or probe failure.
-// Gap: privacyInput.ts previously had no Linux X11 script resolver or XInput2 support probe.
-// Minimal failing input: Linux X11 env ({ DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }) calling probe/resolver.
-// Tier: unit (< 100ms, injected exec probe, zero process spawn).
 it('resolves the Linux X11 privacy input script and probes XInput2 readiness fail-closed', async () => {
   expect(
     resolveLinuxX11PrivacyInputScript({ isPackaged: false, appPath: '/app' }),
@@ -262,7 +232,6 @@ it('resolves the Linux X11 privacy input script and probes XInput2 readiness fai
     delete process.env.WAYLAND_DISPLAY;
     probe.mockResolvedValueOnce('error\n');
     await expect(readLinuxX11PrivacyInputSupport(probe)).resolves.toBe(false);
-    // Failed probe must not poison subsequent retries.
     probe.mockResolvedValueOnce('ready\n');
     await expect(readLinuxX11PrivacyInputSupport(probe)).resolves.toBe(true);
     expect(probe).toHaveBeenCalledTimes(2);
@@ -276,12 +245,6 @@ it('resolves the Linux X11 privacy input script and probes XInput2 readiness fai
   }
 });
 
-// Production entry: formatLinuxX11MaskWindowArgs in privacyInput.ts.
-// Basis: X11 popups/override-redirect windows map above the privacy mask unless
-// linux-x11-privacy-input.py receives the validated mask XIDs to re-raise via SubstructureNotify.
-// Gap: privacyInput.ts previously forwarded no mask XIDs to the X11 helper.
-// Minimal failing input: [41943041, 41943050] -> ['--mask-windows', '41943041,41943050'].
-// Tier: unit.
 it('formats validated 32-bit X11 mask window IDs for the privacy helper and ignores invalid IDs', () => {
   expect(formatLinuxX11MaskWindowArgs([])).toEqual([]);
   expect(formatLinuxX11MaskWindowArgs([0, -1, 1.5, 0x1_0000_0000])).toEqual([]);
@@ -289,4 +252,27 @@ it('formats validated 32-bit X11 mask window IDs for the privacy helper and igno
     '--mask-windows',
     '41943041,41943050',
   ]);
+});
+
+it('releases the macOS system lock shortcut while the away guard helper is alive', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const f = fixture();
+  expect(isSystemLockShortcutHeld()).toBe(false);
+  const starting = watchAwayGuardInput(vi.fn(), undefined, f.runtime);
+  await Promise.resolve();
+  expect(isSystemLockShortcutHeld()).toBe(true);
+  f.line('ready\n');
+  await starting;
+  expect(isSystemLockShortcutHeld()).toBe(true);
+  f.child.emit('close');
+  expect(isSystemLockShortcutHeld()).toBe(false);
+
+  const failing = fixture();
+  const badStart = watchAwayGuardInput(vi.fn(), undefined, failing.runtime);
+  await Promise.resolve();
+  expect(isSystemLockShortcutHeld()).toBe(true);
+  failing.line('permission\n');
+  failing.child.emit('close');
+  await expect(badStart).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
+  expect(isSystemLockShortcutHeld()).toBe(false);
 });

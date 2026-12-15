@@ -58,7 +58,6 @@ export function restoreLoggedOutVaultAccount(
   }
 }
 
-/** Remove one saved membership while preserving credentials that can restore sibling memberships. */
 export function removeLoggedOutVaultAccount<
   TResource extends LogoutPolicyResourceSession,
   TPassport extends LogoutPolicyPassportSession,
@@ -77,9 +76,6 @@ export function removeLoggedOutVaultAccount<
   const passport = vault.passports[passportKey];
   if (!passport) return null;
 
-  // Keep the legacy Passport projection downgrade-safe: older clients do not
-  // understand loggedOutAccountKeys, so they must not find this membership in
-  // the persisted membership list after a single-account logout.
   passport.memberships = passport.memberships.filter(
     (membership) =>
       accountVaultKey(identity.realm, membership.membershipId) !== identity.accountKey,

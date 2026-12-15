@@ -1,23 +1,5 @@
 import type { ScheduleTemplate, TemplateCategory } from './types.js';
 
-/**
- * 内置自动化模板。
- *
- * 本文件的中文文案是唯一正本：desktop renderer 通过
- * `apps/desktop/src/renderer/i18n/locales/<locale>/common.json` 的
- * `scheduler.builtinTemplates` 块做多语言覆盖（zh-CN 块必须与这里逐字一致，
- * 由 desktop 侧 schedulerTemplateLocalization 测试锁死）；mobile 经
- * `maker:schedule:list-templates` 拿到的仍是这里的中文正本。
- *
- * 选题原则（2026-07-22 与产品确认）：
- * - 数据来源只限工作目录/仓库（agent 本来就有权限的范围）和公开 Web；
- *   绝不周期性读取用户私人账号数据（邮箱、IM、日程）——那类任务每次运行
- *   都消耗用户 token 并把隐私数据喂进定时任务，不作为官方推荐。
- * - 产出必须是可交付物（报告 / 草稿 / PR），不是提醒。
- * - 兼顾开发与非开发办公场景。
- * - 每个分类固定 2 条：desktop 模板网格是两列，超过 2 条会折行（2026-07-24）。
- */
-
 const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 const DEFAULT_NOTIFY = { desktop: true, feishu: false } as const;
 

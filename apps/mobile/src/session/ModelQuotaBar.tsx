@@ -5,10 +5,6 @@ import { useTheme } from "@/theme";
 import { radius } from "@/theme/tokens";
 import { QUOTA_PIE_SIZE, QuotaLeftPie } from "./QuotaLeftPie";
 
-/**
- * Both pickers draw the real remainder, without a native minimum fill width.
- * `style` only resizes the track (the picker's 24pt default, or a row-wide bar without the expiring pie); the fill colors are fixed.
- */
 export const ModelQuotaBar = memo(function ModelQuotaBar({
   remaining,
   cycleRemaining,
@@ -19,15 +15,9 @@ export const ModelQuotaBar = memo(function ModelQuotaBar({
   testID,
 }: {
   remaining: number;
-  /** Optional cycle (e.g. weekly) remaining % rendered as a subtle background layer when 5h throttles below it. */
   cycleRemaining?: number | null;
   label: string;
-  /**
-   * 混合余额里有额度可以尽情用(快重置、还用不完)：这几份平均还剩多少(%)。给了就在条的右边画一个小饼图，条让出位置，
-   * 整体仍是原来的宽度(来源页里各行的图标与标题才对得齐)。
-   */
   expiringLeft?: number;
-  /** 反色底(如来源栏选中格 `colors.cta`)：正常余量与底槽改用 `colors.ctaText`。 */
   inverted?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -39,7 +29,6 @@ export const ModelQuotaBar = memo(function ModelQuotaBar({
       ? Math.max(0, Math.min(100, cycleRemaining))
       : null;
   const showCycleLayer = cycle !== null && cycle > now + 1;
-  // Shared with every quota surface: 30% or less left is yellow, 10% or less is red.
   const level = quotaLevelFromRemaining(now);
   const fillColor =
     level === "crit"

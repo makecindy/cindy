@@ -1,6 +1,3 @@
-// The router itself lives in autoReviewModelRouterCore.ts (shared with the Node Host). This
-// module keeps the Desktop defaults: the dedicated candidate table and the Desktop instance
-// of the one-shot candidate request (utility-model/oneShotCandidates.ts).
 import {
   DEDICATED_AUTO_REVIEW_CANDIDATES,
   requestDedicatedAutoReviewCandidateText,
@@ -21,13 +18,9 @@ export {
 type AutoReviewModelRouterDeps = Omit<AutoReviewModelRouterCoreDeps, 'candidates' | 'requestCandidate'>
   & Partial<Pick<AutoReviewModelRouterCoreDeps, 'candidates' | 'requestCandidate'>>;
 
-/** The Desktop router: the core with the former defaults for the candidates and their request. */
 export function createAutoReviewModelRouter(
   deps: AutoReviewModelRouterDeps,
 ): ReturnType<typeof createAutoReviewModelRouterCore> {
-  // The spread copies deps when the router is created; the core used to read deps.logger and
-  // deps.createAuxiliaryFallback at call time. Every caller passes a fresh literal it never
-  // changes afterwards, so the two are the same.
   return createAutoReviewModelRouterCore({
     ...deps,
     candidates: deps.candidates ?? DEDICATED_AUTO_REVIEW_CANDIDATES,

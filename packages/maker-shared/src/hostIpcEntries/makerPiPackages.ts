@@ -1,10 +1,3 @@
-/**
- * Registry entries for Pi managed package channels:
- * - `maker:pi-packages:list`
- * - `maker:pi-packages:mutate`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const PI_PACKAGE_COMPATIBILITY_ISSUE: HostIpcSchema = {

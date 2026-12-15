@@ -7,12 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { inspectDatabaseFragmentation } from '../dbFragmentationDiagnostics';
 
-// 测试价值（engineering-conventions.md §3.2）：
-// 1. 依据：toolResults.compactSession 原地把大体积 tool_result 缩成 ~97B 后，auto_vacuum=0 的主库
-//    freelist_count 仍可能为 0，真实膨胀隐藏在 B-tree 页内 unused 空间中；只读诊断不得写入业务数据或触发 checkpoint。
-// 2. 覆盖缺口：既有测试未覆盖 dbstat 实测页内碎片统计，以及第二连接持有未提交 WAL 写事务时的并发只读诊断。
-// 3. 最小失败输入：freelist=0 但原地 UPDATE 留下半空页的合成库，以及并发 BEGIN IMMEDIATE 写事务下的巡检调用。
-// 4. tier：unit（仅使用临时目录合成库，单文件耗时 < 1s）。
 describe('inspectDatabaseFragmentation', () => {
   let tmpDir: string;
   let dbFilePath: string;

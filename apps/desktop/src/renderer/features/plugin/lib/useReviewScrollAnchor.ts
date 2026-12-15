@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 
-/** Preserve the visible content below a review while its occupied height changes. */
 export function useReviewScrollAnchor() {
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stop.current?.(), []);
@@ -20,7 +19,6 @@ export function useReviewScrollAnchor() {
 
     const observer = new ResizeObserver(() => {
       const delta = position() - original;
-      // Chromium may already have compensated via native scroll anchoring.
       if (Math.abs(delta) >= 1) viewport.scrollBy({ top: delta, behavior: 'instant' });
     });
     const target = scroller ?? document;

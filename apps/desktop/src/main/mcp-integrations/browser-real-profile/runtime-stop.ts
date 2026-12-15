@@ -11,11 +11,6 @@ export interface BrowserProfileLifecycleQueue {
   run<T>(operation: () => Promise<T>): Promise<T>;
 }
 
-/**
- * Serialize every external-browser operation with real-profile consent changes.
- * A failed operation must not poison later work, so the private tail always
- * settles successfully while each caller still receives its own result.
- */
 export function createBrowserProfileLifecycleQueue(): BrowserProfileLifecycleQueue {
   let tail: Promise<void> = Promise.resolve();
   return {
@@ -58,14 +53,6 @@ function isStoppedFlag(data: unknown): boolean {
   );
 }
 
-/**
- * Live-stop must not hot-reload managed identity. Crash restart already
- * injected the remembered CDP port at module load; a live session still has
- * `executablePath` + `cdpPort` from the last start. Rebuilding config with
- * only `cdpPort` drops the source browser path, the vendored runtime treats
- * that as a profile invariant change, kills the process, then returns
- * `stopped: false`.
- */
 export function managedConfigPatchBeforeStop(_input: {
   rememberedCdpPort: number | null;
 }): { useRealProfile: true; cdpPort: number; executablePath?: string } | null {
@@ -86,10 +73,6 @@ function managedBrowserNeedsStop(data: unknown): boolean | null {
   return running || processPresent;
 }
 
-/**
- * Check and stop one explicit managed profile as a single operation. Pinning
- * both calls avoids the runtime's cached default profile during config reloads.
- */
 export async function stopManagedBrowserForProfile(
   runtime: Pick<BrowserControlRuntime, 'call'>,
   profile: string,
@@ -101,11 +84,6 @@ export async function stopManagedBrowserForProfile(
   assertManagedBrowserStopped({ status, stop });
 }
 
-/**
- * Profile / consent switches must not proceed while the managed Chrome is still
- * up. POSIX unlinks leave cookie and password bytes in open handles; a failed
- * or unverifiable stop is therefore a hard failure, not a warning.
- */
 export function assertManagedBrowserStopped(options: {
   status: BrowserControlResult;
   stop: BrowserControlResult | null;

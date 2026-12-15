@@ -222,11 +222,6 @@ export function validateProduction(
         throw new Error(`Bootstrap CSS requires symbolic alias: ${id}`);
     }
   }
-  // These mappings enter the existing runtime scale calculation as numbers.
-  // Other CSS dimensions may use rem, but dropping that unit here would turn
-  // (for example) 1rem into 1px after applyFontSettings runs. Symbolic aliases
-  // must be rejected as well: formatToken() would emit `var(--…)`, and the
-  // parseFloat in generate.ts would silently bake NaN into the mappings.
   for (const family of ["numeric", "text", "lineHeight", "defaults"] as const) {
     for (const id of Object.values(bindings.foundations[family])) {
       if (tokens[id].$extensions?.[EXTENSION]?.cssAlias)
@@ -295,13 +290,11 @@ export function referenceToken(
   const target = aliasTarget(token.$value);
   return target ? referenceToken(target, tokens) : token;
 }
-/** Preserve historical trailing zeroes without rounding away a newly edited source value. */
 function decimal(value: unknown, precision = 0): string {
   const n = Number(value);
   const padded = n.toFixed(precision);
   return Number(padded) === n ? padded : String(n);
 }
-/** Formatting metadata carries syntax only. All numeric values come from Terrazzo. */
 export function formatToken(
   id: string,
   tokens: TokenNormalizedSet,

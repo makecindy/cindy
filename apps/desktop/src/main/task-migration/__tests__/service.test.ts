@@ -31,11 +31,9 @@ const state = vi.hoisted(() => ({
   drain: vi.fn(),
   exported: vi.fn(),
   uploadedProgress: vi.fn(),
-  /** Models a long in-flight upload: it only ends when its signal aborts. */
   stallUpload: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
-  /** Error code the import stops with before it creates the task. */
   importRejects: null as string | null,
   siblingRunning: false,
   noSpace: false,
@@ -52,10 +50,8 @@ const state = vi.hoisted(() => ({
   timeoutAction: '' as string,
   offlineError: null as Error | null,
   exclusions: [] as string[],
-  /** Entries each snapshot reports it left behind. */
   skipped: [] as Array<{ path: string; code: string }>,
   migrationWarn: vi.fn(),
-  /** Native transcript the export streams beside the package when the target supports it. */
   transcript: '' as string,
   transcriptCount: 1,
   exportOversize: null as null | {
@@ -64,13 +60,9 @@ const state = vi.hoisted(() => ({
     transcriptBytes: number;
     transcriptFileBytes?: number[];
   },
-  /** Target without the `externalTranscripts` capability. */
   oldTarget: false,
-  /** Target that only copies tasks (no `taskMove` capability). */
   copyOnlyTarget: false,
-  /** Target without `'acp'` in `caps.agents` (simulating an older target version). */
   oldTargetNoAcp: false,
-  /** Enabled ACP plugin harnesses registered on each simulated device. */
   acpHarnesses: new Map<
     string,
     Array<{ key: string; availability: { state: 'available' | 'unavailable' | 'unknown' } }>
@@ -81,14 +73,11 @@ const state = vi.hoisted(() => ({
   archiveDownloadGate: undefined as (() => Promise<void>) | undefined,
   lastReceive: null as unknown,
   oldCancelTarget: false,
-  /** The source folder is a repository whose changes alone can move (gitMove.ts). */
   gitMove: false,
   gitMoveSnapshot: vi.fn(),
-  /** The target's own copy of that repository; null means it has to clone one. */
   gitMoveRepository: null as null | { root: string; remote: string },
   cloneUnavailable: false,
   overlayFails: false,
-  /** Target without the `gitMove` capability. */
   noGitMoveTarget: false,
   worktrees: new Map<string, { path: string; baseRepo: string; branch: string }>(),
   createdWorktree: vi.fn(),
@@ -136,7 +125,6 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => `${device()}:owner`,
   isAppSessionBoundaryPending: () => false,
 }));
-// The move fence reads the same journal through the owner context.
 vi.mock('../../ownerContext', () => ({
   ownerScopedPath: (...parts: string[]) => path.join(state.root, device(), ...parts),
   activeDataOwnerId: () => `${device()}:owner`,
@@ -475,7 +463,6 @@ vi.mock('../gitMove', () => ({
     repository: { root: string },
     create: (base: string, name: string, head: string) => Promise<{ path: string; branch: string }>,
   ) => {
-    // The worktree name is taken by another task there, so the branch is renamed.
     const worktree = await create(repository.root, 'fix-login-2', 'head');
     await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(worktree.path, 'draft'));
     if (state.overlayFails) {
@@ -520,7 +507,6 @@ import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession';
 import { migrationScope } from '../journal';
 
 async function settled(sessionId = 'fork') {
-  // Match vitest.config.ts's platform budget rather than waitFor's 1-second default.
   await vi.waitFor(
     async () => {
       const status = await requestTaskMigration({ action: 'status', sessionId });
@@ -623,7 +609,6 @@ describe('resumable cross-computer copy', () => {
       });
   });
   afterEach(async () => {
-    // A failed assertion must not tear down directories while a background transfer writes.
     for (const [device, rows] of state.rows) {
       await state.context.run({ device }, async () => {
         for (const id of rows.keys()) await settled(id);
@@ -651,11 +636,6 @@ describe('resumable cross-computer copy', () => {
     return separate;
   }
 
-  // V2 encryption rule: a locally started migration has no inbound invoke
-  // context. Peer-file refusal must still pass the known destination into the
-  // real media routing context, rather than upload plaintext or fail strict mode.
-  // Existing tests stubbed uploadLocalFile without observing its destination.
-  // Unit tier: real service/AsyncLocalStorage, memory transfer and temporary files.
   it('binds every outbound fallback upload to the migration destination', async () => {
     await start();
     expect((await settled()).stage).toBe('complete');
@@ -672,7 +652,6 @@ describe('resumable cross-computer copy', () => {
         (result) => result.type === 'return' && result.value === fd,
       );
       if (syncFs.fstatSync(fd).isFile()) {
-        // Emulate Windows: FlushFileBuffers rejects a read-only file handle.
         expect(open.mock.calls[index]?.[1]).toBe('r+');
       }
       flush(fd);
@@ -777,6 +756,34 @@ describe('resumable cross-computer copy', () => {
     expect(state.exported).not.toHaveBeenCalled();
   });
 
+  it('rejects a task whose agent runs on another computer with MIGRATION_REMOTE_AGENT_UNSUPPORTED while keeping same-machine project move available', async () => {
+    const row = state.rows.get('A')!.get('fork')!;
+    row.agentDeviceId = 'B';
+    await expect(start()).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    await expect(
+      requestTaskMigration({ action: 'estimate', sessionId: 'fork' }),
+    ).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    expect(state.exported).not.toHaveBeenCalled();
+    expect(state.snapshot).not.toHaveBeenCalled();
+
+    vi.mocked(moveSessionProjectFromHost).mockResolvedValueOnce({
+      ok: true,
+      sessionId: 'fork',
+      workingDir: '/another',
+      projectDir: '/another',
+      workspaceKind: 'project',
+    });
+    const moved = await requestTaskMigration({
+      action: 'move-project',
+      sessionId: 'fork',
+      workingDir: '/another',
+    });
+    expect(moved.projectMove).toMatchObject({ sessionId: 'fork', workingDir: '/another' });
+
+    row.status = 'archived';
+    await expect(start()).rejects.toThrow('MIGRATION_TASK_UNSUPPORTED');
+  });
+
   it('rejects an idle runtime whose terminal delivery or accepted queue is still pending', async () => {
     state.boundaryBusy = true;
     await expect(start()).rejects.toThrow('MIGRATION_TASK_RUNNING');
@@ -842,7 +849,6 @@ describe('resumable cross-computer copy', () => {
     await team();
     const result = await requestTaskMigration({ action: 'estimate', sessionId: 'fork' });
     expect(result.estimate).toEqual({ fileCount: 2, bytes: 16 });
-    // The file cap applies to the whole team, not to each directory separately.
     expect(state.estimateLimits).toEqual([TASK_MIGRATION_MAX_FILES, TASK_MIGRATION_MAX_FILES - 1]);
     expect(state.exported).not.toHaveBeenCalled();
     expect(state.files.size).toBe(0);
@@ -860,10 +866,8 @@ describe('resumable cross-computer copy', () => {
     expect(await estimate(true)).toEqual({ fileCount: 2, bytes: 5, changesOnly: { commits: 1 } });
     expect(state.estimateLimits).toEqual([]);
     expect(await estimate()).toEqual({ fileCount: 1, bytes: 8 });
-    // A chat keeps its own folder, so it always moves whole.
     state.rows.get('A')!.get('fork')!.workspaceKind = 'dialogue';
     expect(await estimate(true)).toEqual({ fileCount: 1, bytes: 8 });
-    // So does a team working in several folders.
     state.rows.get('A')!.get('fork')!.workspaceKind = 'project';
     await team();
     expect(await estimate(true)).toEqual({ fileCount: 2, bytes: 16 });
@@ -892,8 +896,6 @@ describe('resumable cross-computer copy', () => {
       handler({} as never, 'B', { action: 'estimate', sessionId: 'fork' }),
     ).rejects.toThrow('MIGRATION_TIMEOUT');
   });
-  // Unit regression #10537: UI mocks bypassed the real migration IPC catch.
-  // Minimal input: a status read rejected by the SDK gate or desktop transport.
   it.each(['sdk', 'desktop'])(
     'preserves the offline reason across migration IPC (%s)',
     async (kind) => {
@@ -916,7 +918,6 @@ describe('resumable cross-computer copy', () => {
     const cwd = rows.get('fork')!.workingDir as string;
     const managed = path.join(cwd, '.cindy-worktrees', 'other');
     await fs.mkdir(managed, { recursive: true });
-    // Git's worktree registry is covered by the integration tier; inject its verdict here.
     state.exclusions = [path.join('.cindy-worktrees', 'other')];
     rows.get('sibling')!.workingDir = managed;
     state.siblingRunning = true;
@@ -987,7 +988,6 @@ describe('resumable cross-computer copy', () => {
       running: true,
       cancelling: true,
     });
-    // Without aborting the stalled upload this never settles.
     const status = await settled();
     expect(status.stage).toBe('cancelled');
     expect(status.error).toBeUndefined();
@@ -1035,7 +1035,6 @@ describe('resumable cross-computer copy', () => {
     );
     expect(state.files.size).toBe(0);
     expect(state.imports).not.toHaveBeenCalled();
-    // Closing the failure dialog cancels the copy; the code must survive as the only trace.
     const cancelled = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
     expect(cancelled).toMatchObject({ stage: 'cancelled', error: 'MIGRATION_NO_SPACE' });
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
@@ -1143,7 +1142,6 @@ describe('resumable cross-computer copy', () => {
     await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
     expect((await settled()).stage).toBe('complete');
     expect(state.imports).toHaveBeenCalledTimes(1);
-    // The adopted copy still joins the recent projects.
     expect(state.recentProjects).toEqual([path.join(state.root, 'shared 2')]);
   });
 
@@ -1169,7 +1167,6 @@ describe('resumable cross-computer copy', () => {
     const receipt = state.context.run({ device: 'B' }, () =>
       migrationScope().readIncoming(result.targetSessionId!)!,
     );
-    // Both test computers share one home, where the source folder already exists.
     expect(receipt.workingDir).toBe(path.join(state.root, 'shared 2'));
     expect(state.recentProjects).toEqual([receipt.workingDir]);
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
@@ -1217,8 +1214,6 @@ describe('resumable cross-computer copy', () => {
     await start();
     expect(await copiedDir()).toBe(path.join(state.root, 'app 2'));
   });
-  // #7972: real copy entry must name its destination after membership, but copy cwd files.
-  // Existing coverage only exercised legacy worktree inference; unit, isolated host paths.
   it.each([['products', 'Chosen'], ['app', '.worktrees', 'feature']])(
     'copies explicit project identity independently of the checkout: %j',
     async (...segments) => {
@@ -1236,7 +1231,6 @@ describe('resumable cross-computer copy', () => {
   );
   it.each([
     ['parent', ['Code']],
-    // E.g. a Windows reserved name such as CON: the parent exists, the folder itself is refused.
     ['folder', ['Code', 'app 2']],
   ])(
     'falls back to the project folder name when the mirrored %s cannot be created',
@@ -1370,7 +1364,6 @@ describe('resumable cross-computer copy', () => {
     expect(state.exported).not.toHaveBeenCalled();
   });
 
-  // #9346, unit: Stop metadata is not queued work; unknown data still blocks copying.
   it('copies an empty stopped task but rejects a message or unknown metadata beside the marker', async () => {
     const row = state.rows.get('A')!.get('fork')!;
     const marker = { type: 'orca-report-stop', version: 1 };
@@ -1390,8 +1383,6 @@ describe('resumable cross-computer copy', () => {
       state.importsFail = stage === 'committed';
       const remove = fs.rm.bind(fs);
       let staging = '';
-      // Leave actual transfer artifacts behind as a process exit would. A completed
-      // import must not confirm completion while cleanup still needs a retry.
       const cleanup = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
         if (
           device() === 'B' &&
@@ -1523,7 +1514,6 @@ describe('resumable cross-computer copy', () => {
     expect(state.importedTranscripts).toEqual([
       { path: 'transcripts/codex/rollout.jsonl', content: state.transcript },
     ]);
-    // Its upload is tracked with the others, so completing the copy deletes it too.
     const transcriptKey = [...state.files].find(([, file]) => file.includes('transcript-0-'))![0];
     expect(state.remove.mock.calls.map(([key]) => key)).toContain(transcriptKey);
   });
@@ -1580,7 +1570,6 @@ describe('resumable cross-computer copy', () => {
   it('reports the size when an updated target would still keep small transcripts inside', async () => {
     const MB = 1024 ** 2;
     state.oldTarget = true;
-    // Thirty 28 MB transcripts stay in the package even on an updated target.
     state.exportOversize = {
       totalBytes: 900 * MB,
       limitBytes: 100 * MB,
@@ -1627,11 +1616,7 @@ describe('resumable cross-computer copy', () => {
     }
   });
 
-  // Review (#13294, Greptile P1): target caps must not advertise 'acp' without enabled harnesses,
-  // and migration must verify each ACP member's concrete providerId (lead + Orca Workers) on both
-  // start and receive before reporting success.
   it('rejects migrating an ACP lead or ACP worker when the target lacks or disables that specific plugin', async () => {
-    // 1. Target has no ACP plugins at all: caps omits 'acp' and start rejects.
     state.rows.get('A')!.get('fork')!.agentKind = 'acp';
     state.rows.get('A')!.get('fork')!.providerId = 'acp-plugin:dsh-acp:dsh';
     const emptyCaps = await state.context.run({ device: 'B' }, () =>
@@ -1642,7 +1627,6 @@ describe('resumable cross-computer copy', () => {
     await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
     expect(state.imports).not.toHaveBeenCalled();
 
-    // 2. Target has a different plugin (and the required plugin is unavailable): start rejects.
     state.acpHarnesses.set('B', [
       { key: 'agy:agy', availability: { state: 'available' } },
       { key: 'dsh-acp:dsh', availability: { state: 'unavailable' } },
@@ -1650,7 +1634,6 @@ describe('resumable cross-computer copy', () => {
     await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
     expect(state.imports).not.toHaveBeenCalled();
 
-    // 3. Orca team with CC lead + ACP worker whose plugin is missing on target: start rejects.
     state.rows.get('A')!.get('fork')!.agentKind = 'cc';
     state.rows.get('A')!.get('fork')!.providerId = null;
     await team();
@@ -1659,7 +1642,6 @@ describe('resumable cross-computer copy', () => {
     await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
     expect(state.imports).not.toHaveBeenCalled();
 
-    // 4. Target plugin disappears after start() caps check before receive() commits: fails cleanly.
     state.acpHarnesses.set('B', [
       { key: 'dsh-acp:dsh', availability: { state: 'available' } },
     ]);
@@ -1674,9 +1656,6 @@ describe('resumable cross-computer copy', () => {
     expect(state.imports).not.toHaveBeenCalled();
   });
 
-  // Moving (not copying) a task: the source stops taking input once the move starts, and for
-  // good once the target has it. Unit tier: the real service on both "computers" in one process,
-  // with the app wiring (idle events, dividers, bindings, first turn) recorded by a fake host.
   describe('moving a task to another computer', () => {
     const names: Record<string, string> = { A: 'Laptop', B: 'Studio' };
     let idle: (sessionId: string) => void = () => {};
@@ -1745,7 +1724,6 @@ describe('resumable cross-computer copy', () => {
         ],
         goals: [goal],
       });
-      // The target sets up the goal and one automation; the other fails there.
       host.bindings.restore.mockResolvedValue({ schedules: ['s1'], goals: ['fork'] });
       host.bindings.settle.mockResolvedValue({
         moved: [
@@ -1767,7 +1745,6 @@ describe('resumable cross-computer copy', () => {
         pausedBindings: [{ kind: 'schedule', name: 'Hourly', reason: 'failed' }],
       });
       expect(host.bindings.pack).toHaveBeenCalledWith(['fork'], target);
-      // Set up there for the task there, before the target confirms it has the task.
       expect(host.bindings.restore).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ goals: [goal] }),
         new Map([['fork', {
@@ -1775,12 +1752,10 @@ describe('resumable cross-computer copy', () => {
           folders: { from: path.join(state.root, 'shared'), to: expect.any(String) },
         }]]),
       );
-      // This computer removes only what the target reported setting up.
       expect(host.bindings.settle).toHaveBeenCalledWith(['fork'], {
         schedules: ['s1'],
         goals: ['fork'],
       });
-      // The engine's own wake-ups cannot start a turn on the read-only copy.
       expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
       expect(host.writeDivider).toHaveBeenCalledWith('fork', `task-move:${target}:out`, {
         direction: 'out',
@@ -1799,7 +1774,6 @@ describe('resumable cross-computer copy', () => {
         `task-move:${target}:in`,
         expect.objectContaining({ direction: 'in', from: 'Laptop', to: 'Studio' }),
       );
-      // Read-only here from now on: no input, no second move, and the dialog says why.
       expect(readTaskMoveState('fork')).toEqual({
         state: 'moved',
         deviceId: 'B',
@@ -1813,9 +1787,7 @@ describe('resumable cross-computer copy', () => {
         (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
       ).toMatchObject({ blocked: 'MIGRATION_TASK_MOVED' });
       expect(host.patched).toHaveBeenCalledWith('fork');
-      // The goal that ran there runs on once the task continues by itself.
       await vi.waitFor(() => expect(host.bindings.resumeGoals).toHaveBeenCalledWith([target]));
-      // A status read finishes nothing twice.
       await requestTaskMigration({ action: 'status', sessionId: 'fork' });
       expect(host.bindings.settle).toHaveBeenCalledTimes(1);
     });
@@ -1864,20 +1836,70 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.resumeGoals).not.toHaveBeenCalled();
     });
 
-    it('lets the running turn finish first and moves once the task is idle', async () => {
+    it('moves after the turn finishes even when the initiating IPC frame has changed', async () => {
       state.boundaryBusy = true;
       const info = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
       expect(info.moveInfo).toMatchObject({ running: true, bindings: [] });
-      const waiting = await startMove({ autoContinue: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      const waiting = await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: true },
+      });
       expect(waiting).toMatchObject({ stage: 'preparing', waitingForTurn: true });
-      // The turn runs on and may still be answered: no fence, nothing packed yet.
       expect(readTaskMoveState('fork')).toBeNull();
       await new Promise((resolve) => setImmediate(resolve));
       expect(state.snapshot).not.toHaveBeenCalled();
+      event.senderFrame = {};
       state.boundaryBusy = false;
       idle('fork');
+      await vi.waitFor(() => expect(state.snapshot).toHaveBeenCalledTimes(1));
       expect((await moved()).waitingForTurn).toBeUndefined();
-      expect(state.snapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('finishes a direct move when the initiating IPC frame changes during transfer', async () => {
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      state.archiveDownloadGate = vi.fn(async () => { event.senderFrame = {}; });
+
+      await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: false },
+      });
+
+      await vi.waitFor(
+        () => expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true }),
+        { timeout: process.platform === 'win32' ? 60_000 : 5_000 },
+      );
+      expect(state.archiveDownloadGate).toHaveBeenCalledOnce();
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
+    });
+
+    it('finishes status-triggered settlement when the polling IPC frame changes', async () => {
+      await startMove({ autoContinue: false });
+      await moved();
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({ running: false }),
+      );
+      const journal = migrationScope();
+      const record = journal.read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      journal.save({ ...record, finalized: undefined });
+      host.bindings.settle.mockClear();
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.writeDivider.mockImplementation(async (sessionId) => {
+        if (sessionId === 'fork') event.senderFrame = {};
+      });
+
+      await handler(event as never, null, { action: 'status', sessionId: 'fork' });
+
+      await vi.waitFor(() => expect(journal.read('fork')).toMatchObject({ finalized: true }));
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
     });
 
     it('keeps the task here when the user writes to it before the turn ends', async () => {
@@ -1933,7 +1955,6 @@ describe('resumable cross-computer copy', () => {
       });
       expect(readTaskMoveState('fork')).toBeNull();
       expect(() => assertTaskAcceptsInput('fork')).not.toThrow();
-      // Trying again packs the task afresh.
       state.noSpace = false;
       await startMove({ autoContinue: true });
       await moved();
@@ -1949,12 +1970,30 @@ describe('resumable cross-computer copy', () => {
       expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
       expect(readTaskMoveState('fork')?.state).toBe('moving');
       expect(() => assertTaskAcceptsInput('fork')).toThrow(/TASK_MOVING/);
-      // Keeping it here asks the target first; it has the task, so the move is done.
       const kept = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
       expect(kept.stage).toBe('complete');
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
       expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+    });
+
+    it('returns the completed move when the cancelling IPC frame changes during settlement', async () => {
+      state.loseReply = 'receive';
+      await startMove({ autoContinue: false });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.bindings.settle.mockImplementation(async () => {
+        event.senderFrame = {};
+        return { moved: [], paused: [] };
+      });
+
+      await expect(handler(event as never, null, { action: 'cancel', sessionId: 'fork' }))
+        .resolves.toMatchObject({ stage: 'complete', pausedBindings: [] });
+      expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true });
+      expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
     });
 
     it('only releases the source after a durable cancellation, never during receive or on a lost reply', async () => {
@@ -2023,16 +2062,13 @@ describe('resumable cross-computer copy', () => {
       };
       await startMove({ autoContinue: false });
       expect(await settled()).toMatchObject({ stage: 'transferring' });
-      // The receipt a target leaves when it stops after marking the commit, before its transaction lands.
       const markedBy = (pid: number) => state.context.run({ device: 'B' }, () => migrationScope().save({
         ...interrupted!, commitPending: true, commitWriter: { pid, nonce: 'another-run' },
       }));
       const keep = () => requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
-      // Another app instance on this profile is still running and may still commit.
       markedBy(process.ppid);
       await expect(keep()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
       expect(readTaskMoveState('fork')?.state).toBe('moving');
-      // A PID no process holds: that instance exited, and its transaction with it.
       markedBy(2 ** 30);
       await expect(keep()).resolves.toMatchObject({ stage: 'cancelled' });
       expect(readTaskMoveState('fork')).toBeNull();
@@ -2068,6 +2104,20 @@ describe('resumable cross-computer copy', () => {
       expect(state.snapshot).not.toHaveBeenCalled();
     });
 
+    it('reports MIGRATION_REMOTE_AGENT_UNSUPPORTED on move-info and startMove once the task switches to another computer’s agent', async () => {
+      const row = state.rows.get('A')!.get('fork')!;
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo?.blocked,
+      ).toBeUndefined();
+      row.agentDeviceId = 'B';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_REMOTE_AGENT_UNSUPPORTED' });
+      expect(state.exported).not.toHaveBeenCalled();
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
     it('moves the whole team and locks every member', async () => {
       const separate = await team();
       await startMove({ autoContinue: true });
@@ -2084,7 +2134,6 @@ describe('resumable cross-computer copy', () => {
         schedules: [],
         goals: [],
       });
-      // Each member's automations and goal are set up for its own counterpart there.
       const receipt = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(done.targetSessionId!))!;
       const [sharedWorker, separateWorker] = receipt.workers!;
       const leadDir = path.join(state.root, 'shared');
@@ -2093,7 +2142,6 @@ describe('resumable cross-computer copy', () => {
         ['shared-worker', { sessionId: sharedWorker.sessionId, folders: { from: leadDir, to: receipt.workingDir } }],
         ['separate-worker', { sessionId: separateWorker.sessionId, folders: { from: separate, to: separateWorker.workingDir } }],
       ]));
-      // A Worker points at its own counterpart on the target.
       expect(readTaskMoveState('shared-worker')?.sessionId).not.toBe(done.targetSessionId);
     });
 
@@ -2117,14 +2165,12 @@ describe('resumable cross-computer copy', () => {
         expect(state.createdWorktree).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ sessionId: target, baseRepo: repo(), sourceBranch: 'head' }),
         );
-        // The task row knows its worktree, so it is cleaned up and labelled like any other.
         expect(state.rows.get('B')!.get(target)).toMatchObject({
           workingDir: dir,
           worktreePath: dir,
         });
         expect(await fs.readFile(path.join(dir, 'draft'), 'utf8')).toBe('original');
         expect(state.snapshot).not.toHaveBeenCalled();
-        // No new project folder: the repository's project already exists there.
         expect(state.recentProjects).toEqual([]);
         const text = await prompt(target);
         expect(text).toContain('on branch cindy/fix-login-2');
@@ -2140,7 +2186,6 @@ describe('resumable cross-computer copy', () => {
         expect(row).toMatchObject({ workingDir: path.join(state.root, 'shared 2'), worktreePath: null });
         expect(state.recentProjects).toEqual([row.workingDir]);
         expect(state.createdWorktree).not.toHaveBeenCalled();
-        // Same branch name as on the other computer: nothing to say about pushing.
         const text = await prompt(target);
         expect(text).toContain('on branch cindy/fix-login.');
         expect(text).not.toContain('git push');
@@ -2154,9 +2199,7 @@ describe('resumable cross-computer copy', () => {
         expect(state.gitMoveSnapshot).toHaveBeenCalledTimes(1);
         expect(state.snapshot).toHaveBeenCalledTimes(1);
         expect(state.imports).toHaveBeenCalledTimes(1);
-        // Recorded, so resuming after a restart packs the whole folder again.
         expect(migrationScope().read('fork')).toMatchObject({ wholeFolder: true });
-        // In the folder the failed clone left empty, not a numbered second one.
         expect(state.rows.get('B')!.get(target)!.workingDir).toBe(path.join(state.root, 'shared 2'));
         await expect(fs.stat(path.join(state.root, 'shared 3'))).rejects.toMatchObject({
           code: 'ENOENT',
@@ -2172,10 +2215,8 @@ describe('resumable cross-computer copy', () => {
         const target = failed.targetSessionId!;
         expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(target, true);
         expect(state.worktrees.size).toBe(0);
-        // Nothing used its branch, and the commits are still on the source computer.
         expect(state.deletedBranch).toHaveBeenCalledExactlyOnceWith(repo(), 'cindy/fix-login-2');
         expect(state.imports).not.toHaveBeenCalled();
-        // Trying again builds it afresh.
         await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
         await moved();
         expect(state.rows.get('B')!.get(target)).toMatchObject({

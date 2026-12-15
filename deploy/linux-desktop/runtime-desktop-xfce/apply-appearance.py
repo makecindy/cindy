@@ -22,8 +22,6 @@ update('xfce4-panel',[
  ('panels/panel-1/length-adjust','bool','true'),('panels/panel-1/position-locked','bool','true'),
  ('plugins/plugin-1/expand','bool','false'),('plugins/plugin-1/grouping','uint','1'),
  ('plugins/plugin-1/show-labels','bool','false')])
-# GTK defaults are available before xfsettingsd claims the XSettings selection.
-# This also gives early-starting panel widgets the unmodified packaged theme.
 gtk=home/'.config/gtk-3.0/settings.ini'
 gtk.parent.mkdir(parents=True,exist_ok=True)
 settings=configparser.ConfigParser(interpolation=None)
@@ -40,7 +38,6 @@ if css.exists():
  content=css.read_text()
  block='\n/* Cindy desktop appearance v1 */\n@import url("/usr/local/share/cindy/appearance/panel.css");\n'
  content=content.replace(block,'')
- # Remove only Cindy's own import of this file; preserve any independent user CSS.
  if '/usr/local/share/cindy/appearance/panel.css' in content:raise RuntimeError('Unexpected existing panel CSS import; preserve for review')
  css.write_text(content);css.chmod(0o600)
 marker.parent.mkdir(parents=True,exist_ok=True);marker.write_text('Arc + Papirus, unmodified packaged themes\n');marker.chmod(0o600)

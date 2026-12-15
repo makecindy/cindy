@@ -1,12 +1,5 @@
+import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
-/**
- * Presentation helpers shared by the Subagent list and detail views.
- *
- * Pure functions only — the panel's data orchestration lives in
- * `SubagentsBody.tsx` and the markup in the sibling components. Keeping these
- * here means the list row, the detail header and the child overview card all
- * derive their status glyph and meta line from one place instead of drifting.
- */
 
 import {
   AlertCircle,
@@ -26,7 +19,6 @@ import type {
 
 import { formatCompactTokens } from '@/lib/usageFormat';
 
-/** Run status plus the queued state only children can be in. */
 export type SubagentDisplayStatus = SubagentChildRun['status'];
 
 export function statusIcon(status: SubagentDisplayStatus): LucideIcon {
@@ -51,7 +43,6 @@ export function providerLabel(provider: SubagentProvider): string {
   if (provider === 'acp') return 'ACP';
   if (provider === 'claude-code') return 'Claude Code';
   if (provider === 'codex') return 'Codex';
-  // 轮 33 C2:'PI' → 'Pi'(与全产品命名一致)。
   return 'Pi';
 }
 
@@ -96,19 +87,26 @@ export function usageMetadata(
   return parts;
 }
 
-export function metadata(run: SubagentRun, t: TFunction): string[] {
+export function piThinkingLabel(value: string | null | undefined, t: TFunction): string {
+  const level = PI_SUBAGENT_THINKING_LEVELS.find(candidate => candidate === value);
+  return t(`effortLevels.${level ?? 'unknown'}`);
+}
+
+export function metadata(run: SubagentRun, t: TFunction, includeThinking = false): string[] {
   return [
     providerLabel(run.provider),
     ...(run.model ? [run.model] : []),
+    ...(includeThinking && run.provider === 'pi' ? [piThinkingLabel(run.observedThinking, t)] : []),
     ...usageMetadata(run.usage, t, { includeCost: run.provider === 'pi' }),
   ];
 }
 
-export function childMetadata(child: SubagentChildRun, t: TFunction): string[] {
+export function childMetadata(child: SubagentChildRun, provider: SubagentProvider, t: TFunction): string[] {
   return [
     child.role,
     ...(child.model ? [child.model] : []),
-    ...(child.reasoningEffort ? [child.reasoningEffort] : []),
+    ...(provider === 'pi' ? [piThinkingLabel(child.observedThinking, t)]
+      : child.reasoningEffort ? [child.reasoningEffort] : []),
     ...usageMetadata(child.usage, t, { includeCost: true }),
   ];
 }
@@ -152,7 +150,6 @@ export function classifySubagentError(rawError: string): SubagentErrorKind {
   return 'unknown';
 }
 
-/** Wall-clock time for the technical log rows and card corners. */
 export function formatClockTime(occurredAt: number): string | undefined {
   if (!Number.isFinite(occurredAt) || occurredAt <= 0) return undefined;
   return new Date(occurredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -165,14 +162,6 @@ const RELATIVE_UNITS: Array<{ limitMs: number; divisorMs: number; unit: Intl.Rel
   { limitMs: 604_800_000, divisorMs: 86_400_000, unit: 'day' },
 ];
 
-/**
- * Relative label for the list row corner. `Intl.RelativeTimeFormat` is used
- * deliberately instead of a new five-language key family: the platform already
- * owns the wording for every locale Cindy ships, and a hand-written set would
- * be one more copy surface to keep in sync (and improvised ja/ko copy is
- * forbidden by the i18n rules). Falls back to the clock time when the runtime
- * has no relative formatter.
- */
 export function formatRelativeTimestamp(
   occurredAt: number,
   language: string | undefined,

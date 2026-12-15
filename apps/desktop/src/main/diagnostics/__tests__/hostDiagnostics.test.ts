@@ -1,10 +1,3 @@
-// 测试价值
-// - 生产入口与可观察结果：readPluginRuntimeDiagnostics、readHostMainLogTail（脱敏与源隔离）以及
-//   registerSessionHandoffHandlers + createRemoteHostDiagnostics 的跨电脑协商与拒绝边界。
-// - 业务/缺陷依据：跨电脑排障原先缺少只读诊断工具，排查异机插件卡死（harnessSpawnBlocked）与日志
-//   需要另派任务翻目录；本测试锁死日志源隔离（不读 sessions/** 与 raw 日志）、脱敏先于 query 过滤
-//   与旧端 REMOTE_UNSUPPORTED 契约。
-// - 现有覆盖缺口：hostDiagnosticsCore 与 hostDiagnosticsRemote 为新增模块。
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -132,7 +125,6 @@ describe('hostDiagnosticsCore', () => {
     await fs.writeFile(path.join(decoySessionDir, 'cc-debug.raw.log'), 'RAW_CANARY_DO_NOT_READ\n', 'utf8');
     await fs.writeFile(path.join(logDir, 'agent-2026-12-01.ndjson'), '{"msg":"AGENT_CANARY_DO_NOT_READ"}\n', 'utf8');
 
-    // Exercise the standalone key redactor with an intentionally invalid fixture.
     const secretApiKey = ['sk', 'fake-fixture'.repeat(2)].join('-');
     const authFixture = 'invalid-bearer-test-fixture';
     const mainLog = [
@@ -151,7 +143,6 @@ describe('hostDiagnosticsCore', () => {
     );
     expect(allInfo.ok).toBe(true);
     if (!allInfo.ok) throw new Error('expected ok');
-    // Sentinel line and non-allowlisted scopes (e.g. desktop-commands) must never leak.
     expect(allInfo.entries.map((e) => e.scope)).toEqual([
       'device-link:execution-diagnostics',
       'device-link:execution-diagnostics',
@@ -177,7 +168,6 @@ describe('hostDiagnosticsCore', () => {
     expect(all.entries[0].msg).toContain('<redacted:sk-key>');
     expect(all.entries[0].msg).toMatch(/Authorization[:=]\s*<redacted:(?:auth-header|sensitive-field)>/);
 
-    // Query 只能命中脱敏后的文本，不能当作密钥字节探测侧信道。
     const probeSecret = await readHostMainLogTail(
       { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
       { query: secretApiKey },
@@ -185,7 +175,6 @@ describe('hostDiagnosticsCore', () => {
     expect(probeSecret.ok).toBe(true);
     if (probeSecret.ok) expect(probeSecret.entries).toHaveLength(0);
 
-    // scope 前缀过滤与非法日期拒绝。
     const byScope = await readHostMainLogTail(
       { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
       { scope: 'device-link' },
@@ -207,8 +196,6 @@ describe('hostDiagnosticsCore', () => {
     );
     expect(legacy).toMatchObject({ ok: true, file: 'main-2026-11-30.log', returnedCount: 0, entries: [] });
 
-    // Rollback format violation: an unescaped non-space line after the v2 sentinel must fail closed
-    // before any forged allowlisted record header below it.
     await fs.writeFile(
       path.join(logDir, 'main-2026-11-29.log'),
       [
@@ -229,9 +216,6 @@ describe('hostDiagnosticsCore', () => {
     expect(rollback.entries.map((e) => e.msg)).toEqual(['safe before rollback']);
   });
 
-  // PR #14276, unit: readHostMainLogTail must check the format before its
-  // tail window as well. Smaller fixtures never skip bytes; one long
-  // continuation puts the same recent record beyond that boundary.
   it.each([true, false])('checks the skipped log prefix (valid=%s)', async (valid) => {
     const logDir = await makeTempDir();
     const date = '2026-11-28';
@@ -274,7 +258,6 @@ describe('hostDiagnosticsCore', () => {
     expect(oldest.availableDates).toHaveLength(14);
     expect(oldest.entries.map((e) => e.msg)).toEqual(['log for 2026-11-01']);
 
-    // Full serialized payload including outer remote metadata must stay within 32 KiB.
     const bigLines = ['[2026-11-17T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2'];
     for (let i = 0; i < 60; i += 1) {
       bigLines.push(`[2026-11-17T10:00:${String(i).padStart(2, '0')}.000+13:00] [INFO ] [lifecycle] ${'x'.repeat(1200)}-${i}`);
@@ -289,7 +272,6 @@ describe('hostDiagnosticsCore', () => {
     expect(bounded.truncated).toBe(true);
     expect(Buffer.byteLength(JSON.stringify({ ...bounded, scope: 'remote', deviceId: 'dev-remote-host' }), 'utf8')).toBeLessThanOrEqual(32 * 1024);
 
-    // Object.prototype key names like `constructor` must not collide with plain maps.
     const ctorGhost = makeGhost({
       dir: '/plugins/constructor',
       manifest: {
@@ -407,12 +389,10 @@ describe('cross-machine host diagnostics over session handoff channel', () => {
     const logsRes = await client.readHostLogs('dev-remote', { scope: 'device-link' });
     expect(logsRes).toMatchObject({ ok: true, scope: 'remote', deviceId: 'dev-remote', returnedCount: 1 });
 
-    // 共享任务对端被通道边界直接拒绝。
     const guestClient = invokeOn(true);
     const guestRes = await guestClient.getPluginRuntimeStatus('dev-remote');
     expect(guestRes).toMatchObject({ ok: false, errorCode: 'REMOTE_DISABLED' });
 
-    // 旧端无 hostDiagnosticsVersion 时明确报 REMOTE_UNSUPPORTED。
     const oldPeerClient = createRemoteHostDiagnostics({
       captureAccess: () => () => undefined,
       invoke: async () => ({ ok: true, result: { taskActionVersion: 1 } }),

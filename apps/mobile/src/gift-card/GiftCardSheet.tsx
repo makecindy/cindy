@@ -13,7 +13,6 @@ import { useGiftCardRedeem, type GiftCardProblem } from './useGiftCardRedeem';
 
 export interface GiftCardSheetProps {
   visible: boolean;
-  /** 链接带来的兑换码；手动打开时没有。 */
   code?: string;
   invalidLink?: boolean;
   onClose(): void;
@@ -32,14 +31,12 @@ const PROBLEM_KEYS: Record<Exclude<GiftCardProblem['reason'], 'WRONG_REGION'>, s
   FAILED: 'giftCard.errors.failed',
 };
 
-/** 兑换礼品卡的底部面板：输入兑换码 → 看到这张卡 → 确认领取 → 到账。 */
 export function GiftCardSheet({ visible, code, invalidLink, onClose, onClosed, onBusyChange }: GiftCardSheetProps) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const model = useGiftCardRedeem({ visible, code, invalidLink, onBusyChange });
   const { step, problem } = model;
-  // 面额按账号所在区域的计费币种计量，与余额同口径。
   const currency = model.realm === 'cn' ? 'CNY' : 'USD';
   const amountOf = (amount: string) => giftCardAmountLabel(amount, currency) ?? amount;
   const dateOf = (value: string) => formatPresentationDate(new Date(value), i18n.language);
@@ -57,7 +54,6 @@ export function GiftCardSheet({ visible, code, invalidLink, onClose, onClosed, o
     : step.credit?.state === 'APPLIED' ? t('giftCard.doneTitle', { amount: amountOf(step.credit.amount) })
     : t('giftCard.pendingTitle');
 
-  // 用户自己买的卡进充值余额、永久有效；后台发的卡进赠送余额、到期失效。
   const purchased = step.kind === 'done' && step.card.destination === 'PURCHASED';
   const doneDescription = step.kind !== 'done' ? null
     : step.credit === null ? t('giftCard.alreadyYours')
@@ -79,7 +75,6 @@ export function GiftCardSheet({ visible, code, invalidLink, onClose, onClosed, o
       <GiftCardFace faceCode={value.faceCode} face={value.face} amount={value.amount} currency={currency}
         label={t('giftCard.cardLabel', { amount: amountOf(value.amount) })} testID="giftCard.face" />
       <View style={styles.heroTexts}>
-        {/* 金额印不上卡面时（本版本没有的字符）退回普通文字。 */}
         {!printed ? <Text style={styles.amount}>{amountOf(value.amount)}</Text> : null}
         <Text style={styles.centeredNote}>{t('giftCard.from', { sender: value.senderName })}</Text>
         {value.message ? <Text style={styles.message}>{value.message}</Text> : null}

@@ -37,8 +37,6 @@ describe('archive schedule lookup deadline', () => {
     await expect(bulk).resolves.toBe(0);
   });
 
-  // Rule: the silent card auto-archive has no confirmation behind it, so a slow or failed lookup must not read as
-  // "no binding" there (Desktop's loadConfirmedActiveBoundScheduleNames).
   it('leaves the silent auto-archive unconfirmed when the lookup is slow or fails', async () => {
     mocks.list.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce(new Error('NOT_CONNECTED'));
     const slow = loadConfirmedActiveBoundScheduleNames(args);
@@ -95,9 +93,6 @@ describe('archive schedule lookup deadline', () => {
     expect(mocks.list).not.toHaveBeenCalled();
   });
 
-  // Rule: task-inbox.md / archive-pauses-automations.md — an Orca Lead must discover active
-  // local and cross-device Workers authoritatively (even outside the 200-row home window)
-  // and fail closed in strict mode when either workers or schedules cannot be read.
   it('discovers Orca Workers outside the loaded list window and fails closed in strict mode', async () => {
     const leadOnlySessions = [{ id: 'lead', status: 'active', orcaRole: 'lead', deviceLinkDeviceId: 'pc' }];
     mocks.mayHave.mockReturnValue(false);
@@ -134,7 +129,6 @@ describe('archive schedule lookup deadline', () => {
       countSessionsWithActiveBoundSchedules('pc', mocks.list as never, [{ id: 'lead', orcaRole: 'lead' }], leadOnlySessions),
     ).resolves.toBe(1);
 
-    // Strict mode must fail closed if list-workers-by-lead fails OR a worker device is unreachable.
     mocks.list.mockImplementation(async (_device: string, channel: string) => {
       if (channel === 'local-db:orca-workflows:list-workers-by-lead') throw new Error('DEVICE_OFFLINE');
       return [];

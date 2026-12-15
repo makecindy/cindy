@@ -1,17 +1,3 @@
-/**
- * cindy_memoryToolRegistry.ts
- * ---------------------------------------------------------------------------
- * Mirror of SchedulerToolRegistry / FeishuBotToolRegistry — memory tools
- * register here (not on McpServer directly), keeping the entry-tool surface to
- * just `list_tools` + `call_tool` for token economy.
- *
- * Categories:
- *  - read     : memory_read / memory_list
- *  - write    : memory_write / memory_delete
- *  - maintain : memory_consolidate / memory_review
- *  - search   : memory_search
- */
-
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from './shared/zodLocale.js';
@@ -38,7 +24,6 @@ export interface MemoryToolDef {
   description: string;
   rules?: string[];
   inputShape: z.ZodRawShape;
-  /** 跨字段校验；只影响 call() 的 parse，不影响对模型展示的 JSON Schema */
   refine?: (value: Record<string, unknown>, ctx: z.RefinementCtx) => void;
   handler: MemoryToolHandler;
 }
@@ -120,9 +105,6 @@ export class MemoryToolRegistry {
       };
     }
 
-    // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
-    // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
-    // 失败分支已带 schema + hint,agent 可据此自纠重试。
     const objSchema = z.strictObject(def.inputShape);
     ensureZodDefaultLocale();
     const parseSchema = def.refine

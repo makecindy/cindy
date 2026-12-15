@@ -38,10 +38,6 @@ function collectBareToolSpecs(
       }
       continue;
     }
-    // `buildTools` (parser.ts) also accepts the Chat-shaped `{ type: "function", function: { name } }`
-    // declaration, and the undeclared-tool guard authorizes it the same way. Reading only
-    // `spec.name` here left such a function out of the raw-body set, so the intersection dropped
-    // it and a self-named echo for it reached Codex again.
     const nestedFunction = spec.type === "function" && isPlainObject(spec.function) ? spec.function : undefined;
     const name = typeof spec.name === "string" && spec.name.length > 0
       ? spec.name
@@ -62,7 +58,6 @@ function collectBareToolSpecs(
   }
 }
 
-/** Bare custom tools authorized by this turn, scoped to each response call type. */
 export function collectSelfNamedNamespaceScrubAuthorization(
   body: unknown,
   authorizedBareCustomToolNames: ReadonlySet<string>,
@@ -74,8 +69,6 @@ export function collectSelfNamedNamespaceScrubAuthorization(
   const bareFunctionNames = new Set<string>();
   const sameNameNamespacedCustomNames = new Set<string>();
   const sameNameNamespacedFunctionNames = new Set<string>();
-  // Lowered catalogs authorize wire spellings; original catalogs retain genuine
-  // same-name namespace collisions that must never be scrubbed into bare calls.
   for (const catalog of [body, originalBody]) {
     if (!isPlainObject(catalog)) continue;
     collectBareToolSpecs(
@@ -121,18 +114,6 @@ export function collectSelfNamedNamespaceScrubAuthorization(
   };
 }
 
-/**
- * Drop a tool-call `namespace` that merely repeats the call's own `name` (#3217).
- *
- * codex-rs resolves a client tool call as `ToolName::new(namespace, name)` and treats only
- * `None | "" | "functions"` as the default namespace; anything else is concatenated into a flat
- * name before routing. A backend answer of `{ name: "exec", namespace: "exec" }` therefore
- * becomes `execexec`, which no client tool matches, and Codex re-issues the same call forever.
- * The malformed Spark shape is scrubbed only when the current turn authorized a bare custom tool
- * with that name. A genuine namespaced tool may intentionally use the same namespace and name.
- * The adapter fix that stops provoking the answer lives in `stripSparkCompatibility`; this is the
- * belt to that suspender.
- */
 export function scrubSelfNamedToolCallNamespace(
   value: unknown,
   authorization: SelfNamedNamespaceScrubAuthorization,

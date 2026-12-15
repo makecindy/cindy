@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * remoteConnectionStatus.test.ts —— 远程会话连接状态派生(控制端 banner 依据)。
- * 本机链路非 online 优先级最高(reconnecting);本机在线但被控端离线 → host-offline;都在线 → connected。
- */
 import { describe, it, expect, afterEach } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -13,8 +9,6 @@ import type { Session } from '@/lib/ccAgent.types';
 
 afterEach(() => { cleanup(); remoteProjectsStore.clear(); Reflect.deleteProperty(window, 'electronAPI'); });
 
-// PR #8182: drive the real banner hook with primary IPC plus shared peer mirror,
-// which also supplies the SessionView write gate. No real sockets or waits.
 it('uses shared-peer health without inheriting primary relay status or issues', async () => {
   const listeners = new Set<(payload: { status: 'connecting' | 'online' | 'stopped' }) => void>();
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: {

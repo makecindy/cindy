@@ -5,12 +5,6 @@ import { SkillhubHomeView } from '@/features/skillhub/SkillhubHomeView';
 import { LocalSkillhubStoreSync } from '@/features/skillhub/SkillhubFeatureLayout';
 import { useCatalogDevice } from '@/features/plugin/useCatalogDevice';
 
-/**
- * Settings → Plugins embeds the same Plugin / Skill catalogs.
- * Tab clicks stay inside Settings instead of routing to /plugins or /skillhub.
- * Skills store sync waits until the Skills tab is opened so entering Plugins
- * does not refetch CC sessions or scan skills on the first frame.
- */
 export function SettingsCatalogPanel() {
   const [catalogTab, setCatalogTab] = useState<'plugins' | 'skills'>('plugins');
   const [skillsVisited, setSkillsVisited] = useState(false);

@@ -1,4 +1,3 @@
-/** Cooperative supervisor-only handoff. Never signal the app or remove a live owner's lock. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {durableWrite} from './recovery.mjs';

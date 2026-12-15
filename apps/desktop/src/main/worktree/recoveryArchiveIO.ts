@@ -11,11 +11,6 @@ export interface FileEvidence {
   mode: number;
 }
 
-/**
- * Compressed, encrypted local bytes that never enter Git objects. Worktree recycling no longer
- * creates these (its Git snapshot stores new non-ignored files in the base repository's local
- * object store); records written by older clients still restore from them.
- */
 export interface WorktreeRecoveryArchive {
   file: string;
   encryptedKey: string;
@@ -25,12 +20,9 @@ export interface WorktreeRecoveryArchive {
 }
 
 function restorableMode(mode: number): number {
-  // Windows exposes read/write attributes; tar adds synthetic directory execute bits.
   return mode & (process.platform === 'win32' ? 0o666 : 0o777);
 }
 
-/** `excludePaths` skips these root-relative directories (never files) — task copy leaves other tasks' worktrees behind.
- * Sockets, FIFOs and devices throw unless `unsupported` collects their relative paths instead. */
 export async function inventoryWorktree(root: string, maxBytes?: number, excludePaths: readonly string[] = [], unsupported?: string[]): Promise<Record<string, FileEvidence>> {
   const files: Record<string, FileEvidence> = Object.create(null);
   let bytes = 0;
@@ -87,7 +79,6 @@ function decryptArchive(archive: WorktreeRecoveryArchive, key: Uint8Array) {
   return decipher;
 }
 
-/** Fully authenticate before any restore is allowed to emit plaintext files. */
 export async function verifyRecoveryArchive(archive: WorktreeRecoveryArchive, directory: string, key: Uint8Array, maxBytes?: number): Promise<void> {
   const files: Record<string, FileEvidence> = Object.create(null);
   const entries: Promise<void>[] = [];
@@ -99,7 +90,6 @@ export async function verifyRecoveryArchive(archive: WorktreeRecoveryArchive, di
       bytes += entry.size ?? 0;
       if (maxBytes !== undefined && bytes > maxBytes) throw new Error('MIGRATION_FILE_TOO_LARGE');
       const name = path.normalize(entry.path).replace(/[\\/]+$/, '');
-      // An empty tree is represented by its root directory header (tar rejects zero-entry archives).
       if (name === '.' && entry.type === 'Directory' && Object.keys(archive.files).length === 0) {
         entry.resume();
         return;
@@ -127,7 +117,6 @@ export async function verifyRecoveryArchive(archive: WorktreeRecoveryArchive, di
         } else if (entry.type === 'File') files[name] = { kind: 'file', hash: hash.digest('hex'), mode };
         else throw new Error('unsupported worktree archive entry');
       })();
-      // Handle rejection immediately even while the remaining encrypted stream drains.
       void check.catch(() => {});
       entries.push(check);
     },
@@ -142,7 +131,6 @@ export interface ArchiveSelection {
   skipped: Array<{ path: string; code: string }>;
 }
 
-/** `select` narrows what is packed (task copy leaves non-portable entries behind and reports them). */
 export async function createRecoveryArchive(root: string, resourceId: string, directory: string, key: Uint8Array, encryptedKey: string, iv: Uint8Array, maxBytes?: number, excludePaths: readonly string[] = [], select?: (files: Record<string, FileEvidence>, unsupported: string[]) => ArchiveSelection): Promise<WorktreeRecoveryArchive & { skipped?: ArchiveSelection['skipped'] }> {
   const unsupported = select ? [] as string[] : undefined;
   const inventory = await inventoryWorktree(root, maxBytes, excludePaths, unsupported);
@@ -154,7 +142,6 @@ export async function createRecoveryArchive(root: string, resourceId: string, di
   const target = archivePath(directory, { file });
   try {
     const names = Object.keys(files);
-    // Keep one root header for an empty tree; noDirRecurse prevents capturing later additions.
     const packOptions = { cwd: root, gzip: true, follow: false, noDirRecurse: true, strict: true };
     const contents = tar.c(packOptions, names.length ? names : ['.']);
     await pipeline(
@@ -174,11 +161,6 @@ export async function createRecoveryArchive(root: string, resourceId: string, di
   }
 }
 
-/** Authenticate first; keep mode fills only missing bytes of a verified partial restore.
- * `exactCopy` (task copy to another computer) creates symbolic links from the verified inventory
- * after every file and directory — tar refuses a link whose target crosses an already-extracted
- * link, so chains would depend on archive order — then restores archived modes the local umask
- * narrowed. Every parent is a verified directory; creating a link never writes through it. */
 export async function extractRecoveryArchive(archive: WorktreeRecoveryArchive, staging: string, keep: boolean, directory: string, key: Uint8Array, maxBytes?: number, exactCopy = false): Promise<void> {
   await verifyRecoveryArchive(archive, directory, key, maxBytes);
   const skipLinks = (_path: string, entry: tar.ReadEntry | Stats) => !('type' in entry && entry.type === 'SymbolicLink');
@@ -194,8 +176,6 @@ export async function extractRecoveryArchive(archive: WorktreeRecoveryArchive, s
       const target = path.join(staging, name);
       if (!keep || !await fs.lstat(target).then(() => true, () => false)) pending.push({ target, link: file.hash });
     }
-    // Windows fixes a link's file/directory type when it is created, judged by whether its target
-    // exists. Create links whose targets resolve first so chains get the right type; dangling last.
     while (pending.length) {
       const waiting = [];
       for (const entry of pending) {
@@ -208,7 +188,6 @@ export async function extractRecoveryArchive(archive: WorktreeRecoveryArchive, s
       }
       pending = waiting;
     }
-    // Children before parents, so a read-only directory cannot block what lies beneath it.
     for (const [name, file] of entries.reverse()) {
       if (file.kind === 'link') continue;
       const target = path.join(staging, name);

@@ -9,7 +9,6 @@ function* catalogUsageModels(catalog: Catalog) {
   for (const provider of catalog.providers) {
     for (const models of Object.values(provider.models)) yield* models ?? [];
   }
-  // Include independently priced models from provider presets after the active catalog.
   for (const models of Object.values(PROVIDER_MODEL_CATALOG.providers)) yield* models;
 }
 

@@ -42,7 +42,6 @@ async function loadScopedPreferences(
             await AsyncStorage.removeItem(legacyKey).catch(() => undefined);
           }
         } catch {
-          // Keep migrated engines in memory; leave legacy key intact for a later retry.
         }
         return { value: migrated, parseError: null };
       } catch {
@@ -65,8 +64,6 @@ export function sanitizeModelPreferences(value: unknown): MobileModelPreferences
   }
   return result;
 }
-/** Favorites and engine choices belong to the controlling account AND remote device.
- * Effort/Fast memories continue through the existing draft/mirror accessors. */
 export function useMobileModelPreferences(scope: string, visible = true, transient = false) {
   const remote = useRemoteMobileFavorites(scope, visible);
   const accountKey = useSyncExternalStore(subscribeMobileAuthOwner, getAccountKey, getAccountKey);
@@ -102,7 +99,6 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
       .catch(err => {
         if (!disposed) {
           setLocalError(err);
-          // Stay interactive on transient read failure without treating empty engines as authoritative disk state.
           setState({ scope: effectiveScope, value: { favorites: [], engines: {} }, hydratedFromDisk: false });
         }
       });
@@ -132,7 +128,6 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
       let nextEngines: Record<string, AgentKind> = value.engines;
       let preservedFavorites = currentState ? currentState.value.favorites : [];
       if (!currentState?.hydratedFromDisk) {
-        // Re-read disk before persisting so a transient initial read failure never clobbers unrelated saved engines.
         try {
           const recovered = await loadScopedPreferences(key, legacyKey, canMigrateLegacy);
           if (scopeRef.current !== effectiveScope) return;
@@ -151,7 +146,6 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
           throw err;
         }
       }
-      // Preserve the previous local snapshot for recovery; it is no longer the remote truth.
       const stored: MobileModelPreferences = { favorites: preservedFavorites, engines: nextEngines };
       await AsyncStorage.setItem(key, JSON.stringify(stored));
       if (scopeRef.current === effectiveScope) {

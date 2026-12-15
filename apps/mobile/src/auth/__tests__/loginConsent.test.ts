@@ -18,12 +18,6 @@ it('evaluates the production regional legal links for the Global build', () => {
   expect(exports.LEGAL_LINKS).toEqual({ termsOfService: 'https://cindy.app/terms', privacyPolicy: 'https://cindy.app/privacy' });
 });
 
-// Regression for mobile consent checkbox uncheckable / tiny misaligned target:
-// - Old bottom-right anchored radio left only 2 design-px (~1pt) right and 10 design-px (~5pt)
-//   below the 20px circle while invading LoginSocialRow above (y=534..560), and tapping the
-//   non-link statement text or row area did nothing (docs/design-rules/login-flow.md 2026-07-29).
-// Run the production LoginConsentRow + LegalStatementText components to verify centered hit
-// bounds, zero social-row overlap, whole-row & non-link text toggle, and isolated link clicks.
 it.each(['light', 'dark'] as const)('keeps consent reachable, whole-row interactive, centered and clear of social row in %s mode', (mode) => {
   const source = ts.createSourceFile('controls.tsx', readFileSync(resolve(process.cwd(), 'src/components/LoginSkinControls.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const legal = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'LegalStatementText');
@@ -43,13 +37,11 @@ it.each(['light', 'dark'] as const)('keeps consent reachable, whole-row interact
   const radio = tree.props.children[0];
   const statementEl = tree.props.children[1];
 
-  // Whole row is pressable without stealing screen-reader checkbox role.
   expect(tree.type).toBe('Pressable');
   expect(tree.props.accessible).toBe(false);
   expect(tree.props.style.top).toBeGreaterThanOrEqual(LOGIN_SOCIAL.y + LOGIN_SOCIAL.size);
   expect(tree.props.style.top + tree.props.style.height).toBe(560 + LOGIN_CONSENT_ROW.hitBottomOverflow);
 
-  // Radio stays the single accessible checkbox with balanced vertical padding around the 20px circle.
   expect(radio.props.accessibilityRole).toBe('checkbox');
   expect(radio.props.accessibilityState).toEqual({ checked: true });
   expect(radio.props.accessibilityLabel).not.toMatch(/[<>]/);
@@ -62,7 +54,6 @@ it.each(['light', 'dark'] as const)('keeps consent reachable, whole-row interact
   expect(circleBottomInHit).toBeGreaterThanOrEqual(24);
   expect(radio.props.children.props.style.backgroundColor).toBe(loginPalettes[mode].consentRadioCheckedBg);
 
-  // Tapping the row or radio toggles cleanly; radio stops propagation to avoid double toggle.
   tree.props.onPress();
   expect(toggle).toHaveBeenCalledTimes(1);
   const radioStop = vi.fn();
@@ -70,9 +61,6 @@ it.each(['light', 'dark'] as const)('keeps consent reachable, whole-row interact
   expect(radioStop).toHaveBeenCalledOnce();
   expect(toggle).toHaveBeenCalledTimes(2);
 
-  // Plain statement text keeps no per-segment onPress (so iOS VoiceOver preserves
-  // independent link elements and taps fall through to the outer Pressable row);
-  // inline terms/privacy links stop propagation and open without toggling.
   const renderedStatement = LegalStatementText(statementEl.props);
   const segments = renderedStatement.props.children as Array<any>;
   const plainSeg = segments.find((el) => !el.props.accessibilityRole);
@@ -95,14 +83,6 @@ it.each(['light', 'dark'] as const)('keeps consent reachable, whole-row interact
   expect(openPrivacy).toHaveBeenCalledOnce();
   expect(toggle).toHaveBeenCalledTimes(2);
 });
-
-/**
- * 协议同意链路专测(consent PR,移动端):
- * 组件树依赖 expo/RN 运行时,node vitest 下沿用仓内「纯数据断言 + 读源码接线断言」
- * 模式(loginSkinVisual/loginScenarioHarness 同款)。行为级续接/拦截语义与桌面
- * LoginPage.consent.test.tsx 同源(桌面 jsdom 全交互覆盖)。
- */
-
 
 describe("parseLegalSegments(单 key 内联链接标记,词序无关)", () => {
   it("zh 语序:前缀文本 + terms/privacy 链接段 + 连接词", () => {
@@ -170,7 +150,6 @@ describe("consent 双态色板(figma wave5 SVG 源码核对值,与桌面 --login
     expect(loginPalettes.dark.secondaryButtonBg).toBe("#434141");
     expect(loginPalettes.dark.secondaryButtonBorder).toBe("#565454");
     expect(loginPalettes.dark.secondaryButtonText).toBe("#EEEEEE");
-    // wave5 pressed 口径:亮浅底黑 10% / 暗 Dark_button_Normal 黑 20%
     expect(loginPalettes.light.overlaySecondaryPressed).toBe(
       "rgba(0, 0, 0, 0.1)",
     );
@@ -196,9 +175,6 @@ describe("consent 文案(5 语 catalog 全给标记链接段)", () => {
     },
   );
 
-  // parser 对坏标记 fail-open(嵌套/未闭合时原样显示)——法律文案不许依赖这种降级,
-  // 全部 catalog 必须过严校验:恰一 terms + 恰一 privacy,链接文本非空,
-  // 纯文本段无残留尖括号(codex 审查 P2:翻译误改标记时在 CI 就地拦截)
   it.each(["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR"] as const)(
     "%s:catalog 过 parser 严校验",
     (locale) => {
@@ -209,7 +185,6 @@ describe("consent 文案(5 语 catalog 全给标记链接段)", () => {
         expect(segments.filter((s) => s.kind === "privacy")).toHaveLength(1);
         for (const s of segments) {
           expect(s.text.length).toBeGreaterThan(0);
-          // 所有段(含链接段)禁残留尖括号:嵌套坏标记的残余会落在链接段文本里
           expect(s.text).not.toMatch(/[<>]/);
           if (s.kind !== "text") expect(s.text.length).toBeGreaterThan(1);
         }
@@ -222,11 +197,8 @@ describe("consent radio 无障碍(codex P1 双修:读屏标签 + 44pt 触摸区)
   it("触摸区常量:pressSize ≥88 设计px(phone ~0.5 缩放 → ≈44pt),行底 622 不变", () => {
     const { radio } = LOGIN_CONSENT_ROW;
     expect(radio.pressSize).toBeGreaterThanOrEqual(88);
-    // 视觉几何冻结:圈体/槽位不随命中区扩大而变
     expect(radio.hitSize).toBe(24);
     expect(radio.ringSize).toBe(20);
-    // 右下锚定不变式:行容器向上扩、底边恒 622(= 组高 560 + bottomOverflow 62),
-    // 命中区完整落在父容器 flowBottom bounds 内(Android 界外不派发)
     expect(LOGIN_CONSENT_ROW.y + LOGIN_CONSENT_ROW.height).toBe(
       560 + LOGIN_CONSENT_ROW.bottomOverflow,
     );
@@ -236,7 +208,6 @@ describe("consent radio 无障碍(codex P1 双修:读屏标签 + 44pt 触摸区)
   });
 
   it("读屏标签:accessibilityLabel = 协议声明剥标记纯文本,多语随 i18n 无新增 key", () => {
-    // 剥标记结果对全部 catalog 均为非空、无残留标记的完整句子
     for (const locale of ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR"] as const) {
       const label = parseLegalSegments(loginMessages[locale].consentStatement)
         .map((segment) => segment.text)

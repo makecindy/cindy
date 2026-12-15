@@ -36,7 +36,6 @@ export function PluginProjectMenu({
   activeSessionWorkingDir: string | undefined;
   recentWorkdirs: RecentWorkdirEntry[];
   onPick: (dir: string | null) => void;
-  /** When supplied, identities and display paths belong to the selected Host. */
   projectOptions?: Array<{ id: string; name: string; path?: string }>;
   onBrowse?: () => void;
   computerName?: string;

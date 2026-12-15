@@ -1,6 +1,3 @@
-/**
- * DNS 回退层单测:成功缓存 / 失败回退 / 慢解析回退 / all 形态透传 / 单次回调。
- */
 import { describe, it, expect, vi } from 'vitest';
 import type dns from 'node:dns';
 import { createDnsFallbackLookup, type DnsLookupFn } from '../dnsFallbackLookup';
@@ -11,7 +8,6 @@ type LookupCallback = (
   family?: number,
 ) => void;
 
-/** 可编程 lookup 桩:按调用顺序弹出预设行为。 */
 function makeLookupStub(
   behaviors: Array<
     | { ok: string; family?: number; delayMs?: number }
@@ -59,7 +55,7 @@ describe('createDnsFallbackLookup', () => {
 
     const second = await lookupOnce(lookup);
     expect(second.err).toBeNull();
-    expect(second.address).toBe('1.2.3.4'); // 回退缓存
+    expect(second.address).toBe('1.2.3.4');
     expect(second.family).toBe(4);
   });
 
@@ -77,18 +73,17 @@ describe('createDnsFallbackLookup', () => {
       const stub = makeLookupStub([{ ok: '1.2.3.4' }, { ok: '5.6.7.8', delayMs: 500 }, { err: 'EAI_AGAIN' }]);
       const lookup = createDnsFallbackLookup({ lookupImpl: stub.impl, slowFallbackMs: 100 });
 
-      await lookupOnce(lookup); // 灌缓存 1.2.3.4
+      await lookupOnce(lookup);
 
       const callback = vi.fn();
       lookup('relay.example', {}, callback);
-      await vi.advanceTimersByTimeAsync(100); // 触发慢回退
+      await vi.advanceTimersByTimeAsync(100);
       expect(callback).toHaveBeenCalledTimes(1);
       expect(callback).toHaveBeenCalledWith(null, '1.2.3.4', 4);
 
-      await vi.advanceTimersByTimeAsync(500); // 真实结果 5.6.7.8 迟到
-      expect(callback).toHaveBeenCalledTimes(1); // 不二次回调
+      await vi.advanceTimersByTimeAsync(500);
+      expect(callback).toHaveBeenCalledTimes(1);
 
-      // 迟到结果已刷新缓存:下一次失败回退到 5.6.7.8
       const next = await lookupOnce(lookup);
       expect(next.address).toBe('5.6.7.8');
     } finally {
@@ -104,7 +99,7 @@ describe('createDnsFallbackLookup', () => {
       const callback = vi.fn();
       lookup('relay.example', {}, callback);
       await vi.advanceTimersByTimeAsync(150);
-      expect(callback).not.toHaveBeenCalled(); // 无缓存不介入
+      expect(callback).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(200);
       expect(callback).toHaveBeenCalledWith(null, '9.9.9.9', 4);
     } finally {
@@ -115,7 +110,6 @@ describe('createDnsFallbackLookup', () => {
   it('options.all 形态直接透传,不参与缓存回退', async () => {
     const stub = makeLookupStub([{ err: 'EAI_AGAIN' }]);
     const lookup = createDnsFallbackLookup({ lookupImpl: stub.impl });
-    // 先灌一个非 all 的缓存也不该被 all 使用
     const result = await lookupOnce(lookup, 'relay.example', { all: true });
     expect(result.err?.code).toBe('EAI_AGAIN');
   });
@@ -124,7 +118,6 @@ describe('createDnsFallbackLookup', () => {
     const stub = makeLookupStub([{ ok: '1.2.3.4', family: 4 }, { err: 'EAI_AGAIN' }]);
     const lookup = createDnsFallbackLookup({ lookupImpl: stub.impl });
     await lookupOnce(lookup, 'relay.example', { family: 4 });
-    // family 6 无缓存 → 错误透传,不误用 v4 缓存
     const v6 = await lookupOnce(lookup, 'relay.example', { family: 6 });
     expect(v6.err?.code).toBe('EAI_AGAIN');
   });

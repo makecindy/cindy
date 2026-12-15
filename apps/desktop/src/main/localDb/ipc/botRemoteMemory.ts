@@ -13,7 +13,6 @@ import { RemoteResourceRegistryError, type RemoteResourceHostContext } from '../
 import type { createBotRemoteSettingsResource } from './botRemoteSettingsResource.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 
-/** The same service instance the local settings page uses (serialization + refresh coalescing). */
 export interface BotRemoteMemoryService {
   list(botId: string, query?: string): Promise<BotMemorySummary[]>;
   read(botId: string, filename: string): Promise<BotMemoryDetail>;
@@ -28,7 +27,6 @@ export interface BotRemoteMemoryDeps {
 export interface BotRemoteMemoryRequest {
   botId: string;
   botName: string;
-  /** Entry segment of `settings:<botId>/memory/<entry>`; absent for the list. */
   entry?: string;
   locale?: string;
   query?: string;
@@ -72,12 +70,7 @@ const removeBody = (name: string, title: string) => text(
   },
 );
 
-/** `parseRemoteResourceRef` rejects longer ids; long teammate ids use a digest segment (fits a 128-char id). */
 const MAX_REF_ID_CHARS = 160;
-/**
- * The list must fit one device-link frame (2 MB), so it is bounded by bytes, not a fixed count:
- * previews stop first, then the oldest titles. Mobile keeps at most 2000 entries per list block.
- */
 const LIST_BUDGET_BYTES = 1_000_000;
 const PREVIEW_BUDGET_BYTES = 400_000;
 const MAX_GROUP_ENTRIES = 2_000;
@@ -86,7 +79,6 @@ const ENTRY_RE = /^(?:(?:user|feedback|project|reference)_[a-z0-9_-]{1,64}|h[a-f
 
 const ref = (id: string) => ({ collectionId: 'teammates', kind: 'bot', id });
 const fail = (): never => throwIpcError('INVALID_PARAMS', 'Invalid memory input');
-/** Provider IPC errors reach controllers as INTERNAL; a registry NOT_FOUND tells them the entry is gone. */
 const missing = (): never => { throw new RemoteResourceRegistryError('NOT_FOUND', 'Memory not found'); };
 const digest = (filename: string) => createHash('sha256').update(filename).digest('hex').slice(0, 12);
 const listId = (botId: string) => `settings:${botId}/memory`;
@@ -107,11 +99,6 @@ const preview = (value: string) => {
   return chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS).join('').trimEnd()}…` : value;
 };
 
-/**
- * Remote face of the teammate Memory page. Everything goes through the owner-bound memory
- * service: no digest entries, no paths, no descriptions. Detail actions are bound to the
- * entry's `updatedAt`, so a save or delete never overwrites what the teammate changed meanwhile.
- */
 export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: ReturnType<typeof createBotRemoteSettingsResource>['bindResource']) {
   return async (context: RemoteResourceHostContext, request: BotRemoteMemoryRequest): Promise<RemoteResource> => {
     const owner = deps.owner(); deps.assertOwner(owner);
@@ -128,7 +115,6 @@ export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: Ret
         const entry = { id: item.filename.replace(/\.md$/, ''), title: item.title,
           ...(used < PREVIEW_BUDGET_BYTES ? { subtitle: preview(item.preview) } : {}),
           ...timestamp(item.updatedAt), resourceId: botMemoryEntryResourceId(botId, item.filename) };
-        // The block's fallback Markdown repeats each title once.
         const bytes = Buffer.byteLength(JSON.stringify(entry)) + Buffer.byteLength(item.title) + 3;
         if (used + bytes > LIST_BUDGET_BYTES) break;
         used += bytes; perType.set(item.type, (perType.get(item.type) ?? 0) + 1); shown.push({ item, entry });
@@ -168,7 +154,6 @@ export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: Ret
     const id = `${base}/${entry}`;
     const resource: RemoteResource = {
       ref: ref(id),
-      // The service compares this exact value again inside its storage lock.
       revision: detail.updatedAt,
       display: { title: detail.title, subtitle: memoryCopy.types[detail.type], ...timestamp(detail.updatedAt) },
       links: [],
@@ -193,7 +178,6 @@ export function createBotRemoteMemoryEditor(deps: BotRemoteMemoryDeps, bind: Ret
         return { effects: [{ kind: 'refresh-resource', ref: ref(base) }, { kind: 'toast', message: memoryCopy.deleted }] };
       }
       if (Object.keys(input).some(key => key !== 'title' && key !== 'body') || !('title' in input || 'body' in input)) fail();
-      // Length limits and normalization stay with the service shared with the Desktop page.
       const field = (key: 'title' | 'body', fallback: string) => key in input
         ? typeof input[key] === 'string' && (input[key] as string).length <= 65_536 ? input[key] as string : fail()
         : fallback;

@@ -12,7 +12,6 @@ import {
 } from "@/theme";
 import type { PluginDetailModel } from "./pluginDetailModel";
 
-/** Keep full flow layout for measurement while hiding rows after the second. */
 export function PluginToolChips({
   tools,
   expanded,

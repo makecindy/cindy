@@ -7,7 +7,6 @@ import {
   SELF_HOST_PUBLIC_ENV_KEYS,
 } from '../../scripts/release-lib.mjs';
 
-/** 造一个只认预置命令的 git 替身,build 脚本闸门单测不碰真实仓库。 */
 function fakeGit(overrides: Partial<Record<string, string>> = {}) {
   const outputs: Record<string, string> = {
     'rev-parse --abbrev-ref HEAD': 'main',

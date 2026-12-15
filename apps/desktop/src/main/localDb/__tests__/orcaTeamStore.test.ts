@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '../orcaTeamStore.desktop.js';
+import { noteSessionClearBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -15,7 +16,9 @@ const h = vi.hoisted(() => ({
   tapWindowBroadcast: vi.fn(),
   notifyAgentIslandSessionPatch: vi.fn(),
   runtimeCleanup: vi.fn(),
-  compactSessionToolResultsBestEffort: vi.fn(async () => undefined),
+  compactSessionToolResultsBestEffort: vi.fn(
+    async (_options: { client: DbClient; sessionId: string; assertCurrent?: () => void }): Promise<void> => undefined,
+  ),
 }));
 
 vi.mock('electron', () => ({
@@ -56,7 +59,6 @@ describe('orcaTeamStore', () => {
     rawDb = null;
   });
 
-  // F6-B, integration: real SQLite role writes stay in their captured owner.
   it.each(['owner', 'cancel'] as const)('rejects a stale %s before role mutation', async reason => {
     const { setSessionOrcaRole } = await import('../orcaTeamStore.js');
     const client = createTestDbClient(); setCurrentDbClient(client, 'owner-a');
@@ -108,6 +110,281 @@ describe('orcaTeamStore', () => {
     await expect(result).rejects.toThrow('Revoked');
     expect(await client.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'active' });
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
+  });
+
+  it.each(['team', 'stranded'] as const)('still cleans up and broadcasts %s archived workers when lease revokes mid-tx under the same owner', async action => {
+    const store = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    if (action === 'stranded') await client.exec('UPDATE orca_teams SET status = ?', ['completed']);
+    let allowed = true;
+    const events: string[] = [];
+    setSessionRuntimeCleanup(sessionId => {
+      h.runtimeCleanup(sessionId);
+      events.push(`cleanup:${sessionId}`);
+    });
+    setSessionRouteLockImplementation(async (sessionId, task) => {
+      events.push(`lock:${sessionId}:start`);
+      const out = await task();
+      events.push(`lock:${sessionId}:end`);
+      return out;
+    });
+    const originalTx = client.tx;
+    client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      const ids = await originalTx(name, args, transferList);
+      allowed = false;
+      return ids;
+    }) as DbClient['tx'];
+    const check = () => { if (!allowed) throw new Error('Lease revoked mid-tx'); };
+    const result = action === 'team'
+      ? store.archiveWorkersByTeam('team-1', undefined, check)
+      : store.reconcileInactiveTeamWorkersForLead('lead-session-1', undefined, check);
+    await expect(result).rejects.toThrow('Lease revoked mid-tx');
+    expect(await client.query<{ id: string; status: string }>(
+      'SELECT id, status FROM sessions WHERE id IN (?, ?) ORDER BY id',
+      ['worker-session-1', 'worker-session-2'],
+    )).toEqual([
+      { id: 'worker-session-1', status: 'archived' },
+      { id: 'worker-session-2', status: 'archived' },
+    ]);
+    expect(events).toEqual([
+      'lock:worker-session-1:start',
+      'lock:worker-session-2:start',
+      'cleanup:worker-session-1',
+      'cleanup:worker-session-2',
+      'lock:worker-session-2:end',
+      'lock:worker-session-1:end',
+    ]);
+    expect(h.runtimeCleanup).toHaveBeenCalledTimes(2);
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'worker-session-1',
+      patch: { status: 'archived' },
+    });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'worker-session-2',
+      patch: { status: 'archived' },
+    });
+    expect(h.notifyAgentIslandSessionPatch).toHaveBeenCalledTimes(2);
+    expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+  });
+
+  it.each(['team', 'stranded'] as const)('keeps tool_result messages byte-for-byte intact in SQLite when %s archive loses lease mid-tx or during drainWrites', async action => {
+    const store = await import('../orcaTeamStore.js');
+    const { compactSessionToolResults } = await import('../toolResultCompactionCore.js');
+    for (const phase of ['mid-tx', 'during-drain', 'authorized'] as const) {
+      h.compactSessionToolResultsBestEffort.mockReset();
+      const client = createTestDbClient();
+      const db = rawDb!;
+      setCurrentDbClient(client, `owner-${action}-${phase}`);
+      await seedOrcaWorkers(client);
+      if (action === 'stranded') await client.exec('UPDATE orca_teams SET status = ?', ['completed']);
+      db.exec(`
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL
+        );
+        CREATE TABLE message_updates (n INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TRIGGER count_message_updates AFTER UPDATE ON messages BEGIN
+          INSERT INTO message_updates (n) VALUES (NULL);
+        END;
+      `);
+      await client.exec('INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, ?, ?)', ['m1', 'worker-session-1', 'tool_result', 'ORIGINAL']);
+      await client.exec('INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, ?, ?)', ['m2', 'worker-session-2', 'tool_result', 'ORIGINAL']);
+      let allowed = true;
+      let releaseDrain!: () => void;
+      const drainGate = new Promise<void>(done => { releaseDrain = done; });
+      let drainedCount = 0;
+      const compactions: Array<Promise<void>> = [];
+      const drainEntered = new Promise<void>(resolve => {
+        h.compactSessionToolResultsBestEffort.mockImplementation(opts => {
+          const run = compactSessionToolResults({
+            ...opts,
+            drainWrites: async () => {
+              if (phase === 'during-drain') {
+                drainedCount += 1;
+                if (drainedCount === 2) resolve();
+                await drainGate;
+              }
+            },
+          });
+          compactions.push(run);
+          return run;
+        });
+      });
+      const originalTx = client.tx;
+      client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+        preSend?.();
+        const out = await originalTx(name, args, transferList);
+        if (phase === 'mid-tx' && (name === 'orca.archiveWorkersByTeam' || name === 'orca.reconcileInactiveTeamWorkersForLead')) {
+          allowed = false;
+        }
+        return out;
+      }) as DbClient['tx'];
+      const check = () => { if (!allowed) throw new Error(`Revoked:${phase}`); };
+      const call = action === 'team'
+        ? store.archiveWorkersByTeam('team-1', undefined, check)
+        : store.reconcileInactiveTeamWorkersForLead('lead-session-1', undefined, check);
+      try {
+        if (phase === 'mid-tx') {
+          await expect(call).rejects.toThrow('Revoked:mid-tx');
+          expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+        } else {
+          await expect(call).resolves.toEqual(['worker-session-1', 'worker-session-2']);
+          if (phase === 'during-drain') {
+            await drainEntered;
+            allowed = false;
+            releaseDrain?.();
+          }
+          await Promise.all(compactions);
+        }
+        const rows = await client.query<{ id: string; content: string }>('SELECT id, content FROM messages ORDER BY id');
+        const [{ count }] = await client.query<{ count: number }>('SELECT COUNT(*) AS count FROM message_updates');
+        if (phase === 'authorized') {
+          expect(count).toBe(2);
+          expect(rows.every(row => JSON.parse(row.content).type === 'tool_result_compacted')).toBe(true);
+        } else {
+          expect(count).toBe(0);
+          expect(rows).toEqual([
+            { id: 'm1', content: 'ORIGINAL' },
+            { id: 'm2', content: 'ORIGINAL' },
+          ]);
+        }
+      } finally {
+        h.compactSessionToolResultsBestEffort.mockImplementation(async () => undefined);
+        clearCurrentDbClient(client);
+        currentClient = null;
+        db.close();
+        rawDb = null;
+      }
+    }
+  });
+
+  it.each(['team', 'stranded'] as const)('suppresses %s archive cleanup and broadcast when account owner switches mid-tx', async action => {
+    const store = await import('../orcaTeamStore.js');
+    const first = createTestDbClient();
+    setCurrentDbClient(first, 'owner-a');
+    await seedOrcaWorkers(first);
+    if (action === 'stranded') await first.exec('UPDATE orca_teams SET status = ?', ['completed']);
+    const firstRaw = rawDb!;
+    const second = createTestDbClient();
+    await seedOrcaWorkers(second);
+    const originalTx = first.tx;
+    first.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      const ids = await originalTx(name, args, transferList);
+      setCurrentDbClient(second, 'owner-b');
+      return ids;
+    }) as DbClient['tx'];
+    try {
+      const result = action === 'team'
+        ? store.archiveWorkersByTeam('team-1', undefined, () => {})
+        : store.reconcileInactiveTeamWorkersForLead('lead-session-1', undefined, () => {});
+      await expect(result).rejects.toThrow('Session owner changed');
+      expect(await first.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'archived' });
+      expect(await second.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'active' });
+      expect(h.runtimeCleanup).not.toHaveBeenCalled();
+      expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+      expect(h.notifyAgentIslandSessionPatch).not.toHaveBeenCalled();
+      expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+    } finally {
+      firstRaw.close();
+    }
+  });
+
+  it('rolls back the original focus when a lead loses the target team', async () => {
+    const { setWorkerFocus } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await setWorkerFocus('team-1', 'worker-1', 'lead-session-1');
+    await expect(setWorkerFocus('team-1', 'worker-2', 'different-lead')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(setWorkerFocus('team-1', 'worker-2', 'lead-session-1')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+  });
+
+  it('requires a live relation for external role marks, including same-value requests', async () => {
+    const client = createTestDbClient();
+    await seedOrcaWorkers(client);
+    const mark = (sessionId: string, role: 'worker' | 'lead') => client.tx('orca.markMemberRole', { sessionId, role });
+    await expect(mark('lead-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('worker-session-1', 'lead')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('missing', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await client.exec("UPDATE sessions SET orca_role = NULL WHERE id = 'worker-session-1'");
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: true, lead: 'lead-session-1' });
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: false, lead: 'lead-session-1' });
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(mark('worker-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('preserves both the archive label and title on a stale edit', async () => {
+    const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await client.exec("UPDATE orca_workers SET label = 'claimed' WHERE id = 'worker-2'");
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-2'");
+    const before = await client.query('SELECT * FROM orca_workers ORDER BY id');
+    for (const [leadSessionId, previousRole] of [['other', 'developer'], ['lead-session-1', 'stale']]) {
+      expect(await updateWorkerIdentity({ workerId: 'worker-1', leadSessionId, role: 'tester', label: 'claimed',
+        previousLabel: null, previousRole })).toEqual({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(await client.query('SELECT * FROM orca_workers ORDER BY id')).toEqual(before);
+    }
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('does not accept an old account’s roster note after a new account is installed', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'old-account');
+    await seedOrcaWorkers(client);
+    const initial = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(initial?.note).toContain('当前名单（尚未完整确认）及已确认成员的变化');
+    setCurrentDbClient(client, 'new-account');
+    initial!.accept();
+    const restored = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(restored?.note).toContain('worker-1');
+    restored!.accept();
+    await expect(orcaTeamRosterNotes.plan('lead-session-1')).resolves.toBeNull();
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-1'");
+    const removed = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(removed?.note).toContain('不在名单里了：未命名成员（worker_id "worker-1"）');
+    expect(removed?.note).toContain('当前团队共 1 位');
+  });
+
+  it('replays the roster after clearing the Lead context and drops older confirmations', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    const leadId = 'lead-session-1';
+    const initial = await orcaTeamRosterNotes.plan(leadId);
+    initial!.accept();
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+
+    const oldReceipt = await orcaTeamRosterNotes.captureReceipt(leadId);
+    const inFlightRead = orcaTeamRosterNotes.captureReceipt(leadId);
+    const clearedAt = Date.now();
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(inFlightRead).resolves.toBeNull();
+    oldReceipt!.confirmRoster([
+      { workerId: 'worker-1', label: null, role: 'developer' },
+      { workerId: 'worker-2', label: null, role: 'developer' },
+    ], 'team-1');
+
+    const restored = await orcaTeamRosterNotes.plan(leadId);
+    expect(restored?.note).toContain('当前名单（尚未完整确认）');
+    expect(restored?.note).toContain('worker-1');
+    expect(restored?.note).toContain('worker-2');
+    restored!.accept();
+
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
   });
 
   it('updates worker identity and rewrites only the generated session title', async () => {
@@ -193,8 +470,6 @@ describe('orcaTeamStore', () => {
       client.queryOne('SELECT role, label FROM orca_workers WHERE id = ?', ['worker-1']),
     ).resolves.toEqual({ role: 'reviewer', label: 'reviewer-2' });
 
-    // 同名 Worker 归档后让出名字（与创建时一致）：改名成功，归档记录保留、label 带上自身 id。
-    // 依据：2026-11-10 协同任务里归档 Worker 仍占名，按原名重建全部 DUPLICATE_LABEL。
     await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['worker-session-2']);
     await expect(
       updateWorkerIdentity({
@@ -240,7 +515,6 @@ describe('orcaTeamStore', () => {
     });
   });
 
-  // 跨重启保留团队显式权限：写库后重新读取仍是同一档，清除后回到 null。
   it('persists and clears an explicit team Worker permission across rereads', async () => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -274,7 +548,6 @@ describe('orcaTeamStore', () => {
     const pending = { clientIds: ['c-1'], baselineMessageId: 'old-reply' };
     await store.saveWorkerRemoteReport('worker-1', pending);
     expect(await store.getRemoteWorkerByProxySession('worker-session-1')).toMatchObject({ pendingReport: pending });
-    // #9346: a restart must retain the Lead receipt identity as well as remote input IDs.
     const handoff = { ...pending, delivery: { clientId: 'lead-report-1', inputClientIds: ['c-1'],
       kind: 'automatic' as const, messageId: 'reply-1' } };
     const previous = { clientId: 'unknown-report', inputClientIds: ['c-1'], kind: 'manual' as const };
@@ -287,10 +560,6 @@ describe('orcaTeamStore', () => {
       lastBridgedMessageId: 'reply-1', remoteStopConfirmedAt: 1234 });
   });
 
-  // PR #6659 discussion_r4335615412: status and retirement used separate writes.
-  // Real store API + SQLite abort proves they roll back together; a reread after
-  // retry must contain done with no pending to prevent replay after restart. Unit
-  // tier, existing in-memory DB fixture; old cursor tests did not cover status.
   it('commits remote report retirement and done status atomically', async () => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -324,10 +593,6 @@ describe('orcaTeamStore', () => {
     expect(await store.listOrphanRemoteWorkerOpens()).toEqual([expect.objectContaining({ remoteSessionId: 'orphan-1' })]);
   });
 
-  // PR #6787, unit: real addRemoteWorker transaction + listWorkersByLead reread.
-  // Existing tests only associated an existing proxy and missed proxy creation.
-  // B executes the task while C supplies the Agent; explicit local / old-host
-  // omission must stay null rather than acquire B's execution-device identity.
   it.each(['device-c', null, undefined])('retains the remote proxy Agent location %s across a Worker list refresh', async agentDeviceId => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -477,6 +742,45 @@ describe('orcaTeamStore', () => {
     });
   });
 
+  it('lists active and archived workers for a team while excluding deleted sessions and keeping listWorkersByLead active-only', async () => {
+    const { listWorkersByLead, listWorkersByTeamIncludingArchived } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+
+    await seedOrcaWorkers(client);
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO sessions (id, title, agent_kind, orca_role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['worker-session-3', 'Worker 3', 'claude-code', 'worker', 'deleted', now, now],
+    );
+    await client.exec(
+      'INSERT INTO orca_workers (id, team_id, session_id, status, label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['worker-3', 'team-1', 'worker-session-3', 'done', 'eval-3', now, now],
+    );
+    await client.exec('UPDATE sessions SET status = ? WHERE id = ?', ['archived', 'worker-session-1']);
+    await client.exec('UPDATE orca_workers SET status = ?, label = ? WHERE id = ?', ['done', 'eval-1', 'worker-1']);
+    await client.exec('UPDATE orca_workers SET label = ? WHERE id = ?', ['eval-2', 'worker-2']);
+
+    const activeOnly = await listWorkersByLead('lead-session-1');
+    expect(activeOnly.map((w) => w.id)).toEqual(['worker-2']);
+    expect(activeOnly[0]?.archived).toBeUndefined();
+
+    const withArchived = await listWorkersByTeamIncludingArchived('team-1');
+    expect(withArchived.map((w) => ({ id: w.id, archived: w.archived ?? false }))).toEqual(
+      expect.arrayContaining([
+        { id: 'worker-1', archived: true },
+        { id: 'worker-2', archived: false },
+      ]),
+    );
+    expect(withArchived).toHaveLength(2);
+    expect(withArchived.some((w) => w.id === 'worker-3')).toBe(false);
+
+    await client.exec('UPDATE orca_teams SET status = ? WHERE id = ?', ['completed', 'team-1']);
+    expect(await listWorkersByLead('lead-session-1')).toEqual([]);
+    const endedTeamWorkers = await listWorkersByTeamIncludingArchived('team-1');
+    expect(endedTeamWorkers).toHaveLength(2);
+  });
+
   it('cleans archived worker runtime state before releasing route locks and broadcasting', async () => {
     const { archiveWorkersByTeam } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -594,10 +898,6 @@ describe('orcaTeamStore', () => {
     expect(grouped['lead-empty']).toEqual([]);
   });
 
-  // Production entries: Worker list DB projection and the existing remote status read.
-  // Prior coverage only exercised ACP provider IDs; a normal Codex Worker bound to a
-  // smart route lost that route and logo. Use the real SQLite read, same projector as
-  // task reads, and one unrelated caller to protect the device-origin boundary. DB tier.
   it('projects model sources and route bindings, including linked idle remote tasks only for their Lead', async () => {
     const { listWorkersByLead, attachRemoteWorkerModelIdentities } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -655,7 +955,6 @@ describe('orcaTeamStore', () => {
     const client = createTestDbClient();
     setCurrentDbClient(client, 'test-user');
     const now = Date.now();
-    // 年龄地板(review 反馈):刚创建的 team 可能仍在别处初始化,不判孤儿。
     const staleCreatedAt = now - 120_000;
     await client.exec(
       'INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
@@ -688,6 +987,59 @@ describe('orcaTeamStore', () => {
       ['worker-1', 'team-orphan', 'ws-1', now, now],
     );
     await expect(isOrphanedTeamInit('team-orphan')).resolves.toBe(false);
+  });
+
+  it('persists hidden_at and marks hidden flag registry for hidden local and remote proxy Workers', async () => {
+    const { addRemoteWorker } = await import('../orcaTeamStore.js');
+    const { OwnerSessionStorage } = await import('../sessionStorageAdapter.js');
+    const { isSessionHiddenSync, resetSessionFlagRegistryForTesting } = await import('../sessionFlagRegistry.js');
+    resetSessionFlagRegistryForTesting();
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-hidden-workers');
+    await seedOrcaWorkers(client);
+    const hiddenAt = 1700000000123;
+    const storage = new OwnerSessionStorage({ db: () => client });
+    await storage.create({
+      id: 'local-hidden-worker',
+      agentKind: 'codex',
+      workDir: '/dialogues/lead/eval-runs/uuid-1',
+      title: 'Worker · developer · eval-1',
+      model: 'gpt-5.5',
+      workspaceKind: 'dialogue',
+      hiddenAt,
+    });
+    const localRow = await client.queryOne<{ hidden_at: number | null; workspace_kind: string }>(
+      'SELECT hidden_at, workspace_kind FROM sessions WHERE id = ?',
+      ['local-hidden-worker'],
+    );
+    expect(localRow).toEqual({ hidden_at: hiddenAt, workspace_kind: 'dialogue' });
+    expect(isSessionHiddenSync('local-hidden-worker')).toBe(true);
+
+    await addRemoteWorker({
+      workerId: 'remote-hidden-w',
+      teamId: 'team-1',
+      proxySessionId: 'proxy-hidden-worker',
+      deviceId: 'mac-mini',
+      remoteSessionId: 'remote-session-1',
+      label: 'remote-hidden',
+      role: 'developer',
+      proxySession: {
+        title: 'Worker · developer · remote-hidden',
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+        effort: 'high',
+        permissionMode: 'auto',
+        fastMode: false,
+        hiddenAt,
+      },
+    });
+    const proxyRow = await client.queryOne<{ hidden_at: number | null }>(
+      'SELECT hidden_at FROM sessions WHERE id = ?',
+      ['proxy-hidden-worker'],
+    );
+    expect(proxyRow).toEqual({ hidden_at: hiddenAt });
+    expect(isSessionHiddenSync('proxy-hidden-worker')).toBe(true);
+    resetSessionFlagRegistryForTesting();
   });
 
   function createTestDbClient(): DbClient {

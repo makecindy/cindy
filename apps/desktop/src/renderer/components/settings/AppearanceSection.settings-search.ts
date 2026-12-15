@@ -2,7 +2,6 @@ import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { APP_ICONS, SELECTABLE_WALLPAPER_IDS } from '../../../shared/appearanceSettings';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by the Appearance tab (AppearanceSection + StreamFadeSection). */
 export const UI_FONT_PRESETS = [
   {
     id: 'default',
@@ -169,6 +168,15 @@ export const appearanceSettings = defineSettings({
       { value: 'system', labelKey: 'settings.appearance.theme.system' },
     ],
   },
+  limitedAppearance: {
+    id: 'settings.appearance.limitedAppearance.label',
+    fallbackTargetId: 'settings-search-target-appearance-theme',
+    tab: 'appearance',
+    targetId: 'settings-search-settings-appearance-limitedAppearance-label',
+    titleKey: 'settings.appearance.limitedAppearance.label',
+    aliases: ['界面特效', '特效', '限定外观', '节日外观', '圣诞', '白雪', '下雪', '猫咪', '小猫', 'effects', 'snow', 'holiday', 'cat'],
+    sectionKey: 'settings.appearance.themeLabel',
+  },
   appIcon: {
     id: 'settings.appearance.appIcon.label',
     fallbackTargetId: 'settings-search-target-appearance-theme',
@@ -178,7 +186,6 @@ export const appearanceSettings = defineSettings({
     sectionKey: 'settings.appearance.themeLabel',
     descriptionKey: 'settings.appearance.appIcon.description',
     options: APP_ICONS.map((value) => ({ value, labelKey: `settings.appearance.appIcon.options.${value}` })),
-    // Only macOS can swap the Dock icon at runtime (see main/app-icon.ts).
     isVisible: ({ platform }) => platform === 'darwin',
   },
   themeLabel: {
@@ -333,7 +340,6 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.streamFade.runningIndicator.label',
     sectionKey: 'settings.sections.streamFade',
     descriptionKey: 'settings.streamFade.runningIndicator.hint',
-    // 颜色控件(色块 + 取色器)随样式切换显示,名称与预设名并入这一项的搜索词。
     keywordKeys: [
       'settings.streamFade.sparkleColor.label',
       'settings.streamFade.orbColor.label',

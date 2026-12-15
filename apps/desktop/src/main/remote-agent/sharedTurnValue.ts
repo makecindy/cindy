@@ -7,7 +7,6 @@ type AcceptedEvent = AgentEvent & {
   [accepted]?: { sessionId: string; agentDeviceId: string; money?: RegionalMoney };
 };
 
-/** Bind the decoded amount to the authenticated run locally. JSON cannot supply this marker. */
 export function acceptSharedTurnValue(event: AgentEvent, sessionId: string, agentDeviceId: string): AgentEvent {
   if (event.type !== 'done' || event.source !== 'codex' || event.turnScope === 'background' || event.agentMeta?.parentUuid) return event;
   const value = (event.data as { sharedTurnValue?: Partial<SharedTurnValue> } | null)?.sharedTurnValue;

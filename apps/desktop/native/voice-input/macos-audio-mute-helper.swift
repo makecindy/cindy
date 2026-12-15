@@ -1,7 +1,6 @@
 import CoreAudio
 import Foundation
 
-// One-shot helper: no microphone access, event loop, or resident process.
 func fail(_ message: String) -> Never {
   FileHandle.standardError.write(Data(message.utf8))
   exit(1)
@@ -35,7 +34,6 @@ if command == "set" {
     fail("Expected set device uid true|false")
   }
   device = id
-  // Never apply an old snapshot to a different device after disconnect/reuse.
   guard deviceUID(device) == args[2] else { fail("Output device changed") }
 } else {
   guard args.count == 1 else { fail("Unexpected arguments") }
@@ -51,8 +49,6 @@ var muted: UInt32 = 0
 var size = UInt32(MemoryLayout<UInt32>.size)
 check(AudioObjectGetPropertyData(device, &property, 0, nil, &size, &muted))
 
-// Publish the original state BEFORE any write. The parent retains this even
-// when the write fails or the helper is killed, so restoration remains possible.
 let snapshot: [String: Any] = ["outputMuted": muted != 0, "deviceId": device, "deviceUID": deviceUID(device)]
 let json = try JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys])
 FileHandle.standardOutput.write(json + Data([10]))

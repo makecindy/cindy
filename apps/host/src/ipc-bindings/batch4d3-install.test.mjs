@@ -1,11 +1,3 @@
-/*
- * 测试价值：真实 Desktop 代理、回环 HTTP、生产 binding 和下载器。
- * 依据：暂存目录换位与 registry 在断连后必须由持久凭据结算。
- * 覆盖缺口和最小失败输入：一个受信窗口、两个版本的小 ZIP、一次在 rename 后进入 hold。
- * 2026-12-06：同一下载或已暂存的安装跨越账号排空与桌面监视器 hold。
- * 回归：换位后追加用户文件、冷启动补发现链接、安装后刷新项目缓存、已提交但丢失 HTTP 答复。
- * tier：进程内集成。所有 SkillHub 响应均由回环替身提供，窗口选择为函数替身。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -31,6 +23,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { createHostServer } from '../server.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.ts';
 
 const instanceId = 'skill-install-fixture';
 const token = 'synthetic-loopback-bearer';
@@ -48,7 +41,7 @@ async function listen(server, t) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-test('Skill installation checks, aborts and recovers through the Host route', { timeout: 12_000 }, async t => {
+test('Skill installation checks, aborts and recovers through the Host route', { timeout: slowFsScaledTimeout(12_000, 'install, abort and recovery run as one stateful scenario whose slowed file writes add up past the plain budget') }, async t => {
   t = lifoCleanup(t);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-install-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -130,7 +123,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     } };
   }
   const buildBindings = () => skillhubIpcBindings({ skillhub: {
-    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: ['example', 'local'].flatMap(name => {
+    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: ['example', 'local', 'local/nested'].flatMap(name => {
       const absolutePath = target(name);
       const mdPath = path.join(absolutePath, 'SKILL.md');
       return fs.existsSync(mdPath) ? [{ kind: 'skill', engine: 'claude-code', scope: 'project', name, absolutePath, mdPath, workingDir: project }] : [];
@@ -264,7 +257,43 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   generation++;
   fs.writeFileSync(seed, md('local', 'Changed'));
   await assert.rejects(use(), { code: 'PRECONDITION_FAILED' });
-  assert.equal((await use(await pick())).success, true);
+  const localDir = target('local');
+  fs.mkdirSync(localDir);
+  const localNotes = path.join(localDir, 'notes.txt');
+  fs.writeFileSync(localNotes, 'Keep my notes');
+  const nestedDir = path.join(localDir, 'nested');
+  const nestedManifest = path.join(nestedDir, 'SKILL.md');
+  fs.mkdirSync(nestedDir);
+  fs.writeFileSync(nestedManifest, md('nested'));
+  const namespaceScan = await scan();
+  assert.ok(namespaceScan.skills.some(skill => skill.absolutePath === nestedDir));
+  const namespacePick = await pick();
+  await assert.rejects(invoke('import-local', {
+    grantToken: namespacePick.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
+  const linkedSource = path.join(root, 'linked-skill');
+  fs.renameSync(nestedDir, linkedSource);
+  await scan();
+  fs.symlinkSync(linkedSource, nestedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(invoke('import-local', {
+    grantToken: namespacePick.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
+  fs.unlinkSync(nestedDir);
+  const retry = await pick();
+  assert.equal((await use(retry)).errorCode, 'CONFLICT_USER_OWNED');
+  assert.deepEqual(fs.readdirSync(localDir), ['notes.txt']);
+  assert.equal(fs.readFileSync(localNotes, 'utf8'), 'Keep my notes');
+  assert.equal((await invoke('import-local', {
+    grantToken: retry.grantToken, installPath: localDir, force: true,
+  })).success, true);
+  assert.equal(fs.readFileSync(path.join(localDir, 'SKILL.md'), 'utf8'), md('local', 'Changed'));
+  assert.equal(fs.existsSync(localNotes), false);
+  const unscannedSkill = await pick();
+  await assert.rejects(invoke('import-local', {
+    grantToken: unscannedSkill.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(refreshed, [{ project }, { project }]);
   assert.equal((await registryService.getInstall('local', target('local'))).origin, 'imported');
 
@@ -288,7 +317,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
         assert.equal(isDraining(), true);
         resume.resolve();
         await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
-        // While admission is closed, recovery cannot consume the existing receipt either.
         await assert.rejects(recover(getActiveDataOwnerPushStamp()), { code: 'PRECONDITION_FAILED' });
         assert.equal(fingerprint(true), bytes, phase);
         assert.equal(skillMd(), original);
@@ -363,8 +391,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
       }
     });
   }
-  // If the first rename completes just as hold begins, retain its journal
-  // and stop before publishing the staged replacement.
   let hook = interrupt((from, to) => from === target('example') && path.basename(to).startsWith('.xdt-replacing-'));
   await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
   hook.mock.restore();
@@ -374,7 +400,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   assert.equal(skillMd(), original);
   await scan();
 
-  // A lost reply after swapping files but before the commit intent restores version one.
   hook = interrupt((from, to) => path.basename(from).startsWith('.xdt-installing-') && to === target('example'));
   await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
   hook.mock.restore();
@@ -390,7 +415,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   const source = (relative) => JSON.stringify(new URL(relative, import.meta.url).href);
   const coldRecover = (busyLink = false) => promisify(execFile)(process.execPath, [
     '--import', new URL('../loaders/test-region.mjs', import.meta.url).href, '--import', 'tsx',
-    '--import', new URL('../loaders/register-raw.mjs', import.meta.url).href,
     '--input-type=module', '--eval', [
       'import fs from "node:fs";',
       'import { recoverSkillInstalls } from ' + source('../../../desktop/src/main/skillhub/installTransaction.ts') + ';',
@@ -413,7 +437,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   fs.unlinkSync(discoveryLink);
   assert.deepEqual(fs.readdirSync(journals), []);
 
-  // Once the intent is durable, recovery completes the new registry without downloading again.
   await scan();
   hook = interrupt((from, to) => path.dirname(to) === journals && Boolean(JSON.parse(fs.readFileSync(to, 'utf8')).entry));
   await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });

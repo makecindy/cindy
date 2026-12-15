@@ -8,7 +8,6 @@ import { CompanionImportError } from './types.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-/** The same host service serves local UI, device-link and command callers. */
 export function registerCompanionImport(): void {
   ipcMain.handle('companion-import', async (event, operation: unknown, input: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -55,8 +54,6 @@ export function registerCompanionImport(): void {
         if (!result) return { effects: [] };
         return { effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: `result:${result.requestId}` } } }] };
       } catch (error) {
-        // Stable host rejections must survive the IPC boundary so the phone can
-        // unlock its preflight form. Unexpected failures remain redacted.
         throw new RemoteResourceRegistryError(error instanceof CompanionImportError ? 'INVALID_PARAMS' : 'INTERNAL', error instanceof CompanionImportError ? error.code : 'IMPORT_FAILED');
       }
     },

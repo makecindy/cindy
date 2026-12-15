@@ -44,7 +44,6 @@ describe('cloud copy kept out of common.json', () => {
     const cloud = clouds[`../locales/${locale}/cloud.json`];
     expect(common).toBeDefined();
     expect(cloud).toBeDefined();
-    // common.json would silently win on a shared key; decide such a collision explicitly.
     const collisions = leaves(cloud!).filter(([path]) => lookup(common!, path) !== undefined);
     expect(collisions).toEqual([]);
   });
@@ -56,7 +55,6 @@ describe('cloud copy kept out of common.json', () => {
     await i18n.changeLanguage('zh-CN');
     const zhCloud = clouds['../locales/zh-CN/cloud.json']!;
     expect(i18n.t('cloudSettings.title')).toBe(lookup(zhCloud, 'cloudSettings.title'));
-    // Existing copy in the same namespace is still there.
     expect(i18n.t('chatgptAuthRecovery.devWriteBlocked')).toContain('pnpm restart:desktop:remote');
   });
 });

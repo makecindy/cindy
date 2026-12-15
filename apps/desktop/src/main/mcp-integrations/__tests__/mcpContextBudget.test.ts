@@ -1,16 +1,3 @@
-/**
- * CI MCP context budget & session-gating regression guard (Batch 0 + Batch 1).
- *
- * Uses real production server builders (`createLiziMcpProviders`,
- * `createCindyGhostsMcpServer`, `createOrcaWorkerBridgeMcpProvider`) and real
- * `tools/list` wire payloads to assert:
- *   1. Codex & Pi session-level gating keeps `orca_worker_bridge` out of
- *      ordinary/Lead sessions and hides unbound `cindy_slack`.
- *   2. Total built-in ordinary-task MCP `tools/list` UTF-8 bytes stay within a
- *      tracked budget ceiling so future schema additions cannot silently bloat
- *      every session's context window.
- *   3. `CONTEXT_CAPABILITY_MATRIX` stays consistent with `sessionMcpGating`.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -83,14 +70,6 @@ function makeGhostDeps(rosterItems: ReturnType<typeof makeRealisticRoster>): Cin
   };
 }
 
-/**
- * Budget ceiling for core default-mounted built-in MCP servers in an ordinary
- * task (`cindy` with a representative plugin roster + `cindy_helper` + `cindy_scheduler`
- * + `cindy_ssh` + `cindy_docs` + `cindy_orca`).
- *
- * Tighten this ceiling downward as Batch 2/3 slims tool descriptions/schemas;
- * do not bump it casually without reviewing the measured per-server breakdown.
- */
 const ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES = 120_000;
 
 describe('MCP context budget & capability matrix guard', () => {
@@ -149,7 +128,6 @@ describe('MCP context budget & capability matrix guard', () => {
       }),
     ];
 
-    // Verify per-session gating decisions match ordinary vs worker vs bound-slack sessions.
     expect(isOrcaWorkerVendorOptions({})).toBe(false);
     expect(isOrcaWorkerVendorOptions({ orcaRole: 'lead' })).toBe(false);
     expect(isOrcaWorkerVendorOptions({ orcaRole: 'worker' })).toBe(true);
@@ -170,7 +148,6 @@ describe('MCP context budget & capability matrix guard', () => {
     const breakdown: Record<string, { toolCount: number; totalBytes: number }> = {};
     let totalBytes = 0;
 
-    // Include the conditioned `cindy` gateway server (as wired in Desktop/Host).
     const cindyServer = createCindyGhostsMcpServer(makeGhostDeps(makeRealisticRoster(15)));
     const cindyTools = await listServerTools(cindyServer);
     const cindyFootprint = measureMcpToolListBytes(cindyTools);

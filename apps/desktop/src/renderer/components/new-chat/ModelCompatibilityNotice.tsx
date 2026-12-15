@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 
 import { Tooltip } from '@/components/ui/tooltip';
 
-/** Shared wording and interaction for compatibility choices in settings and the picker. */
 export function ModelCompatibilityNotice() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);

@@ -11,7 +11,6 @@ import {
 } from '../../../shared/billing';
 import { billingApi } from './api';
 
-/** 进行中的申请：显示进度，不能再提交新的。 */
 const ACTIVE_STATUSES: readonly BillingRefundRequest['status'][] = [
   'SUBMITTED',
   'WAITING_INVOICE_VOID',
@@ -23,10 +22,6 @@ export function isActiveRefundRequest(request: BillingRefundRequest | null | und
   return Boolean(request && ACTIVE_STATUSES.includes(request.status));
 }
 
-/**
- * 应用内退款申请（服务端由 AI 运营核查处理）。有进行中的申请时显示进度，可撤回尚未开始退钱的；
- * 否则填写原因提交。服务端还没上线该接口时调用 onUnsupported，退回原来的邮件申请。
- */
 export function RefundRequestDialog({
   order,
   viewingProgress,
@@ -45,7 +40,6 @@ export function RefundRequestDialog({
   const { t } = useTranslation();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  // 主按钮/取消按钮由 Radix 在 onClick 后同步关闭弹窗；state 来不及生效，用 ref 拦住。
   const busyRef = useRef(false);
   const orderKey = order?.recordId ?? null;
   useEffect(() => {

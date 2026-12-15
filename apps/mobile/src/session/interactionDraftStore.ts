@@ -1,3 +1,4 @@
+import type { AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 import type { AskQuestion } from '@cindy/maker-shared/interaction';
 
 export interface AskUserDraft {
@@ -6,7 +7,6 @@ export interface AskUserDraft {
   confirmedKeys?: string[];
   currentIndex: number;
   customInput: string;
-  /** 保存草稿时的问题内容;同一 requestId 的问题变了,旧草稿不再恢复。 */
   questionsIdentity?: string;
   selectedLabels: string[];
   showCustomInput: boolean;
@@ -16,6 +16,27 @@ export interface PlanReviewDraft {
   feedback: string;
   feedbackOpen: boolean;
   planText: string;
+}
+
+const publishDrafts = new Map<string, { sessionId: string; draft: AudienceDraft }>();
+
+export function readPluginPublishDraft(sessionId: string, requestId: string): AudienceDraft | undefined {
+  const entry = publishDrafts.get(requestId);
+  return entry?.sessionId === sessionId ? entry.draft : undefined;
+}
+
+export function savePluginPublishDraft(sessionId: string, requestId: string, draft: AudienceDraft): void {
+  publishDrafts.set(requestId, { sessionId, draft });
+}
+
+export function clearPluginPublishDraft(requestId: string): void {
+  publishDrafts.delete(requestId);
+}
+
+export function prunePluginPublishDrafts(sessionId: string, presentIds?: ReadonlySet<string>): void {
+  for (const [id, entry] of publishDrafts) {
+    if (entry.sessionId === sessionId && !presentIds?.has(id)) publishDrafts.delete(id);
+  }
 }
 
 const askUserDrafts = new Map<string, AskUserDraft>();
@@ -44,7 +65,6 @@ export function readAskUserDraft(requestId: string): AskUserDraft | null {
   return draft ? cloneDraft(draft) : null;
 }
 
-/** 与桌面 AskUserQuestionPrompt 同口径的问题内容标识(字段顺序固定,缺省 options 等同空;忽略异步补齐的 media)。 */
 export function askQuestionsIdentity(questions: AskQuestion[]): string {
   return JSON.stringify(questions.map((question) => [
     question.id,
@@ -56,7 +76,6 @@ export function askQuestionsIdentity(questions: AskQuestion[]): string {
   ]));
 }
 
-/** 只返回与当前问题内容一致的草稿:同一 requestId 的问题变了,旧草稿视为不存在。 */
 export function readAskUserDraftFor(requestId: string, questionsIdentity: string): AskUserDraft | null {
   const draft = readAskUserDraft(requestId);
   return draft?.questionsIdentity === questionsIdentity ? draft : null;
@@ -89,11 +108,13 @@ export function clearAllInteractionDrafts(): void {
   askUserDrafts.clear();
   planReviewDrafts.clear();
   issueConfirmDrafts.clear();
+  publishDrafts.clear();
 }
 
 function cloneDraft(draft: AskUserDraft): AskUserDraft {
   return {
     answers: { ...draft.answers },
+    ...(draft.confirmedKeys !== undefined ? { confirmedKeys: [...draft.confirmedKeys] } : {}),
     ...(draft.skippedKeys?.length ? { skippedKeys: [...draft.skippedKeys] } : {}),
     currentIndex: Math.max(0, Math.floor(draft.currentIndex)),
     customInput: draft.customInput,

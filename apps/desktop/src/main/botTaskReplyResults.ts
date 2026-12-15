@@ -2,7 +2,6 @@ import { getDbClient } from './localDb/client/current.js';
 import type { DbClient } from './localDb/client/DbClient.js';
 import { botTaskResultKey, readBotCollaborationMeta, readBotTaskResults, taskResultClientIdForInput, type BotCollaborationMeta } from '../shared/botCollaboration.js';
 
-/** Called inside the durable message FIFO. Never changes receipts, order or execution. */
 export async function readTaskResultsForReply(
   sessionId: string, replyClientId: string, inputClientIds: readonly string[],
   db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
@@ -12,7 +11,6 @@ export async function readTaskResultsForReply(
     return receiptId ? [{ inputClientId, receiptId }] : [];
   });
   if (!inputs.length) return [];
-  // Only canonical teammate conversations participate; ordinary tasks/group lanes do not.
   const reply = await db.queryOne<{
     botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number;
   }>(`
@@ -31,13 +29,9 @@ export async function readTaskResultsForReply(
   try { meta = JSON.parse(reply.agentMeta ?? '{}'); content = JSON.parse(reply.content); } catch { return []; }
   if (typeof content !== 'string' || !content.trim() || meta.assistantPhase === 'commentary'
     || meta.parentUuid || meta.botPrivateReply || meta.botCollaboration || meta.botDirectMessage) return [];
-  // A replayed seal may carry only part of the consumed inputs. Preserve its existing attachments.
   const results = meta.turnCompleted === true ? readBotTaskResults(meta.botTaskResults) : [];
   const attached = new Set(results.map(botTaskResultKey));
   for (const { inputClientId, receiptId } of inputs) {
-    // The accepted input's durable row is a conservative lower boundary. Assistant timestamps
-    // retain the first text event, even when a pre-steer block is flushed after the user row.
-    // Require both orders strictly; missing/equal-time/rewound inputs keep their standalone receipt.
     const row = await db.queryOne<{ agentMeta: string }>(`
       SELECT receipt.agent_meta AS agentMeta FROM messages receipt
       JOIN messages input ON input.session_id = receipt.session_id AND input.client_id = ?
@@ -51,9 +45,6 @@ export async function readTaskResultsForReply(
     try { card = readBotCollaborationMeta(JSON.parse(row.agentMeta).botCollaboration); } catch { continue; }
     if (card?.role !== 'delegation-result' || !card.result || card.parentSessionId !== sessionId
       || card.fromBotId !== reply.botId || botTaskResultKey(card) !== receiptId) continue;
-    // Retry/replayed wakes cannot attach the same execution to a second unrelated reply.
-    // Guard JSON at the function argument: WHERE evaluation order must not let an unrelated
-    // corrupt history row (or a legacy scalar attachment) abort this new reply's association.
     const existing = await db.queryOne<{ found: number }>(`
       WITH historic_replies AS (
         SELECT CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END AS meta

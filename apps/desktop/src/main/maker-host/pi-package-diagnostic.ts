@@ -1,15 +1,12 @@
 import type { PiManagedPackageMutationFailureCode, PiPackageCommandDiagnostic } from '@cindy/maker-core';
 import { redact } from '../log-upload/redact.js';
 
-// Only errors minted here carry process evidence. Arbitrary Error properties
-// (including cause, argv and stderr) must never cross a public boundary.
 const diagnostics = new WeakMap<object, PiPackageCommandDiagnostic>();
 
 export function piPackageCommandDiagnostic(error: unknown): PiPackageCommandDiagnostic | undefined {
   return typeof error === 'object' && error !== null ? diagnostics.get(error) : undefined;
 }
 
-/** Classify locally after the existing redaction pass; publish allowlisted facts only. */
 export function createPiPackageCommandError(
   message: string,
   evidence: Pick<PiPackageCommandDiagnostic, 'phase' | 'outcome' | 'exitCode' | 'signal' | 'command'>,
@@ -40,9 +37,6 @@ export function createPiPackageCommandError(
     reason: match?.[1] ?? 'unknown',
     recovery: evidence.outcome === 'failed' ? match?.[2] ?? 'inspect-state-before-retry' : 'inspect-state-before-retry',
   };
-  // Retain the existing Main-local message for compatibility. Public callers use
-  // the WeakMap projection, not this text; redact is defense in depth, not proof
-  // that arbitrary third-party output is safe to publish.
   const error = new Error(safe);
   diagnostics.set(error, Object.freeze(diagnostic));
   return error;

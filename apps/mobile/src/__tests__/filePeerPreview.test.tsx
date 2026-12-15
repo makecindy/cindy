@@ -1,22 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：组合真实 `PeerFileTransport` + `createPeerFileCache` +
- *   `createMobileMakerTransport` + `createCachedRemoteMediaQueue`，验证：
- *   (1) 聊天内联图片预览经 `filePeer` 传 `preview: { maxWidth: 1024, format: 'webp' }`；
- *   (2) 全屏原图/保存/非图片附件不传 `preview`；
- *   (3) 预览版 WebP 与原图 PNG 在 `peerFileCache` 和 `remoteMediaDiskCache` 两层严格分键隔离，
- *       先看内联预览再打开原图绝不命中 WebP 预览缓存；
- *   (4) 旧版被控端忽略 `preview` 返回原图 PNG 时移动端零异常渲染并正常复用原图缓存。
- * - Bug／规则依据：航班弱网下聊天图片经 `filePeer` 拉取 482 KB 原图耗时 47s；
- *   按 `docs/dev-rules/protocol-compatibility.md`（filePeer 图片预览缩略图）落地 opt-in 预览与零缓存污染。
- * - 现有覆盖缺口：`peerFileLifecycle.test.tsx` 与 `cachedRemoteMediaQueue.test.tsx` 均未覆盖
- *   `open.preview` 请求参数、预览/原图双层缓存隔离与旧端降级兼容。
- * - 最小失败输入：同一 `xdt-image://` 地址先以 `thumbnail: true` 经 `filePeer` 拿到 WebP 预览，
- *   紧接着以原图（无 `thumbnail`）打开；若缓存未分键会直接命中 WebP 预览而非重新拉取原图 PNG。
- *   首次渲染失败且无直连时，回退返回的缩略图不应与原图大小比较，原图导出则仍须复核。
- * - tier：unit（进程内内存文件系统 + 假 WebView/RPC 桥，无真实等待或网络）。
- */
 import { createHash } from 'node:crypto';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -357,7 +339,6 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
     }));
 
-    // 1. Inline chat bubble preview requests WebP preview via filePeer.
     const inlinePreview = await mediaQueue.queue.request({
       kind: 'image',
       url,
@@ -375,8 +356,6 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(inlinePreview.url.startsWith('file:///cache/remote-media/')).toBe(true);
     expect(h.fsFiles.get(inlinePreview.url)).toEqual(WEBP_PREVIEW_BYTES);
 
-    // 2. Fullscreen original / Save request for the EXACT SAME URL must NOT hit preview cache
-    //    and must send `open` WITHOUT `preview`.
     const original = await mediaQueue.queue.request({
       kind: 'image',
       url,
@@ -390,7 +369,6 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(original.url).not.toBe(inlinePreview.url);
     expect(h.fsFiles.get(original.url)).toEqual(PNG_BYTES);
 
-    // 3. Non-image attachment download never requests `preview`.
     const docUrl = 'xdt-file://open?path=/tmp/spec.pdf';
     const doc = await maker.fetchRemoteMedia(docUrl, { stream: false });
     expect(opens).toHaveLength(3);
@@ -416,7 +394,6 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       diskSource: (u) => remoteMediaDiskSource(h.userId, 'old-desktop', u),
     }));
 
-    // Inline preview sends preview opt-in, old Desktop ignores it and returns lossless PNG.
     const previewRes = await mediaQueue.queue.request({ kind: 'image', url, thumbnail: true });
     expect(opens).toHaveLength(1);
     expect(opens[0]).toMatchObject({
@@ -428,7 +405,6 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(previewRes.size).toBe(PNG_BYTES.length);
     expect(previewRes.preview).toBeUndefined();
 
-    // Because the old Desktop returned the genuine original PNG, fullscreen original hits the bare disk cache with zero network!
     const fullRes = await mediaQueue.queue.request({ kind: 'image', url });
     expect(opens).toHaveLength(1);
     expect(fullRes.mimeType).toBe('image/png');
@@ -478,12 +454,10 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     };
     recordPeerMedia(previewMedia, stagedUri, () => h.fsFiles.delete(stagedUri));
 
-    // Direct attempt to store a preview under the original key must be refused.
     await cache.store('desktop-1', url, metadata, previewMedia);
     expect(await cache.read('desktop-1', url, metadata, () => true)).toBeNull();
     expect(await cache.readLatest('desktop-1', url, () => true)).toBeNull();
 
-    // Storing under the preview namespace makes preview hit while original stays a miss.
     await cache.storeImagePreview('desktop-1', url, previewSpec, metadata, previewMedia);
     releasePeerMedia(stagedUri);
 
@@ -500,7 +474,6 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(h.fsFiles.get(hitUri)).toEqual(WEBP_PREVIEW_BYTES);
     releasePeerMedia(hitUri);
 
-    // Changing source version invalidates the cached preview.
     expect(
       await cache.readImagePreview(
         'desktop-1',

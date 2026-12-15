@@ -47,7 +47,7 @@ describe('builtin panels · 只包不改的桥接渲染', () => {
 
   it('registerBuiltinPanels 幂等注册三个内置 kind', () => {
     registerBuiltinPanels();
-    registerBuiltinPanels(); // 幂等:第二次不重复注册也不抛
+    registerBuiltinPanels();
     expect(listPanelKinds().sort()).toEqual(['chat-main', 'right-tabs', 'session-list']);
     expect(getPanelKind('session-list')?.Component).toBe(SessionListPanel);
     expect(getPanelKind('chat-main')?.Component).toBe(ChatMainPanel);

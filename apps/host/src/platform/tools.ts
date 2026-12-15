@@ -16,8 +16,8 @@ import { gateBuiltinMcpProviders } from '../../../desktop/src/main/mcp-integrati
 import type { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain/browserExtensionSlot.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createHostPowerMonitor } from './power.mjs';
+import { readHostDeviceName } from './machine-status.js';
 
-/** One instance per execution owner. Closing a client never reaches close(). */
 export function createHostPlatformTools(options: {
   profileDir: string;
   client?: ReturnType<typeof createPlatformClientBridge>;
@@ -31,9 +31,6 @@ export function createHostPlatformTools(options: {
 }) {
   let closed = false;
   const check = () => { if (closed) throw new Error('PLATFORM_RUNTIME_CLOSED'); options.assertCurrent(); };
-  // Preserve synchronous ports (credentials/settings), and recheck asynchronous
-  // results before returning them to the old account. Only plain service objects
-  // are wrapped; this is not a recursive proxy over arbitrary plugin payloads.
   function guardMethods<T extends object>(service: T): T {
     return Object.fromEntries(Object.entries(service).map(([name, value]) => [name,
       typeof value !== 'function' ? value : (...args: unknown[]) => {
@@ -44,16 +41,14 @@ export function createHostPlatformTools(options: {
       },
     ])) as T;
   }
-  // The Host owns one profile; the library has an eager process-wide cache.
   process.env.XDT_BROWSER_RUNTIME_DIR = path.join(options.profileDir, 'browser-runtime');
   refreshBrowserRuntimeConfigDir();
   const settings = createBrowserBackendSettingsStore(() => options.profileDir);
   const loader = createUserRecipeLoader(() => { check(); return options.profileDir; });
   const writer = createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir,
     openPath: async () => { throw new Error('UNSUPPORTED_CAPABILITY: Host has no folder window'); } });
-  const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
+  const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), deviceName: () => readHostDeviceName(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
     secretIo: options.secretIo,
-    // Never silently substitute a different browser or reconstruct lost tabs.
     createEmbeddedBackend: options.createEmbeddedBackend ?? (options.client ? (() => {
       const executorKey = randomUUID();
       const lifetime = new AbortController();
@@ -94,16 +89,12 @@ export function createHostPlatformTools(options: {
   }
   const computer = createComputerRuntime({ downloadEdition: resolveHostRegion(), getPath: name => name === 'home' ? os.homedir() : os.tmpdir(),
     beforeCall, assertAvailable: () => power().assertAvailable(),
-    // Input ownership still lives in Desktop. Never expose a second independent
-    // writer while that shared coordinator and signed input helper are absent.
     assertInputAvailable: () => { check(); throw new Error('HOST_INPUT_COORDINATOR_UNAVAILABLE'); },
     powerMonitor: {
       getSystemIdleTime: () => power().getSystemIdleTime(), getSystemIdleState: () => power().getSystemIdleState(),
       on: (event, listener) => events.on(event, listener), removeListener: (event, listener) => events.removeListener(event, listener),
     },
     outboundFetch: hostOutbound.outboundFetch, resolveOutboundProxy: resolveHostOutboundProxy,
-    // Input handoff requires the persistent signed native-input component. A
-    // missing probe must not classify a password field as ordinary text.
     isSecureTarget: async () => { throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE'); },
   });
   const registry = createPluginRegistry();
@@ -154,7 +145,6 @@ export function createHostPlatformTools(options: {
         await options.client.cleanupSession(id, { method: 'computer.closeSession', sessionId: id });
       } else await computer.cleanupComputerDriverSession(id);
     },
-    // Platform transport alone is not full-client migration readiness.
     clientHandoffReady: false,
     close() {
       return closing ??= (async () => {

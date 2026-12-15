@@ -1,8 +1,3 @@
-/**
- * FeishuIM 开场白卡消费(consumePendingOpenerCard / consumePendingOpenerAsCard)
- * 的失败语义: patch/替换失败时认领已完成 — 撤回开场白卡(不让「思考中」卡
- * 永久残留)并返回 false 让编排层回落正常发送。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IMHost } from '../../types.js';
@@ -157,7 +152,6 @@ describe('FeishuIM opener consumption failure semantics', () => {
     outboundMocks.claimPatchableOpener.mockReturnValue(null);
     (streamingText.patchMarkdown as ReturnType<typeof vi.fn>).mockReset();
     (streamingText.patchMarkdown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-    // 默认有绑定 client — 个别用例覆盖为 null, 不能泄漏到后续用例。
     outboundMocks.getBoundClient.mockReturnValue({ fake: 'client' });
   });
 
@@ -276,7 +270,6 @@ describe('FeishuIM opener consumption failure semantics', () => {
 
     expect(outboundMocks.recallOwnMessageWith).toHaveBeenCalledWith(pinned, 'om_opener');
     expect(outboundMocks.rearmAnchorToTrigger).toHaveBeenCalledWith('g/oc_c/omt_t', 'om_opener');
-    // 补发兜底: 文本经 sendMarkdownText(sendInteractive) 正常发送。
     expect(outboundMocks.sendInteractive).toHaveBeenCalledWith('g/oc_c/omt_t', {
       body: '兜底回复',
       buttons: [],
@@ -284,7 +277,6 @@ describe('FeishuIM opener consumption failure semantics', () => {
   });
 
   it.each(['回复', ''])('兜底发送就地收口预留 opener(正文=%s，不另发、不留思考卡)', async (markdown) => {
-    // 空窗暂存后连接恢复: 兜底发送应优先 patch 预留卡, 而不是另发。
     await queueOriginalFallback('om_reserved', markdown);
     outboundMocks.takeDeferredOpenerConsumeById.mockReturnValueOnce({
       userId: 'g/oc_c/omt_t',
@@ -313,7 +305,6 @@ describe('FeishuIM opener consumption failure semantics', () => {
     feishuEvents.emit('imStatus', { kind: 'connected', appId: 'cli' });
     for (let i = 0; i < 12; i += 1) await Promise.resolve();
 
-    // 兜底发送失败 → 条目重新入队(终态不因一次失败永久丢失)。
     expect(outboundMocks.deferOpenerConsume).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'g/oc_c/omt_t',
@@ -515,7 +506,6 @@ describe('FeishuIM opener consumption failure semantics', () => {
     feishuEvents.emit('imStatus', { kind: 'connected', appId: 'cli' });
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
-    // 排空不再 claim(暂存时已原子预留) — 不会被后续轮次认领。
     expect(outboundMocks.claimPatchableOpener).not.toHaveBeenCalled();
     expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_opener', '回复');
     expect(outboundMocks.updateInteractive).toHaveBeenCalledWith('om_opener', SPEC);

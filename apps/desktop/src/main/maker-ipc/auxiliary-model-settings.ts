@@ -1,7 +1,3 @@
-/** Settings IPC for the shared auxiliary-model chain. */
-// The settings live in auxiliaryModelSettingsCore.ts (shared with the Node Host). This module
-// builds the single Desktop instance; its ports resolve the Desktop modules when called.
-
 import { ipcMain } from 'electron';
 
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
@@ -64,10 +60,6 @@ const desktopSettings = createAuxiliaryModelSettings({
 });
 type Instance = typeof desktopSettings;
 
-/**
- * Return currently usable choices plus any persisted-but-unavailable selections.
- * The latter remain visible and removable without becoming selectable elsewhere.
- */
 export function buildAuxiliaryModelOptions(...args: Parameters<Instance['buildAuxiliaryModelOptions']>): ReturnType<Instance['buildAuxiliaryModelOptions']> {
   return desktopSettings.buildAuxiliaryModelOptions(...args);
 }
@@ -76,11 +68,6 @@ export function testAuxiliaryModelSettings(...args: Parameters<Instance['testAux
   return desktopSettings.testAuxiliaryModelSettings(...args);
 }
 
-/**
- * The persistence boundary owns the connection test. Runtime settings and
- * future IPC callers therefore cannot write a new model chain without first
- * exercising every selected route through the real one-shot dispatcher.
- */
 export function saveAuxiliaryModelSettings(
   rawPatch: unknown,
   allowedPins: ReadonlySet<string>,

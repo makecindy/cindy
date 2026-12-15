@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
-/** Shared by signed-out recovery and the signed-in warning; never modifies credentials. */
 export function CredentialStoreHelpDialog({
   open,
   onOpenChange,

@@ -1,10 +1,3 @@
-/**
- * Startup context footprint telemetry (counts and UTF-8 byte sizes only).
- *
- * Strictly numeric/structural metadata: never records prompt text, file paths,
- * credentials, or user content so logs stay safe under log-upload redaction rules.
- */
-
 export type ContextFootprintEngine = 'claude-code' | 'codex' | 'pi' | 'acp';
 
 export type ContextFootprintSessionMode =

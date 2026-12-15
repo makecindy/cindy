@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Basis: Newly mounted GhostGrantConfirmCard must answer unclaimed Cmd/Ctrl+Enter and Escape in the focused split pane, yield to foreign controls, isolate inactive split panes, and bind decisions to pending.requestId.
-// Coverage gap: GhostGrantConfirmCard had no component test for split-pane window shortcut isolation, unclaimed body-focus shortcuts, foreign-control yield, or requestId binding.
-// Minimal failing input: Two mounted GhostGrantConfirmCard components across focused/unfocused SplitPaneFocusContext receiving window Cmd+Enter on document.body must only invoke the focused pane's onRespond with its bound requestId.
-// Tier: unit
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SplitPaneFocusContext } from '../splitPaneFocus';
@@ -43,7 +39,6 @@ describe('GhostGrantConfirmCard', () => {
       </div>,
     );
 
-    // Newly mounted card replaces composer; unclaimed body keydown acts on the focused pane only.
     fireEvent.keyDown(document.body, { key: 'Enter', metaKey: true });
     expect(onRespondA).toHaveBeenCalledExactlyOnceWith('ghost-grant-a', { confirmed: true });
     expect(onRespondB).not.toHaveBeenCalled();
@@ -52,7 +47,6 @@ describe('GhostGrantConfirmCard', () => {
     expect(onRespondA).toHaveBeenNthCalledWith(2, 'ghost-grant-a', { confirmed: false });
     expect(onRespondB).not.toHaveBeenCalled();
 
-    // Shortcuts must yield when focus is inside an external editable control.
     const externalInput = screen.getByLabelText('external-search');
     fireEvent.keyDown(externalInput, { key: 'Enter', metaKey: true });
     fireEvent.keyDown(externalInput, { key: 'Escape' });

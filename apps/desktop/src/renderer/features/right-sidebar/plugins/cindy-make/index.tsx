@@ -1,20 +1,15 @@
-/**
- * Cindy Make sidebar plugin.
- *
- * The first iteration deliberately owns one task: the tab is a stable entry
- * point and its body is backed by the current task's normal message store.
- * Multi-task management can be added later without changing the tab contract.
- */
-
+import { lazy } from 'react';
 import { Wrench } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin } from '../../types';
-import { CindyMakeTabBody } from './CindyMakeTabBody';
+
+const CindyMakeTabBody = lazy(() =>
+  import('./CindyMakeTabBody').then((module) => ({ default: module.CindyMakeTabBody })),
+);
 
 export interface CindyMakeState {
-  /** Reserved for the first persisted task binding. */
   taskSessionId: string | null;
 }
 

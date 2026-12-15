@@ -41,8 +41,6 @@ export function chunkWecomMarkdown(source: string): string[] {
   if (!normalized) return [];
 
   if (Buffer.byteLength(normalized, "utf8") <= MAX_MESSAGE_BYTES) return [normalized];
-  // UTF-8 uses at most three bytes per UTF-16 code unit. Include the reopened
-  // fences in this conservative budget while sharing Telegram/Discord's rules.
   return chunkDiscordText(normalized, Math.floor(MAX_MESSAGE_BYTES / 3));
 }
 

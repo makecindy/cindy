@@ -1,11 +1,3 @@
-/**
- * Hooks for git-review read state.
- *
- * Refresh triggers are explicit refresh, window focus, and the current Agent
- * turn ending. Ordinary stream updates must not repeatedly reload the whole
- * Review tree while the Agent is still working.
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { createLogger } from '@/lib/logger';
@@ -30,13 +22,6 @@ const reviewLoadCache = new LruCache<string, unknown>(20);
 
 type ReviewTurnActivityStore = Pick<typeof makerChatStore, 'getRunningSnapshot' | 'subscribe'>;
 
-/**
- * Subscribe to the current session's running -> stopped edge.
- *
- * The session store also publishes text, tool, usage, and other stream updates.
- * Reloading the full Git diff for every quiet gap between those updates can
- * rebuild thousands of Review nodes several times during one Agent turn.
- */
 export function subscribeReviewRefreshOnTurnEnd(
   sessionId: string,
   callbacks: {
@@ -62,7 +47,6 @@ interface LoadState<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
-  /** IPC error code (e.g. 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'); null when error is absent or not an IPC error. */
   errorCode: string | null;
   refresh: () => void;
   setData: (data: T) => void;
@@ -123,8 +107,6 @@ function useGitReviewLoad<T>(
   const cacheKey = options.cacheKey ?? null;
   const preserveWhenDisabled = options.preserveWhenDisabled ?? false;
   const enabled = options.enabled ?? true;
-  // scope = 数据归属的会话/设备身份(`<deviceId|local>:<sessionId>`)。cacheKey 还编码
-  // oid / baseRef / whitespace 等查询参数,粒度比 scope 细。
   const scopeKey = options.scopeKey ?? cacheKey;
   const [data, setDataState] = useState<T | null>(() => {
     const cached = cacheKey ? (reviewLoadCache.get(cacheKey) as T | undefined) : undefined;
@@ -134,15 +116,6 @@ function useGitReviewLoad<T>(
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const requestRef = useRef(0);
-  // 渲染期 keyed reset(React "derived state during render"),不等 useEffect——effect
-  // 跑在 paint 之后,切换的第一帧会把上一个 key 的旧审查结果画给新会话(review P1):
-  //  - 新 key 有缓存 → 当帧采纳缓存;
-  //  - scope(会话/设备)变了且无缓存 → 当帧清空 fail closed,绝不把 A 会话的 diff
-  //    画给 B 会话;
-  //  - 同 scope 内换 key(切 commit / baseRef / whitespace)且无缓存 → 保留旧数据,
-  //    由 loading 态覆盖(既有 cache continuity 契约,见 useReviewGitState.test)。
-  // preserveWhenDisabled 仅保护「scope 变 null 的禁用窗口」(commit/branch diff 视图
-  // 暂时失焦),非空 scope 之间的切换一律重置。
   const [paintedScopeKey, setPaintedScopeKey] = useState(scopeKey);
   const [paintedCacheKey, setPaintedCacheKey] = useState(cacheKey);
   if (paintedScopeKey !== scopeKey || paintedCacheKey !== cacheKey) {
@@ -151,8 +124,6 @@ function useGitReviewLoad<T>(
     setPaintedCacheKey(cacheKey);
     const cached = cacheKey ? (reviewLoadCache.get(cacheKey) as T | undefined) : undefined;
     if (scopeChanged) {
-      // 立即让旧 scope 的在途请求失效；不能等新 scope 的 load effect，旧请求可能
-      // 在 render 与 effect 之间完成并把 A 会话数据写回 B 会话。
       requestRef.current += 1;
       setLoading(false);
     }
@@ -245,7 +216,6 @@ function useGitReviewLoad<T>(
   useEffect(() => {
     if (!sessionId) return;
     if (!enabled) {
-      // 隐藏态不发 Git IPC，仅打脏标记；切回可见时做一次干净补刷（engineering-conventions §8.3）。
       const markDirty = () => {
         dirtyWhileHiddenRef.current = true;
       };
@@ -265,8 +235,6 @@ function useGitReviewLoad<T>(
     const unsubscribe = subscribeReviewRefreshOnTurnEnd(sessionId, {
       onTurnEnd: scheduleDebouncedRefresh,
       cancelPendingRefresh: () => {
-        // Distinguish live turn-start cancellation (clears pending refresh) from effect cleanup
-        // (tab hidden/collapsed while debounce is still pending -> Effect 1 marks dirty).
         if (active) {
           cancelTurnStartRefresh();
         } else {
@@ -469,7 +437,6 @@ export function useReviewFileDiffs(
           })),
         )
       : null;
-  // React exhaustive-deps note: requestKey encodes request contents; array identity changes alone should not reload the batch.
   const fetchFileDiffs = useCallback(
     (currentSessionId: string) =>
       mapWithConcurrency(requests, FILE_DIFF_BATCH_CONCURRENCY, (request) =>

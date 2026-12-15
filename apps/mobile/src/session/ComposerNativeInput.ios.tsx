@@ -89,16 +89,12 @@ export const ComposerNativeInput = forwardRef<
   const revision = useRef(0);
   const initialEnd = props.document.nodes.reduce((length, node) => length + (node.type === 'text' ? node.text.length : 1), 0);
   const selection = useRef({ start: initialEnd, end: initialEnd });
-  // Dictation reports its selection before React renders the corresponding draft.
-  // Keep projected offsets keyed by that draft; native apply() can echo the old caret.
   const rememberedSelection = useRef<{ draft: string; start: number; end: number } | null>(null);
   const mounted = useRef(true);
   const pendingImages = useRef(new Set<string>());
   const onBlurRef = useRef(props.onBlur);
   onBlurRef.current = props.onBlur;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
-    // New native binaries handle alert/window hides and tap recovery on UIKit directly;
-    // keep this fallback active for older native builds receiving JS OTA updates.
     enabled: !nativeKeyboardRecoveryAvailable,
     editable: props.editable !== false,
     blur: () => { void native.current?.blur(); },
@@ -125,8 +121,6 @@ export const ComposerNativeInput = forwardRef<
       pendingImages.current.clear();
     };
   }, []);
-  // stop() retains this handle while the final transcript renders. Keep its
-  // identity for this mounted editor so the screen's replacement guard stays valid.
   useImperativeHandle(ref, () => ({
     getSelection(draft) {
       const remembered = rememberedSelection.current;
@@ -189,8 +183,6 @@ export const ComposerNativeInput = forwardRef<
     },
   }), []);
   if (!NativeInput) return null;
-  // Dictation writes text while the editor is unfocused, so UIKit will not
-  // scroll to it. Hand native the insertion point to place and reveal.
   const remembered = rememberedSelection.current;
   const documentPayload = payload(props.document);
   if (remembered && remembered.draft === composerDocumentProjectedText(props.document))
@@ -268,8 +260,6 @@ export const ComposerNativeInput = forwardRef<
         }}
         onPasteImages={({ nativeEvent }) => {
           const images = nativeEvent.images;
-          // No placeholder belongs to an empty/rejected batch. Reporting its
-          // failure could release another accepted paste's FIFO placeholder.
           if (!images.length || !props.onPasteImages) return;
           props.onPasteImagesLoading?.(images.length);
           void (async () => {

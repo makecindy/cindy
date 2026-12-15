@@ -124,8 +124,6 @@ describe('registerByokImageChannels', () => {
 });
 
 describe('createByokImageChannel', () => {
-  // #8673 / unit: organization adapters must not discard native fields before
-  // the shared serializer; previous coverage only checked size/quality.
   it('carries native options through organization generation and editing', async () => {
     const doFetch = fetchMock();
     const channel = createByokImageChannel({ getApiKey: () => 'invalid-test-key', getBaseUrl: () => ORIGIN,
@@ -263,7 +261,6 @@ describe('dynamic image channel lifecycle', () => {
     const registeredByok = new Set<string>();
     const createEnterprise = vi.fn(() => stubChannel());
     const createPersonal = vi.fn(() => stubChannel());
-    // Match the host order: remove both stale kinds before adding either kind.
     const refresh = (providers: Provider[]) => {
       pruneDynamicImageChannels(registry, providers, registeredCodex, registeredByok);
       for (const provider of providers) {
@@ -356,7 +353,6 @@ describe('Art BYOK image channel host wiring', () => {
     expect(body).toContain('registerByokImageChannels');
     expect(body).toContain("readByokCredential(providerId, 'image')");
     expect(body).toContain('readByokInferenceBase(providerId)');
-    // XD requests now use the Server operation through Core, without a second channel.
     expect(body).not.toContain("registry.register('xd'");
     expect(body).toContain("registry.register('openai'");
     expect(body).toMatch(/registry\.register\(\s*'gemini'/);

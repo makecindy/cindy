@@ -1,16 +1,4 @@
-/**
- * Host IPC bindings for the `maker-model-settings` registry family:
- * - `maker:model-disable:set`
- * - `maker:model-image-input:get` / `:set`
- * - `maker:model-price-override:get` / `:reset` / `:set`
- * - `maker:model-visibility:sync`
- * - `maker:provider:order:set` / `:presentation:set` / `:remote-access:set` / `:run-location:set`
- * - `maker:subagent-model-settings:get` / `:reset` / `:set`
- *
- * Reuses the exact zero-Electron Desktop stores and shared pure validators so
- * client mode and embedded Desktop stay single-source with zero drift.
- */
-
+import { canWriteReasoningOverride, isReasoningOverride } from '../../../desktop/src/shared/modelReasoningOverride.js';
 import type { AgentKind, Catalog, ProviderView } from '@cindy/model-providers';
 import {
   isOrganizationManagedProvider,
@@ -61,6 +49,7 @@ import {
   readModelCatalogOverrides,
   readModelImageInputOverride,
   writeModelImageInputOverride,
+  writeModelReasoningOverride,
 } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
 import {
   clearProviderDisableOverrides,
@@ -92,6 +81,7 @@ import {
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
+import { createProviderSettingsQueues, type ProviderSettingsQueues } from './provider-custom.js';
 
 const log = createLogger('host-ipc-model-settings');
 
@@ -110,6 +100,7 @@ export interface MakerModelSettingsDeps {
   isProfileHeld(): boolean;
   getSelectableCatalog(): Catalog;
   listProviderViews(): Promise<ProviderView[]>;
+  providerSettingsQueues?: ProviderSettingsQueues;
   listProviderIds(): string[];
   listRemoteProviders?(deviceId: string): Promise<ProviderView[]>;
   listRemotePluginEngines?(deviceId: string): Promise<Array<{ providerId: string }>>;
@@ -250,6 +241,7 @@ export const MAKER_MODEL_SETTINGS_RESULT_FIELDS: HostIpcResultFields = {
   'maker:model-image-input:set': {
     result: IMAGE_INPUT_VIEW_FIELDS,
   },
+  'maker:model-reasoning:set': { result: OK_TRUE_FIELDS },
   'maker:model-price-override:get': PRICE_OVERRIDE_TABLES,
   'maker:model-price-override:reset': PRICE_OVERRIDE_TABLES,
   'maker:model-price-override:set': PRICE_OVERRIDE_TABLES,
@@ -396,7 +388,6 @@ function assertRequestedOwner(
 
 function subagentSettingsWire(passive: boolean): SubagentModelSettingsState {
   if (passive) {
-    // Passive read under profileHold: never trigger auto-heal disk writes on read.
     const store = getSubagentModelSettingsStore();
     store.invalidateIfChanged();
     const state = store.readState();
@@ -424,14 +415,7 @@ function subagentSettingsWire(passive: boolean): SubagentModelSettingsState {
 export function makerModelSettingsIpcBindings(
   deps: MakerModelSettingsDeps,
 ): Record<string, HostIpcBinding> {
-  // Serial queues matching Desktop providerHandlers.ts so concurrent disable/order/price/image
-  // writes never overtake each other across async catalog checks.
-  let disableMutationTail: Promise<unknown> = Promise.resolve();
-  const enqueueDisableWrite = <T>(run: () => T | Promise<T>): Promise<T> => {
-    const result = disableMutationTail.catch(() => undefined).then(run);
-    disableMutationTail = result.then(() => undefined, () => undefined);
-    return result;
-  };
+  const { enqueueDisableWrite } = deps.providerSettingsQueues ?? createProviderSettingsQueues();
 
   let priceMutationTail: Promise<unknown> = Promise.resolve();
   const enqueuePriceMutation = <T>(run: () => T | Promise<T>): Promise<T> => {
@@ -655,6 +639,39 @@ export function makerModelSettingsIpcBindings(
 
     'maker:model-image-input:get': ([input]) => {
       return readImageInputTargets(parseImageInputTargets(input));
+    },
+
+    'maker:model-reasoning:set': async ([input, value, ownerInput]) => {
+      const stamp = ownerInput as { dataOwnerId?: unknown; ownerGeneration?: unknown } | null;
+      const reason = 'active account changed while setting reasoning';
+      const requested = assertRequestedOwner(stamp?.dataOwnerId, stamp?.ownerGeneration, reason);
+      const targets = parseImageInputTargets(input);
+      if (value !== null && !isReasoningOverride(value)) throwIpcError('INVALID_PARAMS', 'Invalid reasoning levels');
+      const scope = captureOwnerScope();
+      const assertWritable = () => {
+        assertCanWrite(scope, reason);
+        assertRequestedOwner(requested.dataOwnerId, requested.ownerGeneration, reason);
+        if (isOrgManagedProviderId(targets[0]!.providerId)) {
+          throwIpcError('PERMISSION_DENIED', 'Model capabilities are managed by your organization');
+        }
+      };
+      return enqueuePriceMutation(async () => {
+        assertWritable();
+        const provider = await requirePriceTargetModel(targets[0]!);
+        assertWritable();
+        if (!targets.every(target => canWriteReasoningOverride(provider, target, value))) {
+          throwIpcError('INVALID_PARAMS', 'Reasoning override unavailable for this model');
+        }
+        await writeModelReasoningOverride(targets, value, async () => {
+          assertSameOwner(scope, reason);
+          setLocalCatalogOverrides(readModelCatalogOverrides());
+          const piTargets = targets.filter(target => target.agent === 'pi');
+          if (piTargets.length) await deps.refreshContextSettings(piTargets);
+        }, { assertWritable });
+        assertSameOwner(scope, reason);
+        deps.broadcastProviderChanged();
+        return { ok: true };
+      });
     },
 
     'maker:model-image-input:set': async ([input, value, ownerInput]) => {

@@ -1,7 +1,3 @@
-// CI guard: fail if helpKnowledge.generated.ts is out of sync with
-// help-knowledge/*.md (someone edited a doc but forgot `pnpm gen:help-kb`, or
-// hand-edited the generated file). Regenerates in memory and compares — never
-// writes. Mirrors the scheduler-guard pattern (hard ERROR + exit 1).
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
@@ -16,8 +12,6 @@ try {
   committed = '';
 }
 
-// Normalize EOL so a CRLF checkout (Windows) doesn't false-positive against the
-// LF the generator emits.
 const norm = (s) => s.replace(/\r\n/g, '\n');
 
 if (norm(committed) !== norm(content)) {

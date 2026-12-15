@@ -8,7 +8,6 @@ import { useSkillhub } from '../hooks/useSkillhub';
 import type { MarketSkill } from '../hooks/useMarketList';
 import { LocalSkillControls } from './LocalSkillControls';
 
-/** Match the market's installed-state policy, but retain every scanned location. */
 export function MarketLocalSkills({ skill }: {
   skill: Pick<MarketSkill, 'name' | 'isMine' | 'catalogScope'>;
 }) {

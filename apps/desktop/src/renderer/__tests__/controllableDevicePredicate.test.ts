@@ -1,8 +1,3 @@
-/**
- * controllableDevicePredicate.test.ts —— 可控被控设备的准入判定。
- * 守住「添加远程项目」设备下拉 / 入口 gate 的准入:
- * 同账号、在线、对方已开被控、本机未关闭控制、非本机、非手机。
- */
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -31,8 +26,6 @@ function dev(over: Partial<DeviceLinkDeviceView>): DeviceLinkDeviceView {
 }
 
 describe('isControllableDevice', () => {
-  // App routing, unit: project-target and new-task selectors previously repeated
-  // platform-only checks instead of the shared predicate. Offline Apps also stay out.
   it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('routes app=%s consistently in online and offline target lists', app => {
     const peer = dev({ app });
     const cindy = app === undefined || app === 'cindy';
@@ -42,7 +35,6 @@ describe('isControllableDevice', () => {
   });
   it('在线 + 已开被控 + 非本机 → 可控', () => {
     expect(isControllableDevice(dev({}))).toBe(true);
-    // busy(对方正忙)仍可作为项目目标。
     expect(isControllableDevice(dev({ busy: true }))).toBe(true);
   });
   it('离线 / 未开被控 / 本机关闭控制 / 本机 / 手机 → 不可控', () => {
@@ -73,10 +65,6 @@ describe('toControllableDevices', () => {
   });
 });
 
-/**
- * #807 创建页设备切换器的准入。与上面的「可控目标」是两套语义:切换器要**列出离线设备**
- * 并置灰,不能一掉线就整行消失(唯一对端掉线时 pill 会整个不见)。
- */
 describe('isSelectableDevice(设备切换器,含离线)', () => {
   it('在线 + 已开被控 → 可选', () => {
     expect(isSelectableDevice(dev({}))).toBe(true);
@@ -88,10 +76,7 @@ describe('isSelectableDevice(设备切换器,含离线)', () => {
   });
 
   it('离线时 remoteControlEnabled=false 不作数 —— 只有 online 的 false 才权威', () => {
-    // presence 掉线的行会把这一位报成 false,即使对方并没有主动关闭远程控制。
-    // 照它过滤会让配对设备一掉线就从切换器消失(与 useDeviceLinkRemoteProjects 同款判定)。
     expect(isSelectableDevice(dev({ online: false, remoteControlEnabled: false }))).toBe(true);
-    // 在线却报 false = 对方确实关了被控 → 不可选。
     expect(isSelectableDevice(dev({ online: true, remoteControlEnabled: false }))).toBe(false);
   });
 
@@ -155,9 +140,9 @@ describe('sameControllableList(presence churn 去抖)', () => {
     expect(sameControllableList([], [])).toBe(true);
   });
   it('长度 / 字段 / 顺序任一不同 → false', () => {
-    expect(sameControllableList([a], [a, b])).toBe(false); // 长度
-    expect(sameControllableList([a], [{ ...a, name: 'Mac2' }])).toBe(false); // name 变(改名)
-    expect(sameControllableList([a], [{ ...a, platform: 'linux' }])).toBe(false); // platform 变
-    expect(sameControllableList([a, b], [b, a])).toBe(false); // 顺序变
+    expect(sameControllableList([a], [a, b])).toBe(false);
+    expect(sameControllableList([a], [{ ...a, name: 'Mac2' }])).toBe(false);
+    expect(sameControllableList([a], [{ ...a, platform: 'linux' }])).toBe(false);
+    expect(sameControllableList([a, b], [b, a])).toBe(false);
   });
 });

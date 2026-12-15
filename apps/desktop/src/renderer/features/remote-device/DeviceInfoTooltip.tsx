@@ -1,11 +1,3 @@
-/**
- * DeviceInfoTooltip —— 悬停设备图标时弹出的设备信息卡（名称、型号 · 平台 · 版本、状态、
- * 路径、协议、延迟、最后在线）。任务标题栏的设备指示器与侧栏项目行 / 任务行尾的设备
- * 图标共用，保证同一台电脑在各处看到的是同一张卡。
- *
- * 链路快照只在卡片打开时订阅（usePeerLinks(open)），侧栏成排挂载也不会常驻轮询。
- */
-
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,6 +5,7 @@ import { appLabel, platformLabel, relativeTime } from '@/components/settings/dev
 import { Tooltip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { DeviceCardHeading } from '@/features/remote-connection-v2/DeviceCardHeading';
 import { derivePeerNode } from '@/features/remote-connection-v2/topologyModel';
 import {
@@ -32,7 +25,6 @@ const sessionStatusLabels = {
   disconnected: 'settings.devices.linkStatus.stopped',
 } as const;
 
-/** 设备显示名：设备目录里的名字优先，缺失或等于 ID 时用调用方给的兜底名。 */
 export function useDeviceInfoName(deviceId: string, fallbackName?: string | null): string {
   const devices = useDeviceLinkDeviceList();
   const directoryName = devices?.find((peer) => peer.deviceId === deviceId)?.name.trim();
@@ -56,7 +48,6 @@ export function DeviceInfoTooltip({
   connectionStatus?: DeviceLinkConnectionStatus | null;
   side?: 'top' | 'right' | 'bottom' | 'left';
   align?: 'start' | 'center' | 'end';
-  /** 触发元素（asChild），须能接收 ref 与指针事件。 */
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -99,6 +90,10 @@ function DeviceInfoCard({
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
   );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
   const node =
     device && snapshot.takenAt
       ? derivePeerNode(
@@ -107,6 +102,7 @@ function DeviceInfoCard({
           snapshot.agentNetRoutes?.find((route) => route.deviceId === deviceId),
           false,
           unresponsive.has(deviceId),
+          untrustedTransport.has(deviceId),
         )
       : null;
   const name = useDeviceInfoName(deviceId, fallbackName);
@@ -149,7 +145,6 @@ function DeviceInfoCard({
         sub={hardware}
         platform={device?.platform ?? null}
         isMobile={isMobilePlatform(device?.platform)}
-        // 与触发它的图标、设备菜单、设备管理同一个图标，而不是笼统的平台标志。
         icon={
           isMobilePlatform(device?.platform) ? undefined : (
             <LinkedDeviceIcon deviceId={deviceId} size={18} />

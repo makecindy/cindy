@@ -1,22 +1,16 @@
 import { parseDeviceAuthorizationUrl } from "./pluginDeviceAuthorization.js";
 
-/**
- * Private Host/Node authorization requests. These values never belong in tool
- * results, card snapshots or ordinary device-link invokes.
- */
 export type PluginAuthorizationRequest =
   | { kind: "device"; url: string; userCode?: string; expiresAt?: number }
   | { kind: "browser"; url: string; expiresAt?: number }
   | { kind: "loopback"; url: string; callbackUrl: string; state: string };
 
-/** Additive offer, used only after both Hosts negotiate authorizationV1. */
 export interface PluginAuthorizationOffer {
   kind: "authorization";
   state: string;
   request: PluginAuthorizationRequest;
 }
 
-/** Private bootstrap return, never a JSON-RPC tool result. Opened is not connected. */
 export type PluginAuthorizationResult =
   | { kind: "opened" }
   | { kind: "callback"; state: string; code: string }
@@ -35,7 +29,6 @@ function exact(v: Record<string, unknown>, keys: string[]): void {
     throw fail();
 }
 
-/** Human-entered code, not device_code or an access token. Never normalize it. */
 export function parseAuthorizationUserCode(value: unknown): string {
   if (
     typeof value !== "string" ||
@@ -51,7 +44,6 @@ function publicUrl(raw: unknown): string {
   return url.toString();
 }
 
-/** A listener address, never an address the Host may fetch or forward a port to. */
 export function parseAuthorizationCallbackUrl(raw: unknown): string {
   if (typeof raw !== "string" || raw.length > 2048 || /[\x00-\x20\\]/.test(raw))
     throw fail();
@@ -117,8 +109,6 @@ export function parsePluginAuthorizationRequest(
       "code_challenge_method",
     ])
       if (params.getAll(key).length !== 1) throw fail();
-    // The CLI owns the PKCE verifier and token exchange. The bridge only delivers
-    // one callback; it cannot turn itself into an implicit grant or open proxy.
     if (
       params.get("state") !== v.state ||
       params.get("redirect_uri") !== callbackUrl ||

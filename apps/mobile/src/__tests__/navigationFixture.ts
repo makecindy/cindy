@@ -3,7 +3,6 @@ import { StackRouter, type StackNavigationState } from 'expo-router/build/react-
 import type { NavigationAction, RouterConfigOptions, ParamListBase } from 'expo-router/build/react-navigation/routers/types';
 type NavigationState = StackNavigationState<ParamListBase>;
 
-/** SDK 58 reducers consume complete states and return { state, affectedRouteKey }. */
 export function stackState(config: RouterConfigOptions & { routeParamList?: Record<string, object | undefined> }, initialName = config.routeNames[0]): NavigationState {
   return { key: 'test-stack', routeKeySeq: 1, type: 'stack', stale: false, index: 0,
     routeNames: config.routeNames,

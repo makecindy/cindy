@@ -8,10 +8,6 @@ const log = createLogger('agent-binaries/startup-update');
 const MARKER_FILE = 'agent-binary-update-once.json';
 const MARKER_KINDS: readonly AgentBinaryKind[] = ['claude-code', 'codex', 'pi'];
 
-/**
- * Legacy startup intent: `true` = application update (now cache adoption only),
- * a list = explicit harness update/repair, `false` = ordinary startup.
- */
 export type StartupBinaryUpdateScope = boolean | readonly AgentBinaryKind[];
 
 export function writeStartupBinaryUpdateMarker(
@@ -47,7 +43,6 @@ export function consumeStartupBinaryUpdateMarker(userDataDir: string, version: s
     const marker: unknown = JSON.parse(contents);
     if (!marker || typeof marker !== 'object' || !('version' in marker) || marker.version !== version) return false;
     if (!('kinds' in marker)) return true;
-    // A scoped marker that cannot be read back must not widen into a full refresh.
     const { kinds } = marker;
     if (!Array.isArray(kinds) || kinds.length === 0) return false;
     return kinds.every((kind) => MARKER_KINDS.includes(kind)) ? (kinds as AgentBinaryKind[]) : false;

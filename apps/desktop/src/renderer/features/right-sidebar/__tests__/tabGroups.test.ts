@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:tabGroups 的 setTabGroup / clearTabGroup / 组内激活记忆与
- *   localStorage 持久化;可观察的是页签缺省在右侧组、改组后按数据所有者分键保存、
- *   放回右侧组即删条目、另一窗口的写入经 storage 事件同步、坏数据整条丢弃。
- * - Bug / 规则依据:页签组模型(页签可移到聊天区左 / 上 / 下边)——老数据零迁移要求
- *   "没有记录 = 右侧组"。
- * - 现有覆盖缺口:新模块。
- * - 最小失败输入:setTabGroup('t1','left') 后 getTabGroup('t1')。
- * - tier:unit(jsdom localStorage + storage 事件)。
- */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -49,7 +38,6 @@ describe('tabGroups', () => {
     expect(JSON.parse(window.localStorage.getItem(KEY)!)).toEqual({ t1: 'left' });
     expect(notified).toBe(1);
 
-    // 同组重复写不通知;放回右侧组 = 删条目,存储清空。
     setTabGroup('t1', 'left');
     expect(notified).toBe(1);
     setTabGroup('t1', 'right');

@@ -1,23 +1,3 @@
-//! Region screenshot snapshot helper (Windows).
-//!
-//! Long-lived during one screenshot: reads one JSON request per stdin line and
-//! answers with one JSON line on stdout. Opt-in `frame` requests with
-//! `encoding: "bgra"` receive a JSON header then exactly `byteLength` raw bytes,
-//! without a trailing newline. Other replies retain the original JSON format.
-//! All rectangles are physical screen
-//! pixels `[left, top, right, bottom]` (the process is per-monitor DPI aware),
-//! Electron converts them to DIP.
-//!
-//! - `{"id":1,"op":"windows"}` → visible top-level windows, top of the z-order
-//!   first, using the DWM frame (without the invisible resize border), plus
-//!   bounded native child rectangles for synchronous default-region hit testing.
-//! - `{"id":2,"op":"elements","hwnd":N,"x":X,"y":Y}` → UI Automation elements of
-//!   that window under the point, innermost first. The window is located from
-//!   the snapshot instead of hit-testing the screen, because Cindy's overlay
-//!   covers the screen while the user moves the cursor.
-//!
-//! Geometry plus explicitly requested physical key labels; no window titles or text fields.
-
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
@@ -45,8 +25,6 @@ use windows::{
     },
 };
 
-/// Upper bound for one element query; a slow or hung application must not
-/// stall the overlay. The caller keeps the last good answer.
 const ELEMENT_BUDGET: Duration = Duration::from_millis(250);
 const MAX_DEPTH: usize = 40;
 const MIN_SIDE: i32 = 4;
@@ -78,7 +56,6 @@ fn main() {
                                 if request.get("verifySdr").and_then(Value::as_bool) == Some(true) {
                                     header["sdrVerified"] = json!(space == Some(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
                                 }
-                                // HDR10 outputs are normalized from scRGB FP16 to sRGB (with GDI fallback).
                                 if space == Some(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
                                     header["sdrFromHdr"] = json!(true);
                                 } else if let Some(profile) = display_profile(&request) {
@@ -90,7 +67,6 @@ fn main() {
                                 .and_then(|_| stdout.flush()).is_err() { break; }
                             continue;
                         }
-                        // Older hosts still expect one base64 JSON line.
                         json!({ "id": id, "width": width, "height": height, "pixels": STANDARD.encode(pixels) })
                     },
                     None => json!({ "id": id, "error": "capture-unavailable" }),
@@ -120,8 +96,6 @@ fn main() {
     }
 }
 
-/// Only scroll the snapshotted source while it is still under the selected point.
-/// Posting to that window avoids moving the user's cursor or sending clicks/keys.
 fn scroll_region(request: &Value) -> bool {
     let Some(handle) = request.get("hwnd").and_then(Value::as_i64) else { return false; };
     let Some(x) = request.get("x").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok()) else { return false; };
@@ -155,11 +129,6 @@ fn pressed_keys() -> Vec<String> {
     result
 }
 
-/// Capture just the host-validated physical rectangle. Both GDI and DXGI
-/// Desktop Duplication exclude the mouse; the renderer optionally adds its
-/// cursor overlay. On HDR10 outputs, capture the DWM scRGB FP16 composition
-/// surface and normalize by the monitor's SDR white level so HDR-aware windows
-/// (such as Chromium/Electron) match SDR displays without clipping or washout.
 fn capture_region(
     request: &Value,
     space: Option<DXGI_COLOR_SPACE_TYPE>,
@@ -183,7 +152,6 @@ fn capture_region(
     capture_region_gdi(x, y, width, height, out_w, out_h)
 }
 
-/// Every GDI object is released.
 fn capture_region_gdi(x: i32, y: i32, width: i32, height: i32, out_w: i32, out_h: i32) -> Option<(i32, i32, Vec<u8>)> {
     unsafe {
         let desktop = GetDC(HWND::default());
@@ -244,7 +212,6 @@ impl HdrCaptureCache {
         let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
         if monitor.0.is_null() { return None; }
         let key = monitor.0 as isize;
-        // Retry once if an existing duplicator lost access (e.g. mode/HDR change).
         for attempt in 0..2 {
             let pos = if let Some(idx) = self.outputs.iter().position(|d| d.monitor == key) {
                 idx
@@ -475,8 +442,6 @@ impl HdrDuplicator {
     }
 }
 
-/// Query the monitor's Windows "SDR content brightness" white level as a
-/// multiplier of 80 nits (the scRGB 1.0 reference), matching DWM composition.
 fn query_sdr_white_scale(device_name: &[u16; 32]) -> Option<f32> {
     use windows::Win32::Devices::Display::{
         DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
@@ -533,7 +498,6 @@ fn query_sdr_white_scale(device_name: &[u16; 32]) -> Option<f32> {
 
 #[inline]
 fn f16_to_f32_non_neg(bits: u16) -> f32 {
-    // Negative (bit 15 set) or NaN/Inf (exp == 31) clamp to 0.0 for sRGB output.
     if bits >= 0x7c00 { return 0.0; }
     let exp = (bits >> 10) as u32;
     let frac = (bits & 0x03ff) as u32;
@@ -577,12 +541,6 @@ struct LockedToneMap {
     knee_h: u16,
 }
 
-/// Converts mapped `DXGI_FORMAT_R16G16B16A16_FLOAT` scRGB frames to 8-bit sRGB BGRA.
-///
-/// Locks the tone-map mode and LUT on the first frame of a capture session (and
-/// only refreshes when the monitor's `SDRWhiteLevel` changes) so continuous
-/// captures (recording, GIF, and scrolling screenshots) never shift brightness
-/// or introduce stitching bands when HDR highlights enter or leave the region.
 #[derive(Default)]
 struct HdrToneMapper {
     locked: Option<LockedToneMap>,
@@ -618,9 +576,6 @@ impl HdrToneMapper {
                 *entry = linear_to_srgb_u8(lin);
             }
 
-            // Detect true HDR highlights once for this session; evaluate Rec.709
-            // luminance only on pixels exceeding SDR white so saturated P3 SDR
-            // colors never dim SDR white.
             let mut peak_luma: f32 = 0.0;
             let mut peak_chan: f32 = 0.0;
             for y in 0..height {
@@ -758,8 +713,6 @@ fn build_area_spans(src_len: usize, dst_len: usize) -> Vec<AreaSpan> {
     spans
 }
 
-/// Separable exact box/area filter for antialiasing downscales (e.g. 4K -> 960p GIF)
-/// so thin lines and small text are preserved instead of skipped by 2x2 bilinear taps.
 fn resize_bgra_area(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return Vec::new();
@@ -767,7 +720,6 @@ fn resize_bgra_area(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h:
     let x_spans = build_area_spans(src_w, dst_w);
     let y_spans = build_area_spans(src_h, dst_h);
 
-    // Pass 1: horizontal area average (src_w x src_h -> dst_w x src_h, 3 f32 channels).
     let mut horiz = vec![0.0f32; dst_w * src_h * 3];
     for y in 0..src_h {
         let src_row = &src[y * src_w * 4..(y + 1) * src_w * 4];
@@ -805,7 +757,6 @@ fn resize_bgra_area(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h:
         }
     }
 
-    // Pass 2: vertical area average (dst_w x src_h -> dst_w x dst_h, BGRA u8).
     let mut dst = vec![0u8; dst_w * dst_h * 4];
     let mut acc = vec![0.0f32; dst_w * 3];
     for (dy, span) in y_spans.iter().enumerate() {
@@ -849,8 +800,6 @@ fn resize_bgra_area(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h:
     dst
 }
 
-// Chromium can serialize a custom SDR and a custom HDR curve in the same
-// textual form. Query the actual output when the host cannot distinguish them.
 fn monitor_color_space(request: &Value) -> Option<DXGI_COLOR_SPACE_TYPE> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
     let point = POINT { x: request["x"].as_i64()?.try_into().ok()?, y: request["y"].as_i64()?.try_into().ok()? };
@@ -905,7 +854,6 @@ fn display_profile(request: &Value) -> Option<Vec<u8>> {
 
 fn create_automation() -> Option<IUIAutomation> {
     unsafe {
-        // IUIAutomation2 lets us cap cross-process calls into unresponsive apps.
         if let Ok(automation) =
             CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
         {
@@ -960,8 +908,6 @@ unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
     if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || is_cloaked(hwnd) {
         return true.into();
     }
-    // Click-through windows (system overlays, notification layers) are never
-    // what the user points at; skipping them keeps snapping under them working.
     if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0 {
         return true.into();
     }
@@ -990,8 +936,6 @@ fn area(rect: &RECT) -> i64 {
     (rect.right - rect.left) as i64 * (rect.bottom - rect.top) as i64
 }
 
-/// Native content hosts remain available even when Chromium has not enabled UIA.
-/// Start inside the captured window: screen hit testing would hit our overlay.
 fn content_rect(root: HWND, x: i32, y: i32) -> Option<RECT> {
     let outer = window_rect(root)?;
     let mut current = root;
@@ -1011,9 +955,6 @@ fn content_rect(root: HWND, x: i32, y: i32) -> Option<RECT> {
     result
 }
 
-/// Capture once, before the overlay appears. Descendants precede parents and
-/// sibling subtrees retain native z-order, so the first containing region wins.
-/// Clipping to ancestors prevents a child from snapping outside its host.
 unsafe fn snapshot_children(parent: HWND, bounds: &RECT, depth: usize, remaining: &mut usize, regions: &mut Vec<Value>) {
     if depth >= MAX_DEPTH || *remaining == 0 { return; }
     let mut child = GetWindow(parent, GW_CHILD).unwrap_or_default();
@@ -1037,8 +978,6 @@ unsafe fn snapshot_children(parent: HWND, bounds: &RECT, depth: usize, remaining
     }
 }
 
-/// Explore overlapping siblings within one budget. Chrome can expose an empty
-/// container before the equally sized branch that actually owns the document.
 fn element_chain(automation: &IUIAutomation, hwnd: isize, x: i32, y: i32) -> (Vec<Value>, Option<RECT>) {
     let started = Instant::now();
     let mut best: Vec<RECT> = Vec::new();
@@ -1109,8 +1048,6 @@ mod tests {
 
     #[test]
     fn scrgb_sdr_frame_at_320_nits_matches_exact_srgb_without_washout() {
-        // Real ROG HDR10 (SDRWhiteLevel = 4000 => 4.0x) scRGB samples:
-        // dark sidebar (21,21,23), light-blue icon (141,191,244), pure white (255,255,255).
         let pixels: [[u16; 4]; 3] = [
             [f32_to_f16(0.03021), f32_to_f16(0.03026), f32_to_f16(0.03439), f32_to_f16(1.0)],
             [f32_to_f16(1.068), f32_to_f16(2.084), f32_to_f16(3.631), f32_to_f16(1.0)],
@@ -1127,8 +1064,6 @@ mod tests {
 
     #[test]
     fn scrgb_hdr_highlights_preserve_sdr_midtones_and_compress_peaks() {
-        // 5 pixels at sdr_scale = 2.0 (160 nits), display peak 640 nits (4.0x SDR):
-        // dark (<= 0.80), SDR white (1.0), HDR highlight (2.0), HDR peak (4.0), plus negative/NaN.
         let pixels: [[u16; 4]; 5] = [
             [f32_to_f16(0.06), f32_to_f16(0.06), f32_to_f16(0.06), f32_to_f16(1.0)],
             [f32_to_f16(2.0), f32_to_f16(2.0), f32_to_f16(2.0), f32_to_f16(1.0)],
@@ -1140,22 +1075,17 @@ mod tests {
         let bgra = unsafe {
             mapper.convert(pixels.as_ptr() as *const u8, 40, 5, 1, 2.0, 640.0)
         };
-        // Dark pixel (linear 0.03) is completely untouched by the shoulder curve.
         assert_eq!(&bgra[0..4], &[48, 48, 48, 255]);
-        // SDR white < HDR highlight < HDR peak == 255 (strictly monotonic, no flat clipping).
         let sdr_white = bgra[4];
         let hdr_mid_r = bgra[10];
         let hdr_peak = bgra[12];
         assert!(sdr_white >= 235 && sdr_white < hdr_mid_r && hdr_mid_r < hdr_peak && hdr_peak == 255,
             "unexpected progression: sdr={sdr_white} mid={hdr_mid_r} peak={hdr_peak}");
-        // Negative / NaN / +Inf channels clamp safely to 0.
         assert_eq!(&bgra[16..20], &[0, 0, 0, 255]);
     }
 
     #[test]
     fn scrgb_saturated_p3_sdr_does_not_dim_sdr_white() {
-        // Pure Display-P3 red in linear Rec.709 scRGB is (1.2249, -0.0420, -0.0197):
-        // its red channel exceeds 1.0, but its luminance (~0.23) is SDR, so SDR white stays 255.
         let scale = 4.0;
         let pixels: [[u16; 4]; 2] = [
             [f32_to_f16(1.2249 * scale), f32_to_f16(-0.0420 * scale), f32_to_f16(-0.0197 * scale), f32_to_f16(1.0)],
@@ -1171,7 +1101,6 @@ mod tests {
 
     #[test]
     fn continuous_capture_keeps_unchanged_pixels_stable_when_highlights_enter_or_leave() {
-        // Case 1: HDR capture where highlights intensify then leave the region.
         let scale = 2.0;
         let base_mid = [f32_to_f16(1.8), f32_to_f16(1.8), f32_to_f16(1.8), f32_to_f16(1.0)];
         let base_white = [f32_to_f16(2.0), f32_to_f16(2.0), f32_to_f16(2.0), f32_to_f16(1.0)];
@@ -1186,7 +1115,6 @@ mod tests {
         assert_eq!(&out1[0..8], &out2[0..8]);
         assert_eq!(&out1[0..8], &out3[0..8]);
 
-        // Case 2: SDR capture where an HDR highlight later enters the region (e.g. scrolling).
         let mut sdr_session = HdrToneMapper::default();
         let sdr1 = unsafe { sdr_session.convert(frame_sdr_only.as_ptr() as *const u8, 24, 3, 1, scale, 1000.0) };
         let sdr2 = unsafe { sdr_session.convert(frame_hdr_1.as_ptr() as *const u8, 24, 3, 1, scale, 1000.0) };
@@ -1196,9 +1124,6 @@ mod tests {
 
     #[test]
     fn area_downscale_preserves_thin_lines_without_skipping_pixels() {
-        // 8x8 -> 2x2 (4:1 downscale, matching 4K -> 960p GIF). A 1px vertical white line
-        // placed at any column in the left half (0..4) must contribute consistently (255 / 4 => 64)
-        // instead of disappearing or flickering as bilinear 2x2 taps skip rows/columns.
         for line_col in 0..4usize {
             let mut src = vec![0u8; 8 * 8 * 4];
             for y in 0..8 {

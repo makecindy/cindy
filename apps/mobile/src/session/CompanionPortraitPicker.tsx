@@ -6,7 +6,6 @@ import { Text } from '@/components/AppText';
 import { iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import portraits from '../../assets/bot-presets/portrait-gallery.json';
 
-// Bundled copies of the desktop picker: Cindy first, followed by the same twenty-five portraits.
 export const randomCompanionPortrait = () => portraits[Math.floor(Math.random() * portraits.length)];
 export function CompanionPortraitPicker({ value, onChange, disabled = false }: { value: string; onChange(value: string): void; disabled?: boolean }) {
   const { t } = useTranslation(); const { colors } = useTheme(); const styles = useThemedStyles(makeStyles);
@@ -30,8 +29,7 @@ export function CompanionPortraitPicker({ value, onChange, disabled = false }: {
         for (const compress of [0.85, 0.65, 0.4]) {
           const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress, base64: true });
           bytes = saved.base64 ?? '';
-          // Only our generated thumbnail is temporary; never remove the selected source photo.
-          try { new File(saved.uri).delete(); } catch { /* OS cache cleanup can finish later. */ }
+          try { new File(saved.uri).delete(); } catch { }
           if (bytes && bytes.length <= 55_000) break;
         }
         if (!bytes || bytes.length > 55_000) throw new Error('Avatar unavailable');

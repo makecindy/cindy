@@ -28,7 +28,6 @@ describe('window theme mode store', () => {
     expect(__testing.normalize(null)).toEqual({ mode: 'system' });
   });
 
-  // Windows picks `transparent` before the first window exists, from this remembered need.
   it('keeps the remembered transparent-window need and drops malformed values', () => {
     expect(__testing.normalize({ mode: 'dark', needsTransparentWindow: true })).toEqual({
       mode: 'dark',

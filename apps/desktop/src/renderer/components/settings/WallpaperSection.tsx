@@ -10,6 +10,7 @@ import { downloadPercentLabel } from '@/components/ui/download-meter';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -107,7 +108,6 @@ export function WallpaperPickerCard({
   const pickerUrl = controller.singleWallpaperUrlDuringPlaylist ?? customWallpaperUrl;
   const activeTileId = isFollowingApp ? FOLLOW_APP_TILE_ID : playlistActive ? null : wallpaperId;
 
-  // A retired wallpaper stays visible (and selected) only while it is in use.
   const retiredInUse = !isFollowingApp
     ? RETIRED_WALLPAPER_IDS.find((id) => id === wallpaperId)
     : undefined;
@@ -118,8 +118,6 @@ export function WallpaperPickerCard({
     ? [FOLLOW_APP_TILE_ID, ...baseIds]
     : baseIds;
 
-  // The shared slider restores its starting value during cancellation. Clear
-  // that temporary preview after its handler, returning to the latest saved value.
   const cancelBlurPreview = useCallback(() => {
     queueMicrotask(() => previewBlur(null));
   }, [previewBlur]);
@@ -142,9 +140,6 @@ export function WallpaperPickerCard({
     if (visibility === 0) previewBlur(null);
   }, [visibility, previewBlur]);
 
-  // Windows has a single system Acrylic strength, so desktop blur is on/off there.
-  // Artwork blur stays graded; both share wallpaperBlur, so re-enabling restores
-  // the last nonzero strength (kept in the provider, which outlives this section).
   const desktopBlurSwitch =
     !isFollowingApp && wallpaperId === 'none' && window.electronAPI?.platform === 'win32';
   const customVideo = isCustomWallpaperVideo(customWallpaperUrl);
@@ -189,6 +184,16 @@ export function WallpaperPickerCard({
 
   const visibilityHintId = `${idPrefix}-visibility-hint`;
   const blurHintId = `${idPrefix}-blur-hint`;
+  const visibilityLabel = t(
+    wallpaperId === 'none'
+      ? 'settings.appearance.wallpaper.desktopVisibilityLabel'
+      : 'settings.appearance.wallpaper.visibilityLabel',
+  );
+  const blurLabel = t(
+    wallpaperId === 'none'
+      ? 'settings.appearance.wallpaper.desktopBlurLabel'
+      : 'settings.appearance.wallpaper.blurLabel',
+  );
 
   return (
     <SettingsCard>
@@ -273,7 +278,6 @@ export function WallpaperPickerCard({
                     const count = pickerIds.length;
                     const target = pickerIds[(next + count) % count];
                     buttons.current.get(target)?.focus();
-                    // An empty custom tile needs explicit activation to open the file picker.
                     if (target === FOLLOW_APP_TILE_ID) {
                       if (!isFollowingApp) followAppOption?.onSelect();
                     } else if (
@@ -316,8 +320,6 @@ export function WallpaperPickerCard({
                         className="pointer-events-none absolute inset-x-1.5 bottom-1.5 h-[3px] overflow-hidden rounded-full bg-[var(--surface-chip)]"
                       >
                         <span
-                          // Match the downloader's 200ms sampling window without restarting
-                          // an ease-in/out on every update. Keep byte precision in the fill.
                           className="absolute inset-0 origin-left bg-[var(--text-primary)] transition-transform duration-[var(--motion-base)] ease-linear motion-reduce:transition-none"
                           style={{ transform: `scaleX(${progressRatio})` }}
                         />
@@ -375,8 +377,6 @@ export function WallpaperPickerCard({
           })}
         </div>
 
-        {/* Radio descendants are presentational to assistive technology. Keep
-            semantic feedback outside the tile while its visible bar stays inside. */}
         {downloading && (
           <div
             id={feedbackId}
@@ -461,16 +461,19 @@ export function WallpaperPickerCard({
             />
           )}
 
-          {/* 滑块的名称和数值在同一行，不是设置行 */}
           <SettingsBlock className="flex flex-col gap-3">
-            <div className="flex items-center gap-3">
-              <span className="shrink-0 text-12 text-[var(--settings-section-sublabel)]">
-                {t(
-                  wallpaperId === 'none'
-                    ? 'settings.appearance.wallpaper.desktopVisibilityLabel'
-                    : 'settings.appearance.wallpaper.visibilityLabel',
-                )}
-              </span>
+            <TrackbarRow
+              label={visibilityLabel}
+              description={t(
+                desktopBlurSwitch
+                  ? 'settings.appearance.wallpaper.desktopVisibilityHintWindows'
+                  : wallpaperId === 'none'
+                    ? 'settings.appearance.wallpaper.desktopVisibilityHint'
+                    : 'settings.appearance.wallpaper.visibilityHint',
+              )}
+              descriptionId={visibilityHintId}
+              value={`${Math.round(visibility * 100)}%`}
+            >
               <Slider
                 data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
                 min={APPEARANCE_LIMITS.wallpaperVisibility.min}
@@ -485,70 +488,40 @@ export function WallpaperPickerCard({
                 }}
                 onPointerCancel={cancelVisibilityPreview}
                 onLostPointerCapture={cancelVisibilityPreview}
-                aria-label={t(
-                  wallpaperId === 'none'
-                    ? 'settings.appearance.wallpaper.desktopVisibilityLabel'
-                    : 'settings.appearance.wallpaper.visibilityLabel',
-                )}
+                aria-label={visibilityLabel}
                 aria-describedby={visibilityHintId}
               />
-              <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
-                {Math.round(visibility * 100)}%
-              </span>
-            </div>
-            <p id={visibilityHintId} className={SETTINGS_HINT}>
-              {t(
-                desktopBlurSwitch
-                  ? 'settings.appearance.wallpaper.desktopVisibilityHintWindows'
-                  : wallpaperId === 'none'
-                    ? 'settings.appearance.wallpaper.desktopVisibilityHint'
-                    : 'settings.appearance.wallpaper.visibilityHint',
-              )}
-            </p>
+            </TrackbarRow>
             {!desktopBlurSwitch && (
-              <>
-                <div className="flex items-center gap-3">
-                  <span className="shrink-0 text-12 text-[var(--settings-section-sublabel)]">
-                    {t(
-                      wallpaperId === 'none'
-                        ? 'settings.appearance.wallpaper.desktopBlurLabel'
-                        : 'settings.appearance.wallpaper.blurLabel',
-                    )}
-                  </span>
-                  <Slider
-                    data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
-                    min={APPEARANCE_LIMITS.wallpaperBlur.min}
-                    max={APPEARANCE_LIMITS.wallpaperBlur.max}
-                    step={APPEARANCE_LIMITS.wallpaperBlur.step}
-                    value={[wallpaperBlur ?? 0]}
-                    disabled={visibility === 0}
-                    onValueChange={([value]) => {
-                      if (typeof value === 'number') previewBlur(value);
-                    }}
-                    onValueCommit={([value]) => {
-                      if (typeof value === 'number') setBlur(value);
-                    }}
-                    onPointerCancel={cancelBlurPreview}
-                    onLostPointerCapture={cancelBlurPreview}
-                    aria-label={t(
-                      wallpaperId === 'none'
-                        ? 'settings.appearance.wallpaper.desktopBlurLabel'
-                        : 'settings.appearance.wallpaper.blurLabel',
-                    )}
-                    aria-describedby={blurHintId}
-                  />
-                  <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
-                    {wallpaperBlur ?? 0}
-                  </span>
-                </div>
-                <p id={blurHintId} className={SETTINGS_HINT}>
-                  {t(
-                    wallpaperId === 'none'
-                      ? 'settings.appearance.wallpaper.desktopBlurHint'
-                      : 'settings.appearance.wallpaper.blurHint',
-                  )}
-                </p>
-              </>
+              <TrackbarRow
+                label={blurLabel}
+                description={t(
+                  wallpaperId === 'none'
+                    ? 'settings.appearance.wallpaper.desktopBlurHint'
+                    : 'settings.appearance.wallpaper.blurHint',
+                )}
+                descriptionId={blurHintId}
+                value={wallpaperBlur ?? 0}
+              >
+                <Slider
+                  data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
+                  min={APPEARANCE_LIMITS.wallpaperBlur.min}
+                  max={APPEARANCE_LIMITS.wallpaperBlur.max}
+                  step={APPEARANCE_LIMITS.wallpaperBlur.step}
+                  value={[wallpaperBlur ?? 0]}
+                  disabled={visibility === 0}
+                  onValueChange={([value]) => {
+                    if (typeof value === 'number') previewBlur(value);
+                  }}
+                  onValueCommit={([value]) => {
+                    if (typeof value === 'number') setBlur(value);
+                  }}
+                  onPointerCancel={cancelBlurPreview}
+                  onLostPointerCapture={cancelBlurPreview}
+                  aria-label={blurLabel}
+                  aria-describedby={blurHintId}
+                />
+              </TrackbarRow>
             )}
           </SettingsBlock>
           {desktopBlurSwitch && (

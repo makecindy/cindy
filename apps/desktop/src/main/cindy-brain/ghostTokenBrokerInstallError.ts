@@ -8,7 +8,6 @@ export interface GhostTokenBrokerInstallError {
   reason: string;
 }
 
-/** Copy classification only; authorization remains owned by the caller. */
 export function ghostTokenBrokerInstallError(): GhostTokenBrokerInstallError {
   return {
     code: 'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED',

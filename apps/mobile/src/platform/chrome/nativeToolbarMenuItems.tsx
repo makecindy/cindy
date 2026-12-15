@@ -4,8 +4,6 @@ import type { NativePullDownAction } from './NativePullDownMenu';
 
 const filterReminderIcon = require('../../../assets/navigation/filter-reminder.png');
 
-// Return actual toolbar elements: Expo Router inspects their types before rendering.
-
 export function nativeToolbarMenuItems(actions: readonly NativePullDownAction[], onAction: (id: string) => void): ReactNode {
   return actions.map(action => action.subactions?.length ? (
     <Stack.Toolbar.Menu key={action.id} title={action.title} inline={action.displayInline}

@@ -34,7 +34,6 @@ function hostOf(url: string | undefined): string {
   }
 }
 
-/** 自定义供应商副标题:单 runtime 展示 host + runtime,多 runtime 直接展示实际支持的 agent。 */
 export function customProviderSubtitleForDisplay(
   provider: Pick<ProviderView, 'agents' | 'routing'>,
 ): string {

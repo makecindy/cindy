@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Keep the workflow and its stable verify check unconditional. Only the costly
-// three-OS matrix is selected by paths; unknown ranges must never silently skip.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -13,9 +11,6 @@ const INFRASTRUCTURE = new Set([
 ]);
 
 export function needsHostTests(files) {
-  // Host imports desktop modules, serves its renderer and uses workspace packages
-  // transitively. Keep those trees broad rather than maintaining a fragile import
-  // allowlist. Build/install/test scripts and dependency patches are inputs too.
   return files.some(file => INFRASTRUCTURE.has(file)
     || /^(?:apps\/(?:host|web|desktop|[^/]+-bin)\/|packages\/|scripts\/|patches\/)/.test(file));
 }
@@ -28,7 +23,6 @@ export function detectHostChanges({ eventName, event = {}, head, root = ROOT, gi
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head ?? '')) {
     throw new Error('Host CI requires complete event base/head commit SHAs');
   }
-  // Include both paths of a rename, including a deletion out of a relevant tree.
   const output = git('git', ['diff', '--name-only', '--no-renames', '-z', base, head, '--'], {
     cwd: root, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024,
   });

@@ -9,7 +9,6 @@ import { SettingsRow } from '@/components/ui/settings-rows';
 const key = (name: string) => `bots.groupChat.server.settings.notifications.${name}`;
 const modes = ['all', 'mentions', 'none'] as const;
 
-/** Personal preference, independent of group management or companion access. */
 export function ChatGroupNotificationSettings({ groupId, mode, inherited = false, disabled }: {
   groupId: string; mode: ChatGroupNotificationMode; inherited?: boolean; disabled: boolean;
 }) {
@@ -18,7 +17,6 @@ export function ChatGroupNotificationSettings({ groupId, mode, inherited = false
   const [error, setError] = useState(false);
   const saving = useRef(false);
   const mounted = useRef(false);
-  // The choice shows at once; a refreshed server value, or a failure, ends it.
   const [chosen, setChosen] = useState<ChatGroupNotificationMode | null>(null);
   const shown = chosen ?? mode;
   const shownInherited = chosen === null && inherited;

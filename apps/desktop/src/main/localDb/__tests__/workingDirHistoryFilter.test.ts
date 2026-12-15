@@ -148,7 +148,6 @@ describe('normalizeHistoryWorkingDir', () => {
   });
 });
 
-// Unit through the production reader: hiding affects the sidebar, not account history.
 it('enumerates hidden dialogue tasks with their visibility metadata', async () => {
   const db = useDb();
   insertSession(db, 'hidden-dialogue', '/tmp/dialogue', 1000);
@@ -158,8 +157,6 @@ it('enumerates hidden dialogue tasks with their visibility metadata', async () =
   expect(result.items).toEqual([expect.objectContaining({ id: 'hidden-dialogue', hiddenAt: 2000, workspaceKind: 'dialogue' })]);
 });
 
-// Unit, #9801 performance: the original one-profile fixture missed unbounded
-// directory/relationship materialization. Page each collection through the reader.
 it('pages hidden teammates and their persisted relationships without activating them', async () => {
   const db = useDb();
   db.exec(`CREATE TABLE bot_profiles (id TEXT, display_name TEXT, status TEXT, hidden_at INTEGER, updated_at INTEGER);
@@ -265,12 +262,9 @@ describe('listWorkdirsForHistory managed dialogue exclusion', () => {
   it('excludes app-managed dialogue workdirs from materialization but keeps explicit dirs', async () => {
     const db = useDb();
     insertSession(db, 'p1', '/repo/project', 1_000);
-    // app-managed dialogue 目录(mock userData=/tmp/xdt-test-user-data):无界增长源,必须被 SQL 侧排除
     insertSession(db, 'd1', '/tmp/xdt-test-user-data/dialogues/2026-07-04/d1', 2_000);
     insertSession(db, 'd2', '/tmp/xdt-test-user-data/dialogues/2026-07-04/d2', 3_000);
-    // dialogue 显式指定的真实目录不在 managed root 下,保留
     insertSession(db, 'd3', '/repo/dialogue-target', 4_000);
-    // 与 managed root 同前缀的相邻真实目录不能被误排(greptile P1)
     insertSession(db, 'p2', '/tmp/xdt-test-user-data/dialogues-project', 5_000);
 
     const page = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
@@ -288,8 +282,6 @@ describe('listWorkdirsForHistory managed dialogue exclusion', () => {
 describe('listWorkdirsForHistory cursor pagination', () => {
   it('pages without gaps or duplicates when lastSessionAt ties across mixed-case dirs', async () => {
     const db = useDb();
-    // 码元序: '/repo/B' < '/repo/C' < '/repo/a';localeCompare 会给出 a < B < C,
-    // 排序与游标过滤混用两种比较时 /repo/B 会在翻页时被跳过(greptile P1 repro)。
     const now = 5_000;
     insertSession(db, 's1', '/repo/a', now);
     insertSession(db, 's2', '/repo/B', now);

@@ -3,7 +3,6 @@
 }
 
 .cindy-make-history-layout {
-  /* Five 80px entries, four 4px gaps, and 16px list padding. */
   height: 432px;
   grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
 }

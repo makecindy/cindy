@@ -23,10 +23,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Behavioral JVM unit tests for Android incoming-share native persistence, intake,
- * security boundaries, cancellation/rollback, and localization.
- */
 class IncomingShareAndroidTest {
   private lateinit var tempRoot: File
 
@@ -60,8 +56,6 @@ class IncomingShareAndroidTest {
     tempRoot.deleteRecursively()
   }
 
-  // --- IncomingShareSlot tests ---
-
   @Test
   fun slotAssignsDistinctIdsAndMatchesExactBytesOnClear() {
     val slotPrefs = FakeSlotPreferences()
@@ -79,7 +73,6 @@ class IncomingShareAndroidTest {
     val secondObj = JSONObject(second)
     assertNotEquals(firstObj.getString("id"), secondObj.getString("id"))
 
-    // Clearing stale bytes must not clear the newer snapshot.
     assertFalse(slot.clear(first))
     assertEquals(second, slot.read(wait = false))
     assertTrue(slot.clear(second))
@@ -102,17 +95,14 @@ class IncomingShareAndroidTest {
       threw = true
     }
     assertTrue("discard must throw when slot clear fails", threw)
-    // Rejection tombstone must persist and suppress the old snapshot on read.
     assertEquals(first, rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
     assertNull(slot.read(wait = false))
 
-    // Once storage recovers, read clears the rejected snapshot and clears the tombstone.
     slotPrefs.failRemove = false
     assertNull(slot.read(wait = false))
     assertNull(slotPrefs.getString(IncomingShareSlot.KEY))
     assertNull(rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
 
-    // A subsequent share for the new account is accepted normally.
     val second = slot.write("""[{"type":"text","value":"account B share"}]""")
     assertEquals(second, slot.read(wait = false))
   }
@@ -124,7 +114,6 @@ class IncomingShareAndroidTest {
     val container = File(tempRoot, "uncreated-container")
     val slot = IncomingShareSlot(container, slotPrefs, rejectionPrefs)
 
-    // Pre-populate an unobserved slot from account A.
     val old = IncomingShareSlot.makeSnapshot("""[{"type":"text","value":"account A unobserved"}]""")
     slotPrefs.store[IncomingShareSlot.KEY] = old
 
@@ -132,12 +121,10 @@ class IncomingShareAndroidTest {
     assertFalse("rejectUnreadable must not touch container I/O", container.exists())
     assertEquals("", rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
 
-    // Even if clearing fails on first read, the sentinel pins old bytes and hides them.
     slotPrefs.failRemove = true
     assertNull(slot.read(wait = false))
     assertEquals(old, rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
 
-    // A different snapshot arriving later is NOT blocked by the pinned old bytes.
     val newer = IncomingShareSlot.makeSnapshot("""[{"type":"text","value":"account B fresh"}]""")
     slotPrefs.store[IncomingShareSlot.KEY] = newer
     slotPrefs.failRemove = false
@@ -162,18 +149,15 @@ class IncomingShareAndroidTest {
     assertTrue("discard must throw when slot clear fails", threw)
     assertEquals(shareA, rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
 
-    // Share B replaces A, then an account switch fails to read and writes the unknown-slot fence.
     slotPrefs.failRemove = false
     val shareB = slot.write("""[{"type":"text","value":"share B"}]""")
     slot.rejectUnreadable()
     assertEquals("", rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
 
-    // Delayed async completion for A must not overwrite or remove the newer unknown-slot fence.
     assertFalse(slot.completeDiscard(shareA, wait = true))
     assertEquals("", rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
     assertEquals(shareB, slotPrefs.getString(IncomingShareSlot.KEY))
 
-    // Next read under the new account rejects and clears B instead of exposing it.
     assertNull(slot.read(wait = false))
     assertNull(slotPrefs.getString(IncomingShareSlot.KEY))
     assertNull(rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
@@ -205,7 +189,6 @@ class IncomingShareAndroidTest {
     holderThread.start()
     assertTrue(entered.await(5, TimeUnit.SECONDS))
 
-    // Non-blocking read fails cleanly instead of throwing OverlappingFileLockException.
     var busyError: Throwable? = null
     try {
       slot.read(wait = false)
@@ -214,7 +197,6 @@ class IncomingShareAndroidTest {
     }
     assertTrue("Expected IOException when busy, got $busyError", busyError is IOException)
 
-    // Blocking read waits for the holder and reads the snapshot cleanly.
     val waiterThread = Thread {
       try {
         waitingReadResult.set(slot.read(wait = true))
@@ -230,8 +212,6 @@ class IncomingShareAndroidTest {
     assertNull("Blocking read should not throw", waitingReadError.get())
     assertEquals(snapshot, waitingReadResult.get())
   }
-
-  // --- IncomingShareIntake tests ---
 
   @Test
   fun intakeKeepsFileStreamEvenWhenIntentMimeIsTextPlainAndPreservesCaption() {
@@ -303,7 +283,6 @@ class IncomingShareAndroidTest {
     assertEquals("%PDF-2", File(success.createdDirs[1], "report.pdf").readText())
 
     val payloads = JSONArray(success.payloadsJson)
-    // Redundant extraText matching displayName must not be duplicated as composer text.
     assertEquals(2, payloads.length())
   }
 
@@ -377,7 +356,6 @@ class IncomingShareAndroidTest {
     )
 
     assertTrue(result is IntakeResult.Failed)
-    // All-or-nothing: the first item's copied directory must be removed.
     assertEquals(0, container.listFiles()?.size ?: 0)
   }
 
@@ -431,7 +409,6 @@ class IncomingShareAndroidTest {
       isPrivateFile = false,
       openStream = { ByteArrayInputStream(ByteArray(5)) },
     )
-    // Across two streams, the second must not write beyond the whole-share budget.
     val budgetResult = IncomingShareIntake.process(
       container, listOf(source, source), null, null,
       maxCopyBytes = 8,
@@ -513,7 +490,6 @@ class IncomingShareAndroidTest {
     )
     assertFalse(container.exists())
 
-    // Standalone URL produces url payload without any network access.
     val urlOnly = IncomingShareIntake.process(container, emptyList(), "https://example.invalid/article?id=1", null)
     assertTrue(urlOnly is IntakeResult.Success)
     val urlPayloads = JSONArray((urlOnly as IntakeResult.Success).payloadsJson)
@@ -521,7 +497,6 @@ class IncomingShareAndroidTest {
     assertEquals("text/uri-list", urlPayloads.getJSONObject(0).getString("mimeType"))
     assertEquals("https://example.invalid/article?id=1", urlPayloads.getJSONObject(0).getString("value"))
 
-    // Browser share with subject + URL preserves both like iOS Safari preprocessing.
     val titled = IncomingShareIntake.process(container, emptyList(), "https://example.invalid/article", "Article Title")
     assertTrue(titled is IntakeResult.Success)
     val titledPayloads = JSONArray((titled as IntakeResult.Success).payloadsJson)
@@ -538,8 +513,6 @@ class IncomingShareAndroidTest {
     val decoded = URLDecoder.decode(uri.removePrefix("file://"), "UTF-8")
     assertEquals(file.absolutePath, decoded)
   }
-
-  // --- IncomingShareStrings tests ---
 
   @Test
   fun stringsResolveChineseScriptsPortugueseAndFallbackToEnglish() {
@@ -564,7 +537,6 @@ class IncomingShareAndroidTest {
     assertNotNull(IncomingShareStrings.get(tables, Locale.SIMPLIFIED_CHINESE, "tooManyTitle"))
     assertEquals("Too many", IncomingShareStrings.get(tables, Locale.SIMPLIFIED_CHINESE, "tooManyTitle"))
 
-    // Verify ASSET_PATH matches the Gradle-copied asset path for plugins/incoming-share-strings.json.
     assertEquals("incoming-share/incoming-share-strings.json", IncomingShareStrings.ASSET_PATH)
     val repoStrings = File("../../../plugins/incoming-share-strings.json")
     if (repoStrings.isFile) {

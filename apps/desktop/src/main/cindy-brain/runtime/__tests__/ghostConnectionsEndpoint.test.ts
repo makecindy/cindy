@@ -1,17 +1,8 @@
-/**
- * ghostConnectionsEndpoint.test.ts — /connections 协议端点单测(纯函数直测,
- * 假体管理器与假体确认弹窗,零 Electron)。覆盖:GET 状态回查(零 token
- * 字节)、POST 添加(新地址过受信确认 / 拒绝 CONFIRM_DENIED / 同 host 更新
- * 不确认)、非法 host/token/label、LIMIT 与 VAULT_WRITE_FAILED、DELETE 幂等、
- * 设默认、未声明 key 404、方法不符 405。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { handleGhostConnectionsRequest, type GhostConnectionsEndpointManager } from '../ghostConnectionsEndpoint';
 import { GhostConnectionManager, type GhostConnectionsVault } from '../../ghostConnections';
 
-/** 内存保险库假体(与 ghostConnections.test 同款,tail 截真身规则)。 */
 function makeVault(): GhostConnectionsVault {
   const store = new Map<string, string>();
   const k = (g: string, key: string) => `${g} ${key}`;
@@ -136,7 +127,6 @@ describe('ghostConnectionsEndpoint · GET /connections', () => {
     expect(list[0]).toMatchObject({ key: 'gitlab', label: 'GitLab 实例', maxConnections: 2 });
     const conns = list[0].connections as Array<Record<string, unknown>>;
     expect(conns[0]).toMatchObject({ host: 'gitlab.example.com', label: '主库', isDefault: true, tail: '90ab' });
-    // 零 token 字节:响应文本里绝不能出现 token 明文。
     expect(out.body).not.toContain('glpat-1234567890ab');
   });
 
@@ -302,7 +292,6 @@ describe('ghostConnectionsEndpoint · DELETE / default / 404 兜底', () => {
     const del = await call({ method: 'DELETE', pathname: `/connections/gitlab/${r.connection.id}`, manager });
     expect(del.status).toBe(204);
     expect(manager.list(G, 'gitlab')).toHaveLength(0);
-    // 幂等:再删同 id 仍 204。
     expect((await call({ method: 'DELETE', pathname: `/connections/gitlab/${r.connection.id}`, manager })).status).toBe(204);
     expect((await call({ method: 'GET', pathname: `/connections/gitlab/${r.connection.id}`, manager })).status).toBe(405);
   });

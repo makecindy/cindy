@@ -1,7 +1,3 @@
-/**
- * deviceModelMetaCache 单测:命中 / inflight 去重 / 失败降级(不缓存、不抛)/ 空表收敛 null /
- * evict 代际作废 / clearAll。纯逻辑,node env。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -40,7 +36,7 @@ describe('deviceModelMetaCache', () => {
     expect(getCachedDeviceModelPricing('devA')).toEqual(PRICING);
 
     await expect(fetchDeviceModelPricing('devB', vi.fn().mockResolvedValue({}))).resolves.toBeNull();
-    expect(getCachedDeviceModelPricing('devB')).toBeNull(); // 空表也缓存(合法结果,无价可示)
+    expect(getCachedDeviceModelPricing('devB')).toBeNull();
   });
 
   it('key presence:present/absent 映射;失败 → undefined 且不缓存(下次重试)', async () => {
@@ -52,7 +48,6 @@ describe('deviceModelMetaCache', () => {
     const failing = vi.fn().mockRejectedValue(new Error('CHANNEL_NOT_ALLOWED'));
     await expect(fetchDeviceApiKeyStatus('devB', failing)).resolves.toBeUndefined();
     expect(getCachedDeviceApiKeyStatus('devB')).toBeUndefined();
-    // 失败未缓存 → 再次调用会重试。
     await expect(
       fetchDeviceApiKeyStatus('devB', vi.fn().mockResolvedValue({ present: false })),
     ).resolves.toBe('absent');

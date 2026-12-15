@@ -1,12 +1,7 @@
 import CoreGraphics
 import CoreVideo
 
-/// Keeps picture in picture on the desktop region the viewer was browsing.
-/// The inline layer draws the whole frame into the zoomed viewport rectangle;
-/// the system projection receives only the part visible through the view.
 enum RemoteDesktopPresentationCrop {
-  /// Visible part of the frame in normalized top-left coordinates, or nil
-  /// when the complete frame is on screen (fit, letterboxed or not yet laid out).
   static func visibleRegion(viewport: CGRect, bounds: CGRect) -> CGRect? {
     guard viewport.width > 0, viewport.height > 0, bounds.width > 0, bounds.height > 0,
           [viewport.minX, viewport.minY, viewport.width, viewport.height].allSatisfy({ $0.isFinite })
@@ -17,12 +12,10 @@ enum RemoteDesktopPresentationCrop {
                         y: (visible.minY - viewport.minY) / viewport.height,
                         width: visible.width / viewport.width,
                         height: visible.height / viewport.height)
-    // Sub-point layout rounding at fit is not a zoom.
     guard region.width < 0.995 || region.height < 0.995 else { return nil }
     return region
   }
 
-  /// Pixel rectangle aligned to 4:2:0 chroma samples, clamped to the frame.
   static func pixelRect(region: CGRect, width: Int, height: Int) -> CGRect? {
     guard width >= 2, height >= 2 else { return nil }
     func span(_ start: CGFloat, _ end: CGFloat, _ limit: Int) -> (Int, Int) {
@@ -39,8 +32,6 @@ enum RemoteDesktopPresentationCrop {
   }
 }
 
-/// Copies the visible region of a decoded NV12 frame into a pooled buffer.
-/// Plain row copies keep colors identical to the inline picture.
 final class RemoteDesktopPresentationCropper {
   private var pool: CVPixelBufferPool?
   private var poolSize = CGSize.zero
@@ -73,9 +64,6 @@ final class RemoteDesktopPresentationCropper {
       CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool)
     }
     guard let pool else { return nil }
-    // No allocation threshold: AVKit may retain several projected frames, and a
-    // refused buffer would fall back to the whole desktop for that frame. The
-    // pool recycles buffers once AVKit releases them.
     var output: CVPixelBuffer?
     guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &output) == kCVReturnSuccess,
           let output else { return nil }
@@ -83,8 +71,6 @@ final class RemoteDesktopPresentationCropper {
     defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
     CVPixelBufferLockBaseAddress(output, [])
     defer { CVPixelBufferUnlockBaseAddress(output, []) }
-    // Luma is one byte per pixel; interleaved chroma is two bytes per two
-    // pixels on half the rows, so the same byte offset x selects its column.
     for (plane, rows, firstRow) in [(0, height, y), (1, height / 2, y / 2)] {
       guard let from = CVPixelBufferGetBaseAddressOfPlane(source, plane),
             let to = CVPixelBufferGetBaseAddressOfPlane(output, plane) else { return nil }

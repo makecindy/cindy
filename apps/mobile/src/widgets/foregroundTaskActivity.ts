@@ -8,12 +8,30 @@ import {
 import type { AgentActivityState } from './agentActivity';
 
 type Status = AgentActivityState['status'];
+type OngoingStatus = 'attention' | 'running';
 const rank: Record<Status, number> = { attention: 0, completed: 1, error: 1, running: 2 };
+const ongoingRank: Record<OngoingStatus, number> = { attention: 0, running: 1 };
 const listeners = new Set<(device: string, value: unknown) => void>();
 
-/** No process-wide snapshot cache: a suspended or signed-out consumer owns no reports. */
 export function receiveHostTaskActivity(device: string, value: unknown) {
   for (const listener of listeners) listener(device, value);
+}
+
+function parseOngoingSelected(
+  candidate: unknown,
+  waitingCount: number,
+  runningCount: number,
+): ForegroundHostTaskActivity['ongoingSelected'] {
+  if (!candidate || typeof candidate !== 'object' || (!waitingCount && !runningCount)) return undefined;
+  const item = candidate as Record<string, unknown>;
+  if (
+    typeof item.sessionId !== 'string' || !item.sessionId || item.sessionId.length > 256
+    || typeof item.title !== 'string' || [...item.title].length > 100
+    || (item.status !== 'attention' && item.status !== 'running')
+  ) return undefined;
+  if (waitingCount > 0 && item.status !== 'attention') return undefined;
+  if (waitingCount === 0 && item.status !== 'running') return undefined;
+  return { sessionId: item.sessionId, title: item.title, status: item.status };
 }
 
 function parseReport(value: unknown): ForegroundHostTaskActivity | null {
@@ -28,11 +46,10 @@ function parseReport(value: unknown): ForegroundHostTaskActivity | null {
     || typeof selected.title !== 'string' || [...selected.title].length > 100
     || !Object.hasOwn(rank, selected.status)
     || rank[selected.status] !== (waitingCount ? 0 : unreadCount ? 1 : 2)) return null;
-  return report;
+  const ongoingSelected = parseOngoingSelected(report.ongoingSelected, waitingCount, runningCount);
+  return { ...report, ongoingSelected };
 }
 
-/** An optional, display-only field: a malformed companion falls back to the mascot
- * instead of discarding an otherwise valid host summary. */
 function parseCompanion(value: unknown, status: Status): HostTaskActivityCompanion | undefined {
   if (status === 'running' || !value || typeof value !== 'object') return undefined;
   const { hue, glyph, glyphIsInitial, imageJpeg } = value as Record<string, unknown>;
@@ -54,18 +71,15 @@ export interface ForegroundActivitySource {
 }
 
 let nextOwner = 0;
-/** Coalesce rapid same-status bursts across multiple hosts so ActivityKit/WidgetKit
- * is not woken every second while tasks churn in parallel; status transitions and
- * endings still publish immediately. */
 export const FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS = 2_500;
 
-/** One foreground/connection lifetime. Each host supplies the exact projection it uploads
- * for APNs. A list page, a failed read or a missing subscription is never a zero. */
 export function startForegroundTaskActivity(source: ForegroundActivitySource, options: {
   active(): boolean;
   labels: Record<Status, string>;
   staleDetail: string;
   url(device: string, session: string): string;
+  rootUrl?: string;
+  ongoingOnly?: boolean;
   write(state: AgentActivityState | null, observedAt: number): void;
 }) {
   const owner = 'live-activity-' + ++nextOwner;
@@ -97,25 +111,66 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     let runningCount = 0;
     let attentionCount = 0;
     let selected: (NonNullable<ForegroundHostTaskActivity['selected']> & { device: string }) | undefined;
+    let ongoingSelected: (NonNullable<ForegroundHostTaskActivity['ongoingSelected']> & { device: string; companion?: HostTaskActivityCompanion }) | undefined;
     for (const [device, peer] of peers) {
       if (source.getPresenceAvailability(device) === false || !peer.verified || !peer.report || peer.subscription == null
         || peer.subscription !== source.getSubscriptionIdentity?.(device, ['sessions'])) return;
-      const { waitingCount, unreadCount, runningCount: running, selected: top } = peer.report;
+      const { waitingCount, unreadCount, runningCount: running, selected: top, ongoingSelected: topOngoing } = peer.report;
       observedAt = Math.max(observedAt, peer.observedAt);
-      count += waitingCount + unreadCount + running;
+      count += options.ongoingOnly ? waitingCount + running : waitingCount + unreadCount + running;
       runningCount += running;
       attentionCount += waitingCount;
       if (top && (!selected || rank[top.status] < rank[selected.status])) selected = { ...top, device };
+      const ongoingCandidate = top && (top.status === 'attention' || top.status === 'running')
+        ? { sessionId: top.sessionId, title: top.title, status: top.status, companion: top.companion }
+        : topOngoing ?? null;
+      if (ongoingCandidate && (!ongoingSelected || ongoingRank[ongoingCandidate.status] < ongoingRank[ongoingSelected.status])) {
+        ongoingSelected = { ...ongoingCandidate, device };
+      }
     }
-    // An offline computer could still own the last task. Let the server decide when to end.
-    if (!selected && devices.some(device => !peers.has(device.deviceId))) return;
-    const companion = selected ? parseCompanion(selected.companion, selected.status) : undefined;
-    const state: AgentActivityState | null = selected ? {
-      status: selected.status, title: selected.title, detail: options.labels[selected.status],
-      count, runningCount, attentionCount, staleDetail: options.staleDetail,
-      url: options.url(selected.device, selected.sessionId),
-      ...(companion ? { companion } : {}),
-    } : null;
+    const hasSelected = options.ongoingOnly ? runningCount + attentionCount > 0 : Boolean(selected);
+    if (!hasSelected && devices.some(device => !peers.has(device.deviceId))) return;
+    let state: AgentActivityState | null;
+    if (options.ongoingOnly) {
+      if (runningCount + attentionCount === 0) {
+        state = null;
+      } else if (ongoingSelected) {
+        const companion = parseCompanion(ongoingSelected.companion, ongoingSelected.status);
+        state = {
+          status: ongoingSelected.status,
+          title: ongoingSelected.title,
+          detail: options.labels[ongoingSelected.status],
+          count,
+          runningCount,
+          attentionCount,
+          staleDetail: options.staleDetail,
+          url: options.url(ongoingSelected.device, ongoingSelected.sessionId),
+          labels: { attention: options.labels.attention, running: options.labels.running, stale: options.staleDetail },
+          ...(companion ? { companion } : {}),
+        };
+      } else {
+        const fallbackStatus: OngoingStatus = attentionCount > 0 ? 'attention' : 'running';
+        state = {
+          status: fallbackStatus,
+          title: options.labels[fallbackStatus],
+          detail: options.labels[fallbackStatus],
+          count,
+          runningCount,
+          attentionCount,
+          staleDetail: options.staleDetail,
+          url: options.rootUrl ?? '',
+          labels: { attention: options.labels.attention, running: options.labels.running, stale: options.staleDetail },
+        };
+      }
+    } else {
+      const companion = selected ? parseCompanion(selected.companion, selected.status) : undefined;
+      state = selected ? {
+        status: selected.status, title: selected.title, detail: options.labels[selected.status],
+        count, runningCount, attentionCount, staleDetail: options.staleDetail,
+        url: options.url(selected.device, selected.sessionId),
+        ...(companion ? { companion } : {}),
+      } : null;
+    }
     const key = JSON.stringify(state);
     if (key === previous) {
       clearCoalesceTimer();
@@ -166,7 +221,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         },
       });
       if (current()) receive(device, report, started);
-    } catch { /* An unsupported or unreachable peer leaves APNs in charge. */ }
+    } catch { }
   }
 
   listeners.add(receive);
@@ -181,16 +236,14 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       void (async () => {
         await source.subscribe(owner, deviceId, ['sessions']);
         await readPeer(deviceId, readGeneration);
-      })().catch(() => { /* An unsupported or unavailable computer leaves APNs in charge. */ });
+      })().catch(() => { });
     }
-  })().catch(() => { /* Unknown roster: preserve the account's existing activity. */ });
+  })().catch(() => { });
 
   let rechecking = false;
   return {
     async recheck() {
       if (!active() || rechecking || !peers.size) return;
-      // APNs can legitimately advance first. Re-read the existing links before writing;
-      // a conflict neither changes the account roster nor requires new subscriptions.
       rechecking = true;
       const generation = ++readGeneration;
       clearCoalesceTimer();

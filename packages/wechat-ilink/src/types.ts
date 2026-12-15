@@ -1,4 +1,3 @@
-/** Raw iLink wire constants mirrored from Tencent's public client. */
 export const MessageType = { NONE: 0, USER: 1, BOT: 2 } as const;
 export const MessageState = { NEW: 0, GENERATING: 1, FINISH: 2 } as const;
 export const MessageItemType = {
@@ -97,9 +96,7 @@ export interface WechatMediaRef {
   aesKeyBase64?: string;
   aesKeyHex?: string;
   fileName?: string;
-  /** Plaintext byte length when the wire format exposes it. */
   byteLength?: number;
-  /** AES-padded ciphertext byte length used by image/video send payloads. */
   encryptedByteLength?: number;
   voiceEncoding?: number;
   transcript?: string;

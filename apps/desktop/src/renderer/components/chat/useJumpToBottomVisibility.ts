@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export const SCROLL_DIRECTION_DEAD_ZONE_PX = 1;
 const JUMP_DOWN_IDLE_MS = 2000;
 
-/** Shared session/group policy: downwards in history, until idle, up or at the tail. */
 export function useJumpToBottomVisibility() {
   const [visible, setVisible] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);

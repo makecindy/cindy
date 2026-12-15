@@ -9,31 +9,6 @@ import {
 } from './PreviewChrome';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-/**
- * ModelLightbox
- * ---------------------------------------------------------------------------
- * Full-screen 3D model lightbox rendered via React Portal. Mirror of
- * VideoLightbox but drives `<model-viewer>` instead of `<video>`.
- *
- * Sources (discriminated union):
- *   - blob:  cindy-media GLB(意识 3D 链路产物),url 直接加载。
- *   - local: a model file already on disk (chat file-chip entry). The
- *     `xdt-file://` URL is built synchronously via toLocalFileUrl — no IPC,
- *     no poster (model-viewer shows its progress bar during parse).
- *
- * Failure semantics:
- *   - <model-viewer> load/parse failure ('error' event) → toast, lightbox
- *     stays open (poster/backdrop still visible, right-click menu still
- *     works). Without this listener a load failure looks like a frozen 2D
- *     image — the exact symptom of the 2026-06 scheme-privilege regression.
- *
- * Interaction parity with VideoLightbox:
- *   - Esc closes; click on overlay background closes; click on the model
- *     itself does NOT close (we need rotate/zoom gestures without dismissing)
- *   - Right-click → 打开模型 / 打开模型所在目录
- *   - Focus: FocusScope moves focus into the overlay on open, traps Tab
- *     inside, and returns focus to the pre-open element on unmount.
- */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -53,24 +28,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
-/** Where the model bytes come from — decides URL building and menu actions. */
 export type ModelLightboxSource =
   | {
-      /** cindy-media 媒体总仓里的 GLB(意识 3D 链路产物):字节已本地落库,
-       *  url 直接作为 <model-viewer src>(协议 supportFetchAPI 已开),不走
-       *  任何 IPC 懒下载。 */
       kind: 'blob';
-      /** cindy-media://blobs/<指纹>.glb */
       url: string;
-      /** Chat thumbnail src, shown as <model-viewer poster> during parse. */
       poster?: string;
     }
   | {
       kind: 'local';
-      /** Absolute path of a .glb/.gltf already on disk. (FBX is intentionally
-       *  NOT previewable in-app: model-viewer is glTF-only, and a hand-rolled
-       *  three.js FBX view renders Phong materials without IBL — misleadingly
-       *  different from the GLB look. FBX chips reveal in Finder instead.) */
       absPath: string;
     };
 
@@ -81,9 +46,6 @@ interface ModelLightboxProps {
   filename?: string;
 }
 
-// `<model-viewer>`(连同 three.js,约 1 MB)只在首次打开 3D 预览时加载,不进主窗口
-// 首屏。包加载后自行注册自定义元素;失败时清掉缓存,「重试」会再次调用 import()
-// (浏览器是否重新读取分包取决于其模块缓存;分包缺失本身属于安装损坏)。
 let modelViewerModule: Promise<unknown> | null = null;
 
 function loadModelViewer(): Promise<unknown> {
@@ -104,22 +66,17 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  // 元素注册前不渲染 <model-viewer>,属性始终按已定义元素的方式写入。
   const [viewerReady, setViewerReady] = useState(isModelViewerDefined);
   const isClosingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const lastMenuCloseAt = useRef(0);
-  // blob: cindy-media URL is directly loadable — no IPC.
-  // local: built synchronously — the file is already on disk.
   const [modelUrl] = useState<string | null>(
     source.kind === 'local' ? toLocalFileUrl(source.absPath) : source.url,
   );
   const modelViewerRef = useRef<HTMLElement | null>(null);
-  // FocusScope 挂载焦点的落点:overlay 根(tabIndex=-1 由 FocusScope 合入)。
   const overlayRef = useRef<HTMLDivElement | null>(null);
   useLightboxLayerPresence(trackPresence);
-  // "open" / "reveal" 正在执行时禁用菜单, 避免重复点击。Mirror ChatImageView。
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
   const zoomModel = (factor: number) => {
@@ -142,23 +99,16 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    // Esc 是键盘事件,会把 Chromium 切到键盘焦点模式 —— model-viewer shadow
-    // DOM 里的 .userInput 交互层(自带 outline-width:1px,light DOM 的全局
-    // outline:none 穿不进 shadow)会在 200ms 淡出期间闪出默认焦点框。开始
-    // 淡出前先把焦点 blur 掉,框就不会被画出来。
     (document.activeElement as HTMLElement | null)?.blur?.();
     setIsVisible(false);
     setTimeout(() => onCloseRef.current(), 200);
   }, []);
 
-  // Fade in
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Esc key — same gesture-suppression dance as Image/Video Lightbox so a
-  // recently-closed context menu doesn't also dismiss the lightbox.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
@@ -182,7 +132,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
 
-  // Scroll lock
   useEffect(() => {
     const container = document.querySelector(
       '[data-scroll-container]',
@@ -193,13 +142,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
     };
   }, []);
 
-  // <model-viewer> 加载/解析失败只派发 'error' 事件,UI 会一直停留在 poster
-  // 上——不监听就是"看起来像一张拖不动的静态图"的静默失败(历史上协议特权
-  // 丢失导致 fetch 被拒时正是这个表现)。失败时保留 lightbox(poster 仍可
-  // 看、右键"打开模型"仍可用),toast 告知即可,不自动关闭。
-  // 用 layout effect 在元素挂上的同一次提交里绑定:查看器代码异步就绪后,元素是在
-  // 非交互的更新里插入的,普通 effect 可能晚于绘制才执行,很快失败的加载(如 fetch
-  // 被拒)会在绑定前就派发 'error'。
   useLayoutEffect(() => {
     const el = modelViewerRef.current;
     if (!el) return;
@@ -210,8 +152,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
     return () => el.removeEventListener('error', onError);
   }, [retry, viewerReady]);
 
-  // 查看器代码本身加载失败(例如分包文件缺失)同样走失败提示,而不是一直转圈;
-  // 「重试」递增 retry 后重新加载。
   useEffect(() => {
     if (viewerReady) return;
     let cancelled = false;
@@ -233,9 +173,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
     setModelPending(action);
     try {
       if (source.kind === 'blob') {
-        // 媒体总仓 GLB:按 URL 解析本机文件。open 走系统默认应用(IPC 失败
-        // 以 throwIpcError 编码抛出,由外层 catch 统一 toast),reveal 走
-        // 文件管理器定位。
         if (action === 'open') {
           await window.electronAPI.openMediaWithDefaultApp({ url: source.url });
         } else {
@@ -259,8 +196,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
         }
       }
     } catch (err) {
-      // openMediaWithDefaultApp 走 throwIpcError 编码([CODE] message),按
-      // 规则 13 用 extractIpcError 解码后展示;非 IPC 错误回退 i18n 兜底文案。
       toast.error(
         extractIpcError(err)?.message ??
           (action === 'open'
@@ -274,12 +209,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   }
 
   const overlay = (
-    // FocusScope(trapped+loop):键盘打开后焦点进入弹窗并圈禁,Tab 不穿过被
-    // 遮挡的聊天控件。挂载焦点给 overlay 根(全局 outline:none 不闪全屏焦
-    // 点框),Tab 下一站是 backdrop 关闭按钮;卸载时 FocusScope 默认把焦点
-    // 还给打开前的元素(ChatImageView 键盘路径 = 预览触发器)。handleClose
-    // 里既有的 blur 仍保留——点进模型后 model-viewer shadow DOM 的焦点框
-    // 要在淡出前先灭掉。
     <>
     <PreviewScrim
       onClose={() => {
@@ -367,9 +296,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
             </>
           }
         />
-        {/* The model-viewer takes a fixed viewport-relative box so it has a
-          stable canvas size to render into. */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: right-click opens a pointer context menu for the model canvas. */}
       <div
         style={{
           width: 'min(calc(var(--preview-width) - 80px), 1024px)',
@@ -386,15 +312,9 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
         <model-viewer
             key={retry}
             ref={modelViewerRef}
-          // src is omitted until the lazy download resolves — model-viewer
-          // shows the poster (chat thumbnail) until then. Once src lands,
-          // it fetches via xdt-model:// (mivo) or xdt-file:// (local) and
-          // renders.
           {...(modelUrl ? { src: modelUrl } : {})}
           {...(poster ? { poster } : {})}
           alt={t('chat.media.modelPreviewAlt')}
-          // 带内嵌动画的 GLB(如 mivo animate_3d_model 绑定动作的产物)自动
-          // 播放第一条动画轨;静态模型无动画轨时该属性为 no-op。
           autoplay
           camera-controls
           interaction-prompt="none"
@@ -409,8 +329,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
           }}
         />
         ) : null}
-        {/* Small loading hint while the viewer code or the model URL is not ready.
-            model-viewer's built-in progress bar takes over once it renders with src. */}
         {modelUrl === null || (!viewerReady && !failed) ? (
           <div
             style={{

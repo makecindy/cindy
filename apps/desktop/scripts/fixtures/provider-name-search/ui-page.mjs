@@ -45,7 +45,6 @@ export default {
       assert.notEqual(styles.expected, styles.dialog, 'theme probe must distinguish popover and dialog surfaces');
       assert.equal(styles.background, styles.expected);
       assert.notEqual(styles.shadow, 'none', 'theme probe must provide a visible menu shadow');
-      // Tailwind may prepend transparent focus-ring layers to the menu shadow.
       assert.ok(styles.actualShadow.endsWith(styles.shadow), 'popover must retain the themed menu shadow');
       await ui.capture('theme-surface');
     }

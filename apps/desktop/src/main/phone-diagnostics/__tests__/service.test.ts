@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PhoneDiagnosticRequests } from '../service';
 
-// Unit: the new in-memory pending card is the real service used by the Host.
-// The interaction lifecycle rules require one card/task and target-bound receipts.
-// Existing input-handoff tests do not cover this nonblocking phone-only state.
 describe('phone diagnostic requests', () => {
   it('updates an outstanding request without replacing its upload identity', () => {
     const service = new PhoneDiagnosticRequests();

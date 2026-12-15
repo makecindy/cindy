@@ -1,7 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { MediaSpendArgs } from '../../client/tx/types.js';
 
-/** Self-contained: the inline worker also embeds this function. */
 export function recordMediaSpend(db: Database.Database, args: MediaSpendArgs) {
   const approximate = args.approximate === true;
   const kind = 'actual-cost' as const;
@@ -17,7 +16,6 @@ export function recordMediaSpend(db: Database.Database, args: MediaSpendArgs) {
       cost_amount = cost_amount + excluded.cost_amount, updated_at = excluded.updated_at,
       cost_is_approximate = cost_is_approximate OR excluded.cost_is_approximate`,
     ).run(day, amount, currency, now, approximate ? 1 : 0);
-    // Media has no chat tokens and must not be attributed to a guessed harness.
     db.prepare(
       `INSERT INTO daily_model_usage
       (day, agent_kind, model, cost_amount, cost_currency, updated_at, cost_is_approximate)
@@ -27,8 +25,6 @@ export function recordMediaSpend(db: Database.Database, args: MediaSpendArgs) {
       cost_is_approximate = cost_is_approximate OR excluded.cost_is_approximate`,
     ).run(day, model, amount, currency, now, approximate ? 1 : 0);
     if (!sessionId) return null;
-    // The submitting user row is the durable attribution, including tool-only
-    // runs. Never look up the latest user after the paid response has arrived.
     if (userClientId) {
       const row = db
         .prepare(
@@ -43,7 +39,6 @@ export function recordMediaSpend(db: Database.Database, args: MediaSpendArgs) {
             meta = parsed as Record<string, unknown>;
           }
         } catch {
-          /* legacy malformed metadata */
         }
         const costs = (Array.isArray(meta.mediaCosts) ? meta.mediaCosts : []).filter(
           (
@@ -79,8 +74,6 @@ export function recordMediaSpend(db: Database.Database, args: MediaSpendArgs) {
         );
         const origin = meta.origin as { kind?: string; runId?: string } | undefined;
         if (origin?.kind === 'scheduler' && typeof origin.runId === 'string') {
-          // Same message-ledger snapshot policy as runCostLedger: a direct
-          // snapshot excludes message costs; mixed snapshots already include them.
           db.prepare(
             `UPDATE schedule_runs SET
             cost_amount = CASE WHEN cost_attribution = 'direct' THEN cost_amount ELSE cost_amount + ? END,

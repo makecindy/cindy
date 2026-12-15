@@ -1,17 +1,4 @@
-// 使用 Side-by-Side 安装的 TypeScript 7 原生 Go 编译器（typescript-7/bin/tsc）执行
-// typecheck，并统一管理两项资源保护：
-//   1. Go 内存软上限（GOMEMLIMIT）与非 CI 本地并发核数（GOMAXPROCS），避免单个 Go
-//      编译器吃满全核或内存无界膨胀；
-//   2. 本机跨 worktree 并发槽位锁（os.tmpdir()/cindy-typecheck-locks），防止多个并行
-//      Agent 会话同时拉起 6~10 个 typecheck 把本机内存打满换页（CI 上默认关闭）。
-//
-// 环境变量覆写：
-//   - CINDY_TYPECHECK_CONCURRENCY: 本机并发槽位数（0 = 禁用锁；默认 ≥48 GiB 内存为 2，否则 1）
-//   - CINDY_TYPECHECK_MAX_PROCS:   本机非 CI 时的 GOMAXPROCS（默认向下取整半核，至少 2；用户显式设 GOMAXPROCS 时优先）
-//   - CINDY_TYPECHECK_MEM_LIMIT_MB: 覆盖 --mem-limit-mb 指定的 GOMEMLIMIT（用户显式设 GOMEMLIMIT 时优先）
-//
-// CLI 用法：
-//   node scripts/run-ts7-typecheck.mjs [--mem-limit-mb <MB>] [--label <名称>] [-- <tsc 参数...>]
+import { acquireLocalWorkBudget, isWorkBudgetCI } from './shared/local-work-budget.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -24,9 +11,7 @@ const DEFAULT_POLL_MS = 250;
 const HIGH_MEM_THRESHOLD_BYTES = 48 * 1024 ** 3;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
-export function isCiEnv(env = process.env) {
-  return env.CI === 'true' || env.GITHUB_ACTIONS === 'true';
-}
+export const isCiEnv = isWorkBudgetCI;
 
 function parseNonNegativeInt(raw) {
   if (raw === undefined || raw === '') return null;
@@ -62,7 +47,6 @@ export function buildTs7Env(
   baseEnv = process.env,
   { limitMb, cores = os.availableParallelism() } = {},
 ) {
-  // 继承来的 NODE_OPTIONS（CI 全局 8192）对 Go 二进制无意义，反而可能干扰 Node shim 启动。
   const env = { ...baseEnv, NODE_OPTIONS: '' };
   const memLimit = resolveGoMemLimit(baseEnv, limitMb);
   if (memLimit) env.GOMEMLIMIT = memLimit;
@@ -85,7 +69,6 @@ export function defaultIsPidAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM 说明进程存在但当前用户无权限发信号；ESRCH 说明进程已退出。
     return err?.code === 'EPERM';
   }
 }
@@ -179,7 +162,7 @@ export function acquireConcurrencySlot({
   }
 }
 
-export function runTs7Typecheck({
+export async function runTs7Typecheck({
   cwd = process.cwd(),
   tscArgs = [],
   limitMb,
@@ -196,7 +179,17 @@ export function runTs7Typecheck({
   const cleanup = () => slot.release();
   process.once('exit', cleanup);
 
+  let budget;
   try {
+    if (maxSlots > 0 && !tscArgs.some(arg => ['--watch', '-w'].includes(arg))) {
+      budget = await acquireLocalWorkBudget({
+        label: 'typecheck',
+        requested: parseNonNegativeInt(childEnv.GOMAXPROCS) || 1,
+        env,
+        onWait: () => console.error('[typecheck] 正在等待本机其他测试或编译释放并发额度…'),
+      });
+      if (!env.GOMAXPROCS && !env.CINDY_TYPECHECK_MAX_PROCS) childEnv.GOMAXPROCS = String(budget.workers);
+    }
     const run = spawnSync(process.execPath, [tsc, ...tscArgs], {
       cwd,
       encoding: 'utf8',
@@ -209,6 +202,7 @@ export function runTs7Typecheck({
   } finally {
     process.off('exit', cleanup);
     slot.release();
+    await budget?.release();
   }
 }
 
@@ -247,9 +241,9 @@ export function parseCliArgs(argv) {
   return { limitMb, label, tscArgs };
 }
 
-function main() {
+async function main() {
   const { limitMb, label, tscArgs } = parseCliArgs(process.argv.slice(2));
-  const run = runTs7Typecheck({ cwd: process.cwd(), tscArgs, limitMb, label });
+  const run = await runTs7Typecheck({ cwd: process.cwd(), tscArgs, limitMb, label });
   if (run.signal) {
     console.error(`[run-ts7-typecheck] ${label}: tsc 被信号 ${run.signal} 终止（OOM 时为 SIGKILL / SIGABRT）`);
     return 1;
@@ -258,5 +252,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

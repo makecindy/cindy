@@ -4,7 +4,6 @@ import {
 } from '@/platform/appForegroundState';
 import { BACKGROUND_STOP_GRACE_MS } from './backgroundConnection';
 
-/** Keep a live transport through interruptions. iOS may suspend JS before the timer runs. */
 export function observeTransportAppState(
   setAvailable: (available: boolean) => void,
   backgroundGraceMs = BACKGROUND_STOP_GRACE_MS,

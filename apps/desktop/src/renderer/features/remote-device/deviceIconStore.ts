@@ -1,13 +1,3 @@
-/**
- * deviceIconStore —— 账号级自定义设备图标持久化 + 官方云主机 ID 缓存。
- * ---------------------------------------------------------------------------
- * - 图标偏好按当前 dataOwnerId 隔离落盘到 localStorage（离线/本地模式走 'local'），
- *   跨窗口经 storage 事件实时同步，并监听 dataOwnerGeneration 切换账号自动换仓。
- * - 默认值（null / 未设置）：官方云主机显示 Cindy 图标，其余设备显示 OS 平台图标。
- * - 同时缓存账号已知的官方云主机 deviceId（由云主机列表 / CIS 目录写入），让侧栏
- *   设备下拉菜单在未打开设备管理器前也能即时识别官方云主机并展示 Cindy 图标。
- */
-
 import { useSyncExternalStore } from 'react';
 import { isCloudDeviceId } from '@cindy/device-link';
 import {
@@ -83,7 +73,6 @@ function writeIconMap(accountKey: string, map: IconMap): void {
       );
     }
   } catch {
-    // Storage unavailable or full: retain in-memory map for current session.
   }
 }
 
@@ -115,7 +104,6 @@ function writeCloudIds(accountKey: string, ids: readonly string[]): void {
       );
     }
   } catch {
-    // Storage unavailable or full: retain in-memory list for current session.
   }
 }
 
@@ -231,7 +219,6 @@ export function isKnownOfficialCloudDevice(
   return getCloudIdsForAccount(accountKey).includes(deviceId);
 }
 
-/** 订阅单台设备的自定义图标（未定制返回 null）。 */
 export function useDeviceCustomIcon(deviceId: string | null | undefined): DeviceCustomIcon | null {
   return useSyncExternalStore(
     subscribe,
@@ -243,7 +230,6 @@ export function useDeviceCustomIcon(deviceId: string | null | undefined): Device
   );
 }
 
-/** 订阅某台设备是否属于已知官方云主机（CIS 或云主机）。 */
 export function useIsOfficialCloudDevice(deviceId: string | null | undefined): boolean {
   return useSyncExternalStore(
     subscribe,
@@ -277,7 +263,6 @@ function getPreferences(): DeviceIconPreferences {
   return lastPreferences;
 }
 
-/** 当前账号的全部图标偏好（自定义图标 + 已知官方云主机），供同步给菜单栏面板。 */
 export function useDeviceIconPreferences(): DeviceIconPreferences {
   return useSyncExternalStore(subscribe, getPreferences, getPreferences);
 }

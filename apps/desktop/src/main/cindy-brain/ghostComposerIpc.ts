@@ -24,7 +24,6 @@ export function withGhostComposerHostRead(
   };
 }
 
-/** Read-only projection for same-account controllers and trusted local UI. */
 export function createGhostComposerListHandler(deps: {
   list: () => InstalledGhost[];
   disabledIds: (workingDir: string) => string[];

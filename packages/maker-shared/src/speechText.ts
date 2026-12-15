@@ -1,9 +1,5 @@
 import { Lexer, type Token, type Tokens } from 'marked';
 
-/** Parse unfinished Markdown as prose, keeping incomplete inline constructs out
- * of speech. The same projection is used at completion so closing a code fence
- * or link cannot make already queued text appear twice.
- */
 export function streamingSpeechText(markdown: string, complete: boolean): string {
   let held = false;
   const prose = (tokens: readonly Token[]): string =>
@@ -32,14 +28,13 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
           default: {
             if ('tokens' in token && token.tokens) {
               const text = prose(token.tokens);
+              if (token.type === 'del' && !token.raw.startsWith('~~')) return `~${text}~`;
               return ['paragraph', 'heading', 'blockquote'].includes(token.type)
                 ? `${text}\n`
                 : text;
             }
             let text = 'text' in token ? token.text : '';
             if (!complete && token.type === 'text') {
-              // Closed links/code are separate lexer tokens. A remaining opener may
-              // acquire a destination or fence later; do not read its temporary text.
               const opener = /(?<!\\)[[<`]/.exec(text);
               if (opener) {
                 text = text.slice(0, opener.index).replace(/!$/, '');
@@ -53,7 +48,7 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
       .join('');
   return prose(Lexer.lex(markdown))
     .replace(/https?:\/\/\S+/g, '')
-    .replace(/[`*_~]/g, '')
+    .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }

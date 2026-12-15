@@ -106,7 +106,6 @@ export function assertProtectedNotSemantic(
       throw new Error(`保护值 ${id} 的 family 标记错误`);
     }
     if (rule.mode === 'register-only') {
-      // Tier-3 singleton：只登记、不建模（治理合同 §3.2「保留原位」）。
       if (entry.category !== 'runtime-derived-or-protected') {
         throw new Error(
           `保护值 ${id} 分类应为 runtime-derived-or-protected，实际 ${entry.category}`,
@@ -119,8 +118,6 @@ export function assertProtectedNotSemantic(
         throw new Error(`保护值 ${id}（register-only）出现在 SEMANTIC_ROLES`);
       }
     } else {
-      // Tier-1 slot（semantic-modeled）：照常建模 + 保留 protected 元数据
-      // （治理合同 §3.2「名称与用途延续」；保护限制改值，不禁止迁移）。
       if (!entry.modeledAsSemantic) {
         throw new Error(
           `保护值 ${id}（semantic-modeled）必须进入 semantic 映射——DS-8 依赖新真相源生成它`,
@@ -135,12 +132,6 @@ export function assertProtectedNotSemantic(
   }
 }
 
-/**
- * 语义豁免色登记守卫（DESIGN.md §10 theme-invariant 族，治理合同 §3.2）：
- * 已进 semantic 建模的豁免色必须携带 exemption 元数据——DS-8 生成主题入口
- * 时据此区分「可覆写 semantic」与「必须保留原值的豁免族」。豁免色与
- * PROTECTED_IDS 不同：照常建模，只是带标记。
- */
 export function assertSemanticExemptionsRegistered(
   classification: ClassificationDocument,
 ): void {
@@ -184,10 +175,6 @@ export function assertSemanticMatchesSnapshot(
       `semantic 角色数 ${resolved.size} ≠ SEMANTIC_ROLES ${SEMANTIC_ROLE_IDS.size}`,
     );
   }
-  // 逐值一致在标准 DTCG 颜色对象层比较（语义等价），不在原始字符串层比较：
-  // 影子层 $value 是对象（如 {colorSpace:"hsl",components:[60,12.5,97]}），
-  // 快照是字符串（"60 12.5% 97%"）；两侧都过 toDtcgColorObject 后必须深度相等。
-  // hex 大小写（#417CDD vs #417cdd）不构成色值差异。
   for (const [id, value] of resolved) {
     const frozen = byId.get(id);
     if (!frozen) {
@@ -247,12 +234,6 @@ export interface StructureIssue {
 
 const COLOR_SPACES = ['srgb', 'hsl'] as const;
 
-/**
- * 各色彩空间分量的 DTCG 合法范围（W3C DTCG Color 模块的 Color Space 表）：
- * srgb 三通道 [0,1]；hsl 的 hue [0,360)（闭开区间——360 非法）、
- * saturation / lightness [0,100]。注意 hsl 不是 0–1（与 srgb 不同），
- * alpha 恒为 [0,1]。
- */
 const COLOR_SPACE_RANGES: Record<
   (typeof COLOR_SPACES)[number],
   Array<{ min: number; max: number; maxInclusive: boolean }>
@@ -315,9 +296,6 @@ export function validateDtcgSyntax(file: DtcgFile, fileName: string): StructureI
           message: `${fileName} 路径 ${path.join('.')} 含非法 token 名`,
         });
       }
-      // $type 只允许标准 DTCG 颜色类型。此前这里放行自定义的 "other"，
-      // 导致 12 个 HSL triplet 节点以非法类型落盘（Terrazzo 会静默丢弃，
-      // 见 build-layers.ts / dtcg.ts 的标准颜色对象迁移）。
       if (leaf.$type !== 'color') {
         issues.push({
           code: 'invalid-syntax',
@@ -391,7 +369,6 @@ export function validateAliasDirection(layers: BuiltLayers): StructureIssue[] {
   };
 
   for (const { path, leaf } of fileLeaves(layers.reference)) {
-    // reference 只能持有标准颜色对象字面量；alias 形态（`{…}` 字符串）违规。
     if (typeof leaf.$value === 'string' && parseAliasPath(leaf.$value)) {
       issues.push({
         code: 'alias-direction',
@@ -478,7 +455,6 @@ export function validateStructure(layers: BuiltLayers): StructureIssue[] {
   return [
     ...validateDtcgSyntax(layers.reference, 'reference'),
     ...validateDtcgSyntax(layers.semantic, 'semantic'),
-    // Component roles are optional: button states are derived at runtime and register-only (§3.4).
     ...(fileLeaves(layers.component).length ? validateDtcgSyntax(layers.component, 'component') : []),
     ...validateDualModes(layers.semantic),
     ...validateDualModes(layers.component),
@@ -501,24 +477,6 @@ function dependencyHits(pkgJson: Record<string, unknown>, rel: string): string[]
   return hits;
 }
 
-/**
- * 零运行时接线守卫必须拒绝所有合法的包导入与依赖入口，而不是只识别少数
- * 静态文本形态。逐一列出每种形态（模块 id 后允许子路径，如
- * '@cindy/design-tokens/package.json' 这类 subpath 消费同样算接线）：
- *  - from 子句：静态具名 / 默认 / 命名空间 / type-only import 与 re-export
- *    （`\s` 覆盖跨行变体，不要求以 import 开头，避免漏掉 export…from）；
- *  - import '<id>' 副作用导入；
- *  - import('<id>') 动态导入（可跨行）；
- *  - require('<id>') 与 TS import-equals（import x = require('<id>')）——
- *    含 `module.require('<id>')` 成员链形态（Node 真实加载 API）；
- *  - require.resolve('<id>') 运行期路径解析（readFileSync(require.resolve(…))
- *    是消费影子层的真实路径）；
- *  - import.meta.resolve('<id>') 运行期解析入口；
- *  - 绕过包 id、以相对路径直读包内源码 / 产物。
- * `(?<![\w$])` 只排除 myImport( 这类标识符连写；**不排除 `.` 前缀**——
- * `module.require('…')` 是真实加载 API 必须命中，foo.import( 这类自定义
- * 成员调用宁可误报（守卫拦截的是真接线，member-require 是合法接线形态）。
- */
 const IMPORT_ENTRY_PATTERNS: readonly RegExp[] = [
   /from\s*['"`]@cindy\/design-tokens(?:\/[^'"`\s]*)?['"`]/,
   /(?<![\w$])import\s*['"`]@cindy\/design-tokens(?:\/[^'"`\s]*)?['"`]/,
@@ -529,91 +487,19 @@ const IMPORT_ENTRY_PATTERNS: readonly RegExp[] = [
   /packages\/design-tokens\/(?:src|dist|build)\//,
 ];
 
-/**
- * 从源码文本中提取全部模块说明符（'…' / "…" / 无插值 `…` 模板字面量形式
- * 的 import / require / URL 目标），供按被扫描文件位置解析相对路径。覆盖
- * 七种语境：import-from / import() / require()（含 `module.require()` 等
- * 成员链上的真实 Node 加载 API）/ require.resolve()（运行期解析模块路径，
- * `readFileSync(require.resolve(…))` 是消费影子层的真实路径，review P2
- * 实锤）/ import.meta.resolve() / 裸 `import '…'` 副作用导入（后者无 from
- * 子句无括号，分支自身用 `(?=['"\`])` 前瞻定位引号、不吞引号，引号由共享
- * 后继 `['"\`]…['"\`]` 统一消费，`\s*` 覆盖换行形态）/ `new URL('…',
- * import.meta.url)`（直接文件读取——`readFileSync(new URL('…',
- * import.meta.url))` 同样消费影子层，review P1 实锤；按调用文件位置 resolve
- * 相对说明符，仓内 110 处既有用法都不指向 design-tokens、零误报）。
- * 模板字面量：无插值形态与普通引号同权重（`import(\`../../x\`)` 是有效
- * 运行时加载，review P1 实锤）；**带 `${…}` 插值的模板同样命中**——插值
- * 说明路径在运行期拼装，恰是零接线阶段不该出现的动态消费形态，按宁误报
- * 不漏放处理。
- * `(?<![\w$])` 只排除 myImport / myRequire 这类标识符连写；**不再排除
- * `.` 前缀**——`module.require('…')` 是 Node 真实加载 API（review P1
- * 实锤），foo.import( 这类自定义成员调用宁可误报也不漏放：守卫拦截的是
- * 「有人真接线」，member-require 恰是真实接线的合法形态。
- */
 const SPECIFIER_CONTEXT_RE =
   /(?:\bfrom\s*|(?<![\w$])import\s*\(\s*|(?<![\w$])require\s*\(\s*|(?<![\w$])require\s*\.\s*resolve\s*\(\s*|\bimport\.meta\.resolve\s*\(\s*|\bimport\.meta\.glob\s*\(\s*|\bnew\s+URL\s*\(\s*|(?<![\w$])import\s*(?=['"`]))['"`]([^'"`]+)['"`]/g;
 
-/**
- * fs API 路径参数语境（第八类）：`readFileSync('…'` / `readFile('…'` 等
- * 直接文件读取的**第一参数**。相对路径说明符按调用文件位置 resolve 后
- * 落进 packages/design-tokens/ 即命中（review P2 实锤：裸相对路径是最
- * 直接的绕过方式）。含 `node:fs/promises` 的异步 `open('…')`（返回
- * FileHandle 再 readFile——review P2 实锤）；`window.open('https://…')`
- * 这类 URL 参数不以 `.` 开头，天然过滤，仓内实测零误报。
- */
 const FS_API_PATH_CONTEXT_RE =
   /(?<![\w$])(?:readFileSync|readFile|writeFileSync|writeFile|appendFileSync|existsSync|statSync|openSync|open|copyFileSync|renameSync|rmSync|unlinkSync|createReadStream)\s*\(\s*['"`]([^'"`]+)['"`]/g;
 
-/**
- * 路径构造器语境（第九类）：`resolve(__dirname, '…')` / `join(here, '…')`
- * 等包装形态——仓内既有 fs 读取的主流写法（54 处实测）。
- * 重建**全部静态参数**（review P2 实锤：`join(__dirname, '..', '..',
- * 'design-tokens/…')` 分段拼接时只看第一个 `'..'` 会漏）——把调用内
- * 按序出现的字符串字面量拼成一个候选路径再按文件位置 resolve；非字符串
- * 参数（`__dirname` / 变量）在拼接中天然缺席（等价于从文件目录起算的
- * 相对段）。非相对拼接结果（如 `'、'` 这类 join 分隔符）不以 `.` 开头，
- * 天然过滤。
- */
 const PATH_CONSTRUCTOR_CALL_RE =
   /\b(?:resolve|join)\s*\(([^()]*)\)/g;
 const STATIC_STRING_ARG_RE = /['"`]([^'"`]+)['"`]/g;
 
-/**
- * 判断「无空白压缩后的最近输出」是否以 import / fs API / 路径构造器语境
- * 结尾。**所有分支共享末尾 `$` 锚定**（review P2 实锤：`\bfrom` / `\bimport`
- * 分支曾无锚定，源码先出现正常导入再写 `const hint = 'packages/design-tokens/…'`
- * 时，残留语境里的 import 字样让数据字符串被错误保留，裸路径模式随后误报
- * 接线、阻断 required unit workspace）。`$` 保证匹配的是紧邻当前开引号的
- * 调用语境。
- */
 const SPECIFIER_PREFIX_RE =
   /(?:\bfrom|\bimport\s*\(|\brequire\s*\(|\brequire\s*\.\s*resolve\s*\(|\bimport\.meta\.resolve\s*\(|\bimport\.meta\.glob\s*\(|\bnew\s+URL\s*\(|\bimport|(?:readFileSync|readFile|writeFileSync|writeFile|appendFileSync|existsSync|statSync|openSync|open|copyFileSync|renameSync|rmSync|unlinkSync|createReadStream)\s*\(|\b(?:resolve|join)\s*\([^()]*$)$/;
 
-/**
- * 剥除源码里的注释与「数据语境」字符串字面量，保留 import 说明符。
- *
- * 为什么需要：零接线守卫的两个检测通道都吃原始文本，注释或错误消息里
- * 出现完整 import 语句（如 `// import '@cindy/design-tokens';`）会被当成
- * 真实接线（review P1 实锤），无运行时接线的改动被 CI 阻断。
- *
- * 规则（轻量状态机，非完整 AST）：
- *  - `//…` 行注释与块注释（slash-star 形态）整体替换为空白（保留换行，
- *    行列结构不变）；
- *  - `'…'` / `"…"` / `` `…` `` 字符串：若开引号前的代码语境以 import
- *    结尾（from / import( / require( / import.meta.resolve( / import），
- *    说明这是模块说明符——**保留原文**；否则视为数据字符串，内容替换为
- *    空白（引号保留，长度不变）。
- *  - **语境判定不看长度窗口**：状态机维护「无空白压缩的最近输出」
- *    （lastCodeContext）——注释与空白产生的输出不推进它，代码字符才
- *    追加。任意长度的注释（如 >64 字符的 webpack 注释）都不会把 import(
- *    挤出语境（review P1 实锤：固定 64 字符窗口会让长注释后的说明符被
- *    误当数据清空）。
- *  - 模板字符串内的 `${…}` 不再细分——数据语境整体剥除，说明符语境
- *    （不会出现插值）整体保留，两个方向都不产生误报。
- *  - 正则字面量（`/…/`）不识别：其内容若含引号会被当字符串处理。这只在
- *    「漏放」方向出偏差（正则内容被清空 → 不命中），真实 import 语句不会
- *    写在正则字面量里，可接受。
- */
 export function stripCommentsAndDataStrings(source: string): string {
   const chunks: string[] = [];
   let i = 0;
@@ -624,7 +510,6 @@ export function stripCommentsAndDataStrings(source: string): string {
     if (end > plainStart) {
       const text = source.slice(plainStart, end);
       chunks.push(text);
-      // 压缩空白后并入语境：任意长空白折叠为一个空格，语境不设上限。
       lastCodeContext = (lastCodeContext + text.replace(/\s+/g, ' ')).slice(-256);
     }
   };
@@ -674,26 +559,11 @@ export function stripCommentsAndDataStrings(source: string): string {
   return chunks.join('');
 }
 
-/**
- * 相对路径直读检测：按被扫描文件的 repo 相对位置解析每个相对说明符，
- * 归一化后落在 packages/design-tokens/ 之内即命中。
- *
- * 为什么不能只靠 IMPORT_ENTRY_PATTERNS 的 `packages/design-tokens/…` 字面量：
- * 兄弟 workspace（如 packages/foo/src/a.ts 写 `../../design-tokens/src/…`）
- * 的相对说明符不含 `packages/` 段，正则漏检（review P1 实锤）；按文件位置
- * resolve 后无论 `../` 深度、兄弟包还是 apps 侧路径都能正确判定。
- */
 export function relativeSpecifierHitsDesignTokens(
   text: string,
   fileRel: string,
 ): boolean {
   const dir = posixDirname(fileRel);
-  // 剥除必须在提取之前：`import(/* c */ '…')` 这类合法注释隔断会让
-  // 关键字→引号的正则衔接在原始文本上断开（review P2 实锤），预扫直接
-  // 零命中、剥除层反而执行不到。剥除层按注释→空白替换，衔接恢复。
-  // 关键字 includes 预检覆盖全部语境字样（import/require/from、fs API
-  // 与路径构造器；open 单独列出——裸 `open('…')` 不含 File/Sync 字样），
-  // 任一命中才值得付剥除成本。
   if (
     !text.includes('import') &&
     !text.includes('require') &&
@@ -714,7 +584,6 @@ export function relativeSpecifierHitsDesignTokens(
   for (const match of codeOnly.matchAll(FS_API_PATH_CONTEXT_RE)) {
     specs.push(match[1]);
   }
-  // 路径构造器：重建调用内全部静态字符串参数（按序拼接为候选路径）。
   for (const call of codeOnly.matchAll(PATH_CONSTRUCTOR_CALL_RE)) {
     const args = call[1];
     const statics: string[] = [];
@@ -726,10 +595,6 @@ export function relativeSpecifierHitsDesignTokens(
     }
   }
   for (const spec of specs) {
-    // 说明符分隔符归一（review P2 实锤）：源码字符串里的 `\\` 是转义的
-    // 单反斜杠——Windows CJS 允许反斜杠路径（require('..\\..\\x')），
-    // posix join 不认。反斜杠统一替换为 / 再 resolve（仓内没有含反斜杠
-    // 字符的 POSIX 文件名，替换是安全近似）。
     const normalized = spec.replace(/\\+/g, '/');
     if (!normalized.startsWith('.')) continue;
     const resolved = posixNormalize(posixJoin(dir, normalized));
@@ -740,13 +605,7 @@ export function relativeSpecifierHitsDesignTokens(
   return false;
 }
 
-/** 一段源码文本是否含任何合法形态的包导入 / 依赖入口（供扫描与自证伪测试共用）。 */
 export function containsRuntimeImportOfDesignTokens(text: string): boolean {
-  // 剥除必须在检测之前（同 relativeSpecifierHitsDesignTokens 的理由）：
-  // 注释既会制造伪命中（注释掉的 import 语句），也会遮蔽真命中
-  // （import(/* c */ '…') 的注释隔断）——两个方向都由剥除层统一解决。
-  // 关键字 includes 预检让不含 import 语法痕迹的文件（多数资源型源码）
-  // 完全跳过剥除成本；剥除层只在确有 import/require/from 字样时启动。
   if (
     !text.includes('import') &&
     !text.includes('require') &&
@@ -778,13 +637,8 @@ export function findRuntimeImportsOfDesignTokens(repoRoot: string): string[] {
         hits.push(...dependencyHits(pkg, childRel));
         continue;
       }
-      // .mts/.cts 是有效的 Node/TypeScript 模块扩展（仓内 scripts/ 与
-      // tools/ 已使用），不扫它们会让相对路径消费在读取内容前就被跳过
-      // （review P2 实锤）。
       if (!/\.(ts|tsx|js|mjs|cjs|mts|cts)$/.test(entry.name)) continue;
       const text = readFileSync(childAbs, 'utf8');
-      // 双通道检测：包 id / 带前缀路径的静态形态 + 按本文件位置解析的相对
-      // 说明符（兄弟 workspace 的 `../../design-tokens/src/…` 只有后者能抓到）。
       if (
         containsRuntimeImportOfDesignTokens(text) ||
         relativeSpecifierHitsDesignTokens(text, childRel)

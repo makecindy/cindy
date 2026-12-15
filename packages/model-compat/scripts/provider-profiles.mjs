@@ -1,4 +1,3 @@
-/** Static extraction only. Never imports or executes an upstream registry or credential module. */
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -145,7 +144,6 @@ export function extractProviderProfiles(root) {
   const declaration = unwrap(variables(registry).get('PROVIDER_REGISTRY'));
   if (!declaration || !ts.isArrayLiteralExpression(declaration)) throw new Error('Upstream registry shape changed; review extractor.');
   const profiles = declaration.elements.map(element => {
-    // Resolve selected properties only, avoiding unrelated account, pricing, and model catalog data.
     const object = unwrap(element);
     if (!ts.isObjectLiteralExpression(object)) throw new Error('Upstream provider declaration shape changed.');
     const result = {};

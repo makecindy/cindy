@@ -1,4 +1,3 @@
-/** Additive envelope in the existing remote-desktop invoke channel. */
 export type RemoteCredentialRequest =
   | {
       op: "credential";

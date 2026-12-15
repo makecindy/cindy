@@ -31,7 +31,6 @@ function thinking(n: number, text: string): HistoryMessageSource {
   return { id: `m${n}`, clientId: `c${n}`, rowid: n, role: 'thinking', content: text, createdAt: at() };
 }
 
-/** Outline reads omit bodies like the real Host; every write bumps the DB-wide revision. */
 function host(source: HistoryMessageSource[], options: { failHydrate?: ReadonlySet<string> } = {}) {
   let writes = 0;
   const list = async (_sid: string, opts: { before?: string; after?: string; limit: number }) => {
@@ -42,8 +41,6 @@ function host(source: HistoryMessageSource[], options: { failHydrate?: ReadonlyS
   };
   const reader = createHistoryViewReader({
     list,
-    // Mirrors historyOutlineContent + historyOutlineContentStamp: bodies stay on disk,
-    // only grouping facts and a body stamp are read.
     outline: async (sid, opts) => (await list(sid, opts)).map((row) => {
       const body = typeof row.content === 'string' ? row.content : JSON.stringify(row.content);
       const stamped = { ...row, historyContentStamp: `${body.length}:${body.slice(-24)}` };
@@ -73,7 +70,6 @@ function host(source: HistoryMessageSource[], options: { failHydrate?: ReadonlyS
       source.push(...rows);
       writes += 1;
     },
-    /** In-place body rewrite, like a later full tool result or a background completion. */
     rewrite(id: string, content: unknown) {
       const row = source.find((value) => value.id === id)!;
       row.content = content;
@@ -115,10 +111,6 @@ describe('running work lines', () => {
     expect(shape.running.get(running.key)).toBe(running.summary.revision);
   });
 
-  // Basis: P4-1 (xdanger/cindy#118) — Host lines follow the shared slow-call rule. Gap: the Host
-  // reads only a bounded tail of rows, so a slow call older than that tail was never seen.
-  // Minimum: a still-running call followed by fifteen settled ones (beyond the first 24-row
-  // read) → the slow call, then the two newest settled calls. Tier: unit.
   it('keeps a slow running call that started before the scanned tail on the first line', async () => {
     const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
     let n = 2;
@@ -133,9 +125,6 @@ describe('running work lines', () => {
       .toEqual([['c1', 'running'], [`c${n - 4}`, 'done'], [`c${n - 2}`, 'done']]);
   });
 
-  // Basis: P4-1 previews are a display hint; the extra older row is optional. Gap: a failed
-  // hydration of that row used to discard the complete three-row tail. Minimum: the pending
-  // row cannot be read while fifteen settled calls still produce a preview. Tier: unit.
   it('keeps the complete tail when the older slow call cannot be hydrated', async () => {
     const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
     let n = 2;
@@ -168,7 +157,6 @@ describe('running work lines', () => {
     const first = await h.page();
     h.write(toolResult(4, 3, 'contents of a'), toolUse(5, 'Grep', { pattern: 'needle', path: '/repo' }));
     const second = await h.page();
-    // Completed items carry a DB-wide revision suffix that changed; their fingerprints must not.
     expect(second.shape.fingerprints).toEqual(first.shape.fingerprints);
     const key = historyWorkPatchKey(first.shape, second.shape);
     expect(key).toBe(second.page.items.at(-1)!.key);
@@ -236,7 +224,6 @@ describe('running work lines', () => {
         patchBytes += bytes(result.patch);
         delivered = result.shape;
       } else {
-        // The first activity opens a new group: the controller re-reads, as before.
         expect(step).toBe(0);
         const fresh = await h.page();
         patchBytes += bytes(fresh.page);
@@ -257,15 +244,12 @@ describe('running work lines', () => {
 
   it('measures the thinking line after the projection collapses whitespace, across chunks', () => {
     const delta = (text: string) => ({ sessionId: 'w', event: { type: 'thinking', data: { stage: 'delta', blockId: 'b', text } } });
-    // Leading whitespace is invisible: nothing to send yet, and it does not use up the line.
     expect(thinkingDeltaUpdatesWorkLine('w', delta(' '.repeat(160)))).toBe(false);
     expect(thinkingDeltaUpdatesWorkLine('w', delta('Now a useful thought'))).toBe(true);
-    // A run split across chunks still collapses to one space; slow output keeps updating.
     for (let n = 0; n < 20; n += 1) {
       expect(thinkingDeltaUpdatesWorkLine('w', delta('\n\n   '))).toBe(false);
       expect(thinkingDeltaUpdatesWorkLine('w', delta('word'))).toBe(true);
     }
-    // Once more than a line is known, further text cannot change what is shown.
     for (let n = 0; n < 20; n += 1) thinkingDeltaUpdatesWorkLine('w', delta(' more'));
     expect(thinkingDeltaUpdatesWorkLine('w', delta(' and more'))).toBe(false);
   });
@@ -277,7 +261,6 @@ describe('running work lines', () => {
     setHistoryWorkPageReader((sid, onShape) => h.reader.page(sid, undefined, true, { workLines: true, onShape }));
     const delivered = await h.page();
     expect(delivered.page.items.filter((item) => item.type === 'work')).toHaveLength(2);
-    // Only the completed group's tool result changes: its outline body is still empty.
     h.rewrite('m2', `summary\n${'full build log '.repeat(200)}`);
     expect((await buildHistoryWorkPatch('s', delivered.shape)).kind).toBe('refresh');
   });
@@ -299,11 +282,6 @@ describe('running work lines', () => {
   });
 });
 
-/**
- * history-view-delta-v1 contract, Host reader + messages:view encoding → JSON wire → the shared
- * client restore. A wrong `same` would show stale history; a wrong suffix swap would make every
- * controller re-read expanded details or reject work patches.
- */
 describe('history view delta', () => {
   afterEach(() => clearHistoryViewDeltas());
 
@@ -322,7 +300,6 @@ describe('history view delta', () => {
       return result;
     };
   }
-  /** Base-page keys named by `same` runs: each run is `{ from, count }` into the previous page. */
   let basePage: HistoryViewPage<HistoryMessageSource> | null = null;
   const sameKeys = (wire: { items: Array<{ type: string; from?: number; count?: number }> }) => wire.items
     .filter((item) => item.type === 'same')
@@ -345,12 +322,10 @@ describe('history view delta', () => {
       const item = page.items.find((value) => value.key === completed[1]);
       return item?.type === 'work' ? item.summary.revision : undefined;
     };
-    // The write changed every completed revision's suffix; the restore swaps it exactly.
     expect(revision(second.page)).not.toBe(revision(first.page));
     expect(second.sameKeys).toEqual(completed);
     expect(second.restored).toEqual(second.page);
 
-    // Only the completed group's tool result changes: its stamp must make it travel again.
     h.rewrite('m2', `summary\n${'full build log '.repeat(200)}`);
     const third = await read();
     expect(third.sameKeys).toEqual(completed.filter((key) => key !== completed[1]));
@@ -358,8 +333,6 @@ describe('history view delta', () => {
   });
 
   it('lets a prefetch page read without work lines serve as the base of the open view', async () => {
-    // The Host applies work lines only once the controller holds the task topic; a prefetch
-    // before that must still be usable, or the open view re-reads every body.
     const h = host([user(0), assistant(1, 'Earlier answer'), user(2), assistant(3, 'Done.')]);
     const cache = new HistoryViewDeltaCache();
     const read = async (workLines: boolean) => {

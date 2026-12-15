@@ -1,12 +1,6 @@
-/**
- * Pure Settings route mapping for setup-migration checklist items.
- * Kept separate from `checklistTargets.ts` (which imports `@/router`) so components inside
- * RouterProvider (like FirstRunGuide) and lightweight UI fixtures do not pull in the full router graph.
- */
 import { BUILTIN_SECRET_NAMES, type SetupMigrationChecklistItem } from '../../../shared/setupMigration';
 
 const BUILTIN_KEY_TABS: Record<string, string> = {
-  // Brave, Tavily and Mivo keys now live inside their plugins (cindy-web-search / xd-mivo).
   brave: 'ghosts',
   tavily: 'ghosts',
   mivo: 'ghosts',
@@ -58,12 +52,10 @@ export function checklistRoute(item: SetupMigrationChecklistItem): string {
       return '/settings?tab=remote-control';
     case 'ssh':
     case 'ssh-host':
-      // Expand the SSH collapsible subsection on arrival instead of leaving it collapsed below the fold.
       return '/settings?tab=remote-control&section=remoteControl.ssh';
     default:
       return '/settings';
   }
 }
 
-/** Display names for presence-only hints; ids come from the other computer. */
 export const BUILTIN_KEY_NAMES: Readonly<Record<string, string>> = BUILTIN_SECRET_NAMES;

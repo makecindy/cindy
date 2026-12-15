@@ -8,7 +8,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import { archivesWithoutWorktreeNotice, resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
 import { readBindingActionState } from './sessionBindingAction';
@@ -32,7 +32,7 @@ export function useSessionHardwareTaskActions({
   const { t } = useTranslation();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction } = useSessionLifecycleActions();
-  const { runningSessionIds } = useSessionRunningStatus(session?.id);
+  const { runningSessionIds } = useSessionRunningStatus(session?.id, { registerViewed: false });
   const sessionId = session?.id ?? null;
   const pinnedAt = session?.pinnedAt ?? null;
   const deviceLinkDeviceId = session?.deviceLinkDeviceId;
@@ -83,10 +83,9 @@ export function useSessionHardwareTaskActions({
           (await loadActiveBoundSchedules([
             { id: sessionId, deviceLinkDeviceId, orcaRole },
           ])).get(sessionId) ?? [];
-        // 远程列表先乐观换桶；确认前保留详情，取消后恢复行。
         const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
         if (!isCurrent()) return false;
-        return preflight === 'clean' && boundSchedules.length === 0
+        return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
           : confirmTaskArchive(preflight, boundSchedules);
       },

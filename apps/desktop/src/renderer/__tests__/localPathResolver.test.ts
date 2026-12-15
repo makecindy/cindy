@@ -1,14 +1,3 @@
-/**
- * localPathResolver.test.ts
- * ---------------------------------------------------------------------------
- * Pure-function unit tests for the markdown link / @-chip ref resolver shared
- * by MarkdownRenderer (F1) and UserMessage (F2).
- *
- * Covers the 22 baseline cases enumerated in the tech spec
- * (text-lightbox-trigger-extension-frontend.md M1 table) plus a small set of
- * defensive edge cases (trailing-slash cwd, double-slash, unicode filenames).
- */
-
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import fc from 'fast-check';
 import fs from 'node:fs';
@@ -102,12 +91,9 @@ describe('classifyMarkdownHref', () => {
   });
 
   it('returns model-local for .gltf — model check must beat the text fallback', () => {
-    // .gltf 底层是 JSON;若 model 分支排在 text 判定之后会被 'text-local' 抢走。
     expect(classifyMarkdownHref('/abs/scene.gltf')).toBe('model-local');
   });
 
-  // Trailing-separator paths classify as 'directory' so the renderer can
-  // skip TextLightbox / ImageLightbox routing for folder refs.
   it('returns directory for relative folder path with trailing slash', () => {
     expect(classifyMarkdownHref('src/components/')).toBe('directory');
     expect(classifyMarkdownHref('./docs/')).toBe('directory');
@@ -129,10 +115,6 @@ describe('classifyMarkdownHref', () => {
     expect(classifyMarkdownHref('file:///C:/Users/')).toBe('directory');
   });
 
-  // Regression: in-document anchors and our internal deep-link schemes
-  // must NOT classify as a local-file kind. classifyMarkdownLinkTarget already
-  // peels these off upstream, so this is defensive — it keeps classifyMarkdownHref
-  // correct in isolation and guards any direct caller.
   it('returns external for xdt-maker://session deep link (does not enter local branch)', () => {
     expect(
       classifyMarkdownHref('xdt-maker://session/123e4567-e89b-12d3-a456-426614174000'),
@@ -145,8 +127,6 @@ describe('classifyMarkdownHref', () => {
   });
 
   it('returns external for in-document anchors, including dotted ones', () => {
-    // Plain `#heading` never tripped HAS_EXT_RE, but `#v1.2` ends in `.2` and
-    // would have misclassified as text-local before the `#` guard.
     expect(classifyMarkdownHref('#section')).toBe('external');
     expect(classifyMarkdownHref('#v1.2')).toBe('external');
   });
@@ -176,8 +156,6 @@ describe('looksLikeDirectoryPath', () => {
 });
 
 describe('resolveLocalPath', () => {
-  // Directory classification removes the trailing slash: /E:/ reaches the
-  // resolver as /E:. It must remain a drive root, never drive-relative E:.
   it.each([
     ['C:/repo', 'E:/'],
     ['/home/user', '/E:'],
@@ -189,8 +167,6 @@ describe('resolveLocalPath', () => {
     }
   });
 
-  // Regression: authored Markdown links such as [source](/E:/demo) must use
-  // the file owner's Windows path semantics, including in remote sessions.
   it.each([
     ['E:/repo', '/E:/demo', 'E:/demo'],
     ['C:\\repo', '/E:\\demo\\a.ts', 'E:\\demo\\a.ts'],
@@ -201,7 +177,6 @@ describe('resolveLocalPath', () => {
     ['C:/repo', '/home/a.ts', '/home/a.ts'],
     ['C:/repo', '//server/share/a.ts', '//server/share/a.ts'],
     ['C:/repo', '//E:/demo', '//E:/demo'],
-    // 小写盘符同规则(#8726 实例里模型实际写的是 /d:/…)
     ['C:/repo', '/d:/docs/app.tsx', 'd:/docs/app.tsx'],
   ])('resolves %s + %s without changing other path identities', (cwd, href, expected) => {
     expect(resolveLocalPath(href, cwd)).toBe(expected);
@@ -232,17 +207,12 @@ describe('resolveLocalPath', () => {
   });
 
   it('decodes percent-encoded segments inside file:// URL', () => {
-    // Sanity: encoded space/Chinese/etc round-trips back through decodeURIComponent
     expect(resolveLocalPath('file:///abs/with%20space.png', '/cwd')).toBe(
       '/abs/with space.png',
     );
   });
 
   it('keeps raw path when file:// URL has an invalid percent sequence', () => {
-    // Literal `%` in filenames ("100%完成.md", "%APPDATA%") is not a valid
-    // escape — a bare decodeURIComponent throws URIError. Remote sessions
-    // resolve chat hrefs synchronously during render, so a throw here used to
-    // crash the whole route (react-router "URI malformed" error page).
     expect(resolveLocalPath('file:///abs/100%done.md', '/cwd')).toBe('/abs/100%done.md');
     expect(resolveLocalPath('file:///C:/x/%APPDATA%/a.txt', '/cwd')).toBe('C:/x/%APPDATA%/a.txt');
   });
@@ -256,11 +226,6 @@ describe('resolveLocalPath', () => {
     expect(resolveLocalPath('\\\\server\\share\\a.ts', 'C:\\proj')).toBe('\\\\server\\share\\a.ts');
   });
 
-  // A file URL's host names another machine. It used to be stripped to the
-  // relative `nas/share/x.pdf`, which main joined onto the task folder and
-  // suffix-searched the workspace for. localhost and the malformed
-  // file://C:/ spelling keep naming a local path (localhost never a share). Hosts `.`/`..`/`?` (even
-  // escaped) keep the relative pre-UNC text instead of a \\.\ or \\?\ device path.
   it.each([
     ['file://nas/share/x.pdf', 'C:\\proj', '\\\\nas\\share\\x.pdf'],
     ['file:////nas/share/x.pdf', 'C:/proj', '\\\\nas\\share\\x.pdf'],
@@ -269,16 +234,12 @@ describe('resolveLocalPath', () => {
     ['file://a%2Fb/share/x.pdf', 'C:\\proj', '\\\\a%2Fb\\share\\x.pdf'],
     ['file://localhost/C:/x.png', 'C:\\proj', 'C:/x.png'],
     ['file://LocalHost/abs/x.png', '/cwd', '/abs/x.png'],
-    // localhost cannot name a share: extra leading separators stay a local path, not //nas.
     ['file://localhost//nas/share/x.png', 'C:\\proj', '/nas/share/x.png'],
     ['file://localhost/\\nas\\share\\x.png', 'C:\\proj', '/nas\\share\\x.png'],
     ['file://C:/x.png', 'C:\\proj', 'C:/x.png'],
-    // Windows 盘符带多余前导斜杠(如 `file:////C:/...`)绝不可能是 UNC 主机名(主机名不能含 `:`),
-    // 旧逻辑只剥 1 个 `/` 导致被误判成 `\\C:\...` 共享并跳过解析。最小失败输入：`file:////C:/proj/server.ts`。
     ['file:////C:/proj/server.ts', 'C:\\proj', 'C:/proj/server.ts'],
     ['file://///d:/proj/server.ts', 'C:\\proj', 'd:/proj/server.ts'],
     ['file:////C:', 'C:\\proj', 'C:/'],
-    // POSIX 宿主下 `file:////C:/...` 表示绝对路径 `//C:/...`,不能剥成相对路径 `C:/...` 触发 workspace 拼接/BFS。
     ['file:////C:/proj/server.ts', '/repo', '//C:/proj/server.ts'],
     ['file:////C:', '/repo', '//C:'],
     ['file://./docs/a.md', 'C:\\proj', './docs/a.md'],
@@ -292,11 +253,6 @@ describe('resolveToolFilePath (agent tool-input path absolutizer)', () => {
   it('preserves literal absolute tool paths instead of applying Markdown drive compatibility', () => {
     expect(resolveToolFilePath('/E:/demo/a.ts', 'E:/repo')).toBe('/E:/demo/a.ts');
   });
-
-  // Regression: a model (e.g. Kimi K3) may emit a RELATIVE Read file_path;
-  // the runtime resolves it against the session cwd and the Read succeeds,
-  // but the preview/reveal IPCs require absolute paths — the chip click used
-  // to fail with "Path must be absolute".
 
   it('joins a relative tool path onto a Windows workingDir', () => {
     expect(
@@ -329,8 +285,6 @@ describe('resolveToolFilePath (agent tool-input path absolutizer)', () => {
 });
 
 describe('resolveLocalPathSmart', () => {
-  // #7303: an explicit retry must reach the host's refresh option, not just
-  // bypass this module's render cache (the real cache regression lives in main).
   it('passes explicit refresh through the existing resolution IPC', async () => {
     const resolvePath = vi.fn().mockResolvedValue({ status: 'none', candidates: [] });
     vi.stubGlobal('window', { electronAPI: { resolvePath } });
@@ -361,8 +315,6 @@ describe('file URL decoding across renderer and main', () => {
     _clearSmartResolveCache();
   });
 
-  // Real production lookup, including host allow-list checks. Windows CI
-  // exercises the malformed /C:/ spelling; POSIX keeps native paths intact.
   it('resolves slash-prefixed drive directories in direct and batched lookups without bypassing permissions', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-drive-link-'));
     const target = path.join(root, 'source');
@@ -397,7 +349,6 @@ describe('file URL decoding across renderer and main', () => {
           expect(path.normalize(candidate)).toBe(target);
         }
       }
-      // Stat the actual drive root on Windows; no files are created there.
       if (process.platform === 'win32') {
         allowed = true;
         const driveRoot = path.parse(root).root;
@@ -424,11 +375,6 @@ describe('file URL decoding across renderer and main', () => {
     }
   });
 
-  // A file://host link must never reach the workspace join / suffix BFS. A
-  // POSIX owner cannot open a UNC share, so it is not found — even when the
-  // task folder has a same-named host/share/... file (which used to open).
-  // Windows owners stat the UNC path itself (a network lookup), so this
-  // fixture runs on POSIX CI only.
   it.skipIf(process.platform === 'win32')(
     'does not open a same-named workspace file for a file://host link',
     async () => {
@@ -454,9 +400,6 @@ describe('file URL decoding across renderer and main', () => {
     },
   );
 
-  // Rendering must not contact a host named in message content (on Windows main
-  // would stat \\nas\share, i.e. SMB + NTLM): render-time lookups and their
-  // re-checks answer without IPC; an explicit open still asks main.
   it.each(['file://nas/share/x.pdf', 'file:////nas/share/x.pdf', 'file:///\\nas/share/x.pdf'])('looks up shared URL %s in main only on an explicit open', async (href) => {
     const resolvePath = vi.fn().mockResolvedValue({ status: 'none', candidates: [] });
     const resolvePathBatch = vi.fn().mockResolvedValue({});
@@ -472,8 +415,6 @@ describe('file URL decoding across renderer and main', () => {
     expect(resolvePath).toHaveBeenCalledWith({ href: absPath, workingDir: 'C:\\proj', refresh: true });
   });
 
-  // 四斜杠 Windows 盘符链接(`file:////C:/...`)必须走正常渲染期批量解析,不能被 isFileUrlHostHref
-  // 当成 SMB 共享拦截掉。生产入口：resolveLocalPathSmartCached。最小失败输入：`file:////C:/proj/server.ts`。tier：unit。
   it('resolves four-slash Windows drive file URLs in render-time batch lookup instead of treating them as UNC shares', async () => {
     const resolvePathBatch = vi.fn().mockResolvedValue({
       'C:/proj/server.ts': { status: 'unique', candidates: ['C:\\proj\\server.ts'], kind: 'file' },
@@ -491,7 +432,6 @@ describe('file URL decoding across renderer and main', () => {
     });
   });
 
-  // F3: both IPC paths reach the production host decoder after file URL conversion.
   it.each([
     ['file:///C:/project/a%2520b.pdf', 'C:/project/a%20b.pdf'],
     ['file:///project/a%2520b.pdf', '/project/a%20b.pdf'],
@@ -567,8 +507,6 @@ describe('resolveLocalPathSmartCached + peekResolveLocalPathSmart (renderer cach
       status: 'unique',
       absPath: 'C:\\repo\\apps\\desktop\\src\\App.tsx',
     });
-    // The synchronous peek now returns that same result — this is what lets a
-    // re-mounted reference paint its chip on the first render with no flash.
     expect(peekResolveLocalPathSmart('src/App.tsx', 'C:\\repo')).toEqual(first);
 
     const second = await resolveLocalPathSmartCached('src/App.tsx', 'C:\\repo');
@@ -577,8 +515,6 @@ describe('resolveLocalPathSmartCached + peekResolveLocalPathSmart (renderer cach
   });
 
   it('batches different hrefs in one workingDir into a single resolvePathBatch IPC', async () => {
-    // The whole point of the scheduler: one session switch mounts many refs,
-    // but they collapse into ONE main-process walk.
     const resolvePathBatch = vi
       .fn()
       .mockImplementation(({ hrefs, workingDir }: { hrefs: string[]; workingDir: string }) =>
@@ -651,7 +587,6 @@ describe('resolveLocalPathSmartCached + peekResolveLocalPathSmart (renderer cach
     ]);
     expect(a).toEqual({ status: 'unique', absPath: '/a/x.ts' });
     expect(b).toEqual({ status: 'unique', absPath: '/b/x.ts' });
-    // One batch per workingDir.
     expect(resolvePathBatch).toHaveBeenCalledTimes(2);
   });
 
@@ -661,8 +596,6 @@ describe('resolveLocalPathSmartCached + peekResolveLocalPathSmart (renderer cach
     expect(r).toEqual({ status: 'none', fallbackAbsPath: '/repo/src/x.ts' });
   });
 
-  // 否定重查还没返回时，这条结论被缓存容量（500 条）挤掉：同路径的普通查找要加入这次重查，
-  // 不能再发一个不带 revalidateNegative 的查找，让两个结果互相覆盖。
   it('joins a negative re-check in flight after the cache dropped the entry', async () => {
     let answer!: (raw: Record<string, unknown>) => void;
     const resolvePathBatch = vi.fn(
@@ -731,7 +664,6 @@ describe('resolveKnownLocalFileHref', () => {
 });
 
 describe('looksLikeFilePath (inline-code path detector)', () => {
-  // ---- POSITIVES ----
   it('matches Windows absolute path with backslash', () => {
     expect(looksLikeFilePath('E:\\AIWork\\claude-use\\20mb_file.txt')).toBe(true);
     expect(looksLikeFilePath('C:\\Users\\me\\foo.tsx')).toBe(true);
@@ -758,15 +690,12 @@ describe('looksLikeFilePath (inline-code path detector)', () => {
     expect(looksLikeFilePath('src\\App.tsx')).toBe(true);
   });
 
-  // ---- NEGATIVES (the whole reason this exists) ----
   it('rejects identifiers with no separator and no extension', () => {
     expect(looksLikeFilePath('useState')).toBe(false);
     expect(looksLikeFilePath('hello')).toBe(false);
   });
 
   it('rejects bare filename with extension but no separator', () => {
-    // Intentional: too ambiguous — there could be many `package.json` in a
-    // workspace. Caller can wrap in markdown link syntax for explicit intent.
     expect(looksLikeFilePath('package.json')).toBe(false);
     expect(looksLikeFilePath('App.tsx')).toBe(false);
   });
@@ -785,8 +714,6 @@ describe('looksLikeFilePath (inline-code path detector)', () => {
   });
 
   it('rejects POSIX absolute paths without file extension', () => {
-    // /etc, /dev/null etc. are unix paths but not previewable text files in
-    // the chat-message context — keep the false-positive surface tight.
     expect(looksLikeFilePath('/etc')).toBe(false);
     expect(looksLikeFilePath('/dev/null')).toBe(false);
     expect(looksLikeFilePath('/usr/local/bin')).toBe(false);
@@ -805,16 +732,11 @@ describe('looksLikeFilePath (inline-code path detector)', () => {
   });
 
   it('matches image paths too — caller decides routing via classifyMarkdownHref', () => {
-    // looksLikeFilePath is a pure path-shape predicate; the image vs text
-    // routing happens downstream so paths like `./logo.png` still light up.
     expect(looksLikeFilePath('./logo.png')).toBe(true);
     expect(looksLikeFilePath('C:\\images\\hero.jpg')).toBe(true);
   });
 
   it('rejects directory shapes (trailing separator)', () => {
-    // Folder refs are not file paths — the renderer must not turn them into
-    // TextLightbox triggers. Pre-fix, `C:\Users\` slipped through because
-    // WIN_ABS_RE only checks the prefix.
     expect(looksLikeFilePath('src/components/')).toBe(false);
     expect(looksLikeFilePath('./docs/')).toBe(false);
     expect(looksLikeFilePath('../sibling/')).toBe(false);
@@ -851,30 +773,10 @@ describe('toLocalFileUrl', () => {
   });
 });
 
-/*
- * 测试价值（修复历史 → 性质）
- * - 生产入口与可观察结果：resolveLocalPath / toFileUrl / isFileUrlHostHref /
- *   normalizeMarkdownImageSrc / resolveKnownLocalFileHref / resolveLocalPathSmart(Cached) /
- *   revalidateNegativeLocalPathSmart；用户看到的是点击文件链接打开的路径、聊天内嵌图片
- *   加载的 xdt-file 路径、远程任务的媒体放行边界与「未命中再补查」的请求次数。
- * - Bug 依据：b65dfef3a92（四斜杠盘符 file URL）、422b44628ee / 8aba192d818 / 1b36ccdd1e9
- *   （/D:/ 与盘根拼写）、0fcba5e14ab（file URL 主机名 = UNC，不拼到任务目录）、
- *   1f63ff9c1a6 / 8d4d50797de（旧 xdt-file:/// 与 xdt-image:/// 归一）、db0d7ae40b8 /
- *   9dda388a9ec / 6130158014c / 1308a175a2f / 359a7a64434（媒体按来源放行）、
- *   72495a3d8cf / df3517c8552 / 5553f535a17（附件名特殊字符与显式目标）、
- *   0609a94a292 / 2a8652a173a（流式结束时进行中查找未命中要补查，同毫秒按「之前」处理）。
- * - 现有覆盖缺口：上方用例各钉一个具体拼写；这些修复反复出现在「同一路径的另一种拼写」
- *   和「另一个特殊字符」上，逐例枚举一直漏，这里按等价类与往返律生成输入。
- * - 最小失败输入：见各性质注释（如 `file:////C:/a` + Windows 任务目录、附件名 `%41`、
- *   查找发出与补查边界同一毫秒）。
- * - tier：unit（纯字符串与内存 stub，无 IO）。实测耗时：整文件约 1 秒。
- */
 describe('properties from fix history', () => {
   const SEG_CHARS = [
     'a', 'B', 'z', '0', '9', ' ', '%', '#', '?', '&', '+', '=', '-', '_', '(', ')', '[', ']',
     "'", '!', '~', '@', ',', ';', '中', '文', '件', 'é', '😀',
-    // Literal escape-shaped text in a real filename ("100%25.md", "a%20b.png") must survive
-    // every decode boundary exactly once.
     '%20', '%41', '%2F', '%25',
   ];
   const segment = fc
@@ -887,7 +789,6 @@ describe('properties from fix history', () => {
   const winAbsForward = fc.tuple(driveLetter, segments).map(([d, segs]) => `${d}:/${segs.join('/')}`);
   const winCwd = fc.constantFrom('C:\\Users\\me\\repo', 'D:/work/proj', 'C:\\');
   const posixCwd = fc.constantFrom('/Users/me/repo', '/home/u/w/', '/');
-  // toFileUrl's own minimal encoding: the URL spelling the app writes itself.
   const urlEncodePath = (p: string) => p.replace(/[ #?%]/g, (c) => encodeURIComponent(c));
   const opts = (seed: number, numRuns = 200) => ({ seed, numRuns });
 
@@ -901,15 +802,12 @@ describe('properties from fix history', () => {
     fc.assert(
       fc.property(winAbsForward, fc.boolean(), winCwd, (p, backslashes, cwd) => {
         const native = backslashes ? p.replace(/\//g, '\\') : p;
-        // Logical comparison: toFileUrl writes `/`, and a drive file URL is decoded to `/` form.
         expect(resolveLocalPath(toFileUrl(native), cwd)).toBe(p);
       }),
       opts(0x1a02),
     );
   });
 
-  // Minimal failing input before b65dfef3a92: `file:////C:/a` with a Windows task folder.
-  // Before 422b44628ee / 8aba192d818: raw `/C:/a` and `/C:` (drive root → `C:/`).
   it('every spelling of a Windows drive path resolves to the same path for a Windows file owner', () => {
     fc.assert(
       fc.property(winAbsForward, winCwd, (p, cwd) => {
@@ -938,7 +836,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // `/C:/x` is a legal POSIX path: the task's cwd decides, never the viewer's OS (422b44628ee).
   it('a POSIX file owner keeps every absolute raw href verbatim', () => {
     fc.assert(
       fc.property(fc.oneof(posixAbs, winAbsForward.map((p) => `/${p}`)), posixCwd, (href, cwd) => {
@@ -948,8 +845,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 0fcba5e14ab: `file://host/share/x` names another machine; joining it onto the task
-  // folder (and suffix-searching the workspace) opened an unrelated local file.
   it('a file URL with a host resolves to that UNC share and is never looked up at render time', () => {
     const host = fc
       .stringMatching(/^[a-z0-9][a-z0-9-]{0,9}$/)
@@ -980,7 +875,6 @@ describe('properties from fix history', () => {
         const p = `${d}:${sep}${segs.join(sep)}`;
         const out = normalizeResolvedPathSegments(p);
         expect(normalizeResolvedPathSegments(out)).toBe(out);
-        // Separator style is preserved; the segment algebra matches path.win32.
         expect(out.includes(sep === '/' ? '\\' : '/')).toBe(false);
         if (segs.includes('.') || segs.includes('..')) {
           expect(out.split(sep).join('\\')).toBe(path.win32.resolve(p));
@@ -990,9 +884,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 1f63ff9c1a6 / 8d4d50797de / 1b36ccdd1e9: every local spelling of an image reaches the
-  // xdt-file bridge with exactly the literal path (raw paths are never URL-decoded; a file
-  // URL or a legacy path-shaped URL is decoded exactly once).
   it('local image spellings all carry the literal path to the xdt-file bridge', () => {
     const pathParam = (url: string | undefined) => (url ? new URL(url).searchParams.get('path') : null);
     fc.assert(
@@ -1013,8 +904,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // db0d7ae40b8: a hostless xdt-image URL must never become a Windows SMB/WebDAV
-  // (`\\host\share`) or device-namespace (`\??\`) read, however its slashes are encoded.
   it('hostless xdt-image never reaches the bridge with a network or device path', () => {
     const piece = fc.constantFrom('/', '\\', '%2F', '%5C', '%2f', '?', '%3F', '??', 'nas', 'C:', 'a.png', '.', '..');
     fc.assert(
@@ -1028,8 +917,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 1308a175a2f / 359a7a64434 / 9dda388a9ec / 6130158014c: path-carrying media load only once
-  // ownership is known, and an SSH task never reads controller-local files outside its workdir.
   it('media ownership gate: pending ownership loads nothing local; SSH stays inside the workdir', () => {
     const sshWorkdir = fc.constantFrom('/srv/task', '/home/u/w/');
     fc.assert(
@@ -1062,9 +949,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 72495a3d8cf: attachment metadata is literal text; decoding it turned `%41.md` into
-  // `A.md` and broke the match. df3517c8552 / 5553f535a17: explicit destinations keep
-  // their own identity instead of being redirected to an attachment.
   const NAME_CHARS = ['a', 'B', '0', ' ', '%', '%41', '#', '?', '(', ')', '[', ']', "'", '&', '+', '中', '文', '😀', '-', '.'];
   const attachmentName = fc
     .array(fc.constantFrom(...NAME_CHARS), { minLength: 1, maxLength: 10 })
@@ -1094,9 +978,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 72495a3d8cf: the renderer's fallback path and the main-process lookup must name the
-  // same file — the main side decodes its href once, so a file URL reaching it raw was
-  // refused as a URL scheme and a literal `%` was decoded twice.
   it('main-process lookup of a file URL decodes to the renderer fallback path', async () => {
     await fc.assert(
       fc.asyncProperty(fc.oneof(posixAbs, winAbsForward), async (p) => {
@@ -1119,9 +1000,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 0609a94a292 / 2a8652a173a: when a stream ends (boundary) while a lookup is in flight and
-  // that lookup turns out negative, one more pass is due iff the lookup was sent at or before
-  // the boundary — the file may have been written after the walk passed its directory.
   it('a negative in-flight lookup is re-checked exactly when it was sent no later than the boundary', async () => {
     await fc.assert(
       fc.asyncProperty(fc.integer({ min: -3, max: 3 }), async (offset) => {

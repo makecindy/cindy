@@ -23,8 +23,6 @@ export const WorkspaceRightIcon = createLucideIcon(
   ],
 );
 
-// Official Omarchy mark: https://omarchy.org/brand/omarchy-logo.svg
-// Preserve its path and proportions; inherit the toolbar's Light/Dark foreground.
 const OmarchyMark = createLucideIcon("RemoteDesktopOmarchyMenu", [
   [
     "path",
@@ -45,8 +43,6 @@ export const OmarchyMenuIcon = memo(
   ),
 );
 
-// Same 24-point grid and round line endings as the adjacent Lucide controls.
-// The rear window stops at the foreground outline instead of showing through it.
 export const AllWindowsIcon = createLucideIcon("RemoteDesktopAllWindows", [
   [
     "path",
@@ -71,9 +67,6 @@ export const ShowDesktopIcon = createLucideIcon("RemoteDesktopShowDesktop", [
   ["path", { d: "M12 17v4M8 21h8", key: "stand" }],
 ]);
 
-// A foldable's postures, drawn as the desktop viewer draws them (cindy-simulator
-// control.html): closed, half open and flat. The camera dot is a stroked point,
-// since a child's own currentColor fill does not resolve here.
 export const PostureClosedIcon = createLucideIcon("LiveScreenPostureClosed", [
   [
     "path",

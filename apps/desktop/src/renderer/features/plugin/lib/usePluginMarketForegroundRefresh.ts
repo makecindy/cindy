@@ -2,13 +2,6 @@ import { useEffect, useRef } from 'react';
 
 const FOREGROUND_REFRESH_THROTTLE_MS = 30_000;
 
-/**
- * Refreshes market presentation after Cindy returns to the foreground.
- *
- * Electron can emit focus and visibilitychange as a pair. Claiming the throttle
- * window before dispatch and sharing one in-flight request keeps that pair, and
- * repeated foreground events during an outage, from creating request storms.
- */
 export function usePluginMarketForegroundRefresh(
   refresh: () => void | Promise<void>,
   lastRefreshAtRef: { current: number },

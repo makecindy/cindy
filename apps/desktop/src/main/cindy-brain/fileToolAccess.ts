@@ -2,8 +2,6 @@ import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import type { GhostFsSlot } from './fsSlot.js';
 import type { PluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 
-/** Trusted caller adapters only; all filesystem behavior lives in GhostFsSlot
- * and the same file-browser core used by Cindy's own file interface. */
 export function createFileToolExecutor(service: () => GhostFsSlot,
   pluginCall: () => PluginHostToolCaller | undefined): NonNullable<XdtHelperMcpDeps['files']> {
   return { async call(context, args, signal) {

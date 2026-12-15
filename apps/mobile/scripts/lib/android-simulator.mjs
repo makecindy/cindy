@@ -6,10 +6,6 @@ export const DEFAULT_ANDROID_AVD = 'cindy-api36';
 const DEFAULT_BOOT_TIMEOUT_MS = 180_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
-/**
- * 提取 Windows Android 模拟器参数，避免把本地工具参数透传给 Expo。
- * Windows 默认启动模拟器；其它平台保持既有的 Metro-only 行为。
- */
 export function extractAndroidSimulatorArgs(argv, platform = process.platform) {
   let avd = DEFAULT_ANDROID_AVD;
   let avdSpecified = false;
@@ -43,7 +39,6 @@ export function extractAndroidSimulatorArgs(argv, platform = process.platform) {
   return { avd, startEmulator, passthrough };
 }
 
-/** 从 Android SDK 环境变量或 Windows 标准安装目录解析 adb / emulator。 */
 export function resolveAndroidSdkTools({
   env = process.env,
   platform = process.platform,
@@ -101,7 +96,6 @@ export function parseEmulatorAvdName(output) {
     .find((line) => line && line !== 'OK') ?? null;
 }
 
-/** Read-only diagnostics: an adb error must never look like an absent app/device. */
 export function runAndroidProbe(adb, args, execFile = execFileSync) {
   try {
     const output = execFile(adb, args, {
@@ -132,8 +126,6 @@ export function inspectAndroidSimulator({ adb, serial, run = runAndroidProbe }) 
 export function inspectAndroidInstalledApp({ adb, serial, packageName, run = runAndroidProbe }) {
   if (!/^[A-Za-z][\w]*(?:\.[\w]+)+$/.test(packageName)) throw new Error('Android package name 无效');
   const target = ['-s', serial, 'shell'];
-  // pm path exits 1 with empty output for an absent package. List first so that
-  // path/read failures for an installed package remain diagnostic failures.
   const packages = run(adb, [...target, 'pm', 'list', 'packages', packageName]);
   const packageLines = packages.split(/\r?\n/).filter(Boolean);
   if (packageLines.some((line) => !/^package:[\w.]+$/.test(line))) {
@@ -150,18 +142,13 @@ export function inspectAndroidInstalledApp({ adb, serial, packageName, run = run
   return { apk, version, buildNumber, debuggable: /\b(?:pkgFlags|flags)=\[[^\]]*\bDEBUGGABLE\b/.test(dump) };
 }
 
-/** Expo Updates embeds the build hash at assets/fingerprint, also in debug APKs. */
 export function readAndroidInstalledFingerprint({ adb, serial, apk, run = runAndroidProbe }) {
-  // adb shell joins its arguments into a shell command, so quote the package-manager path.
   const quotedApk = `'${apk.replaceAll("'", "'\\''")}'`;
   const unzip = ['-s', serial, 'shell', 'unzip'];
   try {
     return run(adb, [...unzip, '-p', quotedApk, 'assets/fingerprint']);
   } catch (error) {
     if (error?.code !== 'ANDROID_PROBE_FAILED') throw error;
-    // Some unzip implementations fail for an unmatched entry instead of
-    // returning empty output. Only a successful APK listing proves absence;
-    // a corrupt/unreadable archive or a failed listing must remain a failure.
     const entries = run(adb, [...unzip, '-l', quotedApk]).split(/\r?\n/)
       .map((line) => line.match(/^\s*\d+\s+\S+\s+\S+\s+(.+)$/)?.[1].trim()).filter(Boolean);
     if (entries.length > 0 && !entries.includes('assets/fingerprint')) return '';
@@ -203,10 +190,6 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * 确保目标 AVD 已完成启动，并为当前 Metro 端口建立 adb reverse。
- * 模拟器进程与 Metro 解耦，关闭 Metro 不会连带关闭开发者正在使用的 AVD。
- */
 export async function ensureWindowsAndroidEmulator({
   avd = DEFAULT_ANDROID_AVD,
   port,

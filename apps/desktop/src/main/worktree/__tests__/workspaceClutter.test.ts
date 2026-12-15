@@ -1,13 +1,8 @@
-/**
- * Test value: verifies zero-token workspace clutter tier boundaries (L0/L1/L2) and
- * readWorkspaceClutterSummary aggregation (branch prefixes, active worktree protection,
- * failed recycle records). Tier: unit; no real Git processes or DB access.
- */
 import { describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 import { computeWorkspaceClutterTier } from '../../../shared/worktreeWorkspaceClutter';
-import { parseLinkedWorktreePaths, readWorkspaceClutterSummary } from '../workspaceClutter';
+import { parseLinkedWorktreePaths, readRegisteredWorkspaceClutter, readWorkspaceClutterSummary } from '../workspaceClutter';
 
 describe('computeWorkspaceClutterTier', () => {
   it('stays healthy below L1 thresholds', () => {
@@ -191,5 +186,22 @@ describe('readWorkspaceClutterSummary', () => {
       listFailedRecyclePaths: async () => [],
     })).rejects.toThrow();
     expect(gitExec).not.toHaveBeenCalled();
+  });
+});
+
+describe('readRegisteredWorkspaceClutter', () => {
+  it('keeps the registered path casing when path keys are case-insensitive', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const linked = '/Repo/.cindy-worktrees/Linked';
+      const summary = readRegisteredWorkspaceClutter('/Repo', [
+        { sessionId: 'session-a', path: '/repo/.cindy-worktrees/linked', baseRepo: '/repo' },
+      ], [{ id: 'session-a', status: 'active', projectDir: '/Repo', worktreePath: linked }]);
+      expect(summary.worktreeCount).toBe(1);
+      expect(summary.protectedWorktreePaths).toEqual([linked]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 });

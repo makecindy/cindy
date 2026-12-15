@@ -1,10 +1,3 @@
-/**
- * groupWindow(group-relay-v1 本地群窗口)单测: 入窗幂等、永久留存、lane 解析、
- * 上下文拼装(trigger 剔重 / 游标增量 / 字符预算)。DB 用内存 better-sqlite3
- * 直接执行 0083 / 0086 / 0087 / 0088 migration SQL, 经 drizzle 同步 driver
- * 假装成 DbClient。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -96,9 +89,6 @@ afterEach(() => {
 });
 
 describe('groupLaneOf', () => {
-  // 生产形态(2026-08-03 实测): 主群流 6 段、topic 7 段。旧解析器硬要求 7 段
-  // 且从 parts[5] 取 principal, 于是主群流全部返回 null —— 群消息入了库却从
-  // 不拼上下文。这组用真实 wire 值钉死形态, 不再只按文档写。
   it('主群流(6 段, 生产形态): chatId 在 parts[3], principal 紧邻 g<n> 左侧', () => {
     expect(groupLaneOf('telegram:group:8950734557:-1003778432310:435427284:g1')).toEqual({
       chatId: '-1003778432310',
@@ -132,10 +122,7 @@ describe('groupLaneOf', () => {
   });
 
   it('形状对不上时 fail-closed: 换代后缀/threadId 绝不当成 principal', () => {
-    // 段数不够的 topic(末段前只到 threadId 位)—— 宁可不拼, 不能拿 threadId
-    // 当 principal 写进存储命名空间。
     expect(groupLaneOf('telegram:topic:1:-900:77:g1')).toBeNull();
-    // 段数不够的 group(principal 位与 chatId 撞位)
     expect(groupLaneOf('telegram:group:1:-900:g1')).toBeNull();
     expect(groupLaneOf('telegram:group:1:-900')).toBeNull();
   });
@@ -146,10 +133,8 @@ describe('groupLaneOf', () => {
   });
 });
 
-/** 2000 字节上限对应的低水位(上限的 90%)。 */
 const LOW_WATER_OF_2000 = 1_800;
 
-/** 用一个很小的字节上限跑回收, 结束后还原 —— 真实默认值(1 GiB)逼不出回收。 */
 async function withByteLimit(limit: number, body: () => Promise<void>): Promise<void> {
   const previous = GROUP_WINDOW_RETENTION.maxTextBytesPerNamespace;
   GROUP_WINDOW_RETENTION.maxTextBytesPerNamespace = limit;
@@ -396,8 +381,6 @@ describe('recordGroupMessage', () => {
   });
 
   it('单个群写入远超旧的 500 条上限也一条不删 —— 保留改按大小', async () => {
-    // 旧策略是每群只留最近 500 条。活跃群里那可能就是几天, 而这个池子的用途
-    // 正是回查很久以前的对话(「去年谁说了啥」)。
     for (let i = 0; i < 1200; i += 1) {
       await recordGroupMessage(frame({ messageId: `m${i}`, text: `msg ${i}` }));
     }
@@ -412,10 +395,7 @@ describe('recordGroupMessage', () => {
   });
 
   it('额度按命名空间各算各的 —— 一个账号写爆不影响另一个', async () => {
-    // 两个账号同时在用时消息绝不能串, 额度也不能共用: 统计表以 provider 为主键,
-    // 回收也按 provider 过滤。个人 bot 的 telegram-personal:<botId> 同理另算。
     await withByteLimit(2_000, async () => {
-      // 另一个账号先放一条, 之后不再碰它。
       sqlite
         .prepare(
           `INSERT INTO hook_group_messages
@@ -429,7 +409,6 @@ describe('recordGroupMessage', () => {
         await recordGroupMessage(frame({ messageId: `c${i}`, text: body }));
       }
 
-      // 本账号被回收到低水位, 另一个账号一条不少。
       const mine = sqlite
         .prepare("SELECT COUNT(*) AS n FROM hook_group_messages WHERE provider = 'telegram:9'")
         .get() as { n: number };
@@ -442,29 +421,20 @@ describe('recordGroupMessage', () => {
   });
 
   it('超过字节上限时删最旧的, 并收敛到低水位', async () => {
-    // 用一个很小的上限把回收逼出来 —— 真实默认值(1 GiB)正常使用碰不到。
     await withByteLimit(2_000, async () => {
       const body = 'x'.repeat(100);
-      // 第 21 条把总量顶到 2100 > 2000, 正好落在回收触发点上。
       for (let i = 0; i < 21; i += 1) {
         await recordGroupMessage(frame({ messageId: `b${i}`, text: body }));
       }
       const stats = namespaceStats();
-      // 收敛到低水位(上限的 90% = 1800)以内, 而不是刚好压到 2000 —— 否则超限后
-      // 每插一条都要删一条。
       expect(stats.b).toBeLessThanOrEqual(LOW_WATER_OF_2000);
-      // 也不能删过头: 到了低水位就停, 不该继续往下清。
       expect(stats.b).toBeGreaterThan(LOW_WATER_OF_2000 - 100);
-      // 删的是最旧的: 最早那几条不在了, 最新那条还在。
       expect(hasMessage('b0')).toBe(false);
       expect(hasMessage('b20')).toBe(true);
     });
   });
 
   it('旧行短新行长时也真的降到低水位 —— 边界按实际字节取, 不按平均行大小估', async () => {
-    // 平均行大小在这种分布下会严重低估: 一批 1 字节的附件消息 + 几条长文, 按均值
-    // 算出来的行数只会删掉那些零头旧行, text_bytes 几乎不降, 于是此后每插一条都
-    // 要再回收一次, 低水位形同虚设。
     await withByteLimit(2_000, async () => {
       for (let i = 0; i < 100; i += 1) {
         await recordGroupMessage(frame({ messageId: `tiny${i}`, text: 'x' }));
@@ -473,7 +443,6 @@ describe('recordGroupMessage', () => {
       for (let i = 0; i < 4; i += 1) {
         await recordGroupMessage(frame({ messageId: `long${i}`, text: long }));
       }
-      // 一轮就到位: 边界越过全部 1 字节旧行, 吃进第一条长文。
       expect(namespaceStats().b).toBeLessThanOrEqual(LOW_WATER_OF_2000);
       expect(hasMessage('tiny0')).toBe(false);
       expect(hasMessage('long3')).toBe(true);
@@ -481,8 +450,6 @@ describe('recordGroupMessage', () => {
   });
 
   it('阈值小到一条消息都放不下时保留最新一行, 不清空命名空间', async () => {
-    // 极端配置(或单条超大消息)下, 回收要么删到只剩最新一行为止, 要么整轮 no-op
-    // 让命名空间长期挂在超限状态 —— 两个都不能变成「删光」。
     await withByteLimit(10, async () => {
       for (let i = 0; i < 3; i += 1) {
         await recordGroupMessage(frame({ messageId: `huge${i}`, text: 'z'.repeat(100) }));
@@ -493,14 +460,6 @@ describe('recordGroupMessage', () => {
   });
 
   it('反复触发回收不会越删越多 —— 判据是绝对目标, 不是「再删掉多少」', async () => {
-    // 这条钉的是**跨进程**安全: dev 包与正式包、多个 --passive 实例可能共用同一
-    // userData, 进程内的 Promise 串行管不着它们。判据若是相对量(「再删掉 X 字节」),
-    // 两个进程各读一次同样的旧统计就会各删一遍, 低水位被删穿, 极端情况一路删到
-    // 只剩一行。
-    //
-    // 现在判据是绝对目标(保住最新的这么多), 边界完全由执行那一刻的库内数据决定
-    // —— 同一份目标跑多少次都落在同一条线上。这里连跑几十轮回收, 水位必须始终
-    // 停在 [低水位, 上限] 这个带里, 不会一路下沉。
     await withByteLimit(2_000, async () => {
       const body = 'x'.repeat(100);
       let sawRecycle = false;
@@ -509,21 +468,15 @@ describe('recordGroupMessage', () => {
         const { b } = namespaceStats();
         expect(b).toBeLessThanOrEqual(2_000);
         if (i >= 21) {
-          // 已经进入回收区间: 水位在带内来回, 绝不下沉到低水位以下。
           expect(b).toBeGreaterThanOrEqual(LOW_WATER_OF_2000 - 100);
           if (b <= LOW_WATER_OF_2000) sawRecycle = true;
         }
       }
-      expect(sawRecycle).toBe(true); // 确认这几十轮里真的发生过回收, 用例没空转
+      expect(sawRecycle).toBe(true);
     });
   });
 
   it('并发入库不会把历史删过低水位 —— 同一命名空间的回收串行执行', async () => {
-    // 每次回收各读一次统计再各算边界, 不串行的话后跑的那次会从已回收过的剩余
-    // 记录再往后移边界, 把低水位以内的历史一起删掉。
-    // 注: better-sqlite3 是同步驱动, 这里复现不出真正的交错。真正保证并发(以及
-    // 跨进程)安全的是判据本身 —— 绝对目标 + 单条 DELETE, 见上一条幂等用例;
-    // 本例钉的是「并发入库后仍停在低水位」这条不变量。
     await withByteLimit(2_000, async () => {
       const body = 'x'.repeat(100);
       for (let i = 0; i < 20; i += 1) {
@@ -534,7 +487,6 @@ describe('recordGroupMessage', () => {
       );
       const stats = namespaceStats();
       expect(stats.b).toBeLessThanOrEqual(2_000);
-      // 只该收敛一次到低水位, 而不是被并发的几次回收接力删穿。
       expect(stats.b).toBeGreaterThanOrEqual(LOW_WATER_OF_2000 - 100);
       for (const id of ['c0', 'c1', 'c2', 'c3']) expect(hasMessage(id)).toBe(true);
     });
@@ -545,7 +497,6 @@ describe('sweepGroupWindowExpired', () => {
   it('保留新账号命名空间，并清除无法安全归属的旧 telegram 命名空间', async () => {
     const fresh = frame({ messageId: 'fresh' });
     await recordGroupMessage(fresh);
-    // 直接落一条 8 天前的过期行, 模拟群早已不活跃(无按键 GC 机会)。
     sqlite
       .prepare(
         `INSERT INTO hook_group_messages
@@ -672,14 +623,11 @@ describe('buildGroupContextPrefix', () => {
       prompt: 'q',
       source: { im: 'telegram', triggerMessageId: '19' },
     });
-    // All nineteen previous messages fit; multiline bodies do not inflate the count.
     expect(assembly.messageCount).toBe(19);
     expect(assembly.prefix).not.toContain('[... 更早的消息已省略 ...]');
     expect(assembly.prefix).toContain('first\n[another author]');
   });
 
-  // Regression: newer fallback topics used to consume the shared budget before
-  // General, then commit permanently advanced past the omitted General message.
   it.each([
     { name: '消息数量', count: 50, body: '话题消息', expectedCount: 49 },
     { name: '字符', count: 5, body: '话题消息'.repeat(1000), expectedCount: 5 },
@@ -763,7 +711,6 @@ describe('buildGroupContextPrefix', () => {
     expect(first).not.toContain('怎么回事?');
     expect(first).toContain('</group_chat_context>');
 
-    // 游标只在 commit(任务受理)后推进: 未 commit 重复拼装内容一致。
     const replay = await buildGroupContextPrefix({
       requestId: 'r3b',
       externalKey,
@@ -782,7 +729,6 @@ describe('buildGroupContextPrefix', () => {
         .get('telegram:9', 'telegram:group:1:-900:42:9') as { cursor_id: number },
     ).toEqual({ cursor_id: 3 });
 
-    // 模拟进程重启: 清掉内存态但保留 DB, 恢复后不重复已提交消息。
     await resetGroupContextCursors({ clearPersisted: false });
     const restored = await buildGroupContextPrefix({
       requestId: 'r3-restart',
@@ -823,11 +769,8 @@ describe('buildGroupContextPrefix', () => {
       sessionId: null,
       prompt: 'q',
     });
-    // 恶意闭合标签被中和, 真正的闭合标签只出现一次(结尾)。
     expect(assembly.prefix.match(/<\/group_chat_context>/g)).toHaveLength(1);
     expect(assembly.prefix).toContain('\u200b');
-    // \u95ed\u5408\u4e4b\u540e\u7684\u8bf4\u660e\u6587\u5b57\u4e0d\u5f97\u518d\u51fa\u73b0\u5b57\u9762\u5f00\u6807\u7b7e(\u907f\u514d\u89e3\u6790\u5668\u628a\u540e\u7eed\u5185\u5bb9
-    // \u8bef\u5224\u8fdb\u672a\u53d7\u4fe1\u5757): \u5f00\u6807\u7b7e\u5168\u6587\u53ea\u6709\u5757\u9996\u4e00\u5904\u3002
     expect(assembly.prefix.match(/<group_chat_context>/g)).toHaveLength(1);
   });
 
@@ -865,9 +808,6 @@ describe('buildGroupContextPrefix', () => {
 
   it('主群流读得到被分进 reply-root 桶的发言(普通群的 reply 链不是 topic)', async () => {
     await recordGroupMessage(frame({ messageId: '20', text: '主群里的话' }));
-    // Telegram 对**非 forum 群**的 reply 链也下发 message_thread_id(值 = reply root),
-    // server 曾把它当 topic 下发, 这条发言因此落进 threadId='19' 的桶 —— 但它属于主群流。
-    // 客户端拿不到 is_forum / is_topic_message, 只能在读取侧兜: 主群流不按 threadId 过滤。
     await recordGroupMessage(frame({ messageId: '21', text: 'reply 链里的话', threadId: '19' }));
     const prefix = (
       await buildGroupContextPrefix({
@@ -1030,7 +970,6 @@ describe('buildGroupContextPrefix', () => {
       },
     ]);
 
-    // Stale account generation stops immediately.
     const expired = await collectOfficialGroupHistoryImages(imageServices, payload, assembly, () => false);
     expect(expired.images).toEqual([]);
   });
@@ -1039,7 +978,6 @@ describe('buildGroupContextPrefix', () => {
 describe('共享 Bot 群上下文身份标注与降噪', () => {
   it('区分自己的 Cindy 与其他成员的 Cindy，剥离 bot 末尾署名噪音并附共享 Bot 提示语', async () => {
     const now = Date.now();
-    // 1) 新服务端仅用 author.name 标明用户 + 正文末尾带系统署名
     await recordGroupMessage(
       frame({
         messageId: 'bot-dash',
@@ -1056,7 +994,6 @@ describe('共享 Bot 群上下文身份标注与降噪', () => {
         sentAt: now - 30_000,
       }),
     );
-    // 2) 结构化 ownerPrincipalId 在同群重名时仍精确区分「你的」vs「其他成员」
     await recordGroupMessage(
       frame({
         messageId: 'bot-same-name-other',
@@ -1070,7 +1007,6 @@ describe('共享 Bot 群上下文身份标注与降噪', () => {
         sentAt: now - 25_000,
       }),
     );
-    // 3) 老服务端仅发裸 Cindy(bot) + 正文末尾带署名（兜底识别）
     await recordGroupMessage(
       frame({
         messageId: 'bot-legacy-signed',
@@ -1079,7 +1015,6 @@ describe('共享 Bot 群上下文身份标注与降噪', () => {
         sentAt: now - 20_000,
       }),
     );
-    // 4) 人类消息末尾带相似署名文字不被当作 bot 剥离或标注
     await recordGroupMessage(
       frame({
         messageId: 'human-quote',
@@ -1116,7 +1051,6 @@ describe('共享 Bot 群上下文身份标注与降噪', () => {
     expect(contextBody).toContain('[Cindy(bot · Alice)]');
     expect(contextBody).toContain('老服务端回流');
 
-    // 人类消息保留原文
     expect(contextBody).toContain('[Fico]');
     expect(contextBody).toContain('刚才看到\n\n— Dash 的 Cindy');
 
@@ -1136,16 +1070,13 @@ describe('共享 Bot 群上下文身份标注与降噪', () => {
       },
     };
     expect(resolveOfficialOwnerDisplayName(snapshot, 'telegram:group:1:-900:9:g1')).toBe('@Dash');
-    // principalId 不匹配时 fail-closed
     expect(resolveOfficialOwnerDisplayName(snapshot, 'telegram:group:1:-900:999:g1')).toBeNull();
-    // 未确认绑定 fail-closed
     expect(
       resolveOfficialOwnerDisplayName(
         { telegram: { binding: { state: 'pending', principalId: '9', principalName: 'Dash' } } },
         'telegram:group:1:-900:9:g1',
       ),
     ).toBeNull();
-    // 飞书多绑定精确按 appId + openId 匹配
     expect(
       resolveOfficialOwnerDisplayName(snapshot, 'feishu:topic:cli_b:oc_1:om_1:ou_2:g1'),
     ).toBe('Bob');

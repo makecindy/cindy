@@ -1,9 +1,3 @@
-//! 换地址的模拟：发起方（客户端）中途换网络，响应方（服务端）不动。
-//!
-//! 路径号和真实驱动一样由调用方编：服务端看到的客户端地址从 0 开始，每换一次网络加一；客户端看到的服务端地址一直是 0。
-//! 每个客户端地址有自己的一对单向链路，往返、带宽、丢包都可以和旧网络不同。服务端发往客户端已经离开的地址的包，
-//! 到达时直接丢掉：那里已经没有人了。攻击者从 [`ATTACKER`] 这个地址注入包，发往那里的包也丢掉，只记字节数。
-
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
@@ -12,34 +6,23 @@ use agent_net_core::{Config, Incoming, PacketError, SecureConnection, SecuritySt
 use crate::crypto::{AesGcm, PROLOGUE, TestCrypto};
 use crate::{Link, LinkProfile, Rng, random_link, stream_byte};
 
-/// 攻击者用的地址：伪造的来源，或者被拿来当放大目标的受害者。
 pub const ATTACKER: u64 = 1 << 40;
-/// 这么久没有任何新数据送达就判定卡死，和明文矩阵相同。
 const STALL_LIMIT_US: u64 = 120_000_000;
 
-/// 客户端换一次网络。
 #[derive(Clone, Debug)]
 pub struct Move {
     pub at_us: u64,
-    /// 换之前这么久客户端收不到也发不出：旧网络已经断了，新网络还没连上。切 Wi-Fi 和蜂窝时常见一两秒。
     pub outage_us: u64,
-    /// 新网络上客户端到服务端、服务端到客户端两个方向。
     pub up: LinkProfile,
     pub down: LinkProfile,
-    /// 客户端自己知道换了网络（驱动收到系统通知），换的那一刻调用 `on_local_address_change`。
-    /// `false` 是 NAT 换了端口、系统没有通知一类：客户端照旧发，只是服务端看到的来源变了。
     pub noticed: bool,
-    /// 只是 NAT 换了外部端口：服务端看到的 IP 不变，驱动会告诉服务端只换了端口。
-    /// 新地址和旧地址共用同一条链路（同一个队列），`up`、`down` 不用。
     pub same_route: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attack {
     None,
-    /// 路上的人把客户端每 `every` 个数据包复制一份，从攻击者地址抢先 `lead_us` 送到服务端。
     Race { every: u64, lead_us: u64 },
-    /// 每 `every` 个数据包，从攻击者地址送一个录下的旧包、一个改了一位的包、一个随机内容的包。
     Inject { every: u64 },
 }
 
@@ -54,7 +37,6 @@ pub struct Scenario {
     pub download_bytes: u64,
     pub attack: Attack,
     pub time_limit_us: u64,
-    /// 服务端单独的发包上限（新旧版本混用）；不给时两端都按 `config`。
     pub server_send_packet_size: Option<usize>,
 }
 
@@ -63,28 +45,20 @@ pub struct Report {
     pub finished: bool,
     pub finish_us: u64,
     pub violation: Option<String>,
-    /// 每次换网以后，过了多久还没传完的方向全都重新有数据送达。到结束都没恢复是 `None`。
     pub recoveries_us: Vec<Option<u64>>,
-    /// 每次换网的那一刻，上传和下载各自已经送达了多少字节。
     pub delivered_at_moves: Vec<[u64; 2]>,
-    /// 服务端发往攻击者地址的字节，和攻击者从那里送来的字节。
     pub attacker_sent: u64,
     pub attacker_received: u64,
-    /// 客户端每个地址还不是服务端的数据路径时，服务端往那里发的字节、从那里收到的字节。
     pub unvalidated: BTreeMap<u64, (u64, u64)>,
     pub spurious_wakes: u64,
     pub client: Option<(SecurityStats, Stats)>,
     pub server: Option<(SecurityStats, Stats)>,
     pub server_path: u64,
-    /// 上传／下载，每个客户端地址在线上出现过哪些目的连接号（不含握手）。
     pub connection_ids: [BTreeMap<u64, BTreeSet<u32>>; 2],
-    /// 作废以后才到的旧号包，由分发层直接丢弃。
     pub retired_packets: u64,
-    /// 客户端、服务端各自发出的最长的包，字节。
     pub largest_packet: [usize; 2],
 }
 
-/// 两个方向：0 是上传（客户端写、服务端读），1 是下载。
 struct Flow {
     stream: u64,
     total: u64,
@@ -136,12 +110,10 @@ impl Flow {
 
 type Arrival = Reverse<(u64, u64, bool, u64, Vec<u8>)>;
 
-/// 跑完一个场景。每个到达的字节都和发送内容逐一核对。
 pub fn run_moves(scenario: &Scenario) -> Report {
     run_with_ids(scenario, false)
 }
 
-/// 同一个网络场景，双方补满 8 个连接号并统计换地址时的号是否重叠。
 pub fn run_rotating_moves(scenario: &Scenario) -> Report {
     run_with_ids(scenario, true)
 }
@@ -168,7 +140,6 @@ fn run_with_ids(scenario: &Scenario, rotate_ids: bool) -> Report {
     let mut server: Option<SecureConnection<TestCrypto>> = None;
 
     let mut links = vec![(Link::new(scenario.up.clone(), seed ^ 0xA5A5), Link::new(scenario.down.clone(), seed ^ 0x5A5A))];
-    // 每个地址走哪条链路：只换端口时和上一个地址共用。
     let mut link_of = vec![0usize];
     let mut flows = [
         Flow { stream: seed, total: scenario.upload_bytes, written: 0, delivered: 0, pending: Vec::new(), offset: 0 },
@@ -182,15 +153,12 @@ fn run_with_ids(scenario: &Scenario, rotate_ids: bool) -> Report {
     let mut chunk = vec![0u8; 64 * 1024];
     let mut rng = Rng::new(seed ^ 0xBAD5_EED);
     let mut ids_rng = Rng::new(seed ^ 0x1D5_2026);
-    // 客户端现在在第几个地址，已经换了几次。每个地址的 IP 是第几个：只换端口时 IP 不变。
     let mut address = 0u64;
     let mut ips = vec![0u64];
     let mut moved = 0usize;
-    // 每次换网时还没传完的方向和那一刻已送达的量。
     let mut recovery: Vec<(u64, [Option<u64>; 2])> = Vec::new();
     let mut recorded: VecDeque<Vec<u8>> = VecDeque::new();
     let mut client_packets = 0u64;
-    // （已送达的总量，那时的时间）：判断有没有进展，和明文矩阵一样只看进展，不看总时长。
     let mut progress = (0u64, 0u64);
     let outage = |now: u64| scenario.moves.iter().any(|step| step.at_us.saturating_sub(step.outage_us) <= now && now < step.at_us);
 
@@ -369,7 +337,6 @@ fn run_with_ids(scenario: &Scenario, rotate_ids: bool) -> Report {
         while arrivals.peek().is_some_and(|Reverse(item)| item.0 <= now) {
             let Some(Reverse((_, _, to_server, path, packet))) = arrivals.pop() else { break };
             if !to_server {
-                // 客户端已经离开了那个地址，或者正在断网。
                 if path != address || outage(now) {
                     continue;
                 }
@@ -398,12 +365,10 @@ fn run_with_ids(scenario: &Scenario, rotate_ids: bool) -> Report {
                     }
                 };
                 let mut accepted = incoming.accept(crypto, server_config.clone(), &[], now).expect("accept");
-                // 接受时的路径是 0；请求是从别的地址来的，就让回复跟过去，和驱动收到重发的请求时一样。
                 let _ = accepted.on_packet_via(now, path, &packet);
                 server = Some(accepted);
                 continue;
             };
-            // 驱动看到的：来源和数据路径 IP 相同、只差端口。攻击者的地址不算。
             let active = connection.path();
             if packet[0] & 0xE0 == 0xA0 && destination_id(&packet).is_some_and(|id| !connection.local_connection_ids().any(|live| live == id)) {
                 report.retired_packets += 1;
@@ -432,16 +397,10 @@ fn run_with_ids(scenario: &Scenario, rotate_ids: bool) -> Report {
     }
 }
 
-/// 随机的换网场景：旧网络和新网络各自从明文矩阵的链路里抽，换一到两次，可能有空档，客户端不一定知道，
-/// 四分之一的种子有路上的人时不时抢先送复制包，四分之一有人从别的地址注入重放、篡改和随机的包。
-/// 每个包都抢先复制的攻击者单独测（`tests/migration.rs`）：它带不走数据；客户端真换了网络时新地址来的包全成了
-/// 复制包之后到的重复包，2026-11-05 起服务端靠最新那个包的重复照样找到新地址。这里不抽它，抽了会改掉所有种子的场景。
 pub fn random_scenario(seed: u64) -> Scenario {
     let mut rng = Rng::new(seed ^ 0x3A1F_0C4E);
     let mut config = crate::random_case(seed).config;
-    // 握手请求至少 135 字节（2026-11-06 加了 mac1、mac2 以前是 103）。
     config.max_packet_size = config.max_packet_size.max(160);
-    // 握手、启动都完成以后再换，也有一开始就换的。
     let first = rng.pick(&[200_000, 1_000_000, 3_000_000]);
     let moves = (0..1 + rng.below(2))
         .map(|index| Move {
@@ -468,7 +427,6 @@ pub fn random_scenario(seed: u64) -> Scenario {
         upload_bytes: if rng.chance(0.6) { size + rng.below(size) } else { 0 },
         download_bytes: if rng.chance(0.7) { size + rng.below(size) } else { 1 },
         attack,
-        // 和明文矩阵一样只按有没有进展判卡死：让路模式在丢包三成的路径上本来就极慢，那不是换地址的问题。
         time_limit_us: 86_400_000_000,
         server_send_packet_size: None,
     }

@@ -5,7 +5,6 @@ import { PLUGIN_UI_INTEREST_LIMIT, pluginUiInterestKey, type PluginUiControlStat
 type Consumer = { interest: PluginUiInterest; listeners: Set<() => void>; latest?: PluginUiStateChange };
 type Update = { epoch: string; updates: PluginUiStateChange[] };
 
-/** One interest set and one listener per window; native controls do not open App frames. */
 export class PluginUiControls {
   private consumers = new Map<string, Consumer>();
   private owner?: object;
@@ -66,8 +65,6 @@ export class PluginUiControls {
     this.dirty = false; this.sending = true;
     const owner = this.owner, epoch = this.epoch = String(++this.revision);
     try {
-      // Only mounted, active controls register. Keep their stable registration order;
-      // overflow retains declared defaults and takes a slot when a consumer leaves.
       const entries: PluginUiInterest[] = [];
       for (const consumer of this.consumers.values()) {
         if (entries.length === PLUGIN_UI_INTEREST_LIMIT) break;
@@ -76,7 +73,6 @@ export class PluginUiControls {
       const result = await this.deps.replace(epoch, entries);
       if (owner === this.deps.owner()) this.apply({ epoch, updates: result.updates });
     } catch {
-      // Passive enhancement keeps the declared control; no retry timer or global error banner.
       if (owner === this.deps.owner()) for (const consumer of this.consumers.values()) {
         consumer.latest = undefined;
         for (const changed of consumer.listeners) changed();
@@ -102,7 +98,6 @@ export function usePluginUiControl(interest: PluginUiInterest, authority: object
 }
 
 const NO_STATES: readonly (PluginUiControlState | undefined)[] = [];
-/** Collection templates share the existing subscription owner, including while empty. */
 export function usePluginUiControlStates(interests: readonly PluginUiInterest[], active: boolean) {
   const previous = useRef(NO_STATES);
   const subscribe = useCallback((changed: () => void) => {

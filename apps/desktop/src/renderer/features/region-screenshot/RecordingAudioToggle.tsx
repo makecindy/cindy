@@ -2,7 +2,6 @@ import { CircleAlert, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 
-/** Muted is a selectable state, not an unavailable device. */
 export function RecordingAudioToggle({ source, enabled, onChange, compact = false, disabled = false, error }: {
   source: 'system' | 'microphone';
   enabled: boolean;

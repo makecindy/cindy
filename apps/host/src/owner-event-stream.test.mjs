@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { createHostClient, startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
+import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { createEventHub } from './events.mjs';
 import { createHostServer } from './server.mjs';
 
-// Loopback integration: the real Desktop decoder requires a contiguous sequence
-// even when a native-only event is hidden. A synthetic account change must update
-// the subscription without dropping public events or forwarding private data.
 test('owner event stream synchronizes before opening, hides payloads, and reconnects on generation change', { timeout: 5000 }, async t => {
   const events = createEventHub();
   let authoritative = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
@@ -55,6 +54,56 @@ test('owner event stream synchronizes before opening, hides payloads, and reconn
   t.after(stop);
   await result.promise;
   assert.deepEqual(observed, ['first', 'second']);
+});
+
+test('the Host shares one native owner filter for GitHub and window terminal events', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const ownerStamp = { dataOwnerId: 'fixture-owner', ownerGeneration: 3 };
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({
+    token, instanceId, events, requiresNativeOwnerEvent,
+    readSessionOwnerStamp: () => ownerStamp,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  const privateEvents = [
+    { type: 'plugin_push', channel: 'git-context:github-connected' },
+    { type: 'plugin_push', channel: 'binding:changed' },
+    { type: 'terminal_data', id: 'fixture-tab', chunk: 'fixture-output' },
+    { type: 'terminal_exit', id: 'fixture-tab', exit: { code: 1, signal: null } },
+  ];
+  const published = privateEvents.map(event => events.publish({ ...event, ownerStamp }));
+  const fence = events.publish({ type: 'plugin_push', channel: 'fixture:public' });
+  const nativeHeaders = {
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': ownerStamp.dataOwnerId,
+    'x-cindy-host-owner-generation': String(ownerStamp.ownerGeneration),
+  };
+  async function readEvents(headers) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?since=0', {
+      headers: { authorization: 'Bearer ' + token, ...headers }, signal: AbortSignal.timeout(4000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (!buffer.includes('"channel":"fixture:public"')) {
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false);
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      return buffer.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+  assert.deepEqual(await readEvents(nativeHeaders), [...published, fence]);
+  const hidden = [...published.map(({ seq }) => ({ type: 'host_event_hidden', seq })), fence];
+  assert.deepEqual(await readEvents({}), hidden);
+  assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner-generation': '2' }), hidden);
 });
 
 test('native Skill progress is fenced to the subscribed owner and generation at the Host exit', { timeout: 5000 }, async t => {
@@ -115,9 +164,6 @@ test('native Skill progress is fenced to the subscribed owner and generation at 
   assert.deepEqual(delivered.map(frame => frame.progress.phase), ['downloading', 'registering', 'done']);
   assert.ok(ownerReads >= 3, 'the Host must read the authoritative account for every progress frame');
 
-  // After a switch the same connection must receive neither the old account's late frame nor a
-  // frame for the account it has not re-subscribed to. A newer generation with the old owner id
-  // is also stale. The public fence proves the stream itself is still open.
   const readsBeforeSwitch = ownerReads;
   authoritative = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
   progress(firstOwner, 'late-old-owner');
@@ -161,6 +207,51 @@ test('rechecks the owner after subscribing and before reporting ready', { timeou
   assert.equal(await result.promise, 2);
   assert.deepEqual(owner, authoritative);
 });
+
+for (const type of ['input_projection', 'message_created', 'error']) {
+test('Desktop fences stamped ' + type + ' to its owner and subscription', { timeout: 5000 }, async t => {
+  let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let stream;
+  let seq = 0;
+  const server = createServer((_request, response) => {
+    stream = response;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.flushHeaders();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const send = event => stream.write('data: ' + JSON.stringify({ ...event, seq: ++seq }) + '\n\n');
+  const project = (label, ownerStamp) => send({ type, label, projection: { label }, ownerStamp });
+  const observed = [];
+  const done = Promise.withResolvers();
+  const stop = startHostEventBridge({
+    baseUrl: 'http://127.0.0.1:' + server.address().port, token: 'fixture-only', instanceId: 'fixture-host',
+    owner: () => owner,
+    onError: done.reject,
+    broadcast: event => {
+      if (event.type === 'fixture_fence') done.resolve();
+      if (event.type === 'error') deliver(event);
+    },
+    onConnectionState: state => {
+      if (state.status === 'connected') project('current', owner);
+    },
+    onInputProjection: deliver,
+    onMessageCreated: deliver,
+  });
+  function deliver(projection) {
+      observed.push(projection.label);
+      if (projection.label !== 'current') return;
+      const previous = owner;
+      owner = { ...owner, ownerGeneration: 2 };
+      project('stale-owner-generation', previous);
+      project('current-owner-on-stale-subscription', owner);
+      send({ type: 'fixture_fence' });
+  }
+  t.after(stop);
+  await done.promise;
+  assert.deepEqual(observed, ['current']);
+});
+}
 
 test('reports authorization required when the owner preflight returns 401', { timeout: 5000 }, async t => {
   const server = createHostServer({ token: 'fixture-bearer', instanceId: 'fixture-host', events: createEventHub() });

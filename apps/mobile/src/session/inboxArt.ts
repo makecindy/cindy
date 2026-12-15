@@ -1,4 +1,3 @@
-// Metro resolves bundled images from literal require paths.
 export const inboxArt = {
   coffee: {
     light: {

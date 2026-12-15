@@ -1,5 +1,3 @@
-// 测试价值：unit；生产入口 ImageResizer.process。依据 PR 2 保留附件格式合同。
-// 原覆盖只有文件权限；最小输入 PNG/JPEG 附件。验证缓存文件真实 MIME 与后缀；本机执行 0.257s。
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,9 +26,6 @@ afterEach(async () => {
 });
 
 describe("ImageResizer private cache", () => {
-  // PR #10664: queued attachments used to retain full source buffers before
-  // acquiring an encoding slot. Unit: real process(), three >500KB PNGs and
-  // one duplicate; a read barrier exposes eager reads without timing assertions.
   it("reads sources only inside the concurrency limit and coalesces duplicate paths", async () => {
     const root = await tempDir();
     const sources = [0, 1, 2].map(i => path.join(root, `source-${i}.png`));
@@ -39,7 +34,7 @@ describe("ImageResizer private cache", () => {
     }).png({ compressionLevel: 0 }).toFile(file)));
     for (const file of sources) expect((await fs.stat(file)).size).toBeGreaterThan(500_000);
     const resizer = new ImageResizer({ cacheDir: path.join(root, "cache"), concurrency: 1 });
-    await resizer.process(""); // Finish cache initialization before observing IO.
+    await resizer.process("");
     const originalRead = fs.readFile;
     const originalStat = fs.stat;
     let release!: () => void;
@@ -98,7 +93,6 @@ describe("ImageResizer private cache", () => {
     expect((await sharp(jpegResult).metadata()).format).toBe("jpeg");
   });
 
-  // Unit: the old file-size shortcut let long, compact images bypass the model edge limit.
   it("bounds a compact panorama while leaving the local original readable", async () => {
     const root = await tempDir();
     const file = path.join(root, "panorama.jpg");

@@ -1,19 +1,3 @@
-/**
- * useFeishuBot
- * ---------------------------------------------------------------------------
- * Renderer-side hook for the FeiShu Bot settings card.
- *
- * State machine mirrors main process: idle / testing / connected / reconnecting
- *                                     / conflict / error
- *
- * Workflow:
- *   - On mount: pull initial state via getState(), subscribe to status push.
- *   - User fills appId + appSecret → setAppId / setAppSecret
- *   - User clicks Save → save() invokes IPC + handles toast
- *   - User clicks trash → clear() with confirm
- *   - Conflict events bubble up via context dialog (subscribed at App root)
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -33,33 +17,24 @@ export type FeishuBotService = 'feishu' | 'lark';
 export interface UseFeishuBotReturn {
   service: FeishuBotService;
   setService: (service: FeishuBotService) => void;
-  /** 当前 input 框里的 appId（可能未保存） */
   appId: string;
   setAppId: (v: string) => void;
-  /** 当前 input 框里的 appSecret（可能未保存） */
   appSecret: string;
   setAppSecret: (v: string) => void;
 
-  /** 真实状态，由 main 推送驱动 */
   status: FeishuBotStatus;
   errorMessage: string | null;
-  /** 是否已有持久化凭证（独立于当前连接状态） */
   hasSavedCreds: boolean;
-  /** 初次从 main 读取状态已经结束，搜索导航可以安全地选择未绑定服务。 */
   hasLoadedState: boolean;
-  /** 已绑定的 owner openId（仅显示用，可能为 null） */
   ownerOpenId: string | null;
 
-  /** 输入端验证错（appId 格式等） */
   validationError: string | null;
 
-  /** 操作锁 */
   isSaving: boolean;
   isClearing: boolean;
   isReconnecting: boolean;
   saveSuccess: boolean;
 
-  /** 上下线主动通知开关 */
   lifecycleAnnouncement: boolean;
   setLifecycleAnnouncement: (enabled: boolean) => void;
 
@@ -68,8 +43,6 @@ export interface UseFeishuBotReturn {
   clear: () => Promise<void>;
 }
 
-// Module-level cache so re-mounting (e.g. switching settings tabs) doesn't
-// flash the default `idle` state for one frame before IPC getState() resolves.
 interface FeishuBotCache {
   service: FeishuBotService;
   appId: string;
@@ -117,10 +90,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
     ownerOpenId: string | null;
   } | null>(null);
 
-  // 重新从 main 拉一次凭证 + 状态。挂载时和扫码注册成功后都要走一次,
-  // 否则 device-code 流程在 main 写完凭证后, renderer 这边 appId/secret
-  // 仍然停留在初始空字符串, 导致 ConnectedCard 显示空 + 跳转链接拼成
-  // /app//event 落到飞书 app 列表页。
   const reloadState = useCallback(async (): Promise<FeishuBotStatus | undefined> => {
     const reloadRequestVersion = ++reloadRequestVersionRef.current;
     const statusPushVersion = statusPushVersionRef.current;
@@ -168,7 +137,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
     }
   }, []);
 
-  // ── status push subscription ─────────────────────────────────────────────
   useEffect(() => {
     const unsub = window.electronAPI.feishuBot.onStatusChange((update) => {
       const nextErrorMessage = update.error ?? null;
@@ -193,16 +161,10 @@ export function useFeishuBot(): UseFeishuBotReturn {
     return unsub;
   }, []);
 
-  // Subscribe before starting the initial read so a push cannot fall between
-  // getState's snapshot and listener registration.
   useEffect(() => {
     void reloadState();
   }, [reloadState]);
 
-  // ── registration success: hydrate from payload + refetch ────────────────
-  // device-code 流程不走 save() 路径, payload 里直接有 appId/ownerOpenId,
-  // 立刻 hydrate 防止 ConnectedCard 显示空 + 跳转链接拼成 /app//event。
-  // appSecret 不在 payload 里, 走 reloadState 兜。
   useEffect(() => {
     const unsub = window.electronAPI.feishuBot.onRegistrationStatus((payload) => {
       if (payload.status !== 'success') return;
@@ -226,7 +188,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
     return unsub;
   }, [reloadState]);
 
-  // ── setters with validation ──────────────────────────────────────────────
   const setAppId = useCallback(
     (v: string) => {
       setAppIdState(v);
@@ -236,7 +197,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
     [saveSuccess],
   );
 
-  // ── actions ──────────────────────────────────────────────────────────────
   const save = useCallback(async () => {
     if (isSaving) return false;
     const trimmedAppId = appId.trim();
@@ -261,9 +221,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
         service,
       });
 
-      // A non-connected verdict can still coexist with persisted credentials.
-      // Re-read main's current state instead of treating an earlier transport
-      // verdict as either the binding state or the latest live status.
       if (verdict !== 'connected') {
         await reloadState();
       }
@@ -330,12 +287,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
         ownerOpenId: null,
         lifecycleAnnouncement: cachedState?.lifecycleAnnouncement ?? true,
       };
-      // 解绑 bot 后顺手把"飞书通知"开关落 false,避免:
-      //   - main 侧每次任务事件 warn 一行 ownerOpenId 缺失
-      //   - NotificationSection 上开关呈 disabled 但 checked=true 的幽灵态,
-      //     用户也点不动
-      // 与 NotificationSection 的 useEffect 兜底是双层保险:这里命中"解绑"
-      // 这个具体动作,effect 那层兜底任何残留(旧版升级 / 异常路径)。
       setFeishuNotificationsEnabled(false);
       toast.success(t('logic.toasts.feishuBotCleared'));
     } catch (err) {
@@ -352,8 +303,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
     const pushVersion = statusPushVersionRef.current;
     try {
       const { verdict } = await window.electronAPI.feishuBot.reconnect();
-      // Re-read the live status and its reason; a startup verdict can be stale
-      // by the time it reaches the UI (the SDK may already have recovered).
       const refreshedStatus = await reloadState();
       const liveStatus =
         refreshedStatus ??
@@ -373,7 +322,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.error('reconnect failed:', msg);
-      // Preserve a newer terminal status, but never leave a failed attempt spinning.
       const pushedStatus = latestStatusPushRef.current?.status;
       if (
         statusPushVersionRef.current === pushVersion ||

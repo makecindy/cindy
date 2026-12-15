@@ -12,26 +12,30 @@ import type { BotsReplaceCanonicalSessionResult } from '../client/tx/types.js';
 import { sessionToCamel } from '../mapper.js';
 import { botProfiles, botProfileVersions, sessions } from '../schema.js';
 import { openSession } from '../sessionOpening.js';
+import {
+  buildBotCanonicalRotationHandoff,
+  syncPostCanonicalRotationRuntime,
+  type BotCanonicalRotatedRuntimeEvent,
+  type BotCanonicalRotationHandoffMarker,
+} from './botCanonicalRotationHandoff.js';
 import { botSessionPayload, botSessionRouteFields } from './botSessionCore.js';
 
 export interface CreateBotCanonicalSessionInput {
   botId: string;
   expectedCanonicalSessionId: string | null;
   expectedProfileVersion: number;
-  /** Repair a dangling profile pointer only; never renew a task that still exists. */
   recoverMissingOnly?: boolean;
+  allowRotateActive?: boolean;
 }
 
 export type CreateBotCanonicalSessionResult = {
   created: boolean;
   canonicalSessionId: string;
   session: ReturnType<typeof sessionToCamel>;
-  /** True when created via the trusted host-only take-over path without a usable model route yet. */
   missingModel?: boolean;
 };
 
 export type CreateBotCanonicalSessionHostOptions = {
-  /** Host-only flag for explicit cloud take-over; never accepted from renderer IPC payloads. */
   allowMissingModel?: boolean;
 };
 
@@ -47,12 +51,19 @@ type CanonicalLinkReconciliation = {
 };
 
 interface CanonicalPorts {
-  captureOwner(): { client: ReturnType<typeof getDbClient>; userDataDir: string; assertCurrent(): void };
+  captureOwner(): { client: ReturnType<typeof getDbClient>; userDataDir: string; assertCurrent(): void; assertWritable?: () => void };
   readPrimaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
   reconcileProfileFolder(botId: string, assertCurrent: () => void): Promise<{ from: number; to: number } | null>;
   closeSession(sessionId: string): Promise<unknown>;
   onChanged(botId: string): void;
   warn(message: string, fields: Record<string, unknown>): void;
+  buildRotationHandoff?(input: {
+    client: ReturnType<typeof getDbClient>;
+    previousSessionId: string;
+    nextSessionId: string;
+    nextAgentKind: string;
+  }): Promise<BotCanonicalRotationHandoffMarker | null>;
+  onCanonicalRotated?(event: BotCanonicalRotatedRuntimeEvent): Promise<void> | void;
 }
 
 type CanonicalOwner = ReturnType<CanonicalPorts['captureOwner']>;
@@ -61,15 +72,15 @@ export async function reconcileBotCanonicalLink(
   botId: string,
   client: ReturnType<typeof getDbClient>,
   warn: CanonicalPorts['warn'],
+  assertWritable?: () => void,
 ): Promise<CanonicalLinkReconciliation> {
   try {
     return await client.tx<CanonicalLinkReconciliation>('bots.reconcileCanonicalLink', {
       botId,
       now: Date.now(),
-    });
+    }, undefined, assertWritable);
   } catch (error) {
-    // A failed reconciliation must never make us guess a Session. Consumers
-    // treat this as a closed recovery state and surface health/repair UI.
+    assertWritable?.();
     warn('canonical link reconciliation failed closed', { botId, error: String(error) });
     return { status: 'conflict', canonicalSessionId: null };
   }
@@ -101,6 +112,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     if (!Number.isInteger(input.expectedProfileVersion) || input.expectedProfileVersion < 1) {
       throwIpcError('INVALID_PARAMS', 'expectedProfileVersion 必须是正整数');
     }
+    if (input.recoverMissingOnly && input.allowRotateActive) {
+      throwIpcError('INVALID_PARAMS', 'recoverMissingOnly 与 allowRotateActive 不能同时启用');
+    }
     const expectedProfileVersion = input.expectedProfileVersion;
     owner.assertCurrent();
     const client = owner.client;
@@ -111,7 +125,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       throwIpcError('PRECONDITION_FAILED', `Bot 当前状态为 ${profile.status}`);
     }
     owner.assertCurrent();
-    const canonicalResolution = await reconcileBotCanonicalLink(botId, client, ports.warn);
+    const canonicalResolution = await reconcileBotCanonicalLink(botId, client, ports.warn, owner.assertWritable);
     const authoritativeCanonicalSessionId = canonicalResolution.canonicalSessionId;
     const recoverableCompatibilityMirror =
       input.recoverMissingOnly === true &&
@@ -146,8 +160,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       .limit(1);
     if (!profileVersion) throwIpcError('PRECONDITION_FAILED', 'Bot 当前 Profile 版本不存在');
 
-    // Ensure the Profile-owned workspace before opening the SQLite write
-    // transaction. It survives every Session generation and every lost CAS.
     const now = Date.now();
     const sessionId = resolveBusinessSessionId(undefined);
     const config = parseJson(profileVersion.capabilitiesJson);
@@ -160,9 +172,33 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       throw missingBotModelError();
     }
     owner.assertCurrent();
-    const workspace = await privateBotWorkspace(botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
+    const workspace = await privateBotWorkspace(botId, readBotProjectMode(config), {
+      ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertWritable,
+    });
+    const routeFields = botSessionRouteFields(config, primaryRoute);
+    let handoffMarker: BotCanonicalRotationHandoffMarker | null = null;
+    if (input.allowRotateActive && expectedCanonicalSessionId) {
+      const buildHandoffForRotation = ports.buildRotationHandoff ?? buildBotCanonicalRotationHandoff;
+      try {
+        handoffMarker = await buildHandoffForRotation({
+          client,
+          previousSessionId: expectedCanonicalSessionId,
+          nextSessionId: sessionId,
+          nextAgentKind: routeFields.agentKind,
+        });
+      } catch (error) {
+        ports.warn('Skipped companion rotation carry-over handoff after read error', {
+          botId,
+          previousSessionId: expectedCanonicalSessionId,
+          nextSessionId: sessionId,
+          error: String(error),
+        });
+      }
+      owner.assertCurrent();
+    }
     const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
-      body: { title: profile.displayName, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
+      assertWritable: owner.assertWritable,
+      body: { title: profile.displayName, ...workspace, ...routeFields },
     }, async (insertRow, assertCurrent) => {
       await beforeCommit?.();
       assertCurrent();
@@ -171,9 +207,11 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
         expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
         compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
         expectedProfileVersion,
+        ...(input.allowRotateActive ? { allowRotateActive: true } : {}),
+        ...(handoffMarker ? { handoffMarker } : {}),
         session: botSessionPayload(insertRow),
         now,
-      });
+      }, undefined, owner.assertWritable);
     });
     const canonicalSessionId = result.canonicalSessionId;
     const archivedCanonicalSessionId = result.archivedCanonicalSessionId;
@@ -183,10 +221,32 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     if (!canonicalSessionId) {
       throwIpcError('PRECONDITION_FAILED', 'Bot 主任务创建失败');
     }
+    if (created && archivedCanonicalSessionId && input.allowRotateActive) {
+      const syncRotated = ports.onCanonicalRotated ?? syncPostCanonicalRotationRuntime;
+      await Promise.resolve(
+        syncRotated({
+          botId,
+          previousSessionId: archivedCanonicalSessionId,
+          nextSessionId: canonicalSessionId,
+          retargetedScheduleIds: result.retargetedScheduleIds ?? [],
+          retargetedImBindings: result.retargetedImBindings ?? 0,
+          retargetedDelegations: result.retargetedDelegations ?? 0,
+          assertCurrent: owner.assertCurrent,
+          assertWritable: owner.assertWritable,
+          warn: ports.warn,
+        }),
+      ).catch((error) => {
+        ports.warn('Post-rotation runtime synchronization failed', {
+          botId,
+          previousSessionId: archivedCanonicalSessionId,
+          nextSessionId: canonicalSessionId,
+          error: String(error),
+        });
+      });
+    }
     if (archivedCanonicalSessionId) {
       await ports.closeSession(archivedCanonicalSessionId)
         .catch(() => undefined);
-      // The Profile workspace survives recovery of a missing/deleted task.
     }
     const [canonical] = await db
       .select()
@@ -215,11 +275,8 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     beforeCommit?: () => Promise<void>,
     hostOptions?: CreateBotCanonicalSessionHostOptions,
   ) => {
-    // Bring legacy pointer-only profiles into the link registry before any
-    // create/replace CAS. Once a canonical link exists, the worker transaction
-    // compares against that link rather than trusting the compatibility mirror.
     owner.assertCurrent();
-    await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn);
+    await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn, owner.assertWritable);
     owner.assertCurrent();
     const previousSessionId = input.expectedCanonicalSessionId;
     if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions);
@@ -231,21 +288,10 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
   return async (input: CreateBotCanonicalSessionInput, beforeCommit?: () => Promise<void>,
     hostOptions?: CreateBotCanonicalSessionHostOptions): Promise<CreateBotCanonicalSessionResult> => {
     const owner = ports.captureOwner();
-    /*
-      解析主任务前先把家里的文件收进来。用户拿编辑器改完 SOUL.md、
-      或者伙伴自己改完自己的灵魂,都在这一刻变成一个新版本;现有主任务
-      的下一轮会按新版本组装，不需要更换任务。
-
-      放在锁外面:它只读文件、按需派生版本,不碰 canonical 指针,与替换协调器
-      要保护的东西不重叠。失败已在内部吞掉并记一笔,最坏是这一轮还用旧身份。
-    */
     owner.assertCurrent();
     const derived = await ports.reconcileProfileFolder(input.botId, owner.assertCurrent);
     owner.assertCurrent();
     if (!derived) return createBotCanonicalSessionPrepared(input, owner, beforeCommit, hostOptions);
-    // The host itself just folded the user's file edit into a new version. A caller
-    // that saw the version before it is not racing a concurrent change; any other
-    // mismatch still loses the create CAS.
     ports.onChanged(input.botId);
     return createBotCanonicalSessionPrepared(input.expectedProfileVersion === derived.from
       ? { ...input, expectedProfileVersion: derived.to }

@@ -39,16 +39,12 @@ export interface PiPackageRuntimeRequirement {
 
 export interface PiPackageView {
   source: string;
-  /** Main-owned opaque target when the displayed source is deliberately redacted. */
   mutationTarget?: string;
   name: string;
   version?: string;
   enabled: boolean;
-  /** False when Cindy must not send this persisted source back to Pi. */
   manageable?: false;
-  /** False when this package has no verified Extension, Skill, or Prompt to enable. */
   canToggle?: false;
-  /** Extension code stays disabled until the user explicitly accepts full Pi-process access. */
   requiresExtensionApproval?: boolean;
   resources: PiPackageResourceView[];
   runtimeRequirements?: PiPackageRuntimeRequirement[];
@@ -67,7 +63,6 @@ export interface PiPackageListResult {
 
 export type PiPackageMutationAction = 'install' | 'remove' | 'update' | 'set-enabled';
 
-/** Relative filesystem sources need a task working directory; Settings has none. */
 export function isRelativeLocalPiPackageSource(value: string): boolean {
   const source = value.trim();
   if (!source) return false;
@@ -98,21 +93,16 @@ export function isRelativeLocalPiPackageSource(value: string): boolean {
 export interface PiPackageMutationRequest {
   action: PiPackageMutationAction;
   source: string;
-  /** Main-owned opaque identity for a deliberately redacted persisted source. */
   mutationTarget?: string;
   enabled?: boolean;
 }
 
 export interface PiPackageMutationResult extends PiPackageListResult {
   changed: boolean;
-  /** Set only after the native install/update/remove command exits with zero. */
   nativeCommandSucceeded?: true;
-  /** Advisory Cindy assistance failures do not change native command success. */
   diagnostics?: PiPackageCommandDiagnostic[];
   affectedPackage?: PiPackageView;
-  /** The mutation succeeded, but packages is not an authoritative full roster. */
   projectionUnavailable?: true;
-  /** The package change committed, but at least one local Pi runtime may remain alive. */
   runtimeConvergence?: 'partial';
 }
 
@@ -149,7 +139,6 @@ export function listPiRuntimePaletteCommands(
   );
 }
 
-/** Runtime-confirmed Pi package commands belong only to the Pi command palette. */
 export function mergePiPackageCommands(
   agentKind: 'claude-code' | 'codex' | 'pi',
   builtins: PiPackageSlashCommand[],
@@ -172,7 +161,6 @@ export function shouldListPiPackageCommands(
   requestedAgentKind: 'claude-code' | 'codex' | 'pi',
   sessionIdProvided: boolean,
   session: {
-    /** 'acp' is a plugin-engine task; it never lists Pi package commands. */
     agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
     reviewMode?: true;
     remoteHostId?: string;
@@ -180,10 +168,6 @@ export function shouldListPiPackageCommands(
   allowUnboundLocalPreview = true,
 ): boolean {
   if (requestedAgentKind !== 'pi') return false;
-  // New local Pi task: there is no session yet, so the Cindy-owned local
-  // package roster is the correct preview.
   if (!sessionIdProvided) return allowUnboundLocalPreview;
-  // Existing tasks must be proven local, ordinary Pi tasks by host-owned
-  // metadata. Missing/mismatched metadata fails closed.
   return session?.agentKind === 'pi' && session.reviewMode !== true && !session.remoteHostId;
 }

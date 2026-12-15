@@ -1,4 +1,3 @@
-/** Host-owned /goal semantics shared by Desktop and Mobile. */
 export type GoalCommand =
   | { action: 'open-dialog' }
   | { action: 'clear' }

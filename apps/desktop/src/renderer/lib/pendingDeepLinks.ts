@@ -1,6 +1,5 @@
 import { isSecondaryWindow } from './secondaryWindow';
 
-/** Drain retained invitations before the existing last ordinary navigation intent. */
 export async function drainPendingDeepLinks<T extends { type: string }>(
   take: () => Promise<T | null>,
   receive: (payload: T) => void,

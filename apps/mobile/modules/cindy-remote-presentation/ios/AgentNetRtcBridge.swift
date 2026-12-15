@@ -94,24 +94,29 @@ final class AgentNetRtcBridge {
 private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
   private static let maxFrame = 16_384, maxSdp = 24_576
   private static let highWater: UInt64 = 256 * 1024, lowWater: UInt64 = 64 * 1024
+  private static let offerGatherDeadlineSeconds: TimeInterval = 3.0
+  private static let offerGatherRelaySettleSeconds: TimeInterval = 0.4
+  private static let offerGatherSrflxOnlySettleSeconds: TimeInterval = 1.1
   private let queue: DispatchQueue
   private let teardownQueue: DispatchQueue
   private let emit: (String, [String: Any]) -> Void
   private let finish: () -> Void
-  // Leaf-only lock guarding fast-path JS send checks and closed fencing; never held across WebRTC calls or emit.
   private let sendLock = NSLock()
   private var isOpen = false
   private var isClosed = false
   private var congested = false
   private var queuedBytes: UInt64 = 0
   private var reportedBufferedBytes: UInt64 = 0
-  // Queue-confined state below.
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var offerReply: ((String?) -> Void)?
   private var answerReply: ((Bool) -> Void)?
   private var disconnectTimer: DispatchWorkItem?
-  private var gatheredLocal = false, opened = false, emittedCongested = false, shutdownDone = false
+  private var offerDeadlineTimer: DispatchWorkItem?
+  private var offerSettleTimer: DispatchWorkItem?
+  private var offerSettleDelay: TimeInterval?
+  private var gatheredLocal = false, expectsRelayCandidate = false, hasSrflxCandidate = false, hasRelayCandidate = false
+  private var opened = false, emittedCongested = false, shutdownDone = false
   private var selectedRoute: String?
 
   init(queue: DispatchQueue, teardownQueue: DispatchQueue, emit: @escaping (String, [String: Any]) -> Void, finish: @escaping () -> Void) {
@@ -143,6 +148,9 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     config.continualGatheringPolicy = .gatherOnce
     config.iceServers = servers.compactMap { server in
       guard let urls = server["urls"] as? [String], !urls.isEmpty else { return nil }
+      if urls.contains(where: { let lower = $0.lowercased(); return lower.hasPrefix("turn:") || lower.hasPrefix("turns:") }) {
+        expectsRelayCandidate = true
+      }
       return RTCIceServer(urlStrings: urls, username: server["username"] as? String, credential: server["credential"] as? String)
     }
     let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
@@ -163,15 +171,58 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
           session?.withPeer(connection) { current in
             guard error == nil else { current.finish(); return }
             current.gatheredLocal = true
-            if connection.iceGatheringState == .complete { current.completeOffer() }
-            else { current.queue.asyncAfter(deadline: .now() + 3) { [weak current] in current?.completeOffer() } }
+            if connection.iceGatheringState == .complete {
+              current.completeOffer()
+            } else {
+              current.scheduleOfferDeadline()
+              current.scheduleOfferSettleIfReady()
+            }
           }
         }
       }
     }
   }
 
+  private func cancelOfferTimers() {
+    offerDeadlineTimer?.cancel()
+    offerDeadlineTimer = nil
+    offerSettleTimer?.cancel()
+    offerSettleTimer = nil
+    offerSettleDelay = nil
+  }
+
+  private func scheduleOfferDeadline() {
+    guard offerDeadlineTimer == nil, offerReply != nil else { return }
+    let timer = DispatchWorkItem { [weak self] in
+      self?.completeOffer()
+    }
+    offerDeadlineTimer = timer
+    queue.asyncAfter(deadline: .now() + Self.offerGatherDeadlineSeconds, execute: timer)
+  }
+
+  private func scheduleOfferSettleIfReady() {
+    guard gatheredLocal, offerReply != nil else { return }
+    let desiredDelay: TimeInterval?
+    if hasRelayCandidate || (hasSrflxCandidate && !expectsRelayCandidate) {
+      desiredDelay = Self.offerGatherRelaySettleSeconds
+    } else if hasSrflxCandidate {
+      desiredDelay = Self.offerGatherSrflxOnlySettleSeconds
+    } else {
+      desiredDelay = nil
+    }
+    guard let delay = desiredDelay else { return }
+    if let existingDelay = offerSettleDelay, existingDelay <= delay { return }
+    offerSettleTimer?.cancel()
+    let timer = DispatchWorkItem { [weak self] in
+      self?.completeOffer()
+    }
+    offerSettleTimer = timer
+    offerSettleDelay = delay
+    queue.asyncAfter(deadline: .now() + delay, execute: timer)
+  }
+
   private func completeOffer() {
+    cancelOfferTimers()
     guard !isClosedState(), gatheredLocal, let reply = offerReply else { return }
     guard let sdp = peer?.localDescription?.sdp, !sdp.isEmpty, sdp.utf8.count <= Self.maxSdp else { finish(); return }
     offerReply = nil
@@ -191,7 +242,6 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     }
   }
 
-  // Called synchronously from the JS thread: never wait on `queue` or libwebrtc internals.
   func send(_ frame: Data) -> Bool {
     guard !frame.isEmpty, frame.count <= Self.maxFrame else { return false }
     let frameBytes = UInt64(frame.count)
@@ -257,6 +307,7 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     shutdownDone = true
     disconnectTimer?.cancel()
     disconnectTimer = nil
+    cancelOfferTimers()
     let oldChannel = channel
     oldChannel?.delegate = nil
     channel = nil
@@ -268,8 +319,6 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     answerReply?(false)
     answerReply = nil
     emit("closed", [:])
-    // libwebrtc's `close()` synchronously blocks on internal C++ signaling/network threads;
-    // run it on a dedicated utility teardown queue so it never stalls active peers or JS.
     if oldChannel != nil || oldPeer != nil {
       teardownQueue.async {
         oldChannel?.close()
@@ -391,7 +440,23 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     withPeer(connection) { _ in dataChannel.close() }
   }
   func peerConnection(_ connection: RTCPeerConnection, didChange state: RTCSignalingState) {}
-  func peerConnection(_ connection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+  func peerConnection(_ connection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+    let parts = candidate.sdp.split(separator: " ")
+    guard parts.count >= 8, parts[6] == "typ" else { return }
+    let candidateType = parts[7]
+    guard candidateType == "srflx" || candidateType == "relay" else { return }
+    let isRelay = candidateType == "relay"
+    withPeer(connection) { session in
+      if isRelay {
+        guard !session.hasRelayCandidate else { return }
+        session.hasRelayCandidate = true
+      } else {
+        guard !session.hasSrflxCandidate else { return }
+        session.hasSrflxCandidate = true
+      }
+      session.scheduleOfferSettleIfReady()
+    }
+  }
   func peerConnection(_ connection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
   func peerConnection(_ connection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ connection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}

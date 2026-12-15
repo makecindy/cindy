@@ -5,7 +5,6 @@ import { mobileSessionMessageDisplayText, sentSessionMessageChipLabel } from './
 import type { SessionDeepLinkTarget } from './sessionLinks';
 import type { MobileMarkdownInline } from './messageMarkdown';
 
-/** Shared live label and app-owned navigation for native and document links. */
 export function useMarkdownSessionLink({ inline, session, sessionLinkTitles, onOpenSessionLink }: {
   inline: Extract<MobileMarkdownInline, { type: 'link' }>;
   session: SessionDeepLinkTarget;

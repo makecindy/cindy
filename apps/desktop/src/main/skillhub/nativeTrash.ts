@@ -8,7 +8,6 @@ import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { isSkillMutationToken } from './sharedMutationLease.js';
 import { fileIdentity } from './uninstallJournal.js';
 
-/** The native half can trash only the exact physical standalone Skill approved by Host. */
 export function assertNativeSkillTrashTarget(source: string, identity: string): void {
   if (!path.isAbsolute(source) || path.normalize(source) !== source || !isStandaloneSkillPath(source)) {
     throwIpcError('PERMISSION_DENIED', 'Skill is outside its installation root');
@@ -16,14 +15,12 @@ export function assertNativeSkillTrashTarget(source: string, identity: string): 
   try {
     if (fs.realpathSync.native(source) === source && fileIdentity(source) === identity) return;
   } catch {
-    // Any uncertainty about the original object makes the receipt unusable.
   }
   throwIpcError('PRECONDITION_FAILED', 'Skill changed after confirmation');
 }
 
 function nativeSkillTrashLockPath(token: string): string {
   if (!isSkillMutationToken(token)) throwIpcError('INVALID_PARAMS', 'Invalid Skill uninstall receipt');
-  // Host and Electron independently resolve the same per-user app-data root.
   return path.join(getAppDataDir(), 'Cindy', 'shared-skill-mutation-locks', 'native-trash', token + '.lock');
 }
 
@@ -82,8 +79,6 @@ export async function withNativeSkillTrashLock<T>(token: string, document: strin
       if (!ownsPath()) throwIpcError('PRECONDITION_FAILED', 'Native Skill trash lock changed');
     });
   } finally {
-    // The unpredictable private path fences non-cooperating ordinary writers. A
-    // malicious process with the same UID is outside this path-based contract.
     try { if (ownsPath()) fs.unlinkSync(file); }
     finally { fs.closeSync(fd); }
   }
@@ -173,15 +168,11 @@ export async function runNativeSkillUninstall(raw: unknown, ports: {
       if (fileIdentity(staged) !== identity || fs.realpathSync.native(staged) !== staged) {
         throwIpcError('PRECONDITION_FAILED', 'Staged Skill changed');
       }
-      // The OS resolves a path. A private 0700 directory with an unpredictable
-      // name isolates this move from editors, sync tools, and other app instances.
-      // It cannot isolate a malicious process with the same UID.
       checkBudget();
       await ports.trashItem(staged);
     });
   } catch (error) {
     if (!begun) throw error;
-    // A partial move or an OS error must settle from the persisted identities.
   }
   return ports.invoke({ phase: 'settle', token });
 }

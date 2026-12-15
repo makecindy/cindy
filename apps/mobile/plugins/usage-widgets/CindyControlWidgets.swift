@@ -3,8 +3,6 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-// MARK: - Buddy Entity for Control Configuration (Read-Only from App Group)
-
 @available(iOS 18.0, *)
 private struct ControlCatalogEnvelope: Decodable {
   let companions: [ControlCatalogCompanion]
@@ -125,8 +123,6 @@ private extension ComputerEntity {
   }
 }
 
-// MARK: - Control Configuration Intents
-
 @available(iOS 18.0, *)
 struct VoiceTaskControlConfigIntent: ControlConfigurationIntent {
   static var title: LocalizedStringResource = "Voice New Task"
@@ -166,9 +162,6 @@ struct QuickOpenControlConfigIntent: ControlConfigurationIntent {
   var computer: ComputerEntity?
 }
 
-// MARK: - iOS 18+ Control Widgets (Action Button, Control Center, Lock Screen)
-
-/// Direct iPhone Action Button / Lock Screen / Control Center button for instant voice new task.
 @available(iOS 18.0, *)
 struct CindyVoiceTaskControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
@@ -195,7 +188,6 @@ struct CindyVoiceTaskControl: ControlWidget {
   }
 }
 
-/// Direct iPhone Action Button / Lock Screen / Control Center button for Buddy real-time voice call.
 @available(iOS 18.0, *)
 struct CindyVoiceCallControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
@@ -222,7 +214,6 @@ struct CindyVoiceCallControl: ControlWidget {
   }
 }
 
-/// Direct iPhone Action Button / Lock Screen / Control Center button for New Task.
 @available(iOS 18.0, *)
 struct CindyNewTaskControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
@@ -249,7 +240,6 @@ struct CindyNewTaskControl: ControlWidget {
   }
 }
 
-/// Configurable Action Button / Control Center launcher for Pending Tasks, Remote Desktop, Usage, or Automations.
 @available(iOS 18.0, *)
 struct CindyQuickOpenControl: ControlWidget {
   var body: some ControlWidgetConfiguration {

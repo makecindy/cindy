@@ -1,8 +1,3 @@
-/**
- * Plugin module entry point — creates and caches a process-level singleton
- * PluginRegistry wired with the desktop host settings reader.
- */
-
 import { PluginRegistry } from './plugin-registry.js';
 import { SettingsReader } from './settings-reader.js';
 import { createLogger } from '../../logger.js';
@@ -22,7 +17,6 @@ export function createPluginRegistry(): PluginRegistry {
   return _registry;
 }
 
-/** For reset / testing. */
 export function resetPluginRegistry(): void {
   _registry = null;
   _registryOwnerPath = null;

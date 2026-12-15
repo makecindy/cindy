@@ -19,20 +19,12 @@ export interface MobileTailSnapshot {
 
 export interface MobileTailFollowerAdapter {
   read: () => MobileTailSnapshot;
-  /** Initial / explicit seeking can materialize the last unmeasured virtualized rows. */
   seekEnd: (animated: boolean) => void | Promise<void>;
-  /** Correct using the same native coordinate system used to verify the result. */
   correctOffset: (offset: number) => void;
   onMeasurementOscillation?: () => void;
-  /** Native geometry is verified; seeking completion alone is not readiness. */
   onSettled?: () => void;
 }
 
-/**
- * One tail writer and one bounded reconciliation loop for initial entry, live growth and jumps.
- * History anchoring remains owned by the platform adapter. Gesture release / layout events wake
- * this controller; holding a finger never polls. Presentation (including reveal) owns no scrolling.
- */
 export function createMobileTailFollower(adapter: MobileTailFollowerAdapter) {
   let generation = 0;
   let active = false;
@@ -63,8 +55,6 @@ export function createMobileTailFollower(adapter: MobileTailFollowerAdapter) {
     if (pendingSeek) return;
     if (active) {
       const snapshot = adapter.read();
-      // A touch can cancel an animation before its old deadline. Wake the same run without
-      // renewing its retry budget; schedule still respects gesture/history and measurement guards.
       if (timer !== null
         && Math.max(snapshot.animatedScrollUntil, pinState.suppressedUntil) < timerDeadline) {
         clearTimeout(timer);
@@ -106,7 +96,6 @@ export function createMobileTailFollower(adapter: MobileTailFollowerAdapter) {
             active = false;
             return;
           }
-          // An explicit animation or a measurement circuit may have begun after scheduling.
           if (Math.max(current.animatedScrollUntil, pinState.suppressedUntil) > Date.now()) {
             schedule(attempts, waitRounds);
             return;
@@ -146,8 +135,6 @@ export function createMobileTailFollower(adapter: MobileTailFollowerAdapter) {
       pendingSeek = null;
       reconcile();
     };
-    // LegendList queues seeking by last index. Any offset command would cancel that seek.
-    // Its promise settles the command lifecycle, not the native position: verify afterwards.
     const completion = adapter.seekEnd(animated);
     if (completion) void completion.then(finish, finish);
     else finish();
@@ -164,7 +151,6 @@ export function createMobileTailFollower(adapter: MobileTailFollowerAdapter) {
         now: Date.now(), contentHeight,
       });
       if (decision.trippedNow) adapter.onMeasurementOscillation?.();
-      // Live growth stays immediate. A short list needs only reconciliation after measurement.
       const end = mobileMessageListEndOffset(snapshot.metrics);
       if (decision.shouldScroll && contentHeight > viewportHeight
         && Math.abs(offsetY - end) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {

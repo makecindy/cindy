@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Reasoning effort + speed from one small menu, reached two ways: the effort button beside the
-// composer model pill, and the trailing effort mark of every row in the model panel. Clicking a
-// row selects it and closes the panel; the panel footer only keeps its left entry.
 export default {
   name: 'model-quick-config',
   entry: './fixture.tsx',
@@ -33,8 +30,6 @@ export default {
         `${what} ${JSON.stringify(box)} leaves the window`);
     };
 
-    // ── Effort button beside the model pill ──────────────────────────────────
-    // Remote control in this fixture has no local effort button; the panel part still applies.
     if (!ui.data.device) {
       await effortTrigger.click();
       await menu.waitFor();
@@ -63,7 +58,6 @@ export default {
       await menu.waitFor({ state: 'detached' });
     }
 
-    // ── Model panel ──────────────────────────────────────────────────────────
     await modelTrigger.click();
     await panel.waitFor();
     const footer = page.locator('[data-model-quick-config]');
@@ -74,7 +68,10 @@ export default {
       await ui.capture('remote');
       return;
     }
-    // A row's trailing effort mark opens the same menu without selecting the row or closing the panel.
+    const allTab = panel.locator('[data-rail-item="all"]');
+    if ((await allTab.count()) > 0 && (await allTab.getAttribute('aria-pressed')) !== 'true') {
+      await allTab.click();
+    }
     const row = page.locator('[data-unified-anchor="model::relay::gpt-5.6"]');
     await row.hover();
     await ui.capture('row-hover');
@@ -92,11 +89,26 @@ export default {
     });
     assert.ok(await panel.isVisible(), 'changing a row level keeps the panel open');
     await ui.capture('row-menu');
-    // Escape closes the small menu first, the panel stays.
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     assert.ok(await panel.isVisible(), 'Escape closes only the row menu');
-    // The row's settings flyout carries the same slider + speed control.
+    const rowQuickBtn = row.locator('[data-row-quick-config]');
+    const btnBox = await rowQuickBtn.boundingBox();
+    assert.ok(btnBox, 'row quick config button should have a bounding box');
+    const startX = btnBox.x + btnBox.width / 2;
+    const startY = btnBox.y + btnBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.waitForTimeout(230);
+    await menu.waitFor();
+    assert.equal(await rowQuickBtn.getAttribute('data-scrubbing'), 'true', 'row button enters scrubbing on long-press');
+    await page.mouse.move(startX - 96, startY, { steps: 6 });
+    const draggedVal = await menu.locator('[data-effort-quick-value]').getAttribute('data-effort-quick-value');
+    assert.ok(draggedVal && draggedVal !== 'high', `expected scrubbing left to change effort preview, got ${draggedVal}`);
+    await page.mouse.up();
+    await menu.waitFor({ state: 'detached' });
+    assert.ok(await panel.isVisible(), 'releasing row effort drag keeps the model panel open');
+    assert.notEqual(await row.getAttribute('data-model-selected'), 'true', 'releasing row effort drag does not select the row');
     await row.hover();
     await row.locator('[data-row-customize]').click();
     const flyout = page.locator('[data-testid="unified-model-config-flyout"]');
@@ -110,7 +122,6 @@ export default {
     await ui.capture('row-settings');
     await page.keyboard.press('Escape');
     await flyout.waitFor({ state: 'detached' });
-    // One click on a row selects it and closes the panel.
     await row.getByText('GPT-5.6', { exact: true }).click();
     await panel.waitFor({ state: 'detached' });
     await ui.capture('picked');

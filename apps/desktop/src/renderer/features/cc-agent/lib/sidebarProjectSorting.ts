@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import type { Session } from '@/lib/ccAgent.types';
 
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
@@ -10,22 +11,16 @@ import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore'
 import { sessionCreatedMs } from './dateSessionGrouping';
 import { projectKeyComparisonKey, withProjectSessions, type ProjectNode } from './projectGrouping';
 
-/**
- * 有状态上下文的项目面板沿用主列表优先级；其它调用保留既有顺序。
- */
 export function sortSessionsForSidebar(
   sessions: readonly Session[],
   sortBy: FilterSortBy,
   priorityContext?: MainListPriorityContext,
 ): Session[] {
-  if (sortBy === 'priority' && priorityContext) {
+  if (sessions.length < 2) return sessions.slice();
+  if (sortBy === 'created' || (sortBy === 'priority' && priorityContext)) {
     return sortSessionsForMainList(sessions, sortBy, priorityContext);
   }
-  return sortBy === 'created'
-    ? sessions
-        .slice()
-        .sort((a, b) => sessionCreatedMs(b) - sessionCreatedMs(a) || a.id.localeCompare(b.id))
-    : sessions.slice();
+  return sessions.slice();
 }
 
 export function sortProjectsForSidebar(
@@ -33,13 +28,14 @@ export function sortProjectsForSidebar(
   sortBy: FilterSortBy,
   manualProjectOrder: readonly string[],
   projectOrder: FilterProjectOrder = 'activity',
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
   priorityContext?: MainListPriorityContext,
 ): ProjectNode[] {
   const withSortedSessions = projects.map((project) =>
     withProjectSessions(project, sortSessionsForSidebar(project.sessions, sortBy, priorityContext)),
   );
 
+  if (withSortedSessions.length < 2) return withSortedSessions;
   if (projectOrder === 'custom') {
     const normalizedOrder = normalizeManualProjectOrder(
       manualProjectOrder,
@@ -62,12 +58,17 @@ export function sortProjectsForSidebar(
   }
 
   if (sortBy === 'created') {
-    return withSortedSessions.sort(
-      (a, b) =>
-        Math.max(0, ...b.sessions.map(sessionCreatedMs)) -
-          Math.max(0, ...a.sessions.map(sessionCreatedMs)) ||
-        (a.sessions[0]?.id ?? '').localeCompare(b.sessions[0]?.id ?? ''),
-    );
+    return withSortedSessions
+      .map((project) => {
+        const first = project.sessions[0];
+        return {
+          project,
+          createdAt: first ? Math.max(0, sessionCreatedMs(first)) : 0,
+          firstId: first?.id ?? '',
+        };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt || a.firstId.localeCompare(b.firstId))
+      .map(({ project }) => project);
   }
 
   if (sortBy === 'priority' && priorityContext) {

@@ -19,7 +19,6 @@ import {
   isProviderManagementOutdated,
 } from '../provider-group/providerManagement';
 
-/** 两个权限保存在供应商所在电脑；旧端不支持时不退回控制端保存。 */
 export function ProviderShareVisibilitySection({
   providerId,
   deviceId,

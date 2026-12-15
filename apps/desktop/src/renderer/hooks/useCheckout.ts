@@ -42,7 +42,6 @@ export function formatCheckoutError(
     : t(`newChat.checkout.errors.${code}`);
 }
 
-/** Presentation state is fenced by execution computer and repository, including delayed write replies. */
 export function useCheckout(
   repo: string | null,
   deviceId: string | null | undefined,
@@ -165,8 +164,6 @@ export function useCheckout(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
     let dirty = false;
-    // Fixed 250 ms merge window: token updates do not read; bursts merge once.
-    // During a slow read retain only one trailing invalidation, never overlap reads.
     const schedule = () => {
       dirty = true;
       if (disposed || inFlight || timer) return;
@@ -221,8 +218,6 @@ export function useCheckout(
       unsubscribers.push(maker?.onSessionBackgroundActivityChanged?.(onBackground('model')));
       unsubscribers.push(maker?.onSessionBackgroundWorkChanged?.(onBackground('command')));
     }
-    // Catch a known turn edge that landed while the initial status read was in flight.
-    // Unknown/unloaded sessions are not evidence; the backend remains authoritative.
     if (!deviceId) {
       const local = makerChatStore.getRunningSnapshot();
       if (
@@ -258,7 +253,6 @@ export function useCheckout(
               operationId: reply.operationId,
             });
         } catch (error) {
-          // The write may already be committed. Recover its receipt, never replay it.
           for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
             if (!('operationId' in req)) break;
             try {
@@ -272,7 +266,6 @@ export function useCheckout(
                 break;
               }
             } catch {
-              // A second read can recover a transiently lost result response.
             }
           }
           if (!reply || 'pending' in reply) throw error;
@@ -281,7 +274,6 @@ export function useCheckout(
         let error: string | undefined = reply.blocked;
         if (reply.blocked === 'changed') {
           if (req.action === 'restore') {
-            // The write preflight is authoritative; the cached saved entry may be stale.
             error =
               reply.status.current === req.expected &&
               !reply.status.stashes.some((stash) => stash.id === req.stashId)
@@ -303,13 +295,11 @@ export function useCheckout(
         return reply;
       } catch (error) {
         reportError(resolveCheckoutErrorCode(error));
-        // A lost reply is not permission to repeat checkout. Only re-read facts.
         if (isCurrent()) {
           try {
             const fresh = await invoke({ action: 'status', baseRepo: repo! });
             if ('status' in fresh) update({ status: fresh.status });
           } catch {
-            /* Keep the uncertainty visible until the computer is reachable. */
           }
         }
       } finally {
@@ -334,14 +324,12 @@ export function useCheckout(
       });
       if (!reply) return;
       if (reply.blocked && !reply.receipt) {
-        // Changed files require a fresh explicit decision, never an automatic retry.
         update({
           dialog: reply.status.files.length ? { branch, status: reply.status } : undefined,
         });
         return;
       }
       update({ dialog: undefined, receipt: reply.receipt });
-      // A new switch retires the previous undo prompt, even when this one needs no toast.
       if (undoToast.current) toast.dismiss(undoToast.current);
       undoToast.current = undefined;
       delete notices.current.undo;

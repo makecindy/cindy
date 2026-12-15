@@ -2,12 +2,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { shouldArmComposerVoiceHold } from '@/session/composerVoiceHold';
+import { isMobileVoiceBusyState, shouldArmComposerVoiceHold } from '@/session/composerVoiceHold';
 import type { MobileVoiceState } from '@/session/mobileVoiceInput';
 import * as shortcutIntent from '@/shortcuts/shortcutIntent';
 
-// Execute the production page callbacks, as in composerAudioCleanup.test.ts,
-// without mounting the pages' unrelated remote services and native controls.
 function readCallbacks(page: string) {
   const source = ts.createSourceFile(page,
     readFileSync(resolve(process.cwd(), 'app/sessions', page), 'utf8'),
@@ -15,6 +13,9 @@ function readCallbacks(page: string) {
   const callbacks = new Map<string, string>();
   let cardActive = '';
   function visit(node: ts.Node) {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'hasPendingAction') {
+      callbacks.set('hasPendingAction', node.initializer.getText(source));
+    }
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'composerCardActive' && node.initializer) {
       cardActive = node.initializer.getText(source);
     }
@@ -43,6 +44,7 @@ function readCallbacks(page: string) {
   return (bindings: Record<string, unknown>) => {
     const names = ['handleVoiceButtonPressIn', 'setVoiceState', 'onStateChanged', 'onError'];
     if (page === 'new.tsx') names.push('shortcutAutoVoice');
+    else names.push('hasPendingAction');
     const compiled = ts.transpileModule(
       `return { ${names.map((name) => {
         if (!callbacks.has(name)) throw new Error(`Missing ${page} callback: ${name}`);
@@ -60,6 +62,7 @@ function readCallbacks(page: string) {
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
     return new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as {
+      hasPendingAction(): boolean;
       handleVoiceButtonPressIn(): void;
       shortcutAutoVoice?(): void;
       setVoiceState(state: MobileVoiceState): void;
@@ -78,7 +81,6 @@ function deferred<T = void>() {
 }
 
 async function settleCallbacks() {
-  // startVoiceRecording -> catch -> finally, without introducing a timer.
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
 }
 
@@ -170,6 +172,44 @@ function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
 describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page) => {
   const callbacks = readCallbacks(page);
   if (page === 'new.tsx') describe('Shortcut recording', () => testShortcutRecording(callbacks));
+  if (page === '[sessionId].tsx') it('keeps the live voice owner through startup, ASR and retry even without a draft', () => {
+    const voiceStateTransitionRef = { current: 'idle' as MobileVoiceState };
+    const voicePermissionRequestInFlightRef = { current: false };
+    const voiceStartupInFlightRef = { current: false };
+    const voiceRecordingActiveRef = { current: false };
+    const voiceStopInFlightRef = { current: false };
+    const holdToTalkActiveRef = { current: false };
+    let retained = false;
+    const failedVoiceRetry = { hasRetainedAudio: () => retained };
+    const read = (voiceStartPending = false) => callbacks({
+      attachmentsRef: { current: [] }, sendInFlightRef: { current: false }, sending: false,
+      queueEditingRef: { current: null }, messageEditingRef: { current: null },
+      voicePermissionRequestInFlightRef, voiceStartupInFlightRef, voiceRecordingActiveRef, voiceStopInFlightRef,
+      voiceStateTransitionRef, voiceStartPending, failedVoiceRetry, holdToTalkActiveRef, isMobileVoiceBusyState,
+    }).hasPendingAction;
+    const pending = read();
+    expect(pending()).toBe(false);
+    expect(read(true)()).toBe(true);
+    for (const ref of [voicePermissionRequestInFlightRef, voiceStartupInFlightRef, voiceRecordingActiveRef,
+      voiceStopInFlightRef, holdToTalkActiveRef]) {
+      ref.current = true;
+      expect(pending()).toBe(true);
+      ref.current = false;
+    }
+    for (const state of ['listening', 'submitting', 'refining'] as const) {
+      voiceStateTransitionRef.current = state;
+      expect(pending()).toBe(true);
+    }
+    voiceStateTransitionRef.current = 'error';
+    retained = true;
+    expect(pending()).toBe(true);
+    retained = false;
+    for (const state of ['error', 'done', 'idle'] as const) {
+      voiceStateTransitionRef.current = state;
+      expect(pending()).toBe(false);
+    }
+  });
+
   function setup() {
     let pending = false;
     let state: MobileVoiceState = 'idle';
@@ -256,7 +296,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
     const run = setup();
     run.press();
     if (reject) run.startup().reject(new Error('permission/startup failed'));
-    else run.startup().resolve(); // permission cancelled or unavailable
+    else run.startup().resolve();
     await settleCallbacks();
     expect(run.view()).toEqual({ expanded: false, counting: false, pending: false });
   });
@@ -283,7 +323,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
     expect(run.playHaptic.mock.calls).toEqual([['commit']]);
     expect(run.view()).toEqual({ expanded: true, counting: true, pending: false });
     run.state('idle');
-    run.startupSeq.current += 1; // task/device switch invalidates the old controller
+    run.startupSeq.current += 1;
     run.nextStartup();
     run.press();
     for (const state of ['done', 'error', 'listening'] as const) run.controllerState(state);

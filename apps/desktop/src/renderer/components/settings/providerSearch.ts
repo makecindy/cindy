@@ -37,7 +37,6 @@ export function builtinChoiceMeta(provider: ProviderView, hasOfficialApiPreset: 
   if (isWizardApiKeyChoice(provider)) return 'wizard.metaApiKey';
   return hasOfficialApiPreset ? 'wizard.metaOAuthOrApi' : 'wizard.metaOAuth';
 }
-/** The catalog and name search describe the same setup route. */
 export function presetChoiceMeta(preset: ProviderPreset): Pick<ProviderSearchResult, 'metaKey' | 'metaValues'> {
   if (isMimoTokenPlanPreset(preset)) {
     return { metaKey: 'models.subscriptionProduct', metaValues: { product: 'MiMo Token Plan' } };
@@ -67,8 +66,8 @@ export function providerSearchChoices(
       key: 'google-gemini-subscription',
       id: GEMINI_API_PRESET_ID,
       name: 'Google Gemini',
-      names: ['Google Gemini', 'Gemini', 'Antigravity', 'agy'],
-      metaKey: 'wizard.metaOAuth',
+      names: ['Google Gemini', 'Gemini', 'Google AI Ultra', 'Google AI Pro', 'AI Ultra', 'AI Pro', 'API credits', 'Antigravity', 'agy'],
+      metaKey: presets.some(preset => preset.id === GEMINI_API_PRESET_ID) ? 'wizard.metaOAuthOrApi' : 'wizard.metaOAuth',
       target: { kind: 'google-gemini-subscription' },
     });
   }

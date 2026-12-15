@@ -9,8 +9,6 @@ module.exports = function withAgentNetNative(config) {
     config.modResults.NSAppTransportSecurity = { ...(config.modResults.NSAppTransportSecurity || {}), NSAllowsLocalNetworking: true };
     return config;
   });
-  // Android already permits 127.0.0.1 via cindy-html-preview's network policy.
-  // Keep that existing policy and its release/debug trust settings intact.
   return withDangerousMod(config, ['ios', async (config) => {
     const script = path.resolve(config.modRequest.projectRoot, '../../packages/agent-net-native/build-ios.mjs');
     const result = spawnSync(process.execPath, [script], { stdio: 'inherit', env: process.env });

@@ -8,8 +8,6 @@ import type { RunningBashTask } from '../../../src/renderer/hooks/useBackgroundB
 import type { SessionTaskItem } from '../../../src/renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 
-// Chat store, output reads, stopping and navigation are replaced at build time (ui-page.mjs
-// `stubs`); the popover, the panel detail, their parts and styles are production code.
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
 function bashCalls(data: Record<string, unknown>): ChatMessage[] {
@@ -32,7 +30,6 @@ function StatusRow({ data }: { data: Record<string, unknown> }) {
   const status = working > 0
     ? t('chat.backgroundActivity.bashWorkStatus', { count: working })
     : t('chat.backgroundActivity.bashServiceStatus', { count: tasks.length });
-  // Composer column and status row classes mirror RunningStatusBar inside CCAgentSessionView.
   return (
     <main className="flex h-screen flex-col justify-end bg-content-area px-6 pb-6 text-foreground">
       <div className="mx-auto w-full max-w-[700px]">
@@ -61,11 +58,9 @@ function StatusRow({ data }: { data: Record<string, unknown> }) {
 
 function DetailPanel({ data }: { data: Record<string, unknown> }) {
   const raw = data.item as SessionTaskItem;
-  // Ended commands carry their end time relative to now, like the start time of the Bash call.
   const item: SessionTaskItem = typeof data.endedAgoMs === 'number' && raw.update
     ? { ...raw, update: { ...raw.update, updatedAt: ago(data.endedAgoMs) } }
     : raw;
-  // Right sidebar column of the background tasks tab.
   return (
     <main className="flex h-screen bg-content-area text-foreground">
       <div className="flex-1" />

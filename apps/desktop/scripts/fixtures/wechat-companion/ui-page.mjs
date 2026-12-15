@@ -59,11 +59,6 @@ export default {
       data: { cardWidth: 394, headerAction: true },
     },
   },
-  // Browser/e2e regression for #6706. The existing jsdom unit test covers
-  // accordion semantics but cannot detect flex shrink or viewport breakpoints.
-  // Minimal failure: 394px assigned WeChat card inside a 1280px viewport.
-  // Review regression: null summary at 320px; checking visibility alone misses
-  // the wrapped status group jumping to the left. Measure the chevron's edge.
   async check(page, ui) {
     if (ui.data.hiddenIm) {
       const platform = await ui.t('bots.channels.platform.feishu');
@@ -77,7 +72,6 @@ export default {
       await row.waitFor({ state: 'visible' });
       const resting = await row.evaluate((el) => getComputedStyle(el).boxShadow);
       assert.equal(resting, 'none', 'hidden record stays frameless at rest');
-      // Programmatic focus does not match :focus-visible; request the keyboard treatment.
       await row.evaluate((el) => el.focus({ focusVisible: true }));
       const focused = await row.evaluate((el) => {
         const style = getComputedStyle(el);

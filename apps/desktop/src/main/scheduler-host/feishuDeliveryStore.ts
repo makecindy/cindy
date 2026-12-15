@@ -12,7 +12,8 @@ import type { CardRoute } from '../im/feishu/taskCards.js';
 const deliveryReasons = [
   'SILENT', 'CONFIRM', 'UNSUPPORTED', 'CARD_SCHEDULE_UNSUPPORTED', 'INVALID_ARGS', 'BINDING_MISMATCH', 'BOUND_SCOPE_UNAVAILABLE',
   'NOT_CHAT_MEMBER', 'RATE_LIMITED', 'IDEMPOTENCY_CONFLICT', 'CARD_UNAVAILABLE', 'CARD_PERMISSION_MISSING_STORE_APP',
-  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
+  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+  'CARD_GROUP_PERMISSION_MISSING_ORG_APP', 'CARD_GROUP_PERMISSION_MISSING_STORE_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
 ] as const;
 const knownReasons = new Set<string>(deliveryReasons);
 export type DeliveryReason = typeof deliveryReasons[number] | `FEISHU_${number}`;
@@ -21,6 +22,9 @@ function isReason(value: unknown): value is DeliveryReason {
 }
 function reasonText(reason: string) {
   if (!isReason(reason)) return imText('scheduler.feishuDelivery.FAILED');
+  if (reason === 'CARD_GROUP_PERMISSION_MISSING_ORG_APP' || reason === 'CARD_GROUP_PERMISSION_MISSING_STORE_APP') {
+    return imText('scheduler.feishuDelivery.api', { code: '99991672' });
+  }
   if (reason.startsWith('FEISHU_')) return imText('scheduler.feishuDelivery.api', { code: reason.slice(7) });
   return imText('scheduler.feishuDelivery.' + (reason === 'CARD_SCHEDULE_UNSUPPORTED' ? 'UNSUPPORTED' : reason));
 }
@@ -32,6 +36,7 @@ export interface RunDelivery {
 export function reasonOf(err: unknown): DeliveryReason {
   const code = err instanceof Error ? err.message : '';
   if (isReason(code)) return code;
+  if (code === 'CARD_SCHEDULE_TOPIC_UNAVAILABLE') return 'BOUND_SCOPE_UNAVAILABLE';
   if (err instanceof Error && err.name === 'FeishuApiError') {
     const apiCode = (err as Error & { code?: number }).code;
     return typeof apiCode === 'number' && Number.isSafeInteger(apiCode) ? `FEISHU_${apiCode}` : 'UNKNOWN';
@@ -74,7 +79,6 @@ function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean
     log: createLogger('scheduled-feishu-delivery'),
     normalize(raw) {
       const stored = (raw as { entries?: Entry<T>[] }).entries;
-      // Newer clients may retain more history. Authorization files keep their strict limit.
       const entries = name === 'runs' && Array.isArray(stored) && stored.length > cap ? stored.slice(-cap) : stored;
       if (!Array.isArray(entries) || entries.length > cap || entries.some(e => !e || !/^[a-f0-9]{64}$/.test(e.key) || !valid(e.value)))
         throw new Error('Invalid delivery ledger');
@@ -96,21 +100,13 @@ const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value 
 let cachedGrants: { identity: string; entries: Map<string, Grant> } | undefined;
 export type ScheduleGrantLookup = { readable: true; grant?: Grant } | { readable: false };
 
-/**
- * Distinguish a confirmed absence from a ledger we cannot read right now. An
- * unreadable file must never look like "no grants": cleanup that depends on it
- * has to be retried instead of being marked done.
- */
 export function inspectScheduleGrant(id: string): ScheduleGrantLookup {
-  // The ledger writer atomically replaces its file. Recheck identity on every send,
-  // including changes by another process. Only the bounded no-follow reader loads grants.
   try {
     const path = ownerScopedUserDataPath('scheduled-feishu-grants.json');
     let stat;
     try {
       stat = lstatSync(path, { bigint: true });
     } catch (error) {
-      // A missing ledger is a confirmed empty ledger.
       return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? { readable: true } : { readable: false };
     }
     if (!stat.isFile()) return { readable: true };
@@ -158,20 +154,40 @@ export async function writeScheduleGrant(
   }, { assertCurrent: check, assertWritable: options?.assertWritable });
 }
 
-/**
- * Remove grants whose plan no longer exists. A delete that could not clean its
- * grant while the profile was held leaves the entry behind; the next admitted
- * write finishes it here, bounded so a large ledger cannot stall that write.
- */
+export async function retargetScheduleGrants(
+  previousSessionId: string,
+  nextSessionId: string,
+  scheduleIds: readonly string[],
+  options?: { assertCurrent?: () => void; assertWritable?: () => void },
+): Promise<number> {
+  if (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId || scheduleIds.length === 0) return 0;
+  const targetKeys = new Set(scheduleIds.map(id => digest(id)));
+  const previousDigest = digest(previousSessionId);
+  const nextDigest = digest(nextSessionId);
+  const before = grants.inspect();
+  if (before.status !== 'ready' || !before.value.entries.some(e => targetKeys.has(e.key) && e.value.target === previousDigest)) {
+    return 0;
+  }
+  let updated = 0;
+  await grants.commitAtomic(({ value }) => {
+    updated = 0;
+    const entries = value.entries.map(entry => {
+      if (!targetKeys.has(entry.key) || entry.value.target !== previousDigest) return entry;
+      updated += 1;
+      return { key: entry.key, value: { ...entry.value, target: nextDigest } };
+    });
+    return updated > 0 ? { set: { entries } } : {};
+  }, { assertCurrent: options?.assertCurrent, assertWritable: options?.assertWritable });
+  return updated;
+}
+
 export interface OrphanGrantSweep {
   pruned: number;
-  /** True only when the ledger was read and every orphan (up to the bound) is gone. */
   settled: boolean;
 }
 
 export async function pruneOrphanScheduleGrants(check: () => void, limit = 16): Promise<OrphanGrantSweep> {
   const before = grants.inspect();
-  // Unreadable means "cannot decide yet", not "nothing to clean": keep the debt.
   if (before.status !== 'ready') return { pruned: 0, settled: false };
   if (before.value.entries.length === 0) return { pruned: 0, settled: true };
   check();

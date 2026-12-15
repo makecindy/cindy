@@ -1,4 +1,3 @@
-//! INSTRUMENT: 大文件和交互消息共用一条线路：单条流 / 两条独立连接 / 只有交互（基线）。
 use agent_net_core::{Config, Priority, RecoveryPolicy};
 use agent_net_sim::{CorePeer, LatencyReport, Link, LinkProfile, Peer};
 use std::cmp::Reverse;
@@ -24,8 +23,8 @@ fn run(mode: Mode, link: &LinkProfile, seed: u64, messages: usize) -> (LatencyRe
     }
     let (mut now, mut order, mut sent) = (0u64, 0u64, 0usize);
     let mut report = LatencyReport::default();
-    let mut pending: VecDeque<(usize, u64)> = VecDeque::new(); // 等写入的消息
-    let mut waiting: VecDeque<(u64, u64)> = VecDeque::new(); // (流内结束位置, 产生时间)
+    let mut pending: VecDeque<(usize, u64)> = VecDeque::new();
+    let mut waiting: VecDeque<(u64, u64)> = VecDeque::new();
     let (mut written, mut read_chat, mut read_bulk) = (0u64, 0u64, 0u64);
     let mut incoming = vec![0u8; 256 * 1024];
     let end = messages as u64 * interval + 30_000_000;

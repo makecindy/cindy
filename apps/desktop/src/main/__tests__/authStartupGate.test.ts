@@ -1,12 +1,3 @@
-/**
- * awaitWithStartupTimeout 单测 —— 冷启动 auth 黑洞网络护栏的时序编排。
- *
- * 关注点:
- * 1. flow 在时限内 settle:结果 / 异常原样透传,与直接 await 无差异,迟到回调不触发;
- * 2. 超时:返回 onTimeout 兜底值,flow 继续后台运行,迟到 resolve / reject 走对应回调;
- * 3. 迟到 reject 即使不注册 onLateError 也被消化,不产生 unhandled rejection;
- * 4. timeoutMs <= 0 退化为直接 await。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthApiError } from '@cindy/auth-client';
@@ -45,7 +36,6 @@ describe('awaitWithStartupTimeout', () => {
       onLateResult,
     });
     await expect(p).resolves.toBe('ok');
-    // 结果返回后即便时间流逝,超时与迟到回调也不再触发
     await vi.advanceTimersByTimeAsync(2000);
     expect(onTimeout).not.toHaveBeenCalled();
     expect(onLateResult).not.toHaveBeenCalled();
@@ -79,7 +69,6 @@ describe('awaitWithStartupTimeout', () => {
     await expect(p).resolves.toBe('fallback');
     expect(onLateResult).not.toHaveBeenCalled();
 
-    // 模拟黑洞网络恢复后请求迟到完成
     resolveFlow('late-login');
     await vi.advanceTimersByTimeAsync(0);
     expect(onLateResult).toHaveBeenCalledWith('late-login');
@@ -139,7 +128,6 @@ describe('awaitWithStartupTimeout', () => {
       await expect(p).resolves.toBe('fallback');
 
       rejectFlow(new Error('late boom'));
-      // unhandledRejection 在真实微任务/事件循环层面派发,切回真实计时器等一拍
       vi.useRealTimers();
       await new Promise((r) => setTimeout(r, 10));
       expect(unhandled).not.toHaveBeenCalled();
@@ -162,7 +150,6 @@ describe('awaitWithStartupTimeout', () => {
       },
       onLateResult,
     });
-    // 先挂上 rejection 断言再推进计时器,避免超时 reject 在 expect 之前变成 unhandled。
     const rejected = expect(p).rejects.toBe(boom);
     await vi.advanceTimersByTimeAsync(1000);
     await rejected;
@@ -270,8 +257,6 @@ describe('ColdStartAuthFallbackRegistry', () => {
     const loggedInState = { mode: 'cloud', userId: 'new-owner' } as const;
     const recover = vi.fn(async () => ({ mode: 'signed-out' as const }));
 
-    // reconcileDesktopActiveAuthSession/loadClientEndpointsForRealm are awaited
-    // before the shared refresh starts; login may commit while either is pending.
     authStateEpoch += 1;
     await expect(resolveColdStartTimeoutRecovery({
       ownerTransitionPending: false,
@@ -290,11 +275,6 @@ describe('ColdStartAuthFallbackRegistry', () => {
   });
 
   it('preserves a login whose commit settled after the sibling initialize entered', async () => {
-    // completeLogin increments authStateEpoch before awaiting the durable
-    // commit, so a sibling initialize entering inside that interval snapshots
-    // the in-progress epoch; when the commit finishes before the sibling timer
-    // fires, every epoch guard compares equal and recovery would clear the new
-    // login. Only the settled-login counter distinguishes this case.
     const loggedInState = { mode: 'cloud', userId: 'new-owner' } as const;
     const recover = vi.fn(async () => ({ mode: 'signed-out' as const }));
     await expect(resolveColdStartTimeoutRecovery({
@@ -330,7 +310,6 @@ describe('ColdStartAuthFallbackRegistry', () => {
       return Promise.resolve('signed-out');
     };
 
-    // Two renderer windows share the same refresh, but each owns a startup timer.
     const primary = awaitWithStartupTimeout(refresh, { timeoutMs: 1000, onTimeout: recover });
     const secondary = awaitWithStartupTimeout(refresh, { timeoutMs: 1500, onTimeout: recover });
     await vi.advanceTimersByTimeAsync(1500);

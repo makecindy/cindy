@@ -9,9 +9,6 @@ import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 
-// The system temp directory is shared by every worktree and test process.
-// A fixed root lets concurrent `pnpm test:unit` runs delete each other's
-// junctions and rename targets, producing ENOENT/EPERM/ENOTEMPTY on Windows.
 const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-install-service-test-'));
 async function configureTestPaths(): Promise<void> {
   const { configureAppDataDir, configureUserDataDir } = await import('../../userDataPath');
@@ -150,8 +147,6 @@ async function setupInstallDownload(skillName: string, zipBuf: Uint8Array) {
 
 describe('skillhub/installService', () => {
   beforeEach(async () => {
-    // Keep the module graph warm: each case owns TEST_ROOT and resets every mock below.
-    // The restart-specific cases call resetModules() at the exact boundary they exercise.
     vi.resetAllMocks();
     await configureTestPaths();
     removeTestRoot();
@@ -434,7 +429,6 @@ describe('skillhub/installService', () => {
     expect(await uninstall(source, target)).toEqual({ success: true });
     for (const alias of [globalAlias, projectAlias]) {
       expect(fs.lstatSync(alias, { throwIfNoEntry: false })).toBeUndefined();
-      // A fresh directory can now occupy the old alias name.
       fs.mkdirSync(alias);
     }
     expect(fs.realpathSync.native(replacedAlias)).toBe(fs.realpathSync.native(otherSource));
@@ -565,8 +559,6 @@ describe('skillhub/installService', () => {
         unlink.mockRestore();
       }
       if (!result.success || !result.cleanupToken) throw new Error('expected unfinished cleanup');
-      // Simulate an app restart: the pending lease/journal modules own process state that
-      // clearAllMocks() cannot reset, so re-importing is part of this recovery contract.
       vi.resetModules();
       await configureTestPaths();
       const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
@@ -581,7 +573,6 @@ describe('skillhub/installService', () => {
       const params = { name: 'reinstalled-alias', installPath: alias, version: '1.0.0' };
       expect((await install(params, () => {})).success).toBe(false);
       if (scenario === 'external-replacement') {
-        // External CLIs do not participate in Cindy's shared mutation protocol.
         fs.mkdirSync(alias);
         fs.writeFileSync(path.join(alias, 'SKILL.md'), 'new installed skill');
       }
@@ -667,8 +658,6 @@ describe('skillhub/installService', () => {
         return;
       }
       if (!result.success || !result.cleanupToken) throw new Error('expected durable receipt');
-      // Simulate an app restart so the durable cleanup receipt is reconstructed by the
-      // module-level journal/lease state; mock reset alone cannot exercise that boundary.
       vi.resetModules();
       await configureTestPaths();
       const { retryUninstallCleanup } = await import('../installService.desktop');
@@ -770,13 +759,6 @@ describe('skillhub/installService', () => {
     expect(shell.trashItem).toHaveBeenCalledOnce();
   });
 
-  // Production retry entry, real on-disk receipts and junctions, one module restart.
-  // Gap: old Number receipts can lose precision; treating that as "different"
-  // silently releases recovery barriers. Unit tier, no real trash or user data.
-  // A rounded ID can still be disproved by a changed legacy projection, creation
-  // time or entry type (#14596 review); exercise those through the same disk retry.
-  // A saved readlink target also disproves a rounded identity: recreate actual
-  // links with identical legacy projections, then recover both entry roles.
   it('recovers provable legacy and precise receipts but retains ambiguous identities after restart', async () => {
     const journal = await import('../uninstallJournal');
     const prefs = await import('../autoSyncPreferences');
@@ -792,8 +774,6 @@ describe('skillhub/installService', () => {
     const devices = new Map<string, bigint>();
     const times = new Map<string, { ns: bigint; ms: number }>();
     let beforeFollow: ((file: string) => void) | undefined;
-    // Expand parent aliases without following the final entry: a link has its
-    // own injected inode, while stat follows it to the source's injected inode.
     const entryKey = (file: string) =>
       path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
     const wrap = (read: typeof fs.statSync, follow: boolean) =>
@@ -831,8 +811,6 @@ describe('skillhub/installService', () => {
       replacement?: string;
     }> = [];
     try {
-      // One representative per recovery outcome and identity role; signed IDs
-      // exercise the same production paths without a full Cartesian I/O matrix.
       for (const [precision, phase] of [
         ['legacy-safe', 'prepared-live'],
         ['legacy-negative', 'prepared-removed'],
@@ -973,7 +951,6 @@ describe('skillhub/installService', () => {
           times.set(entryKey(entry), originalTimes.get(entryKey(entry))!);
         }
         const ambiguous = ['source', 'operation', 'link'].includes(precision.split('-')[0]);
-        // A missing operation is proven absent even if its old ID was rounded.
         const pending =
           phase !== 'completed' &&
           ambiguous &&
@@ -1008,8 +985,6 @@ describe('skillhub/installService', () => {
           }
         }
         if (row.name === 'operation-target-prepared-retargeted-operation') {
-          // An external writer retargets the operation back while its sibling's
-          // source is inspected, after preflight but before the final unlink.
           beforeFollow = (file) => {
             if (file !== row.link) return;
             beforeFollow = undefined;
@@ -1073,9 +1048,6 @@ describe('skillhub/installService', () => {
     }
   });
 
-  // Production uninstall -> disk receipt -> retry after restart. A rejected
-  // identity must not commit an opt-out even if journal and preference writes
-  // both fail (#14596 review). Unit tier; real rename, no real trash or extra wait.
   it.each([
     { userId: 'user-1', rollbackFails: false, wasIgnored: false, journalWritesFail: false },
     { userId: null, rollbackFails: true, wasIgnored: false, journalWritesFail: false },
@@ -1105,7 +1077,6 @@ describe('skillhub/installService', () => {
         preparedWritten = true;
         const stored = journal.readUninstallCleanup(receipt.token)!;
         const exact = fs.lstatSync(source, { bigint: true });
-        // Durable v2 format must preserve every digit across serialization.
         expect(stored.version).toBe(2);
         expect(JSON.parse(stored.operationIdentity)).toEqual([
           'bigint-v1',
@@ -1306,7 +1277,6 @@ describe('skillhub/installService', () => {
       origin: 'imported',
     });
     vi.mocked(registryService.removeInstall).mockResolvedValue(undefined);
-    // imported 路径不读 canUseSkillHubCloud；这里刻意关掉云能力，确认仍可卸载。
     vi.mocked(getAppCapabilities).mockReturnValue({
       canUseCindyAccountServices: false,
       canUseCindyGateway: false,
@@ -1704,7 +1674,6 @@ describe('skillhub/installService', () => {
     });
   });
 
-  // Retry decision 2026-11-17: one failed request used to fail the install outright.
   it('retries a busy download server and reports the retry as download progress', async () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'retried content' });
     await setupInstallDownload('retry-skill', zipBuf);
@@ -1720,7 +1689,6 @@ describe('skillhub/installService', () => {
       download?: { phase: string; attempt?: number; retryReason?: string };
     }> = [];
 
-    // Only setTimeout is faked, so the ~1s backoff passes instantly while file I/O stays real.
     const realSetTimeout = globalThis.setTimeout;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -1774,7 +1742,6 @@ describe('skillhub/installService', () => {
       vi.mocked(sharedSkills.shouldProjectToClaudeSkills).mockResolvedValue(false);
       const off = await install({ name: 'claude-gate-off', version: '1.0.0' }, () => {});
       expect(off).toMatchObject({ success: true });
-      // 门关：安装成功但不主动创建 ~/.claude（目录与链接都不建）。
       expect(fs.existsSync(path.join(fakeHome, '.claude', 'skills', 'claude-gate-off'))).toBe(false);
       expect(fs.existsSync(path.join(fakeHome, '.agents', 'skills', 'claude-gate-off'))).toBe(true);
     } finally {
@@ -2645,15 +2612,12 @@ describe('skillhub/installService', () => {
       });
       const { uninstall } = await import('../installService.desktop');
       expect(await uninstall(source, target)).toEqual({ success: true });
-      // Auto-sync preferences are module-scoped and this case verifies their cross-restart
-      // persistence; only resetModules() gives the next import a fresh in-memory store.
       vi.resetModules();
       await configureTestPaths();
       const { listIgnoredAutoSyncSkills, clearIgnoredAutoSyncSkill } =
         await import('../autoSyncPreferences');
       expect(await listIgnoredAutoSyncSkills('original-user')).toContain('offline-auto');
       expect(await listIgnoredAutoSyncSkills('another-user')).toContain('offline-auto');
-      // Manual installation is the existing explicit reset of this device-level opt-out.
       await clearIgnoredAutoSyncSkill('offline-auto', 'original-user');
       expect(await listIgnoredAutoSyncSkills('original-user')).not.toContain('offline-auto');
     },
@@ -3167,8 +3131,6 @@ describe('skillhub/installService', () => {
     }
   });
 
-  // ── 共享安装锁(与 learn apply 互斥) ───────────────────────────────────────
-
   it('refuses installation and uninstall while another client holds the filesystem lease', async () => {
     const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
     const { install, uninstall } = await import('../installService.desktop');
@@ -3221,13 +3183,11 @@ describe('skillhub/installService', () => {
         expect(result.errorCode).toBe('INTERNAL');
         expect(result.message).toContain('learn');
       }
-      // fail-fast:没有触碰网络,也没有写 registry
       expect(vi.mocked(serverApiFetch)).not.toHaveBeenCalled();
       expect(vi.mocked(net.fetch)).not.toHaveBeenCalled();
       expect(lstatSpy).not.toHaveBeenCalled();
       lstatSpy.mockRestore();
 
-      // 不同名不互相阻塞:locked-skill 被 learn 锁着时,other-skill 正常装完
       const zipBuf = await makeZip({ 'SKILL.md': 'content' });
       vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
         if (apiPath.includes('/download')) {
@@ -3304,7 +3264,6 @@ describe('skillhub/installService', () => {
       expect(releaseDownload).toBeDefined();
     });
 
-    // 安装挂在下载上时:learn 侧同名获取失败,不同名不受影响
     expect(getSkillInstallLockOwner('race-skill')).toBe('market-install');
     expect(tryAcquireSkillInstallLock('race-skill', 'learn-apply')).toBeNull();
     const other = tryAcquireSkillInstallLock('race-unrelated', 'learn-apply');
@@ -3317,8 +3276,6 @@ describe('skillhub/installService', () => {
     expect(getSkillInstallLockOwner('race-skill')).toBeNull();
   });
 
-  // Unit, server-channel review: cancel while latest-version lookup is in flight.
-  // A late response must not start the broker's second request or create an install.
   it('aborts the market lookup and skips the download request after cancellation', async () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');

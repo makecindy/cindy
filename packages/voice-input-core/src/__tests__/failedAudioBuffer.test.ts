@@ -29,18 +29,16 @@ describe('failedAudioBuffer', () => {
 
   it('rejects purely silent PCM and retains voiced audio with bounded FIFO eviction and TTL expiry', () => {
     const acc = new FailedVoiceAudioAccumulator({ sampleRate: 16_000, maxBytes: 8_000, ttlMs: 5_000 });
-    acc.append(makePcm16(2_000, 0)); // 4000 bytes of silence
+    acc.append(makePcm16(2_000, 0));
     expect(acc.hasSound).toBe(false);
     expect(acc.snapshot('silent', 1_000)).toBeNull();
 
-    // Append three 3200-byte voiced chunks -> total 9600 exceeds 8000, oldest evicted.
     const c1 = makePcm16(1_600, 1_500);
     const c2 = makePcm16(1_600, 2_500);
     const c3 = makePcm16(1_600, 3_500);
     acc.append(c1);
     acc.append(c2);
     acc.append(c3);
-    // Mutating caller buffer after append must not corrupt retained copy.
     new Int16Array(c3).fill(0);
 
     const snapshot = acc.snapshot('failed-1', 10_000);

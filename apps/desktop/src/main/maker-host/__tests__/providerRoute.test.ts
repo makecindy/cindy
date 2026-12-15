@@ -66,12 +66,8 @@ import { migrateManagedOllamaProvider } from '../../local-model-runtime/managedO
 import { ANTHROPIC_DIRECT_UPSTREAM } from '../claude-gateway-config.js';
 import { buildByokProvider } from '../../model-access/byokProvider.js';
 
-// CODEX_OAUTH_UPSTREAM 不直接 import —— codex-proxy-host.ts 在 import 期触电(app.getPath),
-// 会让本测试在 vitest 无 electron 环境炸。其值稳定(codex-gateway-config.ts),这里以字面量锁定。
 const CODEX_OAUTH_UPSTREAM = 'https://chatgpt.com/backend-api/codex';
 
-// Unit: missing app attribution made Cindy traffic anonymous or credited the
-// underlying harness. Existing auth-route cases did not cover provider identity.
 describe('provider application attribution', () => {
   it.each([
     ['https://openrouter.ai/api/v1', 'X-OpenRouter-Title'],
@@ -111,11 +107,6 @@ describe('provider application attribution', () => {
   });
 });
 
-/**
- * no-break 锁定:catalog 描述符经 buildRouteDecision 出来的路由,必须与退役前 decideXxxRoute
- * 在等价场景下逐字段一致。下面每个 toEqual 的**字面量**就是那条 no-break 基线 —— 任一字段漂移
- * 都会让现有用户路由被悄悄改掉,这个测试就是那道防线(规则 9/10/11)。
- */
 function descriptor(providerId: string, agent: AgentKind) {
   const p = BUNDLED_CATALOG.providers.find((x) => x.id === providerId);
   if (!p) throw new Error(`missing provider ${providerId}`);
@@ -203,8 +194,6 @@ describe('Codex local auth policy', () => {
   });
 });
 
-// Unit: per-model Responses selection used to skip exec adaptation on Chat
-// connections. Explicit capabilities and native subscription routes must survive.
 describe('Codex per-model custom-tool capability', () => {
   it.each([
     { capability: undefined, authStrategy: 'oauth-token', source: 'user', expected: false },
@@ -252,7 +241,6 @@ describe('Pi per-model protocol routing', () => {
     },
   });
 
-  // Unit #15359: even a previously selected hosted-search ID must fail before reaching Responses.
   it('blocks a stored OpenAI search selection at dispatch while retaining ordinary Responses routes', () => {
     const runtime = { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses' as const,
       models: ['gpt-5-search-api', 'gpt-6.2-sol'].map(id => ({ id, name: id })) };
@@ -322,8 +310,6 @@ describe('Pi per-model protocol routing', () => {
 });
 
 describe('implicit local bridge resume routing', () => {
-  // PR #9998 review, unit: catalog uniqueness is not the connected default.
-  // Two connected custom sources sharing one model used to be mistaken for OpenAI.
   it('uses the same connected default for account selection and an implicit Codex bridge', async () => {
     setCustomProviders(['account-a', 'account-b'].map(id => buildUserProvider({
       id, name: id, auth: { method: 'apiKey' }, runtimes: { codex: {
@@ -357,9 +343,6 @@ describe('implicit local bridge resume routing', () => {
   });
 });
 
-// Unit, #14219: exercise the spawn policy against active routing metadata.
-// Connection tests used only a ping and did not distinguish a renamed native
-// Messages connection from a connection with the same model on another transport.
 describe('Claude mid-conversation system fallback routing', () => {
   const model = 'deepseek/deepseek-v4.1-flash';
 
@@ -425,8 +408,6 @@ describe('claude-code: buildRouteDecision no-break 基线', () => {
   });
 
   it('XD(gateway-key) == 换网关 key(x-api-key+authorization),不删 anthropic-beta(fast 经网关透传)', () => {
-    // commit 6024f25cb 起:XD cc 网关路由去掉 headerDelete:['anthropic-beta'] —— anthropic-beta 里
-    // 携带的 fast-mode beta 不再被剥,Claude Code Fast 可经网关透传到上游。故决策里**无 headerDelete**。
     const fromCatalog = buildRouteDecision(descriptor('xd', 'claude-code'), KEY, 'claude-code');
     expect(fromCatalog).toEqual({
       headerOverride: { 'x-api-key': KEY, authorization: `Bearer ${KEY}` },
@@ -605,8 +586,6 @@ describe('resolveSessionRouteDecision (per-session 选择 → 路由;no-break fa
     setProviderOAuthTokenReader((providerId, agent) =>
       providerId === 'xai' && agent === 'codex' ? Promise.resolve('xai-live-token') : null,
     );
-    // openai / xd 都是动态清单供应商(2026-07-19 统一重构,bundled 零静态):
-    // 两边各注入 gpt-5.4 恢复被测前提——gpt-5.4 双来源 → 非唯一 → 不做隐式推断。
     setXdGatewayModels([{ id: 'gpt-5.4', agents: ['codex'] }]);
     setDiscoveredCodexModels([
       { id: 'gpt-5.4', name: 'GPT-5.4', contextWindow: 272_000, efforts: [], defaultEffort: null },
@@ -668,8 +647,6 @@ describe('resolveSessionRouteDecision — modelPrefixes 服务范围门(issue #8
 
   it('cc 会话选 xAI + claude-* 辅助请求(权限 auto 分类器等)→ null,回落默认路由', () => {
     setSessionProvider('s-scope', 'xai');
-    // #886 现场:分类器的 haiku 调用被会话路由拽到 api.x.ai → 必挂 → Bash 全被拦。
-    // scope 门后返回 null,调用方回落 spawn 默认(网关/直连),分类器照常工作。
     expect(
       resolveSessionRouteDecision('s-scope', 'claude-code', KEY, 'claude-haiku-4-5-20251001'),
     ).toBeNull();
@@ -703,7 +680,6 @@ describe('resolveSessionRouteDecision — modelPrefixes 服务范围门(issue #8
     setSessionProvider('s-scope', 'xai');
     setProviderOAuthTokenReader(() => Promise.resolve('xai-live-token'));
     expect(resolveSessionRouteDecision('s-scope', 'codex', KEY, 'gpt-5.5')).toBeNull();
-    // 自家模型不受影响。
     await expect(
       Promise.resolve(resolveSessionRouteDecision('s-scope', 'codex', KEY, 'xai/grok-4.3')),
     ).resolves.toEqual(expect.objectContaining({ upstreamOverride: 'https://api.x.ai/v1' }));
@@ -1335,7 +1311,6 @@ describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 k
 
     const finishMutation = beginProviderRouteMutation('openrouter');
     try {
-      // Secret writes are synchronous and may become visible before the catalog refresh awaits.
       setCustomProviderKeyReader(() => 'new-key');
       const decision = await Promise.resolve(resolveSessionRouteDecision('s-user', 'codex', KEY));
       expect(decision).toEqual({ localHandler: expect.any(Function) });
@@ -1463,7 +1438,6 @@ describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 k
     finishTokenRead('new-oauth-token');
     await expect(pending).resolves.toBeNull();
 
-    // Recreating the same stored id cannot revive an older Host snapshot (ABA).
     setCustomProviders([]);
     const finishDelete = beginProviderRouteMutation(providerId);
     finishDelete.commit();
@@ -1572,10 +1546,6 @@ describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 k
     expect(newDecision?.routing).not.toHaveProperty('headerOverride');
   });
 
-  // Unit regression: Codex API-key requests include originator, which BYOK gateways use
-  // to admit Cindy, but resumed threads can carry another client's originator.
-  // A generated BYOK/personal route is the minimal input; buildRouteDecision must
-  // force Cindy's identity only for BYOK forwarding while still stripping account metadata.
   it.each(['organization', 'personal'] as const)(
     'forces Cindy Codex originator only for BYOK: %s',
     (source) => {
@@ -1813,14 +1783,12 @@ describe('task interface snapshot', () => {
       const initial = buildUserProvider(config, { modelRegistry: registry }).models.codex![0];
       const first = sessionModelInterface('task', config.id, 'codex', initial, registry)!;
       expect(first.api).toBe('openai-responses');
-      // The connection defaults to Chat, but this selected model dispatches
-      // Responses: exec must still reach the existing function adapter.
       expect(providerRoutingForModel(buildUserProvider(config, { modelRegistry: registry }), 'codex', 'k3.1-pro'))
         .toMatchObject({ wireProtocol: 'openai-responses', supportsResponsesCustomTools: false });
       expect(first.defaults).toMatchObject({ contextWindow: 262144, maxOutputTokens: 262144 });
       registry.models.flatMap(e => e.routes).find(r => r.providerId === 'moonshot-kimi-code' && r.modelId === 'k3.1-pro')!.preferredInterfaces!.codex = ['moonshot-kimi-code-openai-completions'];
       const next = buildUserProvider(config, { modelRegistry: registry }).models.codex![0];
-      configureSessionModelInterfaceStorage(() => directory); // real disk restore
+      configureSessionModelInterfaceStorage(() => directory);
       expect(sessionModelInterface('task', config.id, 'codex', next, registry)).toEqual(first);
       const refreshed = buildUserProvider(config, { modelRegistry: registry });
       expect(sessionProviderRoutingForModel('task', refreshed, 'codex', 'k3.1-pro'))
@@ -1828,8 +1796,6 @@ describe('task interface snapshot', () => {
       expect(sessionProviderRoutingForModel('new-task', refreshed, 'codex', 'k3.1-pro'))
         .toMatchObject({ wireProtocol: 'openai-chat' });
       expect(sessionModelInterface('new-task', config.id, 'codex', next, registry)?.api).toBe('openai-completions');
-      // Explicit image edits override pinned metadata, never the saved interface.
-      // Reset removes the override rather than permanently rewriting the snapshot.
       for (const value of [false, true]) {
         setLocalCatalogOverrides({ ...EMPTY_MODEL_CATALOG_OVERRIDES, patches: {
           'snapshot-kimi:k3.1-pro': { perAgent: { codex: { supportsImageInput: value } } },
@@ -1852,8 +1818,6 @@ describe('task interface snapshot', () => {
   });
 });
 
-// Tier: integration. Fixed production loader + resolver + proxy, real HTTP on
-// both sides. Only the served registry changes between calls; no client rebuild.
 it('dispatches a newly delivered model through all three existing HTTP interfaces', async () => {
   let delivered: unknown;
   const received: Array<{ url: string; body: Record<string, unknown>; auth?: string }> = [];

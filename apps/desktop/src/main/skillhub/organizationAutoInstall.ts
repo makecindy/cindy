@@ -9,7 +9,6 @@ export interface OrganizationAutoInstallSkill {
 const DISTRIBUTION_TIMEOUT_MS = 5_000;
 type FetchPage = (path: string, options: { timeoutMs: number }) => Promise<unknown>;
 
-/** Bound the entire paginated lookup, including authentication refresh. */
 export async function fetchOrganizationAutoInstallSkills(
   fetchPage: FetchPage = (path, options) => skillhubApiFetch(path, options),
 ): Promise<OrganizationAutoInstallSkill[]> {
@@ -27,7 +26,6 @@ export async function fetchOrganizationAutoInstallSkills(
   }
 }
 
-/** Server owns the department decision; never send client-supplied department IDs. */
 async function loadPages(fetchPage: FetchPage, deadline: number): Promise<OrganizationAutoInstallSkill[]> {
   const skills = new Map<string, OrganizationAutoInstallSkill>();
   let cursor: string | null = null;

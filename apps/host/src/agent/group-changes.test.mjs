@@ -1,5 +1,3 @@
-// Basis: the Host group feed follows only recent controller reads. Unit tests use the real
-// coalescer and subscription lifecycle with mocked time and Chat Server frames.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
@@ -112,9 +110,6 @@ test('identity mismatch stops reconnecting until owner credentials change', asyn
   assert.equal(sockets.length, 1);
 });
 
-// G2 compatibility contract, unit: a controller's view can expire while its
-// Host still needs account work hints. Use the production feed with an expired
-// view and a cursor reset, then verify reconciliation and socket release.
 test('shares the controller socket with execution and reconciles a reset without a controller view', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   const work = [], reconcile = [];
@@ -141,8 +136,6 @@ test('shares the controller socket with execution and reconciles a reset without
   assert.equal(socket.readyState, 3);
 });
 
-// G2 unit: an active execution and controller share a room lease even after
-// the last view expires. A release cannot evict a newer lease for that room.
 test('keeps an active execution room across view expiry and caps the combined scopes', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   const batches = [];
@@ -215,7 +208,7 @@ test('a detail read follows that room, while an unrelated account read does not 
   assert.deepEqual(socket.sent.at(-1), { type: 'ack', scope: roomScope(groupId), cursor: '8' });
 
   tick(listIdle - 600);
-  changes.watchList(actorId, [groupId]); // Keeping the list open doesn't renew a closed detail page.
+  changes.watchList(actorId, [groupId]);
   tick(300);
   assert.deepEqual(scoped(socket).at(-1), { type: 'unsubscribe', scope: roomScope(groupId) });
   assert.equal(socket.readyState, 1);

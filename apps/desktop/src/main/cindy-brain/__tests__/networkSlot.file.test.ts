@@ -1,8 +1,3 @@
-/**
- * networkSlot · 下行落盘模式(as:'file' + saveTo 票据)单测:载荷校验、
- * 文件名派生(建议名 > Content-Disposition > URL 尾段)、票据无效话术、
- * 非 2xx 回落文本、体积护栏。字节经 deps.writeSaveDeposit 出去,不回沙箱。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot';

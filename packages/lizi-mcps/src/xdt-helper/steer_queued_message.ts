@@ -1,13 +1,3 @@
-/**
- * xdt-helper/steer_queued_message.ts —— 把一条排队中的协同消息转为插话。
- *
- * 排队消息默认按顺序在目标下一次空闲时投递;本工具让 Lead 把其中一条提前插进
- * 目标当前 turn(same-turn steer)。可操作范围与 update/cancel 同口径「只能动自己的」:
- * worker 队列里只能操作 Lead 自己发的条目;省略 worker_id 时操作调用方自身队列里
- * 的协同消息(Lead 收到的 Worker 回报,或 Worker 收到的 Lead 消息)。没插成时消息
- * 原样留在队列,结果带 reason。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -15,7 +5,6 @@ import type { ControlResult } from '../types.js';
 import { REMOTE_WORKER_QUEUE_LIMIT, type QueuedMessageControlErrorCode } from './update_queued_message.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/** 转插话未成功、消息仍留在队列时的原因。 */
 export type QueuedMessageSteerReason =
   | 'NO_ACTIVE_TURN'
   | 'STEER_UNSUPPORTED'
@@ -28,13 +17,11 @@ export interface SteerQueuedMessageDeps {
   };
   steerWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
-    /** 省略即操作调用方自己的输入队列。 */
     workerRef?: string;
     queuedMessageId: string;
   }) => Promise<
     ControlResult<
       {
-        /** 操作调用方自身队列时为 null。 */
         workerId: string | null;
         queuedMessageId: string;
         delivery: 'steered' | 'queued';

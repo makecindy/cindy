@@ -1,17 +1,3 @@
-/**
- * absFile.ts — SSH 远端只读绝对路径访问(chat workdir 外文件 / 媒体 / HTML 预览 / `~/` 解析)。
- * ---------------------------------------------------------------------------
- * 侧边栏文件浏览器的列目录、编辑、新建、重命名、删除、搜索与 watch 仍严格经
- * `@cindy/file-browser-core` 锁在会话 workdir 内；本模块只提供聊天流只读预览/
- * 下载所需的 `statAbsPath` 与 `readAbsFileChunk`，安全边界与本机桌面 / Device Link
- * (`mediaFetch.ts`) 对齐：
- *   1. 只读，不提供任何列目录或写操作；
- *   2. 复用 `@cindy/file-browser-core` 同一份敏感目录/凭据黑名单
- *      (`getSensitiveMediaBlocklist` / `isPathAllowedAgainst`)，realpath 前后双重校验；
- *   3. 对实际打开的文件执行平台路径校验，无法校验时不读取字节，仅允许普通文件；
- *   4. 可选 `baseDir` 约束（HTML 同目录预览）：目标与基目录各自 realpath 后验证包含关系。
- */
-
 import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +13,6 @@ import {
 const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
 
 export interface AbsFileStat {
-  /** 规范化后的绝对路径（已展开 `~` 并归一 `.` / `..`）。 */
   absPath: string;
   type: 'file' | 'directory';
   size: number;
@@ -36,11 +21,8 @@ export interface AbsFileStat {
 }
 
 export interface AbsFilePolicyOptions {
-  /** 可选基目录约束（HTML 同目录资源预览）；目标 realpath 必须落在此目录 realpath 内。 */
   baseDir?: string;
-  /** 单测注入，避免读取真实宿主 home；生产默认 `os.homedir()`。 */
   homeDir?: string;
-  /** 单测注入；生产默认复用 `getSensitiveMediaBlocklist()`。 */
   blocklist?: readonly string[];
 }
 
@@ -123,7 +105,6 @@ async function resolveAllowedAbsPath(
   return { absPath, realPath };
 }
 
-/** 只读 stat 任意允许的绝对路径（支持 `~/` 展开与可选 `baseDir` 同目录限制）。 */
 export async function statAbsPath(
   rawPath: string,
   opts?: AbsFilePolicyOptions & { directoryArchive?: boolean },
@@ -149,7 +130,6 @@ export async function statAbsPath(
   };
 }
 
-/** 只读分片读取任意允许的普通文件（与 readFileChunk 同分片协议，额外支持 baseDir / maxBytes）。 */
 export async function readAbsFileChunk(
   rawPath: string,
   offset: number,
@@ -171,8 +151,6 @@ export async function readAbsFileChunk(
   const len = Math.max(0, Math.min(Math.floor(length), FILE_CHUNK_MAX_LENGTH));
   const { realPath } = await resolveAllowedAbsPath(rawPath, opts);
 
-  // Reject non-regular files (directories, FIFOs, sockets, device nodes) BEFORE
-  // opening, and also pass O_NONBLOCK so a TOCTOU swap to a FIFO cannot block open().
   const before = await fs.lstat(realPath);
   if (!before.isFile()) {
     throw new Error(before.isDirectory() ? 'is a directory' : 'not a regular file');

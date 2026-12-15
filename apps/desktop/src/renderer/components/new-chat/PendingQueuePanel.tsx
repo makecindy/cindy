@@ -1,25 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * PendingQueuePanel
- * ---------------------------------------------------------------------------
- * Renders the not-yet-dispatched FIFO queue above ChatInput.
- *
- * Product contract:
- * - Rows are shown in actual send order: top row is the next message.
- * - Visible ordinals are intentionally omitted. FIFO order is obvious from
- *   placement; numbers made the queue read like a table instead of a compact
- *   draft list. ARIA labels still carry the row index for screen readers.
- * - Queues of four or fewer rows stay fully visible. Five or more collapse to
- *   the first three rows; "show more" only reveals the tail and never pauses
- *   dispatch.
- * - Stop owns the real paused state. A paused queue shows a Continue action and
- *   will not drain until the user resumes it.
- * - Paused queues still expose row-level 插话. After Stop there is no active
- *   turn to steer into, so the store treats it as "resume with this row next".
- * - Drag-sort installs a global store lock because every position is changing.
- *   Editing installs a clientId lock only for that row, so unrelated rows ahead
- *   of it can still drain. Viewing the queue is passive.
- */
 
 import {
   AlarmClock,
@@ -70,33 +49,18 @@ import {
 
 interface PendingQueuePanelProps {
   queue: QueuedMessage[];
-  /** Visual tail expansion for queues beyond the compact threshold. Does not pause drain. */
   expanded: boolean;
   onToggle: () => void;
   onRemove: (clientId: string) => void;
-  /** Queue row currently loaded into the shared composer. */
   editingClientId?: string | null;
-  /** Load a queued message into the shared composer. */
   onEditBegin?: (entry: QueuedMessage) => void;
   onSteer?: (clientId: string) => Promise<boolean>;
   steeringClientIds?: string[];
-  /** True after Stop pauses queued messages. */
   paused?: boolean;
-  /**
-   * True while an agent turn is running and row steer injects into it.
-   * Drives the ⬆️ tooltip's 插话/继续 wording, shared with the composer
-   * Cmd/Ctrl+Enter path (both read showStopButton).
-   * Orthogonal to `paused` (Stop-paused queue): store invariants keep the two
-   * from being true at once, so `paused` stays scoped to the footer Continue.
-   */
   turnRunning?: boolean;
-  /** Resume a paused queue and let the store drain the current head. */
   onResume?: () => void;
-  /** Move a row to an insertion index in the full FIFO queue. */
   onReorder?: (clientId: string, targetIndex: number) => void;
-  /** Lock auto-drain globally while drag-sort is in progress. */
   onInteractionLock?: (lockId: string, locked: boolean) => void;
-  /** Lock one queued row while its text is being edited. */
   onEditLock?: (clientId: string, locked: boolean) => void;
   ariaLabel?: string;
   mergedWithBelow?: boolean;
@@ -131,8 +95,6 @@ function resolveSingleMove(
       candidate.splice(newIndex, 0, clientId);
       if (!equalIds(candidate, nextIds)) continue;
 
-      // makerChatStore.moveQueueItem takes the insertion index in the original
-      // queue before removal. SortableJS gives the final index after removal.
       return { clientId, targetIndex: oldIndex < newIndex ? newIndex + 1 : newIndex };
     }
   }
@@ -152,10 +114,6 @@ function isPendingQueueSteerShortcut(event: ReactKeyboardEvent): boolean {
 }
 
 
-/**
- * 排队来源行的悬停提示:与可见标签同一优先级的来源 ID(共享 messageSourceIdEntries:插件优先,
- * 伙伴给伙伴 ID + 任务 ID);脱敏来源没有 ID。
- */
 function queueRowSourceIdTitle(
   entry: QueuedMessage,
   t: (key: string, opts?: Record<string, unknown>) => string,
@@ -189,14 +147,8 @@ export function PendingQueuePanel({
   const botProfiles = useBotProfiles();
   const resolvedAriaLabel = ariaLabel ?? t('newChat.pendingQueue.regionAria');
   const [rowActivity, setRowActivity] = useState(emptyPendingQueueRowActivityState);
-  /**
-   * 正文全文提示的目标行:指针 / 键盘焦点现量到这一行真的被单行截断时记成它的 clientId。
-   * 只记「哪一行溢出」而不记「刚刚量到溢出」,上一次的结果才不会残留到另一行头上。
-   */
   const [bodyTipClientId, setBodyTipClientId] = useState<string | null>(null);
-  /** 已经等满悬停延迟、可以真正浮出的行:受控 Tip 不会自己走 Provider 的 delay。 */
   const [revealedBodyTipClientId, setRevealedBodyTipClientId] = useState<string | null>(null);
-  /** 拖动排序进行中:Sortable 指针捕获期间不允许行级浮层留在屏幕上。 */
   const [dragActive, setDragActive] = useState(false);
   const editingLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const onEditLockRef = useRef(onEditLock);
@@ -237,13 +189,8 @@ export function PendingQueuePanel({
 
   const handleDragActiveChange = useCallback(
     (active: boolean) => {
-      // Sortable fires this synchronously at drag start/end. Installing the
-      // store lock here closes the same race we already fixed for edit mode:
-      // a turn `done` event must not drain the queue before React commits the
-      // local drag state update.
       setInteractionLocked(active);
       setDragActive(active);
-      // 拖动全程压着一块气泡在行上,松手前不该再弹正文全文。
       if (active) setBodyTipClientId(null);
     },
     [setInteractionLocked],
@@ -251,12 +198,8 @@ export function PendingQueuePanel({
 
   useEffect(() => () => setInteractionLocked(false), [setInteractionLocked]);
 
-  // Tip 的关闭请求(窗口失活、Radix 自己的 pointerleave / Esc)必须复位目标行,
-  // 否则受控浮层关不掉:切到别的窗口时浮层就僵在屏幕上。
   const dismissBodyTip = useCallback(() => setBodyTipClientId(null), []);
 
-  // 受控 Tip 绕过 Provider 的 delayDuration,指针只是划过一行截断正文就会铺开一大块
-  // 全文。这里自己补上同一节奏的延迟:目标行停留满 delay 才允许浮出,关闭立即生效。
   useEffect(() => {
     if (bodyTipClientId === null) return undefined;
     const timer = window.setTimeout(
@@ -340,10 +283,6 @@ export function PendingQueuePanel({
         onReorder={handleSortableReorder}
         disabled={!onReorder}
         handle=".pending-queue-drag-handle"
-        // SortableList's default filter excludes all <button> starts. The
-        // queue drag handle is intentionally a real button for keyboard
-        // reordering, so this list has to exempt that one button from the
-        // filter or pointer drag can never enter Sortable's lifecycle.
         filter="button:not(.pending-queue-drag-handle), input, textarea, select, a, [data-no-drag]"
         onDragActiveChange={handleDragActiveChange}
         role="list"
@@ -393,11 +332,6 @@ export function PendingQueuePanel({
               ? 'w-[44px]'
               : 'w-5';
           const dragDisabled = !onReorder || isPendingEnqueue || isRowEditing || isSteering;
-          // 正文提示:被截断时才展开全文;合成指令行按契约只显示标签、不给原文。
-          // 目标行由本行正文的实测溢出决定(不是面板级共享标记),上次量到的结果不会
-          // 残留到另一行头上。text/结构始终稳定,只由 controlledOpen 决定开合:悬停时若
-          // 把 Tip 从透明分支换成 Trigger 分支,正文节点会重建、丢掉当时这次 mouseover,
-          // 提示就永远不弹。
           const bodyTipText = rowPresentation.isSyntheticTrigger
             ? null
             : rowPresentation.displayText;
@@ -411,7 +345,6 @@ export function PendingQueuePanel({
               dragActive,
             },
           );
-          /** 把「正文要全文提示」指向这一行,或清掉它:溢出判定始终跟着当前这一行。 */
           const syncBodyTip = (overflowed: boolean) =>
             setBodyTipClientId(overflowed ? entry.clientId : null);
           const steerTipText = (() => {
@@ -423,9 +356,6 @@ export function PendingQueuePanel({
             );
             return steerShortcutLabel ? `${base} · ${steerShortcutLabel}` : base;
           })();
-          // The surrounding <p> owns the queue row's single-line nowrap +
-          // ellipsis contract. Do not override white-space in the structured
-          // body or multiline text islands can expand the row.
           const pendingRowContent = rowPresentation.isSyntheticTrigger
             ? t(rowPresentation.syntheticKind === 'continue'
                 ? 'newChat.pendingQueue.syntheticContinueLabel'
@@ -508,7 +438,6 @@ export function PendingQueuePanel({
                 setRowActivity((activity) =>
                   activatePendingQueueRowFocus(activity, entry.clientId),
                 );
-                // 键盘激活也要按当行现量;焦点落在行内动作按钮 / 引用 chip 上时让位给它们自己的 Tip。
                 syncBodyTip(
                   !isQueueRowChildTipTarget(event.target) &&
                     isQueueRowBodyOverflowed(
@@ -533,8 +462,6 @@ export function PendingQueuePanel({
               aria-selected={isRowActive}
               className={cn(
                 'group flex gap-1.5 rounded-lg border border-transparent px-2 py-0.5',
-                // 单行展示态整行垂直居中, 让 drag handle / 文字 / actions 光学对齐;
-                // 编辑态仅保留行高亮与取消入口，正文统一在主输入框修改。
                 'items-center',
                 (isRowActive || isRowEditing) && 'bg-[var(--chat-input-chip-bg)]',
               )}
@@ -614,7 +541,6 @@ export function PendingQueuePanel({
                       className="shrink-0 text-[var(--msg-assistant-text)]"
                     />
                   )}
-                  {/* 来源 ID 提示归来源标签:整行只留正文提示,两件事不再抢同一个悬停位置。 */}
                   <span
                     title={queueRowSourceIdTitle(entry, t) ?? undefined}
                     className="min-w-0 max-w-[120px] shrink truncate text-13 font-semibold leading-[1.25] text-[var(--msg-assistant-text)]"
@@ -630,7 +556,6 @@ export function PendingQueuePanel({
                     <span
                       data-queue-row-body
                       onPointerOver={(event) =>
-                        // pointerover 会冒泡到正文内的 chip:指针在 chip 上时行级全文提示让位。
                         syncBodyTip(
                           !isQueueRowChildTipTarget(event.target) &&
                             isQueueRowBodyOverflowed(event.currentTarget),
@@ -660,7 +585,6 @@ export function PendingQueuePanel({
                 </div>
               ) : (
                 <>
-                {/* 手机 / 另一台电脑发来的本人排队消息:与已发送消息同一规则标出设备(查看者即发送设备时不标)。 */}
                 {entry.sourceDevice ? <QueueSourceDeviceTag device={entry.sourceDevice} /> : null}
                 <Tip
                   text={bodyTipText}
@@ -671,7 +595,6 @@ export function PendingQueuePanel({
                   <p
                     data-queue-row-body
                     onPointerOver={(event) =>
-                      // pointerover 会冒泡到正文内的 chip:指针在 chip 上时行级全文提示让位。
                       syncBodyTip(
                         !isQueueRowChildTipTarget(event.target) &&
                           isQueueRowBodyOverflowed(event.currentTarget),
@@ -683,7 +606,6 @@ export function PendingQueuePanel({
                       )
                     }
                     className={cn(
-                      // top-px: 在居中基础上把文字再压低 1px, 抵消字体 metrics, 与 drag handle 光学对齐
                       'relative top-px min-w-0 flex-1 truncate text-13 leading-[1.25]',
                       isRowActive
                         ? 'text-[var(--msg-assistant-text)]'
@@ -828,31 +750,19 @@ export function PendingQueuePanel({
   );
 }
 
-// 正文全文提示:保留原换行。限高是防止超长协调指令把浮层铺满整屏,但固定 200px 会
-// 在十几行处把内容裁掉,而这类行没有别的可读表面。改用视口相对上限,常见长指令能
-// 整段读完;再长的尾部仍会被裁 —— 这个浮层不能滚动:仓库统一给 Tip 设了
-// disableHoverableContent=true(见 ui/tooltip.tsx),指针一移到浮层上就关,滚轮没有
-// 落点。要真正做到可滚动得先放开那条全局裁决,不在本 PR 范围。
 const queueBodyTipClassName =
   'max-h-[min(60vh,480px)] overflow-hidden whitespace-pre-wrap';
 
 const QUEUE_ROW_BODY_SELECTOR = '[data-queue-row-body]';
-/**
- * 行内自带 Tip 的子元素:动作按钮、正文里的引用 chip。
- * 指针 / 焦点落在这些子元素上时,行级全文提示必须先收起,否则两层提示叠在一屏。
- */
 const QUEUE_ROW_CHILD_TIP_SELECTOR =
   '[data-pending-queue-row-action="true"], [data-inline-reference-chip]';
 
-/** 与 Tip 共享的 delayDuration 对齐:指针划过列表时不该立刻铺开全文浮层。 */
 const QUEUE_BODY_TIP_HOVER_DELAY_MS = 500;
 
-/** 正文被单行截断时才需要全文提示,短消息不重复一遍可见内容。 */
 function isQueueRowBodyOverflowed(node: HTMLElement | null): boolean {
   return Boolean(node && node.scrollWidth > node.clientWidth);
 }
 
-/** 行内自带 Tip 的子元素(插话/编辑/删除按钮、引用 chip)不该被行级浮层盖住。 */
 function isQueueRowChildTipTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(QUEUE_ROW_CHILD_TIP_SELECTOR) !== null;
 }

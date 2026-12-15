@@ -439,8 +439,6 @@ describe('Codex rate-limit reset control plane', () => {
     expect(deps.consumeResetCredit).not.toHaveBeenCalled();
   });
 
-  // #12390, standard: the combined probe still needs an independent post-read
-  // identity check. Two workspaces sharing an email must never share offers.
   it.each([false, true])('does not record or mint an offer when identity changes (automatic: %s)', async automatic => {
     const before = { email: 'person@example.com', accountId: 'workspace-a' };
     const after = { ...before, accountId: 'workspace-b' };

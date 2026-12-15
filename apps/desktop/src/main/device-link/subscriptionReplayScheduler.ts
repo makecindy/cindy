@@ -9,14 +9,9 @@ const PERMANENT_SUBSCRIPTION_REPLAY_CODES: ReadonlySet<string> = new Set([
   'DEVICE_LINK_STANDBY',
 ]);
 
-/** Terminal for this replay; later online/reconnect triggers can start another. */
 export function isPermanentSubscriptionReplayError(err: unknown, available: boolean | undefined): boolean {
   const message = err instanceof Error ? err.message : String(err);
   const code = err instanceof DeviceLinkError ? err.code : /\[([A-Z_]+)\]/.exec(message)?.[1];
-  // Bound the newly enabled unknown-state recovery on an explicit offline result.
-  // For known-available peers, preserve the pre-existing transient policy. This
-  // cached boolean does not establish event ordering; it may itself be stale.
-  // Route/presence reconciliation is outside this unknown-state recovery fix.
   return code !== undefined && (
     PERMANENT_SUBSCRIPTION_REPLAY_CODES.has(code)
     || (code === 'DEVICE_OFFLINE' && available !== true)
@@ -39,10 +34,8 @@ type SubscriptionReplaySchedulerOptions = {
   remoteSubscribe: (deviceId: string, topics: string[]) => Promise<unknown>;
   isLinkTornDown: () => boolean;
   isRelayOnline: (deviceId: string) => boolean;
-  /** Current SDK proof only; remembered presence cannot keep a path alive. */
   hasOfflineDirectPath?: (deviceId: string) => boolean;
   isDeviceUnresponsive: (deviceId: string) => boolean;
-  /** undefined means this relay generation has not observed the peer yet. */
   getPresenceAvailability: (deviceId: string) => boolean | undefined;
   isPermanentError: (error: unknown, deviceId: string) => boolean;
   log: {
@@ -53,18 +46,9 @@ type SubscriptionReplaySchedulerOptions = {
   retryMaxMs?: number;
 };
 
-/**
- * Coordinates subscription replay triggers for one relay connection.
- *
- * The scheduler deliberately owns only replay state.  The caller supplies the
- * current subscription snapshot and connection gates, so this logic can be
- * exercised without booting Electron or a real relay.
- */
 export function createSubscriptionReplayScheduler(
   options: SubscriptionReplaySchedulerOptions,
 ): SubscriptionReplayScheduler {
-  // Reuse Mobile's per-peer serialization, cancellation and retry accounting.
-  // The adapter owns only Desktop's subscription snapshot and availability gates.
   const scheduler = new PeerRecoveryScheduler(async (deviceId) => {
     const retained = options.hasOfflineDirectPath?.(deviceId) === true;
     if (options.isLinkTornDown() || (!options.isRelayOnline(deviceId) && !retained)) return { retry: false };

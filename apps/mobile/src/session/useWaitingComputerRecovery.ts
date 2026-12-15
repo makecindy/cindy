@@ -6,7 +6,6 @@ import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-/** A visible pending send can miss the online presence edge while iOS is suspended. */
 export function useWaitingComputerRecovery(
   deviceId: string,
   clientId: string | undefined,
@@ -41,7 +40,6 @@ export function useWaitingComputerRecovery(
           }
         }
       } catch {
-        // The original outbox record and its delivery retry remain authoritative.
       } finally {
         busy = false;
         if (retry && current()) {

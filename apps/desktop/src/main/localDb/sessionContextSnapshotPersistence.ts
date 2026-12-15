@@ -1,14 +1,3 @@
-/**
- * Writing a task's context snapshot (tokens used, window) to its row, at a turn's end or a Pi
- * compaction boundary, and broadcasting the row's values. Moved verbatim out of
- * sessionSpendBroadcaster.ts (which imports electron) so the Node Host writes the same columns with the
- * same rules; the model-window gate reads them for a task without a live runtime. The rules are
- * documented on sessionSpendBroadcaster.ts recordSessionContextSnapshot, which keeps its name and
- * every caller.
- *
- * Ports, each called where the body used it: the data owner scope capture, its check (after the row
- * is read back), the broadcast and the logger.
- */
 import { sql } from 'drizzle-orm';
 import { getDbClient } from './client/current';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
@@ -26,7 +15,6 @@ export interface SessionContextSnapshotPorts {
   log: { warn(message: string, ...args: unknown[]): void };
 }
 
-/** recordSessionContextSnapshot (sessionSpendBroadcaster.ts), with its ports first. */
 export async function recordSessionContextSnapshotWith(
   ports: SessionContextSnapshotPorts,
   sessionId: string,
@@ -58,7 +46,6 @@ export async function recordSessionContextSnapshotWith(
     } finally {
       invalidateSessionGetFlight(sessionId);
     }
-    // 回读保证广播的是 DB 最终值 (而非入参 —— contextWindow 可能没改)
     const row = await db
       .select({
         contextTokens: sessions.contextTokens,

@@ -8,7 +8,6 @@ import type { MobileHistoryAnchor, MobileHistoryAnchorCandidate } from './messag
 export type MessageReadingPosition = {
   anchor: MobileHistoryAnchor | null;
   atEnd: boolean;
-  /** Source endpoint when the viewport was saved, independent of loaded details. */
   readingTail?: HistoryReadingTail;
 };
 
@@ -36,14 +35,22 @@ const storageKeyFor = (accountKey: string) => `${STORAGE_PREFIX}${digest(account
 let storage: ReadingPositionStorage | undefined;
 let owner = getMobileAuthOwner();
 let storageEpoch = 0;
+let restoredEpoch: number | undefined;
 let dirty = false;
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<void> = Promise.resolve();
 let hydration: { owner: typeof owner; epoch: number; done: Promise<void> } | undefined;
 const hydrationListeners = new Set<() => void>();
 const touched = new Set<string>();
-const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
+type PositionEntry = { device: string; session: string; value?: MessageReadingPosition };
+const positions = new Map<string, PositionEntry>();
+const observers = new WeakMap<PositionEntry, {
+  handle: ReturnType<typeof positionHandle>;
+  listeners: Set<() => void>;
+}>();
 const bookmarkScopeKey = (device?: string, session?: string) => JSON.stringify([device, session]);
+
+export const __testing = { pendingScopeCount: () => touched.size };
 
 export function installMessageReadingPositionStorage(port: ReadingPositionStorage | undefined): void {
   storage = port;
@@ -56,6 +63,11 @@ export function subscribeMessageReadingPositionHydration(listener: () => void): 
 
 function notifyHydrationChanged(): void {
   for (const listener of hydrationListeners) listener();
+}
+
+function finishRestore(): void {
+  restoredEpoch = storageEpoch;
+  touched.clear();
 }
 
 function enqueue(work: () => Promise<void>): Promise<void> {
@@ -174,24 +186,25 @@ function parseSavedPosition(raw: unknown): MessageReadingPosition | null {
   return readingTail ? { anchor, atEnd: candidate.atEnd, readingTail } : { anchor, atEnd: candidate.atEnd };
 }
 
-/** Hydrate persisted reading bookmarks for the active account without clobbering live writes/clears. */
 export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner().accountKey): Promise<void> {
   const capturedOwner = syncOwner();
   if (!storage || !accountKey || capturedOwner.accountKey !== accountKey) return queue;
   const epoch = storageEpoch;
   if (hydration?.owner === capturedOwner && hydration.epoch === epoch) return hydration.done;
+  if (restoredEpoch === epoch) return queue;
   const key = storageKeyFor(accountKey);
   const ownerDigest = digest(accountKey);
   const isCurrent = () => epoch === storageEpoch && getMobileAuthOwner() === capturedOwner;
   const done = enqueue(async () => {
-    if (!storage || !isCurrent()) return;
+    if (!storage || !isCurrent() || restoredEpoch === epoch) return;
     let raw: string | null;
     try {
       raw = await storage.getItem(key);
     } catch {
       return;
     }
-    if (!raw || !isCurrent()) return;
+    if (!isCurrent()) return;
+    if (raw === null) return finishRestore();
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -218,8 +231,8 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
       }
       restored.push([entryKey, { device: entry.device, session: entry.session, value }]);
     }
+    finishRestore();
     if (!restored.length) return;
-    // Place restored entries ahead of any newer live writes so live writes stay most recent.
     const existing = [...positions.entries()];
     positions.clear();
     for (const [entryKey, entry] of [...restored, ...existing]) {
@@ -237,7 +250,6 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
   return done;
 }
 
-/** Persist the current account's bounded reading bookmarks immediately. */
 export function flushMessageReadingPositions(): Promise<void> {
   if (writeTimer) {
     clearTimeout(writeTimer);
@@ -260,6 +272,7 @@ export function flushMessageReadingPositions(): Promise<void> {
       } else {
         await storage.removeItem(key);
       }
+      if (epoch === storageEpoch && getMobileAuthOwner() === capturedOwner) finishRestore();
     } catch {
       if (epoch === storageEpoch && getMobileAuthOwner() === capturedOwner) dirty = true;
     }
@@ -268,7 +281,6 @@ export function flushMessageReadingPositions(): Promise<void> {
 
 registerBackgroundCacheFlusher('reading-positions', flushMessageReadingPositions);
 
-/** Remove persisted bookmarks for one account (on switch) or all accounts (on logout). */
 export function clearPersistedMessageReadingPositions(accountKey?: string): Promise<void> {
   const activeOwner = syncOwner();
   if (!accountKey || activeOwner.accountKey === accountKey) {
@@ -294,19 +306,23 @@ export function clearPersistedMessageReadingPositions(accountKey?: string): Prom
         }
       }
     } catch {
-      // Best-effort cleanup; auth owner generation already isolates memory.
     }
   });
 }
 
-/** Small, account-scoped bookmarks only; message content stays in the existing history cache. */
-export function messageReadingPosition(device: string, session: string) {
-  const capturedOwner = syncOwner();
+function recentPosition(device: string, session: string) {
+  syncOwner();
   const key = bookmarkScopeKey(device, session);
   const entry = positions.get(key) ?? { device, session };
   positions.delete(key);
   positions.set(key, entry);
   while (positions.size > MAX_POSITIONS) positions.delete(positions.keys().next().value!);
+  return entry;
+}
+
+function positionHandle(entry: PositionEntry) {
+  const capturedOwner = getMobileAuthOwner();
+  const key = bookmarkScopeKey(entry.device, entry.session);
   const current = () => capturedOwner === getMobileAuthOwner() && positions.get(key) === entry;
   return {
     read: () => current() ? entry.value : undefined,
@@ -315,23 +331,56 @@ export function messageReadingPosition(device: string, session: string) {
       if (!current()) return;
       const tail = value.readingTail;
       entry.value = tail?.hasEarlier ? { ...value, readingTail: bookmarkHistoryReadingTail(tail) } : value;
-      touched.add(key);
+      if (restoredEpoch !== storageEpoch) touched.add(key);
       schedulePersist();
     },
   };
 }
 
-export function clearMessageReadingPositions(device?: string, session?: string) {
+export function messageReadingPosition(device: string, session: string) {
+  return positionHandle(recentPosition(device, session));
+}
+
+export function observeMessageReadingPosition(device: string, session: string) {
+  const entry = recentPosition(device, session);
+  const observer = observers.get(entry) ?? { handle: positionHandle(entry), listeners: new Set<() => void>() };
+  observers.set(entry, observer);
+  return {
+    getSnapshot: () => observer.handle,
+    subscribe(notify: () => void) {
+      observer.listeners.add(notify);
+      return () => { observer.listeners.delete(notify); };
+    },
+  };
+}
+
+export function clearMessageReadingPositions(device?: string, session?: string, options?: { keepObservers: boolean }) {
   syncOwner();
   let removed = false;
+  const notify = new Set<() => void>();
   for (const [key, entry] of positions) {
     if ((device === undefined || device === entry.device) && (session === undefined || session === entry.session)) {
-      positions.delete(key);
+      const observer = options?.keepObservers && observers.get(entry);
+      if (observer) {
+        const next = { device: entry.device, session: entry.session };
+        positions.set(key, next);
+        observers.delete(entry);
+        observers.set(next, observer);
+        observer.handle = positionHandle(next);
+        for (const listener of observer.listeners) notify.add(listener);
+      } else {
+        positions.delete(key);
+      }
       touched.add(key);
       removed = true;
     }
   }
   const pendingRead = hydration?.owner === owner && hydration.epoch === storageEpoch;
-  if (pendingRead || (device !== undefined && session !== undefined)) touched.add(bookmarkScopeKey(device, session));
+  if (restoredEpoch === storageEpoch) {
+    touched.clear();
+  } else if (pendingRead || (device !== undefined && session !== undefined)) {
+    touched.add(bookmarkScopeKey(device, session));
+  }
   if (removed || pendingRead) schedulePersist();
+  for (const listener of notify) listener();
 }

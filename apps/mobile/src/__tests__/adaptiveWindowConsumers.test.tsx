@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Behavior regression: a coherent native/pane snapshot must not be followed by
-// redundant renders from the independent Dimensions and safe-area broadcasts.
 import { act, createContext, createElement, memo, useContext, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -112,8 +110,6 @@ it('chat dimensions pair native size with live font scale in either event order'
   expect(latest).toMatchObject({ width: 669, height: 951, fontScale: 1.4 });
 });
 
-// Unit: list text/rows share subscriptions but still observe width and Dynamic
-// Type changes. Existing pane tests do not cover scalar subscriptions or cleanup.
 it('shares selective row subscriptions and catches changes while no row is mounted', () => {
   const samples: Record<string, number[]> = { width: [], font: [] };
   function Width() { samples.width.push(useWindowWidth()); return null; }

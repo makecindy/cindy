@@ -1,15 +1,6 @@
 import ExpoModulesCore
 import StoreKit
 
-/**
- Exposes the signed StoreKit app transaction environment to JavaScript.
-
- StoreKit 2 is authoritative for App Store versus TestFlight distribution:
- production means App Store, sandbox means TestFlight, and xcode means a local
- StoreKit/Xcode run. The receipt filename is used only if StoreKit cannot return
- an app transaction, so offline or temporarily unavailable StoreKit state does
- not accidentally hide updates from a TestFlight build.
- */
 public class XdtIosAppDistributionModule: Module {
   public func definition() -> ModuleDefinition {
     Name("XdtIosAppDistribution")
@@ -26,9 +17,6 @@ public class XdtIosAppDistributionModule: Module {
       case .verified(let transaction):
         return distributionInfo(for: transaction.environment, verification: "verified")
       case .unverified(let transaction, _):
-        // The environment remains useful as a delivery-channel signal, while
-        // verification is surfaced so security-sensitive callers never mistake
-        // this result for a verified purchase assertion.
         return distributionInfo(for: transaction.environment, verification: "unverified")
       }
     } catch {
@@ -62,8 +50,6 @@ public class XdtIosAppDistributionModule: Module {
         source: "storekit2",
         verification: verification
       )
-    // AppStore.Environment is a RawRepresentable struct, not an enum, so a
-    // plain `default` (not `@unknown default`) is required to stay exhaustive.
     default:
       return makeInfo(
         environment: "unknown",

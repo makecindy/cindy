@@ -1,12 +1,3 @@
-/**
- * DESIGN.md §4 Dialog & Modal「Overlay / Container」:所有模态弹窗共用同一个外框。
- * - 遮罩一律用 `.modal-scrim`(--overlay-modal 压暗 + 背后模糊,Windows 不模糊,见 globals.css),
- *   不在调用处另写遮罩色或 backdrop-blur;
- * - 居中面板一律用 `.modal-panel`(12px 圆角、--confirm-bg、1px Board 描边、与下拉菜单同一个 --shadow-menu 阴影),
- *   不在调用处另写圆角、底色、描边色或阴影。宽度、定位、内边距照常由调用处决定。
- * - 出现 / 消失动画也由这两个类统一提供,调用处不再挂 animate-* 类。
- * 侧边抽屉(Radix Dialog 做的右侧面板)只共用遮罩,面板按抽屉自己的样式。
- */
 import { readFileSync, readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
@@ -16,28 +7,20 @@ import { describe, expect, it } from 'vitest';
 const RENDERER_ROOT = resolve(__dirname, '..');
 const RADIX_DIALOGS = new Set(['@radix-ui/react-dialog', '@radix-ui/react-alert-dialog']);
 
-// 用 Radix Dialog 做的侧边抽屉:贴右边的整高面板,不是居中弹窗。
 const SIDE_DRAWERS = new Set([
   'features/bots/BotGroupSettingsDrawer.tsx',
   'features/bots/BotSettingsDrawer.tsx',
   'features/bots/ChatThreadPanel.tsx',
 ]);
 
-// 不经过 Radix、自己写遮罩和面板的弹窗:每个都必须同时挂着 modal-scrim 与 modal-panel,
-// 删掉其中一个(改回独立底色 / 圆角)就会报出来。新增手写弹窗时登记到这里。
 const HAND_BUILT_DIALOGS = new Set([
-  // A tab-local recovery banner: must not trap focus or lock scrolling across the window.
   'features/right-sidebar/plugins/web-browser/BrowserTabBody.tsx',
 ]);
 
-// 允许直接引用 --overlay-modal 的地方:变量注册,以及不是弹窗的面板内抽屉遮罩
-// (DiffPanelShell 点遮罩即收起,DESIGN §4 已登记)。
 const OVERLAY_TOKEN_ALLOWED = new Set(['components/diff-panel/DiffPanelShell.tsx']);
 
-// 面板上不允许出现的外观类:这些都由 .modal-panel 决定。
 const PANEL_OVERRIDE = /^(?:rounded(?:-.+)?|shadow(?:-.+)?|drop-shadow(?:-.+)?|bg-.+|border-\[.+\]|border-default)$/;
 const SCRIM_OVERRIDE = /^(?:bg-.+|backdrop-.+)$/;
-// 去掉 dark: / hover: 之类的变体前缀再判断:dark:border-[…] 同样会盖掉共享外框。
 const bare = (token: string) => token.replace(/^(?:[\w-]+(?:\[[^\]]*\])?:)+/, '');
 
 function rendererFiles(directory: string): string[] {
@@ -52,7 +35,6 @@ function rendererFiles(directory: string): string[] {
 
 const label = (path: string) => relative(RENDERER_ROOT, path).replaceAll('\\', '/');
 
-/** 本文件里指向 Radix Dialog / AlertDialog 某个部件的 JSX 标签判断。 */
 function radixPart(sourceFile: ts.SourceFile, part: 'Overlay' | 'Content'): (tag: string) => boolean {
   const namespaces = new Set<string>();
   const named = new Set<string>();
@@ -75,7 +57,6 @@ function radixPart(sourceFile: ts.SourceFile, part: 'Overlay' | 'Content'): (tag
   };
 }
 
-/** className 里所有字符串字面量(含 cn(...) 参数、三元分支与模板字符串)拆出的类名。 */
 function classTokens(node: ts.JsxOpeningLikeElement, sourceFile: ts.SourceFile): string[] | null {
   const attribute = node.attributes.properties.find(
     (property) => ts.isJsxAttribute(property) && property.name.getText(sourceFile) === 'className',
@@ -94,7 +75,6 @@ function classTokens(node: ts.JsxOpeningLikeElement, sourceFile: ts.SourceFile):
   return tokens.filter(Boolean);
 }
 
-/** 内联 style 里写了颜色、描边或阴影,同样会盖掉 .modal-scrim / .modal-panel。 */
 function stylesSurface(node: ts.JsxOpeningLikeElement, sourceFile: ts.SourceFile): boolean {
   const attribute = node.attributes.properties.find(
     (property) => ts.isJsxAttribute(property) && property.name.getText(sourceFile) === 'style',
@@ -116,7 +96,6 @@ function offenders(path: string): string[] {
       const tag = node.tagName.getText(sourceFile);
       const at = `${file}:${sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1}`;
       const own = classTokens(node, sourceFile) ?? [];
-      // 手写弹窗与任何挂了共享类的元素:同样不得再自带外观或动画。
       if (!isOverlay(tag) && !isContent(tag) && (own.includes('modal-scrim') || own.includes('modal-panel'))) {
         const override = own.includes('modal-scrim') ? SCRIM_OVERRIDE : PANEL_OVERRIDE;
         const extra = own.filter((token) => override.test(bare(token)) || /^animate-/.test(bare(token)));
@@ -181,15 +160,12 @@ describe('modal surface contract', () => {
   it('dialogs share one enter / exit motion on motion tokens', () => {
     const css = readFileSync(resolve(RENDERER_ROOT, 'styles/globals.css'), 'utf8');
     const keyframes = (name: string) => css.match(new RegExp(`@keyframes ${name}\\s*\\{([\\s\\S]*?)\\n\\}`))?.[1] ?? '';
-    // 布局居中(inset-0 + m-auto)的面板走 modal-panel-in:不得带 translate(-50%,-50%)。
     expect(keyframes('modal-panel-in')).toMatch(/translateY\(8px\) scale\(0\.96\)/);
     expect(keyframes('modal-panel-in')).not.toMatch(/-50%/);
-    // transform 居中的面板必须把 translate(-50%,-50%) 烘进首尾帧,否则入场时跳到左上。
     expect(keyframes('modal-panel-in-centered')).toMatch(/from[\s\S]*translate\(-50%, -50%\)[\s\S]*to[\s\S]*translate\(-50%, -50%\)/);
     expect(css).toMatch(/\.modal-panel\.-translate-x-1\\\/2\s*\{\s*animation-name:\s*modal-panel-in-centered/);
     expect(css).toMatch(/\.modal-scrim\s*\{[^}]*animation:\s*modal-scrim-in var\(--motion-enter\) var\(--motion-ease-out\)/);
     expect(css).toMatch(/\.modal-panel\s*\{[^}]*animation:\s*modal-panel-in var\(--motion-enter\) var\(--motion-ease-out\)/);
-    // 消失只淡出,不倒放入场。
     expect(css).toMatch(/\.modal-scrim\[data-state='closed'\],\s*\.modal-panel\[data-state='closed'\]\s*\{\s*animation:\s*modal-fade-out var\(--motion-exit\) var\(--motion-ease-in\) forwards/);
   });
 });

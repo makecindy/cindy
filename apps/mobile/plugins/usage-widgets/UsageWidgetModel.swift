@@ -1,9 +1,5 @@
 import Foundation
 
-// Mirrors `UsageWidgetState` / `MobileUsageWidgetSnapshot` in the app (TypeScript). The app
-// writes it into the shared App Group; this extension only reads and renders.
-
-/// Recognize Google Gemini (Antigravity plugin) quota sources without changing the saved account key.
 func widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = nil) -> String? {
   let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
   let knownId = id.range(of: #"(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$"#, options: options) != nil
@@ -33,17 +29,13 @@ struct WidgetSource: Decodable, Identifiable {
   let label: String?
   let level: String
   let fill: Double
-  /// Optional cycle remaining height 0...1 drawn behind `fill` when 5h throttles below cycle.
   var cycleFill: Double? = nil
   let reserve: Bool
   let emphasized: Bool
   let when: String
   let resetsAtMs: Double?
-  /// Last reading of a computer that is offline now; drawn faded, `when` says its age.
   var stale: Bool? = nil
-  /// Will reset with quota unused at the current pace; the reset time colors as it nears.
   var unusedAtReset: Bool? = nil
-  /// The panel's detail ring; drawn when the widget shows a single source.
   var detail: WidgetDetail? = nil
 }
 
@@ -73,9 +65,7 @@ struct WidgetDay: Decodable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
-  /// Value per `WidgetUsage.models` entry, then everything else.
   var models: [Double]? = nil
-  /// Tokens per `WidgetUsage.models` entry, then everything else.
   var modelTokens: [Double]? = nil
 
   var acpEstimate: Double? = nil
@@ -94,10 +84,8 @@ struct WidgetUsage: Decodable {
   let scope: String
   let days: [String]
   let daily: [WidgetDay]
-  /// Busiest models of the window, in color order; absent from older computers.
   var models: [WidgetModel]? = nil
 
-  /// Keep dates paired with their readings; missing dates are not invented zero-use days.
   var recentDays: [(date: String, tokens: Double)] {
     Array(zip(days, daily).map { date, day in
       (date: date, tokens: day.totalTokens.isFinite ? max(0, day.totalTokens) : 0)
@@ -105,7 +93,6 @@ struct WidgetUsage: Decodable {
   }
 }
 
-/// Compare subscription fractions, never currency balances; retain source order on ties.
 func inlineQuotaSources(_ sources: [WidgetSource]) -> [WidgetSource] {
   let subscriptions = sources.filter { $0.kind == "subscription" }
   let comparable = subscriptions.enumerated().filter { $0.element.fill.isFinite && ($0.element.unit == "%" || $0.element.reserve) }
@@ -155,7 +142,6 @@ enum WidgetState: Decodable {
     }
   }
 
-  /// The state of the computer a widget is set to; nil or "auto" follows the app's choice.
   static func load(computer: String?) -> WidgetState {
     guard let store = WidgetStore.load() else { return .empty }
     let id = computer == nil || computer == ComputerEntity.autoID ? store.autoDeviceId : computer
@@ -167,10 +153,6 @@ enum WidgetState: Decodable {
     return nil
   }
 
-  /// The edit sheet's arrangement: pinned accounts first in their order, hidden ones left out,
-  /// the rest (accounts added later included) after them in the computer's order. Nil when it
-  /// changes nothing. Hiding every account shows them all, still in the pinned order, as the Mac
-  /// panel does.
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
     let sources = snapshot.sources
@@ -182,7 +164,6 @@ enum WidgetState: Decodable {
     }
     var shown = ordered()
     if shown.isEmpty {
-      // Never an empty widget: show everything, keeping the pinned order.
       hiddenIDs = []
       first = Self.matching(pinned ?? [], in: sources)
       shown = ordered()
@@ -192,12 +173,6 @@ enum WidgetState: Decodable {
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
   }
 
-  /// The sources the keys name, in key order and each once (the edit sheet lets one account fill
-  /// two places). A connection's id only means something on its own computer (every computer's
-  /// built-in OpenAI connection can be a different login), so an account is the same one on
-  /// another computer when its logo and name match; the id only confirms it. Every key is looked
-  /// up among all sources and duplicates dropped afterwards, so a repeated choice never falls
-  /// through to a different account that happens to share its logo and name.
   private static func matching(_ keys: [String], in sources: [WidgetSource]) -> [WidgetSource] {
     var found: [WidgetSource] = []
     for key in keys.map(AccountKey.init(encoded:)) {
@@ -208,8 +183,6 @@ enum WidgetState: Decodable {
   }
 }
 
-/// A chosen account as the widget configuration stores it: the source id, logo and name in one
-/// string (the configuration keeps only entity ids).
 struct AccountKey {
   let id: String
   let logo: String?
@@ -238,7 +211,6 @@ struct AccountKey {
   }
 }
 
-/// `UsageWidgetStore` in the app: every computer's latest state and the automatic choice.
 struct WidgetStore: Decodable {
   struct Computer: Decodable {
     let id: String
@@ -254,7 +226,6 @@ struct WidgetStore: Decodable {
   }
 
   #if os(iOS)
-  /// Same file name as `CindyUsageWidgetsModule` in the app.
   static var fileURL: URL? {
     guard let group, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
     else { return nil }
@@ -262,14 +233,11 @@ struct WidgetStore: Decodable {
   }
   #endif
 
-  /// On the Mac, `fileURL` is where the desktop app writes it (`MacWidgetSupport.swift`).
   static func load() -> WidgetStore? {
     guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(WidgetStore.self, from: data)
   }
 
-  /// Tells the app this computer has a widget, so it asks it on each refresh
-  /// (`readPinnedDeviceIds` in `CindyUsageWidgetsModule`).
   static func recordPin(_ id: String) {
     guard let group, let defaults = UserDefaults(suiteName: group) else { return }
     let now = Date().timeIntervalSince1970
@@ -280,8 +248,6 @@ struct WidgetStore: Decodable {
   }
 }
 
-/// Formatting shared by both widgets. Templates come from the computer's menu bar strings;
-/// the few widget-only sentences live in `WidgetText`.
 struct WidgetFormat {
   let snapshot: WidgetSnapshot?
   let now: Date
@@ -322,8 +288,6 @@ struct WidgetFormat {
     return "\(Int(max(0, value).rounded()))"
   }
 
-  /// "5天9时" from the reset time, so the countdown stays right between refreshes.
-  /// `coarse` keeps only the largest unit for the narrow small widget.
   func when(_ source: WidgetSource, coarse: Bool = false) -> String {
     guard let resetsAtMs = source.resetsAtMs else { return source.when }
     let ms = resetsAtMs - now.timeIntervalSince1970 * 1000
@@ -335,10 +299,6 @@ struct WidgetFormat {
     return s("durationShort.minutes", ["m": "\(m)"])
   }
 
-  /// Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
-  /// for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
-  /// six hours). Both draw as the one "use freely" teal (`WidgetPalette.when`). Counted from now,
-  /// so a widget that has not been refreshed still marks it on time.
   func resetLevel(_ source: WidgetSource) -> String {
     guard source.unusedAtReset == true, let resetsAtMs = source.resetsAtMs else { return "normal" }
     let leftHours = (resetsAtMs - now.timeIntervalSince1970 * 1000) / 3_600_000
@@ -348,7 +308,6 @@ struct WidgetFormat {
     return "normal"
   }
 
-  /// Age of the quota readings; nil when fresh enough not to mention.
   func staleLabel(minimumHours: Double) -> String? {
     guard let updated = snapshot?.updatedAtMs ?? snapshot?.generatedAtMs else { return nil }
     let seconds = max(0, now.timeIntervalSince1970 - updated / 1000)
@@ -401,7 +360,6 @@ struct WidgetFormat {
   }
 }
 
-/// Sentences the computer does not send: empty states and the widget gallery.
 enum WidgetText {
   private static let table: [String: [String: String]] = [
     "zh-Hans": [
@@ -707,13 +665,11 @@ enum WidgetText {
 
   static func text(_ key: String, locale: Locale = Locale(identifier: Locale.preferredLanguages.first ?? "en")) -> String {
     #if os(macOS)
-    // The Mac widgets read this computer, not one the phone connects to (`MacWidgetText`).
     if let mac = MacWidgetText.text(key, language: language(locale)) { return mac }
     #endif
     return table[language(locale)]?[key] ?? table["en"]?[key] ?? key
   }
 
-  /// Strings normally sent by the computer, for snapshots that lack them and for placeholders.
   static func fallback(_ key: String, locale: Locale) -> String {
     if let value = table[language(locale)]?[key] { return value }
     return table["en"]?[key] ?? key

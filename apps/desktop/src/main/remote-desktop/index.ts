@@ -18,6 +18,7 @@ import {
 } from 'electron';
 import { macPermissionAppPath } from '../../shared/macControlPermission.js';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
@@ -27,6 +28,7 @@ import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
 import {
+  desktopPermissionReady,
   isDesktopAttemptId,
   isDesktopIceRegion,
   isDesktopPermission,
@@ -46,14 +48,19 @@ import {
   type DesktopVideoIceConfig,
   selectDesktopAnswerIce,
 } from '@cindy/device-link';
+import { createStandbyRemoteDesktopRouter } from './standbyRouting';
 import {
   DESKTOP_LOCAL,
   DESKTOP_AUDIO_RETRY_MS,
   type DesktopHostCommand,
   type DesktopChannelResult,
   type DesktopHostReply,
+  type WindowsDesktopSupport,
 } from '../../shared/remoteDesktop';
-import { parseDesktopHostDiagnostic } from '../../shared/remoteDesktopDiagnostics';
+import {
+  desktopDiagnosticCode,
+  parseDesktopHostDiagnostic,
+} from '../../shared/remoteDesktopDiagnostics';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { DesktopCaptureWindow } from './captureWindow';
 import { denyAppDesktopCapture } from './capturePermissions';
@@ -169,8 +176,6 @@ import {
 const log = createLogger('remote-desktop');
 const runMacOpen = promisify(execFile);
 
-// Local settings only: why remote keyboard and mouse are still missing on
-// macOS 27.3 when the person allowed Cindy to control chosen apps only.
 let inputChosenAppsOnly = false;
 const permissions = new RemoteDesktopPermissionsService({
   required: process.platform === 'darwin',
@@ -184,6 +189,11 @@ const permissions = new RemoteDesktopPermissionsService({
     return access.status;
   },
   request: async (permission, isCurrent, signal) => {
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (!isCurrent() || signal.aborted || !access || !access.capture || !access.control) return false;
+    }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
     await enumerateDesktopSources(
       () =>
@@ -198,8 +208,6 @@ const permissions = new RemoteDesktopPermissionsService({
   openSettings: async (permission, separateWindow) => {
     const url = permission === 'screenRecording' ? MAC_SCREEN_RECORDING_SETTINGS_URL : MAC_ACCESSIBILITY_SETTINGS_URL;
     if (separateWindow) {
-      // Open a separate system-owned settings window without interacting with
-      // another pane's pending edits. Fixed app and URL, no shell interpolation.
       await runMacOpen('/usr/bin/open', ['-n', '-b', 'com.apple.systempreferences', url], { timeout: 5000 });
       return;
     }
@@ -213,8 +221,6 @@ const permissions = new RemoteDesktopPermissionsService({
       window.focus();
     }
   },
-  // Only the main window shows the guide (RemoteDesktopHost). A window created
-  // later reads the current state on mount, so a missed push needs no replay.
   guideChanged: () => {
     const window = getDeepLinkMainWindow();
     if (window && !window.isDestroyed()) window.webContents.send(DESKTOP_LOCAL.GUIDE_CHANGED);
@@ -225,8 +231,6 @@ let host: WebContents | null = null;
 const wayland = () => isWaylandDesktop(process.platform, process.env);
 let portalReady: Promise<void> | null = null;
 let portalGrant = false;
-// Electron cannot cancel getSources. Exclusivity belongs to its capture owner;
-// a retired owner's late callback must neither grant nor block a replacement.
 let portalSelecting: number | null = null;
 async function ensurePortalCapture(lease: string): Promise<void> {
   if (!remoteDesktop.hasLease(lease)) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -253,38 +257,28 @@ async function ensurePortalCapture(lease: string): Promise<void> {
 const captureWindow = new DesktopCaptureWindow(() =>
   remoteDesktop.stop(undefined, undefined, 'capture-exited'),
 );
-// Demand encoding: the helper encodes only frames the capture surface pulls,
-// never every screen update, and names an unchanged picture instead of resending it.
 const nativeCapture = new NativeDesktopCapture({ encodeOnRequest: true });
 const hyprlandCapture = new HyprlandCapture();
 const linuxAudio = new LinuxDesktopAudio();
 const linuxMute = new LinuxDesktopMute();
 const linuxWindows = new LinuxWindowActions();
 const nativeWayland = () => wayland() && supportsHyprlandCapture();
-/** X11 sessions show the remote pointer as the viewer's own cursor when the
- * native root capture is ready and the display's geometry is unambiguous. */
 const x11CursorCapture = async (displayId?: string) =>
   isX11Desktop() &&
   (await readLinuxX11CaptureSupport()) &&
   (displayId === undefined || (await resolveX11CaptureDisplay(displayId)) !== null);
-/** GNOME Shell's own screen-cast/remote-desktop APIs replace the portal picker
- * once their probe succeeds (gnomeDesktop.ts). */
 const gnomeWayland = () => wayland() && !nativeWayland() && gnomeDesktopReady();
 const portalWayland = () => wayland() && !nativeWayland() && !gnomeWayland();
-// #9712: diagnostics only. The logged facts are fixed labels and wayland-N socket names.
 const displayBackendLog = createLogger('remote-desktop:display-backend');
 let xwaylandChecked = false;
 function warnIfXWaylandCapture(): void {
-  // Hyprland's native screencopy talks to the compositor, not to XWayland's root window.
   if (xwaylandChecked || process.platform !== 'linux' || nativeWayland()) return;
   xwaylandChecked = true;
   let entries: string[] = [];
   try {
     entries = readdirSync(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`);
   } catch {
-    // No runtime dir: rely on the environment signals alone.
   }
-  // Electron resolves the Ozone platform at startup and writes it back to its own switches.
   const evidence = xwaylandSessionEvidence(
     app.commandLine.getSwitchValue('ozone-platform'),
     process.env,
@@ -298,34 +292,52 @@ function warnIfXWaylandCapture(): void {
       'WAYLAND_DISPLAY set) or with --ozone-platform=wayland.',
   );
 }
-// Privacy masks and the controlled-desktop overlay share one capture filter.
 let privacyExcluded: number[] = [];
 let overlayExcluded: number[] = [];
 let awayExcluded: number[] = [];
-const applyExcludedWindows = () =>
-  nativeCapture.setExcludedWindows([...privacyExcluded, ...overlayExcluded, ...awayExcluded]);
+let hostUsingNativeVideo = false;
+let preparingPrivacy = false;
+const hasExcludedWindows = () =>
+  privacyExcluded.length > 0 || overlayExcluded.length > 0 || awayExcluded.length > 0;
+const switchHostToNativeVideo = () => {
+  if (
+    process.platform !== 'darwin' ||
+    hostUsingNativeVideo ||
+    !videoLease ||
+    !nativeDisplay ||
+    !host ||
+    host.isDestroyed()
+  )
+    return;
+  hostUsingNativeVideo = true;
+  host.send(DESKTOP_LOCAL.COMMAND, {
+    id: randomUUID(),
+    op: 'capture-reset',
+    lease: videoLease,
+    ...(nativeAudioActive ? { nativeAudio: true } : {}),
+  } satisfies DesktopHostCommand);
+};
+const applyExcludedWindows = (switchToNative = true) => {
+  const excluded = [...privacyExcluded, ...overlayExcluded, ...awayExcluded];
+  nativeCapture.setExcludedWindows(excluded);
+  if (switchToNative && !preparingPrivacy && excluded.length > 0) switchHostToNativeVideo();
+};
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
   applyExcludedWindows();
 }
 async function linuxInputSupported(): Promise<boolean> {
-  // The managed cloud X11 desktop keeps its guarded X11 input adapter.
   if (!wayland() && getInstanceConfig()) return readLinuxInputSupport();
-  // Portal-selected Wayland surfaces must remain view-only.
   if (gnomeWayland()) return readLinuxDesktopInputSupport(true);
   return (nativeWayland() || isX11Desktop()) && (await readLinuxDesktopInputSupport());
 }
-// While the phone shows picture-in-picture the input helper is stopped on purpose;
-// the local exit confirmation then has nothing to pause, and cancelling it must not
-// bring remote control back.
 const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
   remoteDesktop.viewOnlyBackground ? Promise.resolve(async () => {}) : input.pauseForPrivacy();
 const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
-    applyExcludedWindows();
+    applyExcludedWindows(!preparingPrivacy);
   },
-  // Someone here chose 「断开连接」: the only remote-session end that really locks.
   () => {
     return remoteDesktop
       .stopPrivacyByUser()
@@ -334,7 +346,6 @@ const privacyScreen = new PrivacyScreen(
   pauseInputForPrivacy,
   undefined,
   {
-    // The masks or their input guard could not be restored: end like a lost connection.
     failed: () =>
       remoteDesktop
         .privacyFailed()
@@ -354,8 +365,6 @@ const linuxPrivacy = new LinuxPrivacyScreen(
   () => remoteDesktop.stopPrivacyByUser(),
   pauseInputForPrivacy,
   undefined,
-  // A cover left by a remote exit keeps the display awake only while 「用隐私屏代替锁屏」
-  // is on; otherwise the system's own sleep and lock apply behind it.
   (awake) => setLinuxAwayAwake(awake && privacyScreenEnabled()),
   () => remoteDesktop.privacyFailed(),
 );
@@ -379,13 +388,6 @@ async function supportsX11PrivacyScreen(): Promise<boolean> {
     (await readLinuxX11PrivacyInputSupport())
   );
 }
-// Windows honours content protection in capture; modern macOS capture needs the
-// explicit filter. Same platform floor as the privacy masks. X11 shows it only
-// while the native helper rebuilds its area from the windows beneath (x11.h).
-/** The current offer's video is X11 native capture that keeps local-only
- * windows out. Every other Linux capture contains whatever is on screen, so
- * the overlay stays off there; GNOME and portal desktops show their own
- * screen-sharing indicators. */
 let x11LocalCapture = false;
 const controlledOverlay = new ControlledOverlay(
   (ids) => {
@@ -397,12 +399,11 @@ const controlledOverlay = new ControlledOverlay(
     if (!controllerDirectory) throw new Error('controller directory unavailable');
     await controllerDirectory.revoke(peer);
   },
-  // Same as the main window's Disconnect, for the session the overlay names only.
   (peer) => {
+    cancelPendingRemoteDesktopStart();
     if (remoteDesktop.state?.peer === peer) remoteDesktop.stopByUser();
   },
 );
-/** Device-link owns names and revocation; injected at registration (no import cycle). */
 export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
@@ -410,11 +411,11 @@ export interface RemoteDesktopControllerDirectory {
   notifyRemoteDesktopSessionChanged?(state: { peer: string; controlling: boolean } | null): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
-// The privacy masks replace the overlay for as long as they are requested.
 let privacyRequested = false;
 export function syncControlledOverlay(): void {
   const bridge = getActiveRemoteDaemonBridge();
-  if (bridge?.isConnected) {
+  if (bridge?.isConnected && !remoteDesktop.state) {
+    controllerDirectory?.notifyRemoteDesktopSessionChanged?.(null);
     const active = bridge.currentRemoteDesktop;
     controlledOverlay.update(active ? {
       displayId: active.displayId,
@@ -426,12 +427,10 @@ export function syncControlledOverlay(): void {
   }
   const state = remoteDesktop.state;
   const displayId = remoteDesktop.displayId;
-  // A new lease decides again in its own offer.
   if (!state) x11LocalCapture = false;
   controllerDirectory?.notifyRemoteDesktopSessionChanged?.(
     state && !liveSession ? { peer: state.peer, controlling: state.controlling } : null,
   );
-  // A phone using a plugin screen controls nothing on this desktop.
   controlledOverlay.update(
     (supportsNativePrivacyScreen() || x11LocalCapture) &&
       state &&
@@ -468,14 +467,9 @@ function linuxAudioPowerMonitorUnlocked(): boolean {
   }
 }
 const LINUX_AUDIO_LOCK_INTERVAL_MS = 250;
-// After unlock, give macOS this long to finish switching login state before a
-// new capture helper queries ScreenCaptureKit; failures then back off further.
 const UNLOCK_CAPTURE_SETTLE_MS = 750;
 let linuxAudioLock: ReturnType<typeof watchLogindAudioLock> | null = null;
 
-/** Electron does not emit Linux lock/unlock events on all desktops. Poll only
- * during the owning X11 or GNOME Wayland offer, share the probe with pending
- * sample requests, and discard buffered audio before resuming on a verified unlock. */
 function watchLogindAudioLock(current: () => boolean, resume: (unlocked: boolean) => void) {
   let lastCheck = -Infinity;
   let unlocked: boolean | undefined;
@@ -504,9 +498,6 @@ function watchLogindAudioLock(current: () => boolean, resume: (unlocked: boolean
     const probeRevision = revision;
     if (!pending) {
       const run = (async () => {
-        // Discovery fails while the session is switched away (Active=no) or
-        // logind is briefly unreachable. Keep audio off and look again, so a
-        // later unlock resumes sound without a new video offer.
         let original: Awaited<ReturnType<typeof resolveLinuxGraphicalSession>>;
         try {
           desktopSession ??= resolveLinuxGraphicalSession();
@@ -515,8 +506,6 @@ function watchLogindAudioLock(current: () => boolean, resume: (unlocked: boolean
           original = { kind: 'unavailable' };
         }
         if (original.kind === 'unavailable') desktopSession = null;
-        // A login session must remain active and unlocked. Isolated headless
-        // displays have no logind session, and are checked again before samples leave.
         let checked = false;
         if (original.kind === 'session') {
           try {
@@ -566,7 +555,7 @@ const supportsSystemAudio = () =>
     })());
 let videoLease: string | null = null;
 let sessionTransition = 0;
-/** The plugin screen the current live screen lease shows; null for desktop leases. */
+let windowsFrameLockChecked: { lease: string; transition: number } | null = null;
 let liveSession: LiveScreenSession | null = null;
 const liveRetirement = new LiveScreenRetirement();
 function setVideoLease(lease: string | null): void {
@@ -585,19 +574,15 @@ let pending: {
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
 } | null = null;
-// A dead input helper or a refused injection is an input failure, not a session
-// failure: repair input once while keeping the lease, capture and media running.
 const input = new DesktopInputHost(
   () => {
     void remoteDesktop.releaseControl(true);
   },
   undefined,
   (points) => controlledOverlay.viewerPointer(points),
+  process.platform === 'darwin' ? (id, serial) => remoteDesktop.windowFocused(id, serial) : undefined,
 );
 const clipboardCounter = new ClipboardCounter(resolveDesktopInputBinary);
-// A display change holds native capture instead of stopping it: frames pause
-// until the changed display is known, then the same stream follows it. The
-// capture page also pauses its no-frame timeout, since the change may be slow.
 let videoPaused = false;
 function pauseVideo(): boolean {
   if (!videoLease || !nativeDisplay || !host || host.isDestroyed()) return false;
@@ -609,7 +594,6 @@ function pauseVideo(): boolean {
   } satisfies DesktopHostCommand);
   return true;
 }
-/** True only when the capture page confirms a live native stream now follows `display`. */
 async function resumeVideo(display: RemoteDesktopDisplay): Promise<boolean> {
   if (!videoPaused || !videoLease || !host || host.isDestroyed()) return false;
   const lease = videoLease;
@@ -627,7 +611,6 @@ async function resumeVideo(display: RemoteDesktopDisplay): Promise<boolean> {
       return false;
   }
   nativeDisplay = display.id;
-  // Helpers bind their capture geometry at start; the next frame restarts them.
   nativeCapture.stop();
   hyprlandCapture.stop();
   videoPaused = false;
@@ -638,14 +621,11 @@ async function resumeVideo(display: RemoteDesktopDisplay): Promise<boolean> {
     return false;
   }
 }
-/** The viewer is hidden: the capture page stops sending the current stream until shown.
- * Resolves only once the encoder applied it, so a failed resume reaches the viewer. */
 async function setViewerHidden(lease: string, hidden: boolean): Promise<void> {
   if (lease !== videoLease) throw new Error('DESKTOP_VIDEO_STOPPED');
   const applied = await requestHost({ id: randomUUID(), op: 'viewer-hidden', lease, hidden }, 2000);
   if (applied !== true || lease !== videoLease) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
 }
-/** Retunes the live encoder in place; a later offer reads the state from the lease. */
 function setVideoBackground(lease: string, background: boolean): void {
   if (lease !== videoLease || !host || host.isDestroyed()) return;
   host.send(DESKTOP_LOCAL.COMMAND, {
@@ -655,8 +635,6 @@ function setVideoBackground(lease: string, background: boolean): void {
     background,
   } satisfies DesktopHostCommand);
 }
-// Give Chromium's WebRTC network thread a bounded window after peer.close() to
-// flush TURN REFRESH lifetime=0 before win.destroy() tears down its sockets.
 const DESKTOP_CAPTURE_CLOSE_GRACE_MS = 250;
 const pendingCaptureDestroys = new Set<() => void>();
 let hostPeerActive = false;
@@ -680,7 +658,6 @@ function closeDesktopCapture(contents: WebContents, destroy: () => void): void {
     try {
       if (!contents.isDestroyed()) contents.removeListener('destroyed', finish);
     } catch {
-      // WebContents may already be torn down natively.
     }
     destroy();
   };
@@ -709,6 +686,7 @@ function stopVideo(): void {
   portalSelecting = null;
   videoAttempt = undefined;
   nativeOverlay = false;
+  hostUsingNativeVideo = false;
   nativeAudioActive = false;
   nativeSettings = undefined;
   nativeCapture.stop();
@@ -720,6 +698,7 @@ function stopVideo(): void {
   linuxAudio.stop();
   nativeDisplay = null;
   captureGrant = null;
+  windowsFrameLockChecked = null;
   setVideoLease(null);
   host = null;
   preparingOffer = false;
@@ -732,6 +711,45 @@ function stopVideo(): void {
     pending = null;
   }
 }
+const WINDOWS_CAPTURE_PASSTHROUGH_ERRORS = new Set([
+  'DESKTOP_AUDIO_UNAVAILABLE',
+  'DESKTOP_DISPLAY_MISSING',
+  'DESKTOP_LEASE_EXPIRED',
+  'DESKTOP_VIDEO_STOPPED',
+]);
+
+async function readWindowsLockStateSafely(): Promise<
+  Awaited<ReturnType<typeof readDesktopLockState>>
+> {
+  try {
+    return await readDesktopLockState();
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function diagnoseWindowsCaptureFailure(
+  op: 'offer' | 'frame',
+  windowsSupport: WindowsDesktopSupport | undefined,
+  isCurrent: () => boolean,
+): Promise<{
+  windowsSupport: WindowsDesktopSupport;
+  lockState: Awaited<ReturnType<typeof readDesktopLockState>>;
+}> {
+  const lockState = await readWindowsLockStateSafely();
+  if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+  const support = windowsSupport ?? 'unavailable';
+  if (lockState === 'locked') {
+    log.warn('remote-desktop capture requires lock-screen service on locked Windows desktop', {
+      op,
+      windowsSupport: support,
+      lockState,
+    });
+    throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+  }
+  return { windowsSupport: support, lockState };
+}
+
 async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs) {
   if (
     process.platform === 'darwin' &&
@@ -753,7 +771,6 @@ function loadOfferIce(
   onDiagnostic?: (result: DesktopIceConfigDiagnostic) => void,
 ): Promise<DesktopVideoIceConfig> {
   if (context?.route === 'direct') return Promise.resolve({ kind: 'stun' });
-  // CIS browser sessions have their own authorized controller identity, not a Device Link device.
   const peer = context?.peerDeviceId;
   return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer, onDiagnostic);
 }
@@ -803,7 +820,6 @@ function offerIce(
       ...summarizeIceServerUrls(result.iceServers),
     });
   } catch {
-    /* Diagnostics must never disrupt an offer. */
   }
   return {
     iceServers: result.iceServers,
@@ -826,13 +842,10 @@ async function offer(
   if (portalWayland()) {
     if (lease.display.id !== WAYLAND_DISPLAY_ID) throw new Error('DESKTOP_DISPLAY_MISSING');
     await ensurePortalCapture(lease.lease);
-    // ICE retries replace the peer, not the user-authorized capture stream.
     if (pending || preparingOffer) throw new Error('DESKTOP_VIDEO_BUSY');
     preparingOffer = true;
     const generation = offerGeneration;
     try {
-      // Consent has its own bounded lifetime in PortalCaptureStream. Do not
-      // spend an SDP attempt waiting for the local user to choose a surface.
       const frame = await requestHost({ id: randomUUID(), op: 'frame', lease: lease.lease }, 2000);
       if (generation !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
         throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -865,14 +878,14 @@ async function offer(
     }
   }
   stopVideo();
-  // A 代输入 lease shows one window: only the macOS window stream, never a screen source or audio.
   const handoff = remoteDesktop.handoffWindow(lease.lease);
   if (handoff && process.platform !== 'darwin') throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
   if (handoff && settings?.audio) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
   nativeCapture.setWindow(handoff?.windowId ?? null);
   preparingOffer = true;
-  const generation = offerGeneration;
-  const current = () => generation === offerGeneration && remoteDesktop.hasLease(lease.lease);
+  let activeGeneration = offerGeneration;
+  const current = () =>
+    activeGeneration === offerGeneration && remoteDesktop.hasLease(lease.lease);
   try {
     const ready = captureWindow.start();
     host = captureWindow.contents;
@@ -890,19 +903,19 @@ async function offer(
     let source: DesktopCapturerSource | null = null;
     const hyprland = nativeWayland();
     if (hyprland && lease.display.id !== WAYLAND_DISPLAY_ID) await linuxMonitor(lease.display.id);
-    // GNOME records the selected monitor itself; never enumerate (and so never
-    // open) the portal picker for it.
     const gnome = gnomeWayland();
     if (gnome) await gnomeMonitor(lease.display.id);
-    // Only a cursor-overlay viewer moves X11 off Chromium's capture; older
-    // viewers keep the embedded pointer and their existing timing.
     const x11Native =
       !hyprland && !handoff && cursorOverlay === true && (await x11CursorCapture(lease.display.id));
     const x11Local = x11Native && (await readLinuxX11LocalOnlySupport());
+    const offerCurrent = () => current() && host === currentHost && !currentHost.isDestroyed();
     let nativeAvailable = process.platform === 'darwin' || hyprland || gnome || x11Native;
+    let windowsSupport: WindowsDesktopSupport | undefined;
     if (!hyprland && !gnome && !handoff) {
-      nativeAvailable ||=
-        process.platform === 'win32' && (await readWindowsDesktopSupport()) === 'ready';
+      if (process.platform === 'win32') {
+        windowsSupport = await readWindowsDesktopSupport();
+        nativeAvailable ||= windowsSupport === 'ready';
+      }
       try {
         const available = await sources(
           false,
@@ -910,25 +923,51 @@ async function offer(
         );
         source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
       } catch (error) {
-        // A locked macOS session can reject Chromium's source enumeration even
-        // though the user has granted capture. Only the native adapter may recover.
         if (
           !nativeAvailable ||
           (process.platform === 'darwin' &&
             systemPreferences.getMediaAccessStatus('screen') !== 'granted')
-        )
+        ) {
+          const message = error instanceof Error ? error.message : '';
+          if (
+            process.platform === 'win32' &&
+            !nativeAvailable &&
+            !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+          ) {
+            const info = await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
+            log.warn('remote-desktop capture source enumeration failed on Windows', {
+              op: 'offer',
+              windowsSupport: info.windowsSupport,
+              lockState: info.lockState,
+              code: desktopDiagnosticCode(error),
+            });
+          }
           throw error;
+        }
       }
     }
-    if (!source && !nativeAvailable) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    if (!source && !nativeAvailable) {
+      if (process.platform === 'win32') {
+        const info = await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
+        log.warn('remote-desktop capture source unavailable on Windows', {
+          op: 'offer',
+          windowsSupport: info.windowsSupport,
+          lockState: info.lockState,
+        });
+      }
+      throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    }
     if (
-      generation !== offerGeneration ||
+      activeGeneration !== offerGeneration ||
       !remoteDesktop.hasLease(lease.lease) ||
       host !== currentHost ||
       currentHost.isDestroyed()
     )
       throw new Error('DESKTOP_LEASE_EXPIRED');
     if (settings?.audio && !supportsSystemAudio()) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
+    if (process.platform === 'win32' && !nativeAvailable) {
+      await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
+    }
     const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     captureGrant = source
       ? {
@@ -951,12 +990,14 @@ async function offer(
     if (!current() || host !== currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
     if (process.platform === 'linux') {
-      // Before capture starts: a Chromium-captured offer removes the overlay first.
       x11LocalCapture = x11Local;
       syncControlledOverlay();
     }
     nativeSettings = settings;
     nativeAudioActive = nativeAudio;
+    const preferNativeVideo =
+      process.platform === 'darwin' && nativeAvailable && hasExcludedWindows();
+    hostUsingNativeVideo = nativeOverlay || preferNativeVideo || hyprland || gnome;
     setVideoLease(lease.lease);
     if (nativeAudio && !hyprland) {
       linuxAudioLock = watchLogindAudioLock(
@@ -983,38 +1024,134 @@ async function offer(
       }
     }
     videoAttempt = attemptId;
-    const result = await requestHost(
-      {
-        id: randomUUID(),
-        op: 'offer',
-        sourceId: source?.id,
-        nativeCapture: nativeAvailable,
-        continuousNativeCapture: hyprland || gnome,
-        nativeAudio,
-        cursorOverlay: nativeOverlay,
-        lease: lease.lease,
-        sdp,
-        settings,
-        background: remoteDesktop.isBackgroundViewing(lease.lease),
-        attemptId,
-        ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
-      },
-      REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
-    );
-    if (typeof result !== 'string') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    const useNativeOverlay = nativeOverlay;
+    let result: DesktopHostReply;
+    try {
+      result = await requestHost(
+        {
+          id: randomUUID(),
+          op: 'offer',
+          sourceId: source?.id,
+          nativeCapture: nativeAvailable,
+          ...(preferNativeVideo ? { preferNativeVideo: true } : {}),
+          continuousNativeCapture: hyprland || gnome,
+          nativeAudio,
+          cursorOverlay: nativeOverlay,
+          lease: lease.lease,
+          sdp,
+          settings,
+          background: remoteDesktop.isBackgroundViewing(lease.lease),
+          attemptId,
+          ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
+        },
+        REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
+      );
+      if (typeof result !== 'string') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (
+        process.platform === 'win32' &&
+        !nativeAvailable &&
+        !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+      ) {
+        if (offerGeneration > activeGeneration + 1 || !remoteDesktop.hasLease(lease.lease))
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        const postFailureGeneration = offerGeneration;
+        const postFailureCurrent = () =>
+          offerGeneration === postFailureGeneration && remoteDesktop.hasLease(lease.lease);
+        const info = await diagnoseWindowsCaptureFailure(
+          'offer',
+          windowsSupport,
+          postFailureCurrent,
+        );
+        log.warn('remote-desktop host capture failed on Windows', {
+          op: 'offer',
+          windowsSupport: info.windowsSupport,
+          lockState: info.lockState,
+          code: desktopDiagnosticCode(error),
+        });
+      } else if (
+        process.platform === 'win32' &&
+        nativeAvailable &&
+        useNativeOverlay &&
+        !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+      ) {
+        if (offerGeneration > activeGeneration + 1 || !remoteDesktop.hasLease(lease.lease))
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (offerGeneration === activeGeneration) stopVideo();
+        else if (preparingOffer || pending) throw new Error('DESKTOP_LEASE_EXPIRED');
+        preparingOffer = true;
+        activeGeneration = offerGeneration;
+        const lockState = await readWindowsLockStateSafely();
+        if (activeGeneration !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        const canFallback = Boolean(source) && lockState !== 'locked';
+        log.warn('remote-desktop host native capture failed on Windows', {
+          op: 'offer',
+          windowsSupport: windowsSupport ?? 'unavailable',
+          lockState,
+          code: desktopDiagnosticCode(error),
+          fallback: canFallback,
+        });
+        if (canFallback && source) {
+          const fallbackReady = captureWindow.start();
+          host = captureWindow.contents;
+          const fallbackHost = host;
+          await fallbackReady;
+          if (
+            activeGeneration !== offerGeneration ||
+            !remoteDesktop.hasLease(lease.lease) ||
+            host !== fallbackHost ||
+            !fallbackHost ||
+            fallbackHost.isDestroyed()
+          )
+            throw new Error('DESKTOP_LEASE_EXPIRED');
+          captureGrant = {
+            source,
+            lease: lease.lease,
+            audio: settings?.audio === true && !nativeAudio,
+            remaining: settings?.audio && !nativeAudio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
+            used: false,
+          };
+          nativeDisplay = lease.display.id;
+          nativeOverlay = false;
+          nativeSettings = settings;
+          nativeAudioActive = nativeAudio;
+          setVideoLease(lease.lease);
+          videoAttempt = attemptId;
+          const fallbackResult = await requestHost(
+            {
+              id: randomUUID(),
+              op: 'offer',
+              sourceId: source.id,
+              nativeCapture: true,
+              continuousNativeCapture: false,
+              nativeAudio,
+              cursorOverlay: false,
+              lease: lease.lease,
+              sdp,
+              settings,
+              background: remoteDesktop.isBackgroundViewing(lease.lease),
+              attemptId,
+              ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
+            },
+            REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
+          );
+          if (typeof fallbackResult !== 'string') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+          return fallbackResult;
+        }
+      }
+      throw error;
+    }
     return result;
   } catch (error) {
-    if (generation === offerGeneration) stopVideo();
+    if (activeGeneration === offerGeneration) stopVideo();
     throw error;
   } finally {
-    if (generation === offerGeneration) preparingOffer = false;
+    if (activeGeneration === offerGeneration) preparingOffer = false;
   }
 }
 
-/**
- * A live screen lease's video: the plugin's frame stream decoded in the capture
- * page. No screen source, no native capture and no audio are involved.
- */
 async function liveScreenOffer(
   lease: RemoteDesktopLease,
   sdp: string,
@@ -1072,21 +1209,18 @@ async function liveScreenOffer(
   }
 }
 
-/** Plugin live screens, injected by registration so remote desktop never loads the plugin host. */
 let liveScreenProvider: (() => LiveScreenProvider) | null = null;
 function liveScreenSource(): LiveScreenProvider {
   if (!liveScreenProvider) throw new Error('DESKTOP_SCREEN_UNAVAILABLE');
   return liveScreenProvider();
 }
 
-/** Plugin screens for remote desktop; one session at a time, owned by the lease. */
 function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
       list: () => liveScreenSource().list(),
       open: async (plugin, id, ended, identity) => {
         const provider = liveScreenSource();
-        // Keep the expected logical source on every operation, including reconnect/cleanup.
         const source = identity === undefined ? provider : {
           list: () => provider.list(),
           open: (p: string, key: string) => provider.open(p, key, identity),
@@ -1115,7 +1249,6 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
           source,
           () => {
             if (liveSession === session) liveSession = null;
-            // The session closed itself: it still has to finish before a reopen.
             liveRetirement.retire(session);
             ended();
           },
@@ -1139,7 +1272,6 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   };
 }
 
-/** One bounded command to the existing capture owner; never reset the shared device link. */
 function requestHost(
   command: DesktopHostCommand & {
     op: 'offer' | 'ice' | 'frame' | 'display-swap' | 'viewer-hidden';
@@ -1163,6 +1295,8 @@ function requestHost(
               stopVideo();
             }
           } else stopVideo();
+        } else if (command.op === 'ice' && command.retire && !portalWayland()) {
+          stopVideo();
         }
         reject(new Error('DESKTOP_VIDEO_TIMEOUT'));
       }
@@ -1184,8 +1318,6 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
     !remoteDesktop.hasLease(request.lease)
   )
     throw new Error('DESKTOP_VIDEO_STOPPED');
-  // The only command we may preempt is the in-flight ICE exchange for this
-  // same video attempt. Lease traffic and capture/display work keep their budgets.
   if (request.retire && pending?.op === 'ice') {
     clearTimeout(pending.timer);
     pending.reject(new Error('DESKTOP_VIDEO_STOPPED'));
@@ -1209,6 +1341,56 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
   return reply;
 }
 
+const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
+  platform: () => process.platform,
+  isAuthorized: (peer) => {
+    const settings = readDeviceLinkSettings();
+    return (
+      settings.remoteControlEnabled &&
+      settings.remoteDesktopEnabled &&
+      !settings.revokedControllers.includes(peer)
+    );
+  },
+  getStandbyService: () => getActiveRemoteDaemonBridge(),
+  hasEmbeddedState: () => Boolean(remoteDesktop.state),
+  embeddedPeer: () => remoteDesktop.state?.peer ?? null,
+  hasEmbeddedLease: (lease) => Boolean(remoteDesktop.state) && remoteDesktop.hasLease(lease),
+  requestEmbedded: (peer, value, source) => remoteDesktop.request(peer, value, source),
+  stopEmbeddedForTakeover: async () => {
+    await remoteDesktop.stop(undefined, false, 'takeover');
+  },
+  stopEmbeddedForCancel: async (peer) => {
+    await remoteDesktop.stop(peer, false, 'peer-closed');
+  },
+  preflightHandoff: async (requestId) => {
+    if (process.platform !== 'darwin') throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
+    const status = await permissions.read();
+    if (!desktopPermissionReady(status.screenRecording)) {
+      throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+    }
+    if (!getInputHandoffService()?.isCurrent(requestId)) {
+      throw new Error('DESKTOP_HANDOFF_ENDED');
+    }
+  },
+  preflightScreen: async (target) => {
+    const listed = (await liveScreenSource().list()).find(
+      (item) =>
+        item.plugin === target.plugin &&
+        item.id === target.id &&
+        (target.pluginIdentity === undefined || item.pluginIdentity === target.pluginIdentity),
+    );
+    if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
+    if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
+  },
+  onOverlaySync: () => {
+    syncControlledOverlay();
+  },
+});
+
+export function cancelPendingRemoteDesktopStart(peer?: string): void {
+  standbyRemoteDesktopRouter.cancel(peer);
+}
+
 export async function requestRemoteDesktop(
   peer: string,
   value: unknown,
@@ -1218,9 +1400,6 @@ export async function requestRemoteDesktop(
   if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer))
     throw new Error('DESKTOP_UNAVAILABLE');
   if (!settings.remoteDesktopEnabled) {
-    // Read-only availability probes from authorized, unrevoked peers receive a
-    // structured disabled capability reply instead of an IPC error storm; all
-    // capture/control/credential operations remain strictly rejected.
     if (
       source === 'relay' &&
       value !== null &&
@@ -1238,41 +1417,35 @@ export async function requestRemoteDesktop(
     }
     throw new Error('DESKTOP_UNAVAILABLE');
   }
-  if (
-    (process.platform === 'darwin' || process.platform === 'linux') &&
-    value !== null &&
-    typeof value === 'object' &&
-    'op' in value &&
-    value.op === 'credential' &&
-    'version' in value &&
-    value.version === 1 &&
-    'kind' in value
-  ) {
-    if (value.kind === 'status') return { version: 1, state: await readDesktopLockState() };
-    if (value.kind === 'prepare') {
-      const credentials = remoteCredentialHost.currentIdentity?.();
-      if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
-      const descriptor = await remoteCredentialHost.configure(
-        credentials.realm,
-        credentials.membership,
-        credentials.authDevice,
-      );
-      return { version: 1, ready: true, descriptor };
+  const isObjectRequest = value !== null && typeof value === 'object' && !Array.isArray(value);
+  const requestOp = isObjectRequest ? (value as { op?: unknown }).op : undefined;
+  if (requestOp === 'credential') {
+    if (
+      (process.platform === 'darwin' || process.platform === 'linux') &&
+      'version' in (value as object) &&
+      (value as { version?: unknown }).version === 1 &&
+      'kind' in (value as object)
+    ) {
+      const kind = (value as { kind?: unknown }).kind;
+      if (kind === 'status') return { version: 1, state: await readDesktopLockState() };
+      if (kind === 'prepare') {
+        const credentials = remoteCredentialHost.currentIdentity?.();
+        if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
+        const descriptor = await remoteCredentialHost.configure(
+          credentials.realm,
+          credentials.membership,
+          credentials.authDevice,
+        );
+        return { version: 1, ready: true, descriptor };
+      }
     }
+    return process.platform === 'darwin' || process.platform === 'linux'
+      ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
+      : remoteDesktop.request(peer, value, source);
   }
-  return (process.platform === 'darwin' || process.platform === 'linux') &&
-    value !== null &&
-    typeof value === 'object' &&
-    'op' in value &&
-    value.op === 'credential'
-    ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
-    : remoteDesktop.request(peer, value, source);
+  return standbyRemoteDesktopRouter.route(peer, value, source);
 }
 
-/**
- * 代输入 live view: the window a waiting request is about, chosen here from the
- * request alone (never by the viewer), sized in points like a display.
- */
 function handoffWindowDeps(): Pick<
   DesktopControllerDeps,
   'handoffWindow' | 'handoffCurrent' | 'handoffEnded'
@@ -1311,13 +1484,20 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
     videoLease &&
     nativeDisplay
   ) {
-    nativeOverlay = true;
-    await privacyScreen.set(true, current);
+    const useOverlay = process.platform === 'linux' ? true : nativeOverlay;
+    if (process.platform === 'linux') nativeOverlay = true;
+    preparingPrivacy = true;
     try {
-      await nativeCapture.preparePrivacy(nativeDisplay, nativeSettings);
-    } catch (error) {
-      if (current()) privacyScreen.stop();
-      throw error;
+      await privacyScreen.set(true, current);
+      try {
+        await nativeCapture.preparePrivacy(nativeDisplay, nativeSettings, useOverlay);
+      } catch (error) {
+        if (current()) privacyScreen.stop();
+        throw error;
+      }
+    } finally {
+      preparingPrivacy = false;
+      if (hasExcludedWindows()) switchHostToNativeVideo();
     }
     if (!current()) {
       throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -1339,7 +1519,6 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
 export const remoteDesktop: RemoteDesktopController = new RemoteDesktopController({
   prepare: async (current) => {
     if (nativeWayland() && (await supportsLinuxPrivacy())) {
-      // Optional privacy support cannot make ordinary viewing unavailable.
       await prepareLinuxPrivacy(current, true).catch(() => {});
     }
   },
@@ -1369,13 +1548,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       (supportsLinuxLock() && supportsHyprlandClipboard()) ||
       x11Clipboard ||
       gnomeClipboard;
-    // Hyprland-only extras (window actions, workspaces, modes) stay keyed to linuxDisplays.
     const gnomeDisplays =
       enabled && gnomeWayland()
         ? (await gnomeMonitors().catch(() => [])).map(gnomeDisplay)
         : null;
-    // Viewers read capabilities before offering audio: settle the pw-record
-    // flag here, asynchronously, so starting capture never blocks.
     if (enabled && usesLinuxNativeAudio()) await probeRawOutputArgs();
     const x11Cursor = enabled && (await x11CursorCapture());
     const x11Modes =
@@ -1445,7 +1621,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       channelRequests: true,
       signalingContinuity: true,
       viewerHidden: true,
-      // Native canvas capture can follow a display change without a new offer.
       liveDisplaySwitch:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && windowsAvailable) ||
@@ -1466,8 +1641,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         linuxDisplays ??
         gnomeDisplays ??
         (enabled && wayland()
-          ? // PipeWire exposes the user's selection, not a mapping to Electron's
-            // physical display IDs. Never label an arbitrary selected screen as monitor 1.
+          ?
             [
               {
                 id: WAYLAND_DISPLAY_ID,
@@ -1488,7 +1662,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     };
   },
   permissions: async (action) => {
-    // Dedicated remote-desktop guide only. No remote OS settings URL or opt-in write.
     if (action === 'guide') permissions.show();
     return permissions.read();
   },
@@ -1517,54 +1690,85 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         nativeImage.createFromBuffer(jpeg),
       );
     }
-    // offer() cancels the previous read before acquiring the capture owner.
-    // Leave its required first frame uncontested; relay polling resumes afterwards.
     if (preparingOffer) return null;
-    // Compatibility viewers must also wake/capture without waiting for
-    // Chromium's thumbnail enumeration, which may hang on a sleeping display.
     const handoff = lease ? remoteDesktop.handoffWindow(lease) : null;
     if (handoff && process.platform !== 'darwin') throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
     if (process.platform === 'darwin' || windowsAvailable) {
-      // A 代输入 lease reads only its window (the window stream needs the overlay mode).
       if (!videoLease) nativeCapture.setWindow(handoff?.windowId ?? null);
       const frame = await nativeCapture.frame(
         displayId,
         Boolean(handoff) || cursorOverlay === true,
         nativeSettings,
       );
-      return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+      const encoded = encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+      if (encoded !== null || process.platform !== 'win32' || handoff) return encoded;
+      const frameCurrent = () => !lease || remoteDesktop.hasLease(lease);
+      const lockState = await readWindowsLockStateSafely();
+      if (!frameCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (lockState === 'locked') return null;
     }
-    if (cursorOverlay === true && (await x11CursorCapture(displayId))) {
-      const frame = await nativeCapture.frame(displayId, true, nativeSettings);
-      // A failed helper falls back to the screenshot below, pointer included,
-      // unless local-only privacy masks or overlays are up.
-      if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
-    }
-    if (process.platform === 'linux' && (privacyExcluded.length || awayExcluded.length)) {
-      // Never fall back to Chromium's screenshot while X11 privacy masks are active;
-      // the root thumbnail would expose the local blackout masks to the remote viewer.
-      // A pointer-less request still reads the mask-excluded native frame.
-      if (cursorOverlay !== true && (await x11CursorCapture(displayId))) {
-        const frame = await nativeCapture.frame(displayId, false, nativeSettings);
-        if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+    if (process.platform === 'linux') {
+      const generation = offerGeneration;
+      const current = () => generation === offerGeneration && (!lease || remoteDesktop.hasLease(lease));
+      const overlay = cursorOverlay === true;
+      if (overlay || privacyExcluded.length || awayExcluded.length) {
+        const supported = await x11CursorCapture(displayId);
+        if (!current()) return null;
+        if (supported) {
+          const frame = await nativeCapture.frame(displayId, overlay, nativeSettings);
+          if (!current()) return null;
+          if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+        }
+        if (!overlay || privacyExcluded.length || awayExcluded.length) return null;
       }
-      return null;
+      if (overlayExcluded.length) {
+        x11LocalCapture = false;
+        syncControlledOverlay();
+        return null;
+      }
     }
-    if (process.platform === 'linux' && overlayExcluded.length) {
-      // The screenshot would contain the local-only overlay: remove it first.
-      x11LocalCapture = false;
-      syncControlledOverlay();
-      return null;
+    const frameCurrent = () => !lease || remoteDesktop.hasLease(lease);
+    const checkWindowsLockedFrame = async (): Promise<boolean> => {
+      if (process.platform !== 'win32') return true;
+      const windowsSupport = await readWindowsDesktopSupport();
+      if (!frameCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (windowsSupport === 'ready') return true;
+      const info = await diagnoseWindowsCaptureFailure('frame', windowsSupport, frameCurrent);
+      return info.lockState === 'unlocked';
+    };
+    let available: DesktopCapturerSource[];
+    try {
+      available = await sources(true);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'DESKTOP_VIDEO_TIMEOUT') {
+        available = [];
+      } else {
+        const message = error instanceof Error ? error.message : '';
+        if (!WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)) await checkWindowsLockedFrame();
+        throw error;
+      }
     }
-    const available = await sources(true).catch((error) => {
-      if (error instanceof Error && error.message === 'DESKTOP_VIDEO_TIMEOUT') return [];
-      throw error;
-    });
     const source = desktopCaptureSource(available, displayId, screen.getAllDisplays());
-    return source ? encodeDesktopFrame(source.thumbnail) : null;
+    const frame = source ? encodeDesktopFrame(source.thumbnail) : null;
+    if (frame !== null) {
+      if (
+        process.platform === 'win32' &&
+        !windowsAvailable &&
+        (!lease ||
+          windowsFrameLockChecked?.lease !== lease ||
+          windowsFrameLockChecked.transition !== sessionTransition)
+      ) {
+        const checkedTransition = sessionTransition;
+        if ((await checkWindowsLockedFrame()) && lease)
+          windowsFrameLockChecked = { lease, transition: checkedTransition };
+      }
+      return frame;
+    }
+    await checkWindowsLockedFrame();
+    return null;
   },
-  clipboard: (action, text, isCurrent) =>
-    transferDesktopClipboard(action, text, isCurrent, (events) => input.input(events)),
+  clipboard: (action, text, isCurrent, options) =>
+    transferDesktopClipboard(action, text, isCurrent, (events) => input.input(events), options),
   clipboardContent: (action, content, isCurrent, options) =>
     transferDesktopClipboardContent(
       action,
@@ -1573,7 +1777,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       (events) => input.input(events),
       options,
     ),
-  // Poll counters even for nonportable items; the content read owns format validation.
   clipboardVersion: () => clipboardCounter.read(),
   stopClipboardVersion: () => clipboardCounter.stop(),
   privacyScreen: async (enabled, current) => {
@@ -1584,8 +1787,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     } else if (!supportsNativePrivacyScreen()) {
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     }
-    // The masks replace the overlay: remove it before they appear, restore it
-    // after they are gone, so the privacy filter only ever covers masks.
     if (enabled) {
       privacyRequested = true;
       syncControlledOverlay();
@@ -1597,7 +1798,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       restoreOverlay = true;
       throw error;
     } finally {
-      // A newer privacy request or the lease teardown owns the flag otherwise.
       if (restoreOverlay && current()) {
         privacyRequested = false;
         syncControlledOverlay();
@@ -1608,7 +1808,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     privacyScreen.stop();
     linuxPrivacy.stopSession();
     privacyRequested = false;
-    // Called from inside lease teardown; read controller state afterwards.
     queueMicrotask(syncControlledOverlay);
   },
   windowAction: (action, id, display, current) => {
@@ -1649,8 +1848,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       if (expected) await waitForGnomeDisplay(displayId, expected, beforeChange);
     } else if (expected)
       await waitForDisplayRestore(displayId, expected, beforeChange, (displays) =>
-        // Restoration may retire an unplugged monitor; selection must not
-        // publish usable geometry for a monitor that no longer exists.
         displays.some((display) => String(display.id) === displayId),
       );
   },
@@ -1664,26 +1861,19 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   ...(process.platform === 'darwin' ? handoffWindowDeps() : {}),
   ...liveScreenDeps(),
   startInput: async (displayId, window) => {
-    // A portal-selected window is not the whole compositor coordinate space.
-    // Never allow a forged control request to drive that view-only fallback.
     if (process.platform === 'linux' && !(await linuxInputSupported()))
       throw new Error('DESKTOP_INPUT_UNSUPPORTED');
     if (window) await input.start(displayId, { windowId: window.windowId, pid: window.pid });
     else await input.start(displayId);
   },
-  input: (events) => {
-    // The controller admits touches and buttons only on a live screen lease.
+  input: (events, sequence) => {
     if (liveSession) {
       liveSession.input(events);
       return;
     }
     try {
-      return input.input(events);
+      return input.input(events, sequence);
     } catch (error) {
-      // The input host refused before injecting anything (helper gone, or this
-      // lease's display is unavailable). Release control so the host and the
-      // viewer agree, and so taking control again genuinely restarts the
-      // helper instead of being skipped as "already controlling".
       void remoteDesktop.releaseControl(true);
       throw error;
     }
@@ -1693,9 +1883,18 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     liveSession?.release();
   },
   releaseInput: () => input.release(),
+  windowDisplay: process.platform === 'darwin' ? {
+    switchInput: (id) => input.switchInput(id),
+    moveHere: (id) => input.moveWindowHere(id),
+    notify: (lease, windowDisplay) => {
+      if (lease === videoLease && host && !host.isDestroyed())
+        host.send(DESKTOP_LOCAL.COMMAND, {
+          id: randomUUID(), op: 'window-display', lease, windowDisplay,
+        } satisfies DesktopHostCommand);
+    },
+  } : undefined,
   pauseVideo,
   resumeVideo,
-  // Windows locking is implemented but off until verified on Windows hardware.
   ...(process.platform === 'darwin' ||
   (process.platform === 'win32' && WINDOWS_PRIVACY_SCREEN_ENABLED) ||
   process.platform === 'linux'
@@ -1707,20 +1906,15 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       }
     : {}),
   ...(supportsRemoteExitPrivacy() ? { coverLockFailure: coverDesktopLockFailure } : {}),
-  // Idle viewers follow this computer's own away time (docs/product-rules/privacy-screen.md).
   ...(supportsRemoteExitPrivacy() || nativeWayland()
     ? {
-        // Checked per call: Hyprland's backend becomes available asynchronously.
         hostIdle: () => (!privacyScreenAvailable() ? null : {
-            // Before the away guard reads the system times, use its own fallback.
             awayAfterMs: hostAwayAfterMs() ?? 10 * 60_000,
             keepWhileWorking: privacyScreenEnabled() && displayNeededForWork(),
           }),
         exitCoverUp: () => isAwayCoverUp() || linuxPrivacy.inputShielded,
-        // Every protected end covers wherever a privacy screen exists, whatever this
-        // computer's own setting; that setting only decides whether the display stays awake.
         exitProtection: (): 'privacy-screen' | 'lock' | undefined =>
-          privacyScreenAvailable() ? 'privacy-screen' : undefined,
+          !privacyScreenAvailable() ? undefined : privacyScreenEnabled() ? 'privacy-screen' : 'lock',
       }
     : {}),
   ...(supportsRemoteExitPrivacy() || nativeWayland()
@@ -1728,9 +1922,25 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         protectOnExit: async (isCurrent: () => boolean, signal: AbortSignal) => {
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (!privacyScreenEnabled()) {
+            try {
+              await lockDesktopScreen(isCurrent, signal);
+            } catch (error) {
+              const coverFailure =
+                process.platform === 'linux' && privacyScreenAvailable()
+                  ? () => linuxPrivacy.coverOnExit(isCurrent)
+                  : supportsRemoteExitPrivacy()
+                    ? coverDesktopLockFailure
+                    : null;
+              if (!isCurrent() || signal.aborted || !coverFailure) throw error;
+              log.warn('Exit screen lock failed; keeping the desktop covered', error);
+              await coverFailure().catch(() => {
+                throw error;
+              });
+            }
+            return;
+          }
           try {
-            // A remote session ending is not someone here leaving the privacy screen: cover,
-            // even with 「用隐私屏代替锁屏」 off (the system's own sleep and lock then apply).
             if (process.platform === 'linux') await linuxPrivacy.coverOnExit(isCurrent);
             else await coverRemoteDesktopExit();
             return 'covered';
@@ -1745,8 +1955,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   ice,
   stopVideo,
   changed: () => {
-    // Applies to the viewer lease, not the global remote-control preference.
-    // All supported Electron platforms release this assertion on disconnect.
     if (remoteDesktop.state && displayAwake === null)
       displayAwake = powerSaveBlocker.start('prevent-display-sleep');
     else if (!remoteDesktop.state && displayAwake !== null) {
@@ -1770,7 +1978,6 @@ export function registerRemoteDesktopIpc(
   denyAppDesktopCapture(session.defaultSession, isVoiceInputOwner);
   const timer = setInterval(() => {
     remoteDesktop.tick();
-    // Device names can arrive after the lease starts (presence refresh).
     syncControlledOverlay();
   }, 1000);
   timer.unref();
@@ -1780,6 +1987,7 @@ export function registerRemoteDesktopIpc(
     disposeRemoteDesktopPowerListeners?.();
     disposeRemoteDesktopPowerListeners = null;
     permissions.dismiss();
+    standbyRemoteDesktopRouter.cancel();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
     flushPendingCaptureDestroys();
   });
@@ -1788,8 +1996,6 @@ export function registerRemoteDesktopIpc(
   const linuxLayoutChanged = () => {
     if (remoteDesktop.changingDisplay || !remoteDesktop.displayId || liveSession) return;
     if (isX11Desktop()) {
-      // Another monitor moving changes the X root origin too. Drop queued input,
-      // and restart root capture so its next frame uses the new rectangle.
       void remoteDesktop.releaseControl();
       nativeCapture.stop();
       return;
@@ -1797,7 +2003,6 @@ export function registerRemoteDesktopIpc(
     if (gnomeWayland()) {
       const generation = offerGeneration,
         id = remoteDesktop.displayId;
-      // The input stream and capture size are bound at start; rebuild both.
       void remoteDesktop.releaseControl();
       nativeCapture.stop();
       void gnomeMonitor(id)
@@ -1816,8 +2021,6 @@ export function registerRemoteDesktopIpc(
     if (!nativeWayland()) return;
     const generation = offerGeneration,
       id = remoteDesktop.displayId;
-    // The virtual pointer covers the entire layout: even another output moving
-    // invalidates its mapping. Release input immediately while checking geometry.
     remoteDesktop.releaseControl();
     void linuxMonitor(id)
       .then((monitor) => {
@@ -1841,9 +2044,6 @@ export function registerRemoteDesktopIpc(
   screen.on('display-added', () => {
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
-    // A new screen invalidates mask coverage, not the selected capture geometry: cover it
-    // too (masks still being prepared finish first). Only a screen that cannot be covered
-    // ends the lease, protected like any other end.
     if (privacyScreen.active && !remoteDesktop.changingDisplay)
       void privacyScreen.extend().catch((error) => {
         console.warn('[remote-desktop] privacy masks could not cover a new display', error);
@@ -1861,9 +2061,6 @@ export function registerRemoteDesktopIpc(
       linuxLayoutChanged();
     }
     if (remoteDesktop.changingDisplay) return;
-    // Managed resolution changes can deliver scaleFactor after preparation
-    // finishes. Matching logical geometry keeps input coordinates valid;
-    // rotation still invalidates the lease, even for an unchanged size.
     if (
       String(display.id) === remoteDesktop.displayId &&
       !(
@@ -1884,19 +2081,16 @@ export function registerRemoteDesktopIpc(
   });
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
-    nativeCapture.stop(); // do not retain pixels from the previous OS session state
+    nativeCapture.stop();
     clearX11CaptureDisplayCache();
-    // ScreenCaptureKit rejects content queries while macOS is still switching
-    // login state; restarting capture in that window fails the helper (code 5).
     if (unlock && process.platform === 'darwin')
       nativeCapture.deferRestart(UNLOCK_CAPTURE_SETTLE_MS);
     hyprlandCapture.stop();
     linuxAudioLock?.invalidate();
-    linuxAudio.stop(); // Clear buffered PCM as well as pixels across lock transitions.
+    linuxAudio.stop();
     stopGnomeClipboard();
     if (remoteDesktop.state?.controlling) {
       try {
-        // A live screen lease never starts the desktop input helper.
         if (liveSession) liveSession.release();
         else input.input([{ kind: 'release' }]);
       } catch {
@@ -1955,6 +2149,7 @@ export function registerRemoteDesktopIpc(
     stopUnlockScreen();
   };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
+    if (captureWindow.retiringSender(event)) return null;
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1962,9 +2157,10 @@ export function registerRemoteDesktopIpc(
       lease !== videoLease ||
       !nativeDisplay ||
       !remoteDesktop.hasLease(lease)
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
-    // Frames from the previous display geometry must not reach the held stream.
+    }
     if (videoPaused) return null;
     const generation = offerGeneration;
     const jpeg = await (
@@ -1978,6 +2174,7 @@ export function registerRemoteDesktopIpc(
     return jpeg;
   });
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_AUDIO, async (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return new Uint8Array(0);
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1986,22 +2183,25 @@ export function registerRemoteDesktopIpc(
       !remoteDesktop.hasLease(lease) ||
       !nativeSettings?.audio ||
       !nativeAudioActive
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return new Uint8Array(0);
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop audio lease');
+    }
     try {
       const generation = offerGeneration;
       const transition = sessionTransition;
       const unlocked = linuxAudioLock
         ? await linuxAudioLock.check()
         : nativeWayland() && (await isLinuxDesktopUnlocked());
-      // A late check must not read or stop a replacement capture's audio.
       if (
         transition !== sessionTransition ||
         generation !== offerGeneration ||
         lease !== videoLease ||
         !remoteDesktop.hasLease(lease)
-      )
+      ) {
+        if (captureWindow.retiringSender(event)) return new Uint8Array(0);
         throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
       if (!unlocked) {
         linuxAudio.stop();
         throw new Error('DESKTOP_LOCKED');
@@ -2014,6 +2214,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(
     DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
     async (event, lease: unknown, keyframe: unknown) => {
+      if (captureWindow.retiringSender(event)) return null;
       captureWindow.assertSender(event);
       const session = liveSession;
       if (
@@ -2031,12 +2232,14 @@ export function registerRemoteDesktopIpc(
     },
   );
   ipcMain.handle(DESKTOP_LOCAL.VIEW_HEARTBEAT, (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop viewer heartbeat');
     remoteDesktop.viewHeartbeat(lease);
   });
   ipcMain.handle(DESKTOP_LOCAL.DIAGNOSTIC, (event, lease: unknown, entry: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop host diagnostic');
@@ -2063,6 +2266,7 @@ export function registerRemoteDesktopIpc(
     return {
       enabled,
       permissionGuide: permissions.guideOpen,
+      ...(bridge?.isDesktopStandby ? { backgroundService: true } : {}),
       ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
       ...(enabled && checkWindowsSupport === true
         ? { windowsSupport: await readWindowsDesktopSupport() }
@@ -2081,8 +2285,6 @@ export function registerRemoteDesktopIpc(
     try {
       await configureWindowsDesktopSupport(enabled);
     } catch (error) {
-      // Carry the helper's step code so settings can name the failed step.
-      // It holds no path or account name, only a fixed code and OS number.
       const detail = error instanceof WindowsDesktopSetupError ? error.detail : undefined;
       throwIpcError('PERMISSION_DENIED', detail ?? 'Windows desktop support setup failed');
     } finally {
@@ -2096,17 +2298,36 @@ export function registerRemoteDesktopIpc(
     await writeDeviceLinkSetting('remoteDesktopEnabled', enabled);
     controllerDirectory?.notifyRemoteDesktopEnabled?.(enabled);
     if (!enabled) {
+      standbyRemoteDesktopRouter.cancel();
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();
     } else {
-      await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      const service = getActiveRemoteDaemonBridge();
+      const daemonReady =
+        process.platform === 'darwin' && service?.isDesktopStandby
+          ? await service.desktopPermissions().then((access) => access.capture && access.control, () => false)
+          : false;
+      if (!daemonReady) {
+        await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      }
     }
   });
   ipcMain.handle(DESKTOP_LOCAL.PERMISSIONS, async (event) => {
     assertTrustedAppRendererEvent(event);
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (access) {
+        return {
+          screenRecording: access.capture ? 'granted' : 'missing',
+          accessibility: access.control ? 'granted' : 'missing',
+          appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
+          permissionAppName: 'Cindy Remote Daemon',
+          separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
+        };
+      }
+    }
     const status = await permissions.read();
-    // Finder can distinguish identically named official and personal installs.
-    // Never attach this local path to device-link permission replies.
     const bundle = macPermissionAppPath(process.platform, process.execPath);
     return {
       ...status,
@@ -2127,8 +2348,9 @@ export function registerRemoteDesktopIpc(
   });
   ipcMain.handle(DESKTOP_LOCAL.STOP, async (event) => {
     assertTrustedAppRendererEvent(event);
+    standbyRemoteDesktopRouter.cancel();
     const bridge = getActiveRemoteDaemonBridge();
-    if (bridge?.isConnected) {
+    if (bridge?.isConnected && !remoteDesktop.state) {
       const lease = bridge.currentRemoteDesktop?.lease;
       if (lease) await bridge.stopRemoteDesktopLease(lease);
       return;
@@ -2176,11 +2398,9 @@ export function registerRemoteDesktopIpc(
             else callback({});
           })
           .catch(() => {
-            // The callback can itself throw if Chromium disposed the request.
             try {
               callback({});
             } catch {
-              /* old capture process is already gone */
             }
           })
           .finally(() => {
@@ -2201,8 +2421,6 @@ export function registerRemoteDesktopIpc(
         callback({});
         return;
       }
-      // Reuse only this screen/lease's audio-enabled grant, never a general
-      // display picker grant. OS permission is checked on every capture.
       grant.used = true;
       if (--grant.remaining === 0) captureGrant = null;
       callback({
@@ -2275,8 +2493,6 @@ export function registerRemoteDesktopIpc(
       try {
         remoteDesktop.input(lease, sequence, events);
       } catch (error) {
-        // PiP can revoke control before an in-flight input arrives. Drop that
-        // input without closing the DataChannel that also carries view heartbeats.
         if (error instanceof Error && error.message === 'DESKTOP_VIEW_ONLY') return;
         throwIpcError('PERMISSION_DENIED', 'Desktop input rejected');
       }
@@ -2288,9 +2504,6 @@ export function registerRemoteDesktopIpc(
       captureWindow.assertSender(event);
       if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
         throwIpcError('PERMISSION_DENIED', 'Invalid desktop channel request');
-      // Same authority as the relay path: the peer owning this lease, with the
-      // settings and revocation checks of requestRemoteDesktop and the lease
-      // check of the controller. Only small control operations ride here.
       try {
         const request = parseRemoteDesktopRequest(value);
         if (
@@ -2303,14 +2516,12 @@ export function registerRemoteDesktopIpc(
         if (!owner || !remoteDesktop.hasLease(lease)) throw new Error('DESKTOP_LEASE_EXPIRED');
         return { ok: true, result: await requestRemoteDesktop(owner.peer, request, 'media') };
       } catch (error) {
-        // Business refusals are replies, not IPC failures: no error log per tap.
         return { ok: false, error: desktopErrorCode(error) };
       }
     },
   );
 }
 
-/** Stable code of a request failure; never forwards free-form messages. */
 function desktopErrorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
   if (/^[A-Z][A-Z0-9_]{0,63}$/.test(message)) return message;
@@ -2320,14 +2531,6 @@ function desktopErrorCode(error: unknown): string {
   );
 }
 
-/**
- * Hyprland's automatic privacy screen (docs/product-rules/privacy-screen.md): with
- * 「用隐私屏代替锁屏」 on and the session unlocked, keep the display awake (even with no
- * running task) and, once nobody has touched this computer for its away time (the
- * compositor's idle time), adopt the same persistent compositor cover a remote exit uses.
- * Touching it locks through the compositor. Any lock/prepare/idle failure releases the
- * display so the OS can lock by itself. Not verified on a real Hyprland session yet.
- */
 export function startLinuxAwayCover(): void {
   if (process.platform !== 'linux' || !nativeWayland()) return;
   const awayCover = new LinuxAwayCoverController({
@@ -2344,7 +2547,7 @@ export function startLinuxAwayCover(): void {
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available);
+    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

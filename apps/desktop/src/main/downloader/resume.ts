@@ -1,14 +1,3 @@
-/**
- * unified-downloader — M2: .meta.json sidecar + resume decision.
- * ---------------------------------------------------------------------------
- * Resume metadata validation and persistence are maintained in this module.
- *
- * The sidecar tracks the negotiated ETag/Last-Modified so a future attempt can
- * decide whether the existing `.part` is still resumable. Writes are atomic
- * (`tmp + rename`) so a crash mid-write leaves either the previous good copy
- * or no file at all.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -40,7 +29,6 @@ export function readMeta(targetPath: string): MetaJson | null {
   }
 }
 
-/** Atomic write: tmp file + rename. */
 export function writeMeta(targetPath: string, meta: MetaJson): void {
   const final = metaPath(targetPath);
   const tmp = `${final}.tmp`;
@@ -50,26 +38,17 @@ export function writeMeta(targetPath: string, meta: MetaJson): void {
 }
 
 export function deleteMeta(targetPath: string): void {
-  try { fs.unlinkSync(metaPath(targetPath)); } catch { /* ignore */ }
+  try { fs.unlinkSync(metaPath(targetPath)); } catch { }
 }
 
 export function deletePart(targetPath: string): void {
-  try { fs.unlinkSync(partPath(targetPath)); } catch { /* ignore */ }
+  try { fs.unlinkSync(partPath(targetPath)); } catch { }
 }
 
 export function partSize(targetPath: string): number {
   try { return fs.statSync(partPath(targetPath)).size; } catch { return 0; }
 }
 
-/**
- * Decide whether to resume from an existing `.part` + `.meta.json`.
- *
- * Returns:
- *   - `null` → discard any partial and start fresh (caller will deletePart/deleteMeta).
- *   - `number` → use this byte offset as the Range start.
- *
- * Conservative: any inconsistency between meta and disk → fresh download.
- */
 export function decideResumeOffset(
   targetPath: string,
   url: string,
@@ -90,7 +69,6 @@ export function decideResumeOffset(
 
   const actualPartSize = partSize(targetPath);
   if (actualPartSize === 0) return null;
-  // .part vs meta drift (likely crash mid-write) → restart fresh.
   if (actualPartSize !== meta.downloadedBytes) return null;
   return actualPartSize;
 }

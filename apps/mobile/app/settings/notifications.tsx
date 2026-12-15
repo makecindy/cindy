@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { AppState, Linking, View, useWindowDimensions } from 'react-native';
+import { AppState, Linking, Platform, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -25,7 +25,6 @@ import { SheetSurface } from '@/session/SheetSurface';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
 import { saveLiveActivityPreference, useLiveActivityPreference } from '@/widgets/liveActivityPreference';
 
-/** 通知：消息与任务推送、内容预览、后台接收，以及锁屏与灵动岛上的任务实时活动。 */
 export default function NotificationSettingsScreen() {
   const { t } = useTranslation();
   const auth = useAuth();
@@ -40,8 +39,6 @@ export default function NotificationSettingsScreen() {
   const [backgroundPickerOpen, setBackgroundPickerOpen] = useState(false);
   const [backgroundPickerSnap, setBackgroundPickerSnap] = useState<ContextSheetSnap>('half');
 
-  // 任务完成通知开关:开 → 请求系统权限 + 注册 APNs token 到 device-link server;
-  // 关 → 注销 token。开关状态本机持久化,server 注册表是唯一发送依据。
   useEffect(() => {
     let cancelled = false;
     void readPushEnabled().then((enabled) => {
@@ -64,8 +61,6 @@ export default function NotificationSettingsScreen() {
     const next = !pushEnabled;
     try {
       if (!next) {
-        // 关闭是用户明确的 opt-out:先落盘生效(离线也不允许开关弹回),
-        // 注销请求失败则排队补偿,下次联网启动自动补上。
         await writePushEnabled(false);
         setPushEnabled(false);
         try {
@@ -79,7 +74,7 @@ export default function NotificationSettingsScreen() {
         onEnabled: () => setPushEnabled(true) });
       if (result === 'permission-denied') {
         setPushMessage(t('settings.notifications.permissionDenied'));
-        return; // 权限被拒:开关保持关闭,不落盘
+        return;
       }
       if (result === 'local-only') setPushMessage(t('settings.notifications.googleUnavailable'));
     } catch (error) {
@@ -177,12 +172,9 @@ export default function NotificationSettingsScreen() {
   );
 }
 
-/**
- * 锁屏与灵动岛上的任务实时活动。iOS 把它和通知分开管理，这里也单独一个开关：
- * 关掉通知不影响它，关掉它也不影响通知。系统设置里关了「实时活动」时提示去系统开启。
- */
 function LiveActivitySettingsGroup() {
   const { t } = useTranslation();
+  const isAndroid = Platform.OS === 'android';
   const preference = useLiveActivityPreference();
   const [saveFailed, setSaveFailed] = useState(false);
   const [systemDisabled, setSystemDisabled] = useState(false);
@@ -199,34 +191,49 @@ function LiveActivitySettingsGroup() {
     };
     refresh();
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
+    const nativeSub = agentActivityNative?.addListener?.('pushRegistrationChanged', refresh);
     return () => {
       cancelled = true;
       foreground.remove();
+      nativeSub?.remove();
     };
   }, []);
 
+  const titleKey = isAndroid ? 'settings.notifications.liveUpdates' : 'settings.notifications.liveActivity';
+  const hintKey = isAndroid ? 'settings.notifications.liveUpdatesHint' : 'settings.notifications.liveActivityHint';
+  const systemOffKey = isAndroid ? 'settings.notifications.liveUpdatesSystemOff' : 'settings.notifications.liveActivitySystemOff';
+
   return (
     <SettingsGroup
-      footer={t('settings.notifications.liveActivityHint')}
+      footer={t(hintKey)}
       footerAction={preference.enabled && systemDisabled ? {
         accessibilityLabel: t('settings.notifications.liveActivityOpenSystem'),
         accessibilityRole: 'link',
         label: t('settings.notifications.liveActivityOpenSystem'),
-        onPress: () => { void Linking.openSettings().catch(() => undefined); },
+        onPress: () => {
+          const openNative = agentActivityNative?.openSystemSettings?.bind(agentActivityNative);
+          if (openNative) {
+            void openNative().then(opened => {
+              if (!opened) return Linking.openSettings();
+            }).catch(() => Linking.openSettings().catch(() => undefined));
+            return;
+          }
+          void Linking.openSettings().catch(() => undefined);
+        },
         testID: 'settings.liveActivity.openSystem',
       } : null}
       messages={[
         preference.enabled && systemDisabled
-          ? { text: t('settings.notifications.liveActivitySystemOff'), testID: 'settings.liveActivity.systemOff' }
+          ? { text: t(systemOffKey), testID: 'settings.liveActivity.systemOff' }
           : null,
         saveFailed ? { text: t('settings.notifications.liveActivitySaveFailed'), testID: 'settings.liveActivity.saveFailed' } : null,
       ]}
       testID="settings.liveActivity"
     >
       <SettingsSwitchRow
-        accessibilityLabel={t('settings.notifications.liveActivity')}
+        accessibilityLabel={t(titleKey)}
         disabled={!preference.ready}
-        label={t('settings.notifications.liveActivity')}
+        label={t(titleKey)}
         onValueChange={(next) => {
           setSaveFailed(false);
           void saveLiveActivityPreference(next).catch(() => setSaveFailed(true));
@@ -239,8 +246,6 @@ function LiveActivitySettingsGroup() {
   );
 }
 
-// Native sheets measure RN contents intrinsically; use the actual sheet/pane width
-// so the centered heading and choice rows do not shrink to the shortest label.
 function NotificationPickerContent({ children }: { children: ReactNode }) {
   const viewport = usePaneViewport();
   return <View style={{ width: viewport.width }}>{children}</View>;

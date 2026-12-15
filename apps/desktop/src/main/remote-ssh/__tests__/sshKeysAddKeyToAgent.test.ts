@@ -1,13 +1,9 @@
-/**
- * addKeyToAgent — 私钥路径不存在时稳定归类为 no_such_file (#1837)。
- * 只测缺失路径分支(不会真跑 ssh-add),覆盖 Windows 路径形态。
- */
-
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { renameSync, writeFileSync } from 'node:fs';
 
-// mock execFile 以便断言"缺失路径时 ssh-add 不会被调用"(copilot review 指出的
-// 测试意图与覆盖不一致问题)。ssh-keys.ts 用 promisify(execFile) 封装,只能在
-// 模块加载前 mock node:child_process。
 const execFileMock = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', () => ({
   execFile: execFileMock,
@@ -16,12 +12,47 @@ vi.mock('node:child_process', () => ({
 import { addKeyToAgent } from '../ssh-keys.js';
 
 afterEach(() => {
-  execFileMock.mockClear();
+  execFileMock.mockReset();
+  vi.restoreAllMocks();
+});
+
+describe('addKeyToAgent temporary helper', () => {
+  it.each(['success', 'failure', 'replacement'])('closes the writer before dispatch and only removes its own file on %s', async mode => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helper-lifetime-'));
+    try {
+      const fixture = path.join(root, 'fixture');
+      await fs.writeFile(fixture, 'inert');
+      vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+      const open = fs.open;
+      let writer: fs.FileHandle | undefined;
+      vi.spyOn(fs, 'open').mockImplementation(async (file, flags, permissions) => {
+        const handle = await open(file, flags, permissions);
+        if (flags === 'wx') writer = handle;
+        return handle;
+      });
+      let descriptor: number | undefined;
+      let helper = '';
+      execFileMock.mockImplementationOnce((_command, _args, options, done) => {
+        descriptor = writer?.fd;
+        helper = options.env.SSH_ASKPASS;
+        if (mode === 'replacement') {
+          renameSync(helper, path.join(root, 'original'));
+          writeFileSync(helper, 'replacement');
+        }
+        done(mode === 'failure' ? new Error('fixture failure') : null, { stderr: '' });
+      });
+      const result = await addKeyToAgent({ privateKeyPath: fixture, passphrase: 'fixture' });
+      expect(descriptor).toBe(-1);
+      expect(result.success).toBe(mode !== 'failure');
+      if (mode === 'replacement') expect(await fs.readFile(helper, 'utf8')).toBe('replacement');
+      else await expect(fs.lstat(helper)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('addKeyToAgent — missing private key path', () => {
-  // 注意:不含 UNC 路径——fs.access 对 `\\nas\...` 会真实解析网络主机,测试环境
-  // 可能慢/挂起。UNC 的纯字符串形态由 maker-remote-ssh 的 expandHome 单测覆盖。
   it.each([
     ['windows-drive', String.raw`C:\Users\someone\.ssh\id_ed25519`],
     ['with-space', String.raw`C:\Users\my name\Documents\ssh keys\id_ed25519`],
@@ -30,13 +61,11 @@ describe('addKeyToAgent — missing private key path', () => {
     const result = await addKeyToAgent({ privateKeyPath: path });
     expect(result.success).toBe(false);
     expect(result.failureReason).toBe('no_such_file');
-    // 真实路径必须出现在 hint 里,UI 才能显示"是哪个路径找不到"。
     expect(result.errorHint).toContain(path);
     expect(result.errorHint).toContain('not found');
   });
 
   it('classifies a missing path as no_such_file even with a passphrase', async () => {
-    // 带 passphrase 走 SSH_ASKPASS 分支;缺失文件同样应在 ssh-add 之前被拦截。
     const missing = String.raw`C:\Users\someone\.ssh\id_ed25519`;
     const result = await addKeyToAgent({ privateKeyPath: missing, passphrase: 'secret' });
     expect(result.success).toBe(false);
@@ -49,7 +78,6 @@ describe('addKeyToAgent — missing private key path', () => {
     const result = await addKeyToAgent({ privateKeyPath: missing });
     expect(result.success).toBe(false);
     expect(result.failureReason).toBe('no_such_file');
-    // 关键断言:缺失路径在 fs.access 就返回,execFile(ssh-add) 不被调用。
     expect(execFileMock).not.toHaveBeenCalled();
   });
 });

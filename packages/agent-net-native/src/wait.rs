@@ -1,10 +1,3 @@
-//! Waiting for a datagram on the engine's UDP socket, up to a deadline (engine.rs `Waiter`, lib.rs `cindy_agent_net_wait`).
-//!
-//! Windows: `WSAPoll`'s timeout follows the system timer, 15.6 ms unless some process raised its resolution. On 2026-11-23
-//! (Windows 11) a 1 ms wait took 15.5 ms, and two engines pacing a transfer on such waits moved 16 MiB over a 12.5 MB/s,
-//! 32 ms line at 9.4 MB/s against the WASM driver's 11.6 (6.25 MB/s, 200 ms: 4.3 against 5.1). Here the socket sets an
-//! event when a datagram arrives (`WSAEventSelect`) and a high-resolution waitable timer ends the wait on time; both are
-//! waited on at once, so the thread sleeps until one of them fires and no process-wide timer setting changes.
 #[cfg(unix)]
 pub(crate) fn readable(sockets: &[&std::net::UdpSocket], timeout_ms: u32) -> bool {
     use std::os::fd::AsRawFd;
@@ -19,7 +12,6 @@ pub(crate) fn readable(sockets: &[&std::net::UdpSocket], timeout_ms: u32) -> boo
     for (slot, socket) in fds.iter_mut().zip(sockets.iter().take(count)) {
         slot.fd = socket.as_raw_fd();
     }
-    // SAFETY: `count` initialized pollfds that outlive the call; each descriptor belongs to its socket.
     let rc = unsafe { poll(fds.as_mut_ptr(), count as Count, timeout_ms.min(i32::MAX as u32) as i32) };
     rc > 0 && fds[..count].iter().any(|fd| fd.revents & POLLIN != 0)
 }
@@ -36,7 +28,6 @@ mod windows {
     const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x02;
     const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
     const WAIT_OBJECT_0: u32 = 0;
-    /// The plain timeout of the combined wait is only a backstop for a timer that failed to fire; two system ticks.
     const BACKSTOP_MS: u32 = 32;
     #[repr(C)] #[derive(Clone, Copy)] struct PollFd { fd: usize, events: i16, revents: i16 }
     #[link(name = "ws2_32")] unsafe extern "system" {
@@ -61,18 +52,14 @@ mod windows {
         for (slot, socket) in fds.iter_mut().zip(sockets.iter().take(count)) {
             slot.fd = socket.as_raw_socket() as usize;
         }
-        // SAFETY: `count` initialized WSAPOLLFDs that outlive the call; sockets remain open for the whole call.
         let rc = unsafe { WSAPoll(fds.as_mut_ptr(), count as u32, timeout_ms.min(i32::MAX as u32) as i32) };
         rc > 0 && fds[..count].iter().any(|fd| fd.revents & POLLRDNORM != 0)
     }
     fn poll(socket: usize, timeout_ms: u32) -> bool {
         let mut fd = PollFd { fd: socket, events: POLLRDNORM, revents: 0 };
-        // SAFETY: one initialized WSAPOLLFD that outlives the call; the socket is open for the caller's whole call.
         unsafe { WSAPoll(&mut fd, 1, timeout_ms.min(i32::MAX as u32) as i32) > 0 && fd.revents & POLLRDNORM != 0 }
     }
 
-    /// One high-resolution timer per waiting thread, so threads waiting at once never re-arm each other's deadline.
-    /// None before Windows 10 1803, which lacks the flag: those waits keep `WSAPoll`'s coarse timeout.
     struct Timer(Handle);
     impl Drop for Timer {
         fn drop(&mut self) { if !self.0.is_null() { unsafe { CloseHandle(self.0); } } }
@@ -81,26 +68,20 @@ mod windows {
         static TIMER: Timer = Timer(unsafe { CreateWaitableTimerExW(null(), null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) });
     }
 
-    /// The engine socket's arrival event, shared by its waiters. A socket has one event selection at a time, so there is one
-    /// per socket; it lives as long as the engine or the last waiter, and releases the selection before closing the event.
     pub(crate) struct SocketSignal { socket: UdpSocket, event: Handle }
-    // SAFETY: the event handle is a kernel object usable from any thread; it is closed once, in drop.
     unsafe impl Send for SocketSignal {}
     unsafe impl Sync for SocketSignal {}
     impl SocketSignal {
-        /// None when Windows refuses the event: the waiters fall back to `WSAPoll`.
         pub(crate) fn new(socket: &UdpSocket) -> Option<Self> {
             let socket = socket.try_clone().ok()?;
             let event = unsafe { WSACreateEvent() };
             if event.is_null() { return None; }
-            // The socket is already non-blocking (engine.rs), which event selection also requires.
             if unsafe { WSAEventSelect(socket.as_raw_socket() as usize, event, FD_READ) } != 0 {
                 unsafe { WSACloseEvent(event); }
                 return None;
             }
             Some(Self { socket, event })
         }
-        /// True as soon as a datagram is waiting on any signal, false after `timeout_ms` without one.
         pub(crate) fn wait_many(signals: &[Arc<SocketSignal>], timeout_ms: u32) -> bool {
             if signals.is_empty() { return false; }
             let count = signals.len().min(2);

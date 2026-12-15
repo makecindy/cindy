@@ -22,8 +22,6 @@ const bounds = { minContentHeight: 28, maxContentHeight: 400 };
 
 describe('resolveComposerInputHeight', () => {
   it('keeps the legacy auto-grow behavior when no user height is set', () => {
-    // 回归:激活态 scrollEnabled 恒 true(不再依赖 onContentSizeChange 测量,
-    // RN 新架构下该回调漏报会让开关卡死在 false,超限后光标区域不可见)。
     expect(resolveComposerInputHeight({
       contentHeight: 120,
       userContentHeight: null,
@@ -37,8 +35,6 @@ describe('resolveComposerInputHeight', () => {
   });
 
   it('keeps inner scroll on even when the measured content height is stale at one line', () => {
-    // 复现原 bug 的场景:内容实际已超上限,但测量回调漏报、contentHeight 停在单行——
-    // 开关不得再依赖测量值。
     expect(resolveComposerInputHeight({
       contentHeight: 28,
       userContentHeight: null,
@@ -105,7 +101,6 @@ describe('resolveComposerInputHeight', () => {
   });
 
   it('collapses to the single-line height in the idle capsule regardless of manual height', () => {
-    // 简洁态一律单行:manual 200 也收到单行,记忆保留(mode 仍是 manual)。
     expect(resolveComposerInputHeight({
       collapsed: true,
       contentHeight: 50,
@@ -120,7 +115,6 @@ describe('resolveComposerInputHeight', () => {
   });
 
   it('collapses multi-line auto content to the single-line height in the idle capsule', () => {
-    // 点别处收键盘与下拉收起结果一致:多行草稿的简洁态也只有一行。
     expect(resolveComposerInputHeight({
       collapsed: true,
       contentHeight: 72,
@@ -185,8 +179,6 @@ describe('settleComposerResizeDrag', () => {
   });
 
   it('pins multi-line content dragged to the bottom at the single-line height', () => {
-    // 拖到底时 dismiss 会同时收键盘;钉住单行保证收起后的简洁态不会按 auto
-    // 弹回完整内容高度(「拖小再收起」不能反而变大)。
     expect(settleComposerResizeDrag({
       draggedContentHeight: bounds.minContentHeight,
       contentHeight: 72,
@@ -213,7 +205,6 @@ describe('shouldDismissComposerOnRelease', () => {
   });
 
   it('dismisses when dragging back down from a tall manual height to the snap zone', () => {
-    // 覆盖多行内容场景:输入框虽收不到内容高度以下,键盘必须能这样收起。
     expect(shouldDismissComposerOnRelease({
       bounds,
       draggedContentHeight: bounds.minContentHeight,
@@ -329,8 +320,6 @@ describe('buildComposerResizeGestureConfig', () => {
   });
 
   it('claims the responder at touch-down so keyboardShouldPersistTaps="handled" ancestors cannot steal it', () => {
-    // 外壳 ScrollView 在键盘弹出时会于 touch-start 抢占非输入框触摸(收键盘
-    // 逻辑),grabber 必须在 bubble 起点先认领,否则 move 认领永远不被询问。
     const config = buildComposerResizeGestureConfig(noopCallbacks);
     expect(config.onStartShouldSetPanResponder()).toBe(true);
   });
@@ -374,7 +363,6 @@ describe('buildComposerResizeTouchHandlers', () => {
   });
   it('dismisses mid-drag only a further stretch after the toolbar has fully folded', () => {
     const dismiss = (translationY: number) => shouldDismissComposerDuringDrag({ bounds, startContentHeight: 68, translationY });
-    // 68 → 28 takes 40pt, the fold takes the next 24pt, then the extra stretch.
     expect(composerCollapseProgress({ bounds, startContentHeight: 68, translationY: 64 })).toBe(1);
     expect(dismiss(64)).toBe(false);
     expect(dismiss(64 + COMPOSER_RESIZE_DRAG_DISMISS_EXTRA_PULL - 1)).toBe(false);

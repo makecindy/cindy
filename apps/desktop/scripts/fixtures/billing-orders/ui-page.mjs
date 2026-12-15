@@ -65,7 +65,6 @@ export default {
     if (ui.case.startsWith('refund-') && !ui.case.startsWith('refund-list')) {
       const index = ui.case === 'refund-stripe' ? 1 : 0;
       await page.getByRole('button', { name: await ui.t('billing.orders.refund.action'), exact: true }).nth(index).click();
-      // 服务端还没有应用内申请：填写原因提交后退回邮件申请。
       await page.getByRole('alertdialog').getByRole('textbox').fill('Wrong plan');
       await page.getByRole('button', { name: await ui.t('billing.orders.refundRequest.submit'), exact: true }).click();
       await page.getByRole('button', { name: await ui.t('billing.orders.refund.sendAction'), exact: true }).waitFor();
@@ -99,10 +98,8 @@ export default {
           assert.equal(invoiceBox.y, refundBox.y, 'Order actions stay on the same desktop line');
         }
       }
-      // 用户要求沿用原列表密度：订阅账单不能因商品名、账期而比充值订单更高。
       const heights = await page.getByRole('listitem').evaluateAll((items) =>
         items.map((item) => {
-          // divide-y 给首行之后的订单加1px分隔线，只比较内容与内边距。
           const style = getComputedStyle(item);
           return item.getBoundingClientRect().height
             - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);

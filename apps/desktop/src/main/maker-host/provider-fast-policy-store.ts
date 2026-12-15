@@ -7,7 +7,6 @@ interface Settings {
   providers: Record<string, boolean> | null;
 }
 
-/** Sparse overrides keyed by the actual account connection, never the public catalog brand. */
 export function createProviderFastPolicyStore(options: { filePath(): string; scopeKey(): string }) {
   const store = createOverrideSettingsFile<Settings>({
     ...options,
@@ -70,5 +69,4 @@ export const providerFastPolicy = createProviderFastPolicyStore({
   scopeKey: activeOwnerScopeKey,
 });
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const providerFastPolicyPortableSettings = providerFastPolicy.portableSettings;

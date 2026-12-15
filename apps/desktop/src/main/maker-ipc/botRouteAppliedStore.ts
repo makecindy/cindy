@@ -2,11 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-/**
- * Which teammate model configuration was last applied to each of its tasks. A task keeps
- * its own model until that configuration changes, across restarts too; without this record
- * every restart would put the teammate's model back over a choice made in the task.
- */
 const FILE = 'bot-route-applied.v1.json';
 const MAX_ENTRIES = 5_000;
 const MAX_READ_ATTEMPTS = 3;
@@ -14,7 +9,6 @@ const MAX_WIN32_RENAME_ATTEMPTS = 4;
 const WIN32_RENAME_RETRY_DELAY_MS = 15;
 
 export interface BotRouteAppliedStoreOptions {
-  /** Optional owner epoch getter; when changed, queued writes for a retired owner are rejected before disk IO. */
   ownerEpoch?: () => string;
 }
 
@@ -40,11 +34,6 @@ function formatIdentity(stat: {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
-/**
- * Windows sharing violations surface as one of these codes from both rename
- * and stat while another process holds the file open. They are transient:
- * retry the same verification instead of dropping the write.
- */
 function isWin32TransientShareLock(error: unknown): boolean {
   if (process.platform !== 'win32') return false;
   const code = (error as NodeJS.ErrnoException)?.code;
@@ -102,7 +91,6 @@ export function createBotRouteAppliedStore(
           loaded = { root: dir, fileIdentity: null, entries: empty };
           return { status: 'missing', entries: empty };
         }
-        // File appeared concurrently; loop to read the new contents rather than caching ENOENT.
         continue;
       }
 
@@ -119,10 +107,6 @@ export function createBotRouteAppliedStore(
         if (formatIdentity(statAfterRead) !== openedIdentity) {
           continue;
         }
-        // On POSIX, check path identity while the opened fd still pins the inode so a
-        // concurrent atomic rename cannot recycle the same inode number before verification.
-        // On Windows, NTFS refuses MoveFileExW over an open handle (EPERM) and encodes a
-        // sequence number in the 64-bit FileIndex, so close the handle before re-statting.
         if (process.platform !== 'win32') {
           pathAfterRead = await statIdentity(file);
         }
@@ -130,7 +114,6 @@ export function createBotRouteAppliedStore(
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
           continue;
         }
-        // Transient read failure: never cache an empty map as a valid snapshot.
         if (loaded?.root === dir) loaded = null;
         return { status: 'error', error };
       } finally {
@@ -156,7 +139,6 @@ export function createBotRouteAppliedStore(
           for (const [id, key] of Object.entries(sessions)) if (typeof key === 'string') entries.set(id, key);
         }
       } catch {
-        // Damaged file: retry if another writer replaced it concurrently; otherwise report damaged without caching.
         const recheck = await statIdentity(file);
         if (recheck.status === 'error') {
           if (loaded?.root === dir) loaded = null;
@@ -171,8 +153,6 @@ export function createBotRouteAppliedStore(
       return { status: 'loaded', entries, identity: openedIdentity };
     }
 
-    // Continuous churn across bounded retries: never pin possibly stale bytes in cache,
-    // and mark unstable so writers refuse to clobber concurrent updates.
     if (loaded?.root === dir) loaded = null;
     return { status: 'unstable' };
   };
@@ -188,8 +168,6 @@ export function createBotRouteAppliedStore(
       return undefined;
     },
     async set(sessionId: string, key: string): Promise<void> {
-      // Bind target directory and owner epoch at call entry so queued writes
-      // never leak across an account switch onto the new owner's directory.
       const capturedDir = root();
       const capturedEpoch = options?.ownerEpoch?.();
       const assertCurrentOwner = () => {
@@ -235,9 +213,6 @@ export function createBotRouteAppliedStore(
           for (let attempt = 0; ; attempt += 1) {
             assertCurrentOwner();
             const current = await statIdentity(file);
-            // The same sharing violation the rename loop tolerates can hit this
-            // verification stat while another process holds the file open. Re-verify
-            // owner and identity after the same backoff instead of dropping the write.
             if (current.status === 'error' && isWin32TransientShareLock(current.error)) {
               if (attempt >= MAX_WIN32_RENAME_ATTEMPTS) throw current.error;
               await new Promise((resolve) => setTimeout(resolve, WIN32_RENAME_RETRY_DELAY_MS));
@@ -268,7 +243,6 @@ export function createBotRouteAppliedStore(
           }
           published = true;
         } finally {
-          // Clear cache on publish so the next read binds identity strictly to the on-disk inode.
           if (published && loaded?.root === capturedDir) {
             loaded = null;
           }

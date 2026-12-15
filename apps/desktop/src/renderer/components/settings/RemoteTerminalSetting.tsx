@@ -3,13 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { Switch } from '@/components/ui/switch';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-/**
- * Explicit local opt-in for interactive Remote Terminal (CLI) over Device Link.
- *
- * Defaults to false. Same-account only (shared-task & provider-share guests are
- * always refused at dispatch); turning off immediately terminates active remote
- * terminal sessions on this computer.
- */
 export function RemoteTerminalSetting() {
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(false);

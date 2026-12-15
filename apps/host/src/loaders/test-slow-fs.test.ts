@@ -1,26 +1,16 @@
-/*
- * 测试价值
- * 生产入口是 Host 测试命令的 --import 预加载：子进程按真实命令行加载 tsx 与本层，再用命名导入、
- * fs.promises、回调与同步四种写法调用文件操作。
- * 依据：慢文件系统档要让 Windows 上才出现的「前台返回后后台副作用才落地」在 macOS 上复现，
- * 前提是每种写法都真的变慢、语义不变，且不开开关时完全不生效。
- * 覆盖缺口：此前没有任何手段在本机放慢文件操作。
- * 最小失败输入：漏调 syncBuiltinESMExports（命名导入不变慢）；回调形态先等再执行（调用顺序与
- * 同步参数错误变了）；未开开关也包装；种子不固定。
- * 计时只断言下界（固定延迟 30ms，Atomics.wait 与定时器都不会早于它），不做上界或睡眠等待。
- * tier: 真实子进程与临时目录，无窗口，无网络。
- */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
+import { SLOW_FS_TIMEOUT_FACTOR } from '../test-support/slow-fs-timeout.ts';
+import { SLOW_FS_FD_OPS, SLOW_FS_HANDLE_OPS, SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
 
 const hostRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DELAY_MS = 30;
+const SCALE_REASON = 'probe scenario';
+const notices = (stderr: string) => stderr.split(/\r?\n/).filter(line => line.startsWith('[test-slow-fs]'));
 
-// Runs in the child: every form of every wrapped operation, timed, with results and error codes.
 const PROBE = `
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,6 +32,8 @@ for (const [form, call] of Object.entries(forms)) {
   const steps = [
     ['mkdir', p(form + '-dir/nested'), { recursive: true }],
     ['writeFile', p(form + '-a'), form],
+    ['appendFile', p(form + '-a'), '+'],
+    ['cp', p(form + '-a'), p(form + '-d')],
     ['copyFile', p(form + '-a'), p(form + '-b')],
     ['rename', p(form + '-b'), p(form + '-c')],
     ['unlink', p(form + '-c')],
@@ -57,21 +49,70 @@ for (const [form, call] of Object.entries(forms)) {
     report.ms[key] = performance.now() - start;
   }
   report.results[form + ':content'] = fs.readFileSync(p(form + '-a'), 'utf8');
+  report.results[form + ':cp'] = fs.readFileSync(p(form + '-d'), 'utf8');
 }
-// A synchronous argument error still throws from the call itself, before any callback.
+for (const form of ['callback', 'sync']) {
+  const fd = fs.openSync(p(form + '-fd'), 'w');
+  const steps = [['write', fd, form], ['writev', fd, [Buffer.from('+'), Buffer.from('!')]], ['fsync', fd]];
+  for (const [op, ...args] of steps) {
+    const key = form + ':fd-' + op;
+    report.marked[key] = MARK in (form === 'callback' ? fs[op] : fs[op + 'Sync']);
+    const start = performance.now();
+    try { report.results[key] = await forms[form](op, ...args) ?? null; } catch (error) { report.errors[key] = error.code ?? String(error); }
+    report.ms[key] = performance.now() - start;
+  }
+  report.marked[form + ':fd-close'] = MARK in (form === 'callback' ? fs.close : fs.closeSync);
+  fs.closeSync(fd);
+  report.results[form + ':fd-content'] = fs.readFileSync(p(form + '-fd'), 'utf8');
+}
+const handle = await fs.promises.open(p('handle'), 'w');
+const handleSteps = [['write', 'h'], ['writev', [Buffer.from('v'), Buffer.from('w')]], ['writeFile', 'i'], ['appendFile', 'j'], ['sync'], ['datasync']];
+for (const [op, ...args] of handleSteps) {
+  const key = 'handle:' + op;
+  report.marked[key] = MARK in handle[op];
+  const start = performance.now();
+  try {
+    const value = await handle[op](...args);
+    report.results[key] = op === 'write' || op === 'writev' ? value.bytesWritten : value ?? null;
+  } catch (error) { report.errors[key] = error.code ?? String(error); }
+  report.ms[key] = performance.now() - start;
+}
+report.marked['handle:close'] = MARK in handle.close;
+await handle.close();
+report.results['handle:content'] = fs.readFileSync(p('handle'), 'utf8');
+for (const [name, chunks] of [['stream', ['stream']], ['stream-batched', ['batch', 'ed']]]) {
+  const stream = fs.createWriteStream(p(name));
+  const closed = new Promise(resolve => stream.on('close', resolve));
+  const start = performance.now();
+  await new Promise((resolve, reject) => {
+    stream.on('error', reject);
+    if (chunks.length > 1) {
+      stream.cork();
+      stream.write(chunks[0]);
+    }
+    stream.end(chunks.at(-1), resolve);
+  });
+  report.ms[name + ':finish'] = performance.now() - start;
+  await closed;
+  report.results[name + ':content'] = fs.readFileSync(p(name), 'utf8');
+}
 try { fs.rename(42, p('x'), () => {}); } catch (error) { report.errors.syncThrow = error.code; }
 fs.rmSync(dir, { recursive: true });
+const { slowFsScaledTimeout } = await import('./src/test-support/slow-fs-timeout.ts');
+report.scaled = slowFsScaledTimeout(1000, '${SCALE_REASON}');
 process.stdout.write(JSON.stringify({ ...report, record: record() }));
 `;
 
 function probe(env: Record<string, string | undefined>) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete childEnv[key];
-  const out = execFileSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
     '--input-type=module', '--eval', PROBE], {
     cwd: hostRoot, env: childEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL',
   });
-  return JSON.parse(out) as {
+  assert.equal(child.status, 0, child.stderr);
+  return { ...JSON.parse(child.stdout), stderr: child.stderr } as {
+    stderr: string; scaled: number;
     marked: Record<string, boolean>; ms: Record<string, number>; same: boolean;
     results: Record<string, unknown>; errors: Record<string, string>;
     record: { seed: number; min: number; max: number; first: number[] } | null;
@@ -92,7 +133,7 @@ test('the delay stream is reproducible for a seed and stays within its bounds', 
   assert.deepEqual(new Set(take(3, DELAY_MS, DELAY_MS)), new Set([DELAY_MS]));
 });
 
-test('with the switch on, every form completes no earlier than the delay and keeps its result', { timeout: 60_000 }, () => {
+test('with the switch on, every form completes no earlier than the delay and keeps its result, and scaled timeouts say so', { timeout: 60_000 }, () => {
   const report = probe({
     CINDY_TEST_SLOW_FS: '1', CINDY_TEST_SLOW_FS_MIN_MS: String(DELAY_MS), CINDY_TEST_SLOW_FS_MAX_MS: String(DELAY_MS),
   });
@@ -100,12 +141,34 @@ test('with the switch on, every form completes no earlier than the delay and kee
   for (const form of ['named', 'promises', 'callback', 'sync']) {
     for (const op of SLOW_FS_OPS) assert.equal(report.marked[`${form}:${op}`], true, `${form}:${op}`);
     assert.equal(report.results[`${form}:mkdir:nested`], path.join(path.dirname(String(report.results[`${form}:mkdir:nested`])), `${form}-dir`));
-    assert.equal(report.results[`${form}:content`], form);
+    assert.equal(report.results[`${form}:content`], `${form}+`);
+    assert.equal(report.results[`${form}:cp`], `${form}+`);
     assert.equal(report.errors[`${form}:rm:${form}-missing`], 'ENOENT');
     assert.deepEqual(Object.keys(report.errors).filter(key => key.startsWith(`${form}:`)), [`${form}:rm:${form}-missing`]);
   }
+  for (const form of ['callback', 'sync']) {
+    for (const op of SLOW_FS_FD_OPS) assert.equal(report.marked[`${form}:fd-${op}`], true, `${form}:fd-${op}`);
+    assert.equal(report.marked[`${form}:fd-close`], false);
+    assert.equal(report.results[`${form}:fd-write`], form.length);
+    assert.equal(report.results[`${form}:fd-writev`], 2);
+    assert.equal(report.results[`${form}:fd-fsync`], null);
+    assert.equal(report.results[`${form}:fd-content`], `${form}+!`);
+  }
+  for (const op of SLOW_FS_HANDLE_OPS) assert.equal(report.marked[`handle:${op}`], true, `handle:${op}`);
+  assert.equal(report.marked['handle:close'], false);
+  assert.deepEqual(Object.keys(report.errors).filter(key => key.startsWith('handle:')), []);
+  assert.equal(report.results['handle:write'], 1);
+  assert.equal(report.results['handle:writev'], 2);
+  for (const op of ['writeFile', 'appendFile', 'sync', 'datasync']) assert.equal(report.results[`handle:${op}`], null, op);
+  assert.equal(report.results['handle:content'], 'hvwij');
+  assert.equal(report.results['stream:content'], 'stream');
+  assert.equal(report.results['stream-batched:content'], 'batched');
+  assert.ok('stream:finish' in report.ms);
+  assert.ok('stream-batched:finish' in report.ms);
   for (const [key, ms] of Object.entries(report.ms)) assert.ok(ms >= DELAY_MS - 1, `${key} took ${ms}ms`);
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
+  assert.equal(report.scaled, 1000 * SLOW_FS_TIMEOUT_FACTOR);
+  assert.deepEqual(notices(report.stderr), [`[test-slow-fs] timeout 1000ms -> ${1000 * SLOW_FS_TIMEOUT_FACTOR}ms: ${SCALE_REASON}`]);
 });
 
 test('the wrapped calls draw their delays from the seed in call order, 0 to 50ms by default', { timeout: 60_000 }, () => {
@@ -113,17 +176,18 @@ test('the wrapped calls draw their delays from the seed in call order, 0 to 50ms
     CINDY_TEST_SLOW_FS_MIN_MS: undefined, CINDY_TEST_SLOW_FS_MAX_MS: undefined });
   const record = report.record!;
   assert.deepEqual({ ...record, first: [] }, { seed: 11, min: 0, max: 50, first: [] });
-  // 28 probe calls plus the argument error and the final cleanup, each drawing once.
   assert.ok(record.first.length >= 30, String(record.first.length));
   const next = slowFsDelays(11, 0, 50);
   assert.deepEqual(record.first, record.first.map(() => next()));
 });
 
-test('without the switch nothing is wrapped', { timeout: 60_000 }, () => {
+test('without the switch nothing is wrapped and timeouts keep their plain value', { timeout: 60_000 }, () => {
   const report = probe({ CINDY_TEST_SLOW_FS: undefined });
   assert.equal(report.record, null);
-  assert.equal(Object.values(report.marked).length, 4 * SLOW_FS_OPS.length);
+  assert.equal(Object.values(report.marked).length, 4 * SLOW_FS_OPS.length + 2 * (SLOW_FS_FD_OPS.length + 1) + SLOW_FS_HANDLE_OPS.length + 1);
   assert.ok(Object.values(report.marked).every(marked => marked === false));
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
-  assert.equal(report.results['named:content'], 'named');
+  assert.equal(report.results['named:content'], 'named+');
+  assert.equal(report.scaled, 1000);
+  assert.deepEqual(notices(report.stderr), []);
 });

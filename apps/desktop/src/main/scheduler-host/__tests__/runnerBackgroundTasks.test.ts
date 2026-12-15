@@ -170,7 +170,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'claude-code',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'claude-opus-5-5',
     workspaceKind: 'project',
     workingDir: '/repo/project',
@@ -238,7 +237,6 @@ function taskUpdate(
   };
 }
 
-/** 只 flush microtask 队列,不依赖真实时间(fake/real timers 通用)。 */
 async function flushMicrotasks(rounds = 20): Promise<void> {
   for (let i = 0; i < rounds; i++) await Promise.resolve();
 }
@@ -370,7 +368,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(h.session.send).not.toHaveBeenCalled();
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(notifier.notify).not.toHaveBeenCalled();
-    // The same routine can run after the new permissions have settled; no failed run is emitted.
     Object.assign(h.session, { stablePermissionModeState: { mode: 'ask', generation: 1 } });
     vi.mocked(maker.getSession).mockReturnValue(undefined);
     mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: true });
@@ -414,8 +411,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
   );
 
 
-  // Teammate routines no longer read chat history for their review intent, so only the
-  // user schedule has a history read to stop during.
   it.each(['user', 'bot'].flatMap(source => ['cancelled', 'stop-during-history', 'rollback-failed', 'uncertain']
     .filter(path => source === 'user' || path !== 'stop-during-history')
     .map(path => ({ source: source as 'user' | 'bot', path }))))(
@@ -470,8 +465,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     },
   );
 
-  // A teammate routine is reviewed against its own instruction, never against the owner's
-  // unrelated chat in the teammate's main task (teammate-authority.md); trigger data stays out.
   it.each(['user', 'bot'] as const)('refreshes owner authorization for direct %s dispatch', async (source) => {
     const vendor = vi.fn();
     const h = createSessionHarness(async (_message, opts) => {
@@ -528,7 +521,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     });
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
 
-    // 主 turn:派出后台 subagent 后以"等待中"文本结束
     h.emit(taskUpdate('bg-task-1', 'running'));
     h.setContinuationState(1, 'awaiting');
     h.emit(textFinal('waiting for subagents'));
@@ -537,7 +529,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(resolved).toBe(false);
     expect(notifier.notify).not.toHaveBeenCalled();
 
-    // subagent 完成 → SDK 自动续 turn,产出真正的最终 summary
     h.emit(taskUpdate('bg-task-1', 'completed'));
     h.setContinuationState(1, 'active');
     h.emit(textFinal('final summary'));
@@ -658,8 +649,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: 'Scheduled turn continuation was cancelled (reason: unknown, continuationId: 3)' });
   });
 
-  // #10547: real runner failure and persisted run diagnostics, not mock-only calls.
-  // Covers live subscription and cancellation before the queued parent done is read.
   it.each(['live', 'snapshot', 'without-logger'] as const)('retains safe cancellation diagnostics through %s', async (path) => {
     vi.useFakeTimers();
     const h = createSessionHarness(acceptingSend());
@@ -673,7 +662,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     h.setContinuationState(47, path === 'snapshot' ? 'cancelled' : 'awaiting', false, 'wake_contract_unfulfilled');
     h.emit({ type: 'done', data: {}, turnContinuationId: 47 });
     if (path !== 'snapshot') {
-      // A different claim's cancellation must not settle this run.
       h.setContinuationState(48, 'cancelled', true, 'user_stop');
       expect(notifier.notify).not.toHaveBeenCalled();
       expect(() => h.setContinuationState(47, 'cancelled', true, 'wake_contract_unfulfilled')).not.toThrow();
@@ -726,9 +714,6 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(notifiedRun(notifier).resultText).toBe('自动续 turn 的最终结果');
   });
 
-  // Upstream overload errors must persist with the locale-independent [UPSTREAM_OVERLOADED]
-  // envelope instead of IM-localized prose, while non-overload errors (such as bare "PR #529")
-  // continue through terminalErrorText untouched.
   it.each([
     [
       'upstream-overload reason',

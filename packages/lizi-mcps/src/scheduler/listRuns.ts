@@ -1,7 +1,3 @@
-/**
- * scheduler/listRuns.ts — schedule_list_runs tool
- */
-
 import { z } from 'zod';
 
 import { readDeviceShape, readOnDevices } from './_devices.js';

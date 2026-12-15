@@ -153,7 +153,6 @@ describe('mobileVoiceHistoryStore', () => {
     await getMobileVoiceInputHistoryForHost('host-a', ['desktop phrase']);
     const key = __testing.storageKeyForHostDevice('host-a');
     const parsed = JSON.parse(secureItems.get(key)!);
-    // Previous bundles reject any non-array value and overwrite it on recording.
     const legacyEntries = Array.isArray(parsed) ? parsed : [];
     expect(legacyEntries.map((entry) => entry.text)).toEqual(['desktop phrase']);
     secureItems.set(key, JSON.stringify([

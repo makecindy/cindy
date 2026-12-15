@@ -135,8 +135,6 @@ export function useConversationSearch({
     setProjectSelection('all');
   }, []);
 
-  // Publish "searching" before paint, including the debounce interval. Otherwise
-  // an empty local projection can briefly claim there are no matching tasks.
   useLayoutEffect(() => {
     const trimmed = query.trim();
     setPoolCapped(false);

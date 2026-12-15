@@ -1,6 +1,5 @@
 import { extractIpcError } from '@/utils/ipcError';
 
-/** Local presentation only; never sent to the Host or persisted in task history. */
 export interface PluginSetupCommandError {
   requestId: string;
   revision: number;

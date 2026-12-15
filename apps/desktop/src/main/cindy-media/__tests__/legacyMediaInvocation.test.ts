@@ -6,8 +6,6 @@ const schema = { properties: { prompt: {}, image: {}, aspect_ratio: {} }, requir
 const prepared = { ok: true, invocation_id: 'existing-core-id', input_schema: schema };
 
 describe('旧接口适配 Core media', () => {
-  // #11243 / unit: the existing normalized two-image input must reach the
-  // Guide-declared frame fields instead of failing the old single-image branch.
   it('maps existing two-frame and reference modes to the 1.5 Guide fields', () => {
     const schema = { properties: { prompt: {}, image: { type: 'object' }, last_frame: { type: 'object' }, reference_images: { type: 'array' } } };
     const request = { kind: 'edit_video' as const, model: 'xai/grok-imagine-video-1.5', prompt: 'move', images: ['first', 'last'] };

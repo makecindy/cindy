@@ -10,9 +10,6 @@ import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { menubarRouteInputs, type MenubarRouteInput } from '../routing';
 
-// Unit: the new visible-panel consumer must honor provider-sharing §7.5. Existing local
-// collection tests do not exercise share permission, multi-account selection or close/reopen races.
-// Minimal input is one received share with one weekly account; timers are virtual.
 const share: ProviderShareReceived = {
   shareId: 'one', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude',
   deviceName: 'Cindy', hostDeviceId: 'not-disclosed', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
@@ -24,6 +21,24 @@ function quota(): ProviderShareInsights {
       windows: [{ kind: 'week', remainingPercent: 46, resetsAt: Date.now() + 60_000, windowMinutes: 10_080, label: null }] }] } };
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+it.each([false, true])('preserves original scope exclusions in cached shared windows after expiry (resolved=%s)', resolved => {
+  const now = Date.now();
+  const value = quota();
+  value.quota!.accounts[0]!.windows = [
+    { kind: 'session', label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+    { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    { kind: 'week', label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000, windowMinutes: 10080 },
+  ];
+  const source = sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now);
+  expect(source?.windows.map(window => window.label)).toEqual(resolved
+    ? ['Account · weekly']
+    : ['Claude and GPT models · weekly', 'Account · weekly']);
+  if (resolved) {
+    value.quota!.accounts[0]!.windows.pop();
+    expect(sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now)).toBeNull();
+  }
+});
 
 it('maps authorized weekly allowance without leaking identities, balances or reset controls', () => {
   expect(sharedSubscription(share, quota(), Date.now())).toMatchObject({
@@ -46,8 +61,6 @@ it.each(['disabled', 'unavailable', 'expired', 'malformed', 'balance'])(
   },
 );
 
-// User's 2026-11-05 example: 82% vs 28%. The winning account must supply every detail,
-// even when the other account has a higher short-window allowance or resets sooner.
 it.each([false, true])('selects the highest readable weekly account without mixing its details (partial=%s)', partial => {
   const value = quota();
   const first = value.quota!.accounts[0]!;
@@ -142,8 +155,6 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     ['Claude & GPT', '20%'],
   ]);
 
-  // A custom route naming both Gemini and Claude rows from the same received Antigravity share
-  // must keep both model pools distinct in pool aggregation regardless of row order (95% + 20% → 58%).
   const routeRow = (id: string, name: string) => ({
     model: { id, name },
     name: 'Google Gemini',
@@ -177,8 +188,6 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     expect(customView.routing?.nodes['r:mix']?.cell).toMatchObject({ value: '58', fill: 0.58 });
   }
 
-  // When a shared Antigravity account only has a live Claude & GPT weekly window (Gemini expired),
-  // routing/Providers must keep the fallback Claude reading consistent with flat sources and widgets.
   const claudeOnlyInsights: ProviderShareInsights = {
     ...insights,
     quota: {
@@ -227,9 +236,6 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
   expect(fallbackView.routing?.nodes['a:' + claudeOnlySource!.id]?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
   expect(buildUsageWidgetSnapshot(fallbackView, now, () => null)?.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
 
-  // Merged auto:antigravity route (local plugin + received shared Antigravity, both with expired
-  // Gemini windows and live Claude & GPT weekly 20%) must match flat sources and widgets instead of
-  // rendering unread "—" cells on the merged leaves.
   const localClaudeOnlyAgy: MenubarSubscriptionInput = {
     id: agyShare.providerId,
     kind: 'subscription',
@@ -303,7 +309,6 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     { value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour },
   ]);
 
-  // Without other routes, an expired-Gemini shared Antigravity source should not spawn an empty routing tree either.
   const noRoutesFallback = buildMenubarView({
     nowMs: now,
     updatedAtMs: now,
@@ -326,7 +331,6 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
   expect(noRoutesFallback.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
   expect(noRoutesFallback.routing).toBeUndefined();
 
-  // Two live weekly windows (both 5h windows expired) still keep both detail groups and default to Gemini.
   const twoWeeklyInsights: ProviderShareInsights = {
     ...insights,
     quota: {
@@ -372,8 +376,6 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     ['Claude & GPT', '20%'],
   ]);
 
-  // Multi-account Antigravity share: prefer an account with a live Gemini weekly window (50%)
-  // over an account whose Gemini week expired and only has a higher Claude/GPT fallback (90%).
   const mixedAccountsInsights: ProviderShareInsights = {
     ...insights,
     quota: {
@@ -444,6 +446,7 @@ function harness() {
   return { reader, read, publications, get sources() { return sources; },
     changeShares(value: ProviderShareReceived[]) { shares = value; changed(); },
     changeOwner() { owner = 'owner:2'; shares = []; changed(); },
+    changeScopeBeforeNotification() { owner = 'owner:2'; },
     refuseAccess(id = share.shareId, notify = true) {
       accessEpochs.set(id, (accessEpochs.get(id) ?? 0) + 1);
       if (notify) changed();
@@ -451,8 +454,31 @@ function harness() {
   };
 }
 
-// A three-share pending batch plus two native refresh commands formerly issued nine RPCs.
-// Keep the actual request fanout bounded for both the initial read and a periodic read.
+it('retains authorized shared balance and windows independently of weekly card eligibility', async () => {
+  const h = harness();
+  const value = quota();
+  value.quota!.accounts[0]!.balance = { remaining: 8, total: 10, currency: 'USD', resetsAt: null, pools: [] };
+  value.quota!.accounts.push({ state: 'ready', updatedAt: Date.now(), windows: [],
+    balance: { remaining: 13, total: null, currency: 'CNY', resetsAt: null, pools: [] } });
+  h.read.mockResolvedValue(value);
+  try {
+    h.reader.setOpen(true);
+    await h.reader.settled();
+    expect(h.sources).toEqual([]);
+    expect(h.reader.cachedQuota(share.shareId)).toEqual(value);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    h.refuseAccess(share.shareId, false);
+    expect(h.reader.cachedQuota(share.shareId)).toBeNull();
+    h.reader.refresh();
+    await h.reader.settled();
+    expect(h.reader.cachedQuota(share.shareId)).toEqual(value);
+    h.changeScopeBeforeNotification();
+    expect(h.reader.cachedQuota(share.shareId)).toBeNull();
+  } finally {
+    h.reader.setOpen(false);
+  }
+});
+
 it('joins repeated same-identity refreshes to the pending batch and publishes its result', async () => {
   const h = harness();
   h.changeShares([share, { ...share, shareId: 'two' }, { ...share, shareId: 'three' }]);
@@ -505,8 +531,6 @@ it('starts a new visible lease while an old read is pending and keeps its single
   }
 });
 
-// One fast share can expire while a sibling read is pending. Projection must use the
-// final publication time, including reselecting a still-live account from a group.
 it.each([false, true])('rechecks weekly validity after the whole batch finishes (fallback=%s)', async fallback => {
   const h = harness();
   const secondShare = { ...share, shareId: 'two' };
@@ -557,7 +581,6 @@ it('bounds epoch-only refusal retries and lets healthy siblings publish', async 
   let refusals = 0;
   h.read.mockImplementation((id: string) => {
     if (id !== share.shareId) return Promise.resolve(quota());
-    // Cap the simulated notifications so the pre-fix recursive implementation fails fast.
     if (++refusals <= 4) h.refuseAccess();
     return Promise.reject(new Error('access denied'));
   });
@@ -604,7 +627,6 @@ it('rechecks access epochs before publishing a fast result held by a slow siblin
   h.reader.setOpen(true);
   await vi.advanceTimersByTimeAsync(0);
   denied = true;
-  // Omit the notification to independently verify the final-publication guard.
   h.refuseAccess(share.shareId, false);
   finishSlow(quota());
   await vi.advanceTimersByTimeAsync(0);
@@ -682,8 +704,6 @@ it('reselects the weekly maximum on refresh without retaining the former account
   h.reader.setOpen(false);
 });
 
-// Regression: removing the source for even one publication makes the native detail page
-// return to main. A same-identity refresh must keep it until the new result is available.
 it('keeps the source during a manual refresh and replaces it when the read completes', async () => {
   const h = harness();
   h.reader.setOpen(true);
@@ -754,4 +774,49 @@ it.each(['close', 'owner', 'relationship', 'access'])('drops late responses afte
   else expect(h.sources).toBe(before);
   if (kind !== 'close') expect(h.sources).toEqual([]);
   h.reader.setOpen(false);
+});
+
+it('preserves window.models from provider-share insights and recognizes Antigravity Gemini windows by model ID', () => {
+  const now = Date.UTC(2026, 9, 11, 12, 0, 0);
+  const day = 86_400_000;
+  const agyShare: ProviderShareReceived = {
+    ...share,
+    shareId: 'agy-models',
+    providerId: 'acp-plugin:antigravity:agy',
+    providerLabel: 'Google Gemini',
+  };
+  const insights: ProviderShareInsights = {
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: true,
+      partial: false,
+      accounts: [
+        {
+          state: 'ready',
+          updatedAt: now - 30_000,
+          balance: null,
+          windows: [
+            { kind: 'week', label: 'Weekly', remainingPercent: 95, resetsAt: now + 3 * day, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+          ],
+        },
+        {
+          state: 'ready',
+          updatedAt: now - 30_000,
+          balance: null,
+          windows: [
+            { kind: 'week', label: 'Weekly', remainingPercent: 60, resetsAt: now + 5 * day, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+            { kind: 'week', label: 'Weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+          ],
+        },
+      ],
+    },
+  };
+  const source = sharedSubscription(agyShare, insights, now);
+  expect(source?.windows).toEqual([
+    expect.objectContaining({ kind: 'week', usedPercent: 40, models: ['gemini-3.1-pro'] }),
+    expect.objectContaining({ kind: 'week', usedPercent: 100, models: ['claude-sonnet-4-6'] }),
+  ]);
 });

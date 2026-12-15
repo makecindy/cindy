@@ -1,8 +1,6 @@
 import ExpoModulesCore
 import UIKit
 
-// Like ResidentHistoryHost, Fabric owns the React children at a persistent
-// host. Only this plain native container moves into the route's inline slot.
 private enum HtmlAppSurfaces {
   static let hosts = NSMapTable<NSString, HtmlAppHost>(keyOptions: .strongMemory, valueOptions: .weakMemory)
   static let slots = NSHashTable<HtmlAppSlot>.weakObjects()
@@ -56,8 +54,6 @@ final class HtmlAppSlot: ExpoView {
   }
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    // A removed card parks the very same WebView at its offscreen root host.
-    // React does not destroy it until the owner's bounded teardown completes.
     HtmlAppSurfaces.attach(surfaceId)
   }
   override func layoutSubviews() {

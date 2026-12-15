@@ -96,10 +96,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Unit tier, with the process boundary bridged in memory. The 0.1.141 incident
-// requires a real HTTP error → Main snapshot → Renderer cleanup/visibility path;
-// isolated store tests cannot show whether a failed list also disables live consent.
-// Minimal input: one trusted share and one favorite, interrupted by one response.
 it('suspends availability through a denial or missing row and cleans only on confirmed termination', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-flow-'));
   const prefs = path.join(dir, 'prefs.json');
@@ -108,7 +104,7 @@ it('suspends availability through a denial or missing row and cleans only on con
   server.fetch.mockImplementation(async (input) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/leave')) {
-      local = { status: 503, shares: [] }; // Receipt alone must be enough.
+      local = { status: 503, shares: [] };
       return Response.json({ status: 'left', memberId: shared.memberId });
     }
     if (url.hostname === 'peer.example') return Response.json({}, { status: 429 });
@@ -170,9 +166,6 @@ it('suspends availability through a denial or missing row and cleans only on con
       expect(needsConsent()).toBe(false);
       expect(view.result.current.items).toEqual([visible]);
     }
-    // While the list is 401, the owner removes and reapproves the same guest.
-    // The server preserves the member identity; the received API omits the new
-    // approval epoch. The recovered response is intentionally indistinguishable.
     await poll(401, []);
     expect(needsConsent()).toBe(true);
     const reapproved = { ...shared };
@@ -228,13 +221,6 @@ it('suspends availability through a denial or missing row and cleans only on con
   }
 });
 
-// Unit tier, through the real guest and cross-region runtimes and the prefs file.
-// Basis: on 0.1.160 a cn account trusting a global owner's Agent-Net share (listed
-// by the local runtime) saw the switch turn off after every restart; that build
-// saved the record under the owner's region. Gap: the test above never lets the
-// peer region confirm, so it misses the startup order where the peer list answers
-// before the local list. Minimal input: one such saved record, one empty peer
-// /session and one held local list.
 it('keeps trust saved under the owner region when the peer region confirms before the local list', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-restart-'));
   const prefs = path.join(dir, 'prefs.json');
@@ -267,7 +253,6 @@ it('keeps trust saved under the owner region when the peer region confirms befor
     expect(await savedTrust()).toBe(true);
     expect(skipsReceivedShareCredentialConsent(`share:${agentNet.shareId}`)).toBe(true);
 
-    // Once both lists confirm the share is gone, its trust is still cleaned up.
     localShares = [];
     await refreshReceivedShares('poll');
     await flushProviderShareGuestPrefs();

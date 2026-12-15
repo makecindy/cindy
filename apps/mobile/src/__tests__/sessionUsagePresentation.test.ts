@@ -144,7 +144,6 @@ describe("task menu usage presentation", () => {
       amounts: [],
       windows: [window(resetsAt)],
     });
-    // resetsAt lands 30s past now + 7 days (server rounding / clock skew).
     expect(accountUsageRows(account("claude", at(7 * 86_400_000 + 30_000)), i18n.t, "zh-CN", now)[0].label).toBe("7天");
     expect(accountUsageRows(account("xai", at(25 * 86_400_000)), i18n.t, "zh-CN", now)[0].label).toBe("25天");
     expect(formatQuotaResetCountdown(at(7 * 86_400_000 + 30_000), now, i18n.t, 10080)).toBe("7天");

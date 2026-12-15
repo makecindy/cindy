@@ -15,7 +15,6 @@ export interface HomeDisplayMenuProps {
   onAction(id: string): void;
 }
 
-/** Non-iOS keeps the existing anchored menu and the shared action model. */
 export function HomeDisplayMenu(props: HomeDisplayMenuProps) {
   const children = (
     <HomeHeaderGlassButton

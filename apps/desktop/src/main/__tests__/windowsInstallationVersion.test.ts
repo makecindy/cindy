@@ -9,8 +9,6 @@ vi.mock('node:child_process', () => ({ execFile }));
 
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from '../windowsInstallationVersion';
 
-// Windows paths, independent of the runner's OS. No registry or user files are
-// accessed: the shared PowerShell implementation is tested with in-memory keys.
 const options = {
   platform: 'win32' as NodeJS.Platform,
   packaged: true,

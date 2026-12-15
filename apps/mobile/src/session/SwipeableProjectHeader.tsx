@@ -25,7 +25,6 @@ import { radius, spacing } from "@/theme/tokens";
 import { usePaneEdgeInset } from './SessionPaneDivider';
 import { useWallpaper } from '@/theme/wallpaper';
 
-// Match the floating circular actions in SwipeableSessionRow on both platforms.
 const ACTION_SIZE = 56;
 const GAP = spacing.md;
 const LEADING_WIDTH = ACTION_SIZE * 2 + GAP * 3;
@@ -43,7 +42,6 @@ interface Props {
   children: ReactNode;
 }
 
-/** Only wraps the header, so expanded tasks never move with the project swipe. */
 export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   projectKey,
   registry,
@@ -79,8 +77,6 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
     },
     [close, registry, rowKey],
   );
-  // Keep RNGH's worklet graph registered across list updates and rotation.
-  // Release actions read the current committed project and full-swipe threshold.
   const gestureInputs = useRef({ registry, rowKey, fullSwipeThreshold, run, onNewTask });
   useLayoutEffect(() => {
     gestureInputs.current = { registry, rowKey, fullSwipeThreshold, run, onNewTask };
@@ -106,7 +102,6 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
     releaseTranslation?: number,
   ) => {
     const { fullSwipeThreshold: threshold, run, onNewTask } = gestureInputs.current;
-    // Release only. Right swipes always require an explicit action tap.
     if (direction === SwipeDirection.LEFT && -(releaseTranslation ?? translation.current?.value ?? 0) >= threshold) {
       run(onNewTask);
     }
@@ -118,7 +113,6 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
       testID={`home.projectSwipe.${projectKey}`}
       containerStyle={surface}
       childrenContainerStyle={surface}
-      // Leave the screen edge to native back and the pane edge to resizing.
       hitSlop={hitSlop}
       overshootLeft={false}
       fullSwipeLeftExit="close"

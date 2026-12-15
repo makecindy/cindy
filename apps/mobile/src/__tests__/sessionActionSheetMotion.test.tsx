@@ -24,7 +24,11 @@ vi.mock('react-native', () => ({
   },
   Easing: { bezier: (...values: number[]) => values },
   Modal: ({ visible, children }: any) => visible ? <div data-testid="modal">{children}</div> : null,
-  Pressable: () => null,
+  Platform: { OS: 'web' },
+  Pressable: ({ children, onPress, disabled, testID }: any) => <button onClick={onPress} disabled={disabled} data-testid={testID}>{children}</button>,
+  ScrollView: ({ children, style }: any) => <div data-testid="scroll" style={{ ...style, overflowY: 'auto' }}>{children}</div>,
+  View: ({ children }: any) => <div>{children}</div>,
+  useWindowDimensions: () => ({ height: 360 }),
   StyleSheet: { create: (value: any) => value, absoluteFill: {} },
 }));
 vi.mock('react-native-safe-area-context', () => ({
@@ -36,6 +40,15 @@ vi.mock('@/platform/gestureHandler', () => ({
 }));
 vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: () => null }));
 
+vi.mock('lucide-react-native', () => ({ Check: () => null }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => <span>{children}</span> }));
+vi.mock('@/theme', () => ({
+  iconSize: { lg: 16, action: 20 },
+  iconStroke: { regular: 2 },
+  useTheme: () => ({ colors: {} }),
+  useThemedStyles: (makeStyles: (colors: object) => object) => makeStyles({}),
+}));
+import { HomeSectionOptionsSheet } from '@/session/HomeSectionOptionsSheet';
 import { SessionActionSheetFrame } from '@/session/SessionActionSheetFrame';
 
 let root: Root;
@@ -107,4 +120,21 @@ it('honors a live change to reduced motion on the next close', () => {
   render(false);
   expect(container.textContent).toBe('');
   expect(motion.timing).not.toHaveBeenCalled();
+});
+
+it('bounds a long options sheet and keeps its last action selectable', () => {
+  const select = vi.fn();
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    id: String(i), title: 'Group ' + i, testID: 'group-' + i, onPress: () => select(i),
+  }));
+  act(() => root.render(<HomeSectionOptionsSheet visible title="Hidden groups"
+    sections={[{ id: 'groups', items }]} onClose={vi.fn()} />));
+  const scroll = container.querySelector<HTMLElement>('[data-testid="scroll"]');
+  expect(scroll?.style.maxHeight).toBe('288px');
+  const last = scroll?.querySelector<HTMLButtonElement>('[data-testid="group-39"]');
+  expect(last).not.toBeNull();
+  act(() => last?.click());
+  expect(select).toHaveBeenCalledExactlyOnceWith(39);
+  render(true);
+  expect(container.querySelector('[data-testid="scroll"]')).toBeNull();
 });

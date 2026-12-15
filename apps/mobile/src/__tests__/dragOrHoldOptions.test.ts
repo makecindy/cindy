@@ -23,7 +23,6 @@ describe('dragOrHoldOptions controller', () => {
     const onHoldOptions = vi.fn();
 
     controller.start({ startY: 200, onCancelDrag, onHoldOptions });
-    // Micro-jitter under the movement threshold keeps counting as holding still.
     expect(controller.move(200 + REORDER_DRAG_MOVE_THRESHOLD_PX - 1)).toBe(false);
     vi.advanceTimersByTime(REORDER_HOLD_STILL_OPTIONS_MS - 1);
     expect(onCancelDrag).not.toHaveBeenCalled();
@@ -121,8 +120,6 @@ describe('configureReorderDragPan', () => {
       { method: 'activateAfterLongPress', args: [REORDER_DRAG_HOLD_MS] },
       { method: 'minDistance', args: [REORDER_DRAG_PREVENT_DISTANCE_ACTIVATION_PX] },
     ]);
-    // Must exceed iOS's 10pt allowable long-press movement radius so exact-boundary
-    // displacement (dist === 10pt) cannot activate via minDistSq >= 100 before failing.
     expect(REORDER_DRAG_PREVENT_DISTANCE_ACTIVATION_PX).toBeGreaterThan(10);
   });
 });

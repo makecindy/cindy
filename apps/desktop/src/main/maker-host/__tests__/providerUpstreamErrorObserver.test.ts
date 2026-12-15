@@ -1,12 +1,3 @@
-/**
- * provider-upstream-error-observer 单测：
- *   - 成功响应 / 非 user 供应商流量 → null sink（成功路径零开销，规则 10）；
- *   - 4xx 错误体 tee → 分类 → 经注入 broadcaster 广播结构化事件；
- *   - 同 (providerId, code) 30s 节流；不同 code / 不同 provider 不互相压制；
- *   - gzip 错误体按 content-encoding 解压后再分类；
- *   - count_tokens 404 静默（上游未实现的良性缺失，如 Moonshot /anthropic），非 404 照常广播。
- */
-
 import { gzipSync } from 'node:zlib';
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -42,7 +33,6 @@ function ctx(over: Partial<ResponseObserverCtx> = {}): ResponseObserverCtx {
   };
 }
 
-/** 驱动一次完整观察：建 sink → 喂 body → end。返回 sink 是否存在。 */
 function drive(observer: ReturnType<typeof createProviderUpstreamErrorObserver>, c: ResponseObserverCtx, body: Buffer): boolean {
   const sink = observer(c);
   if (!sink) return false;
@@ -52,8 +42,6 @@ function drive(observer: ReturnType<typeof createProviderUpstreamErrorObserver>,
 }
 
 describe('createProviderUpstreamErrorObserver', () => {
-  // Real response observer, fake upstream frames. HTTP/header-only, empty,
-  // interrupted and failed streams cannot prove direct recovery.
   it('observes completed text only for a verified direct Responses request', () => {
     let completed = 0;
     setProviderUpstreamSuccessObserver((session, id, agent, response) =>
@@ -80,8 +68,6 @@ describe('createProviderUpstreamErrorObserver', () => {
     expect(completed).toBe(1);
   });
 
-  // Unit through the response observer. Billing and rate failures on the same
-  // connection must be delivered independently of UI notification throttling.
   it('records Pi account health from authenticated upstream error responses', () => {
     const observed: unknown[] = [];
     const events: ProviderUpstreamErrorEvent[] = [];
@@ -107,8 +93,6 @@ describe('createProviderUpstreamErrorObserver', () => {
     expect(events).toEqual([]);
   });
 
-  // #9470: unit, production observer and broadcaster. Existing 4xx coverage did
-  // not exercise JSON-escaped Unknown name messages; no socket or account used.
   it('broadcasts Unknown name field rejections as WIRE_INCOMPATIBLE', () => {
     const events: ProviderUpstreamErrorEvent[] = [];
     setProviderUpstreamErrorBroadcaster((e) => events.push(e));
@@ -162,7 +146,6 @@ describe('createProviderUpstreamErrorObserver', () => {
       code: 'AUTH_INVALID',
       retryable: false,
       status: 401,
-      // #2333：errorType 与本地代理 reqId 进入事件契约（诊断详情用），不属日志上传。
       errorType: 'authentication_error',
       reqId: 1,
     });
@@ -221,8 +204,6 @@ describe('createProviderUpstreamErrorObserver', () => {
       resolveUserProviderId: () => 'my-relay',
       now: () => t,
     });
-    // 每轮推进时钟 > 30s 节流窗，保证每条都被广播。
-    // 凭证前缀守卫：动态拼接，避免安全门把测试占位符误判为真实凭证。
     const credShapes = [
       ['sk', 'live', '1234567890abcdef'].join('-'),
       ['sk', 'live', '1234567890abcdef'].join('_'),
@@ -231,19 +212,16 @@ describe('createProviderUpstreamErrorObserver', () => {
       ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_'),
       'bearer_abc123',
     ];
-    // 未知 / 非白名单形态（含点分 —— 不在已知枚举内，fail-closed 省略）。
     const badTypes = [...credShapes, 'unknown_new_error_type', 'agent.router_api_error', 'a'.repeat(80), 'has space'];
     for (const bad of badTypes) {
       drive(observer, ctx({ status: 400 }), Buffer.from(JSON.stringify({ error: { type: bad } })));
       t += 31_000;
     }
-    // 白名单内的合法类型应保留。
     drive(
       observer,
       ctx({ status: 400 }),
       Buffer.from('{"error":{"type":"agent_router_api_error"}}'),
     );
-    // 10 个 bad（6 凭证 + 4 非白名单）全部省略，最后一个合法值保留。
     expect(events.map((e) => e.errorType)).toEqual([
       ...Array.from({ length: 10 }, () => undefined),
       'agent_router_api_error',
@@ -265,14 +243,14 @@ describe('createProviderUpstreamErrorObserver', () => {
 
     drive(observer, c('p1', 401, 'bg-session'), Buffer.from(''));
     t += 1_000;
-    drive(observer, c('p1', 401, 'bg-session'), Buffer.from('')); // 同会话节流
+    drive(observer, c('p1', 401, 'bg-session'), Buffer.from(''));
     t += 1_000;
-    drive(observer, c('p1', 401, 'fg-session'), Buffer.from('')); // 不同会话（前台）不被后台会话压制
+    drive(observer, c('p1', 401, 'fg-session'), Buffer.from(''));
     t += 1_000;
-    drive(observer, c('p1', 429, 'bg-session'), Buffer.from('')); // 不同 code → 放行
-    drive(observer, c('p2', 401, 'bg-session'), Buffer.from('')); // 不同 provider → 放行
+    drive(observer, c('p1', 429, 'bg-session'), Buffer.from(''));
+    drive(observer, c('p2', 401, 'bg-session'), Buffer.from(''));
     t += 31_000;
-    drive(observer, c('p1', 401, 'bg-session'), Buffer.from('')); // 窗口过 → 放行
+    drive(observer, c('p1', 401, 'bg-session'), Buffer.from(''));
 
     expect(events.map((e) => `${e.sessionId ?? ''}:${e.providerId}:${e.code}`)).toEqual([
       'bg-session:p1:AUTH_INVALID',
@@ -283,8 +261,6 @@ describe('createProviderUpstreamErrorObserver', () => {
     ]);
   });
 
-  // Unit through createProviderUpstreamErrorObserver. Codex separates resolveUserSessionId
-  // (null for subagent turns) from resolveSessionId (still attributes errors to the parent session).
   it('resolveSessionId 优先归属事件会话，缺省时回退到 resolveUserSessionId', () => {
     const events: ProviderUpstreamErrorEvent[] = [];
     setProviderUpstreamErrorBroadcaster((e) => events.push(e));
@@ -307,8 +283,6 @@ describe('createProviderUpstreamErrorObserver', () => {
     expect(events.map((e) => e.sessionId)).toEqual(['parent-session', 'direct-session']);
   });
 
-  // Unit through createProviderUpstreamErrorObserver. HTTP 529 and 429 both classify
-  // as RATE_LIMITED, but renderer suppresses retryable 5xx (529); 529 must not starve 429.
   it('529 与 429 分桶节流：同一会话 30s 内先 529 后 429 时不压制 429', () => {
     const events: ProviderUpstreamErrorEvent[] = [];
     setProviderUpstreamErrorBroadcaster((e) => events.push(e));
@@ -322,11 +296,11 @@ describe('createProviderUpstreamErrorObserver', () => {
 
     drive(observer, ctx({ status: 529 }), Buffer.from('{"error":{"type":"overloaded_error"}}'));
     t += 1_000;
-    drive(observer, ctx({ status: 529 }), Buffer.from('{"error":{"type":"overloaded_error"}}')); // 同桶节流
+    drive(observer, ctx({ status: 529 }), Buffer.from('{"error":{"type":"overloaded_error"}}'));
     t += 1_000;
-    drive(observer, ctx({ status: 429 }), Buffer.from('{"error":{"type":"rate_limit_error"}}')); // 非 5xx 桶放行
+    drive(observer, ctx({ status: 429 }), Buffer.from('{"error":{"type":"rate_limit_error"}}'));
     t += 1_000;
-    drive(observer, ctx({ status: 429 }), Buffer.from('{"error":{"type":"rate_limit_error"}}')); // 同桶节流
+    drive(observer, ctx({ status: 429 }), Buffer.from('{"error":{"type":"rate_limit_error"}}'));
 
     expect(events.map((e) => `${e.status}:${e.code}`)).toEqual([
       '529:RATE_LIMITED',
@@ -341,14 +315,11 @@ describe('createProviderUpstreamErrorObserver', () => {
       agent: 'claude-code',
       resolveUserProviderId: () => 'kimi-moonshot',
     });
-    // Moonshot /anthropic 实测形态：CLI 带 ?beta=true 的 count_tokens 打到未实现端点回 404。
     expect(observer(ctx({ status: 404, url: '/v1/messages/count_tokens?beta=true' }))).toBeNull();
     expect(observer(ctx({ status: 404, url: '/v1/messages/count_tokens' }))).toBeNull();
     expect(events).toHaveLength(0);
-    // 同路径非 404（如 401）仍是真信号 → 照常广播。
     drive(observer, ctx({ status: 401, url: '/v1/messages/count_tokens?beta=true' }), Buffer.from(''));
     expect(events.map((e) => e.code)).toEqual(['AUTH_INVALID']);
-    // 主链路 /v1/messages 的 404 仍照常广播（真·端点配置问题不能被吞掉）。
     drive(observer, ctx({ status: 404, url: '/v1/messages?beta=true' }), Buffer.from('{"error":"url.not_found"}'));
     expect(events.map((e) => e.code)).toEqual(['AUTH_INVALID', 'ENDPOINT_NOT_FOUND']);
   });
@@ -396,7 +367,6 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
       agent: 'codex',
       providerId: 'my-relay',
       status: 502,
-      // bridge 在 SSE 200 流内把 event.error 解包后 JSON.stringify 传给回调。
       bodyText: '{"type":"upstream_error","message":"boom","status":502}',
     });
     expect(events[0]?.errorType).toBe('upstream_error');
@@ -438,7 +408,6 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
     expect(events[1]).toMatchObject({ sessionId: 'fg-session', errorType: 'invalid_request_error' });
   });
 
-  // Unit through reportProviderUpstreamError. Keeps bridge 529 from starving a 429 toast.
   it('桥接路径 529 不压制同一会话 30s 内的 429', () => {
     const events: ProviderUpstreamErrorEvent[] = [];
     setProviderUpstreamErrorBroadcaster((e) => events.push(e));
