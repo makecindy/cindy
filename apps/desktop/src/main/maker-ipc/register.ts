@@ -3855,6 +3855,7 @@ export async function hasRestoredCodexQuota(sessionId: string, expectedProvider:
 onCodexAutoResetRestored(providerId => usageLimitAutoResume.resumeRestored(id => hasRestoredCodexQuota(id, providerId)));
 
 interface SchedulerAutoResumePending {
+  dispatchedTurn?: { sessionInstanceId: string; turnGeneration: number };
   runId: string;
   attemptToken: number;
   usageLimitToken?: number;
@@ -3878,6 +3879,20 @@ function beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken
   pendingSchedulerAutoResumeRunBySession.set(sessionId, {
     runId, attemptToken, error: error ? schedulerFailureDetail(error) : undefined,
   });
+}
+
+function bindSchedulerRetryDispatch(
+  sessionId: string, runId: string, attemptToken: number, clientId: string,
+  autoResume: boolean, turn: NonNullable<SchedulerAutoResumePending['dispatchedTurn']>,
+): (() => void) | undefined {
+  const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+  if (!pending || pending.runId !== runId || pending.attemptToken !== attemptToken ||
+    pending.usageLimitToken !== undefined || pending.networkRecoveryToken !== undefined ||
+    (!autoResume && pending.retryClientId !== clientId)) return undefined;
+  pending.dispatchedTurn = turn;
+  return () => {
+    if (pending.dispatchedTurn === turn) delete pending.dispatchedTurn;
+  };
 }
 
 function clearSchedulerAutoResumePending(
@@ -3990,8 +4005,14 @@ function waitForUsageLimitAfterGroup(
   });
 }
 
-export function isSchedulerAutoResumePending(sessionId: string, runId: string): boolean {
-  return pendingSchedulerAutoResumeRunBySession.get(sessionId)?.runId === runId;
+export function isSchedulerAutoResumePending(
+  sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number },
+): boolean {
+  const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+  if (!pending || pending.runId !== runId) return false;
+  const dispatched = pending.dispatchedTurn;
+  return !dispatched || dispatched.sessionInstanceId !== turn?.sessionInstanceId ||
+    dispatched.turnGeneration !== turn?.turnGeneration;
 }
 
 export function isSchedulerSharedReconnectPending(sessionId: string, runId: string): boolean {
@@ -25001,6 +25022,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onUserMessagePersistenceFailed: (sessionId, item, opts) => {
       settleQueuedAttachmentPersistenceFailure(sessionId, item.clientId, opts.retainForRetry);
     },
+    bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);

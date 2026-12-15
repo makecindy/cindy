@@ -219,6 +219,7 @@ type MakerSendOptions = {
   turnAttemptToken?: number;
   ackInterruptedTurnOnDispatch?: boolean;
   signal?: AbortSignal;
+  onSchedulerRetryDispatching?: (turn: { sessionInstanceId: string; turnGeneration: number }) => (() => void) | undefined;
   onVendorTurnReserved?: (generation: number) => void;
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
   fromMobileClient?: boolean;
@@ -1666,6 +1667,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
+      let reservedRetryGeneration: number | undefined;
+      let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
@@ -2275,7 +2278,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
             persistUserMessage?.origin,
             persistUserMessage?.botTaskCoordination !== undefined,
-          ), so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
+          ), so.onSchedulerRetryDispatching ? generation => {
+            reservedRetryGeneration = generation;
+            so.onVendorTurnReserved?.(generation);
+          } : so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
           ...(mainOwnedSendContext
             ? { [MAIN_OWNED_SEND_CONTEXT]: mainOwnedSendContext }
@@ -2450,6 +2456,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             if (userPromptPreviewSessionId) {
               for (const clientId of userPromptPreviewClientIds) deps.dispatchUserPromptPreview?.(userPromptPreviewSessionId, clientId);
+            }
+            if (reservedRetryGeneration !== undefined) {
+              undoSchedulerRetryDispatch = so.onSchedulerRetryDispatching?.({
+                sessionInstanceId: sess.instanceId, turnGeneration: reservedRetryGeneration,
+              });
             }
             providerDispatchStarted = true;
           },
@@ -2766,6 +2777,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       } finally {
         try {
           if (!sendAccepted) {
+            undoSchedulerRetryDispatch?.();
             try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
           }
         } finally {

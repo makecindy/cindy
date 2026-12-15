@@ -3084,6 +3084,7 @@ function createHarness(opts?: {
   now?: () => number;
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   workerInputs?: WeakSet<object>;
+  bindSchedulerRetryDispatch?: AgentInputCoordinatorDeps['bindSchedulerRetryDispatch'];
   onSchedulerQueueHeadRetryClaim?: AgentInputCoordinatorDeps['onSchedulerQueueHeadRetryClaim'];
   onScheduledStartupRejected?: AgentInputCoordinatorDeps['onScheduledStartupRejected'];
   scheduledModelFallbackAllowed?: AgentInputCoordinatorDeps['scheduledModelFallbackAllowed'];
@@ -3314,6 +3315,7 @@ function createHarness(opts?: {
     isResumableTurnErrorCandidate,
     onResumableTurnErrorDiscarded,
     onUsageLimitedTurnError,
+    bindSchedulerRetryDispatch: opts?.bindSchedulerRetryDispatch,
     onSchedulerQueueHeadRetryClaim: opts?.onSchedulerQueueHeadRetryClaim,
     onScheduledStartupRejected: opts?.onScheduledStartupRejected,
     scheduledModelFallbackAllowed: opts?.scheduledModelFallbackAllowed,
@@ -17538,6 +17540,7 @@ describe('Bot subscription startup admission', () => {
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
     const h = createHarness({
+      bindSchedulerRetryDispatch: recoveryWiring.bindSchedulerRetryDispatch,
       onSchedulerQueueHeadRetryClaim: recoveryWiring.onSchedulerQueueHeadRetryClaim,
       onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
       scheduledModelFallbackAllowed: (id, item) => schedulerBridge.modelFallbackAllowed(id, item),
@@ -17557,7 +17560,13 @@ describe('Bot subscription startup admission', () => {
         await opts?.beforeProviderStart?.();
         await opts?.onAccepted?.();
         await opts?.resolveAutoReviewUserIntent?.();
+        opts?.onTurnReserved?.(4);
         opts?.onDispatching?.();
+        if (recoveryWiring.isSchedulerAutoResumePending(sid, 'run')) {
+          expect(recoveryWiring.isSchedulerAutoResumePending(sid, 'run', {
+            sessionInstanceId: session.instanceId, turnGeneration: 4,
+          })).toBe(false);
+        }
         h.setRunning(true);
         return { accepted: true as const };
       }),

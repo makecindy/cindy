@@ -60,7 +60,7 @@ export function createSchedulerDispatchRecoveryHarness() {
   const body = [
     segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),
     segment('function isSchedulerAutoResumePending(', 'export function isSchedulerSharedReconnectPending('),
-    'return {beginSchedulerAutoResume, isSchedulerAutoResumePending,',
+    'return {beginSchedulerAutoResume, isSchedulerAutoResumePending, bindSchedulerRetryDispatch,',
     segment('    onDispatchedUserTurn: async', '    noteSessionClearBoundary,'),
     segment('    onSchedulerQueueHeadRetryClaim:', '    onUiRetry:'),
     '};',
@@ -69,7 +69,8 @@ export function createSchedulerDispatchRecoveryHarness() {
   const compiled = transpileModule(body, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
   const wired = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as {
     beginSchedulerAutoResume(id: string, runId: string, token: number, error?: string): void;
-    isSchedulerAutoResumePending(id: string, runId: string): boolean;
+    bindSchedulerRetryDispatch: NonNullable<Ports['bindSchedulerRetryDispatch']>;
+    isSchedulerAutoResumePending(id: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }): boolean;
     onDispatchedUserTurn: NonNullable<Ports['onDispatchedUserTurn']>;
     onSchedulerQueueHeadRetryClaim: NonNullable<Ports['onSchedulerQueueHeadRetryClaim']>;
   };

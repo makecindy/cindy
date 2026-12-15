@@ -292,7 +292,7 @@ export interface SchedulerQueueDeps {
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   releasePrompt?(sessionId: string, clientId: string): void;
   isPromptTracked(sessionId: string, clientId: string): boolean;
-  isAutoResumePending?: (sessionId: string, runId: string) => boolean;
+  isAutoResumePending?: (sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }) => boolean;
   isSharedReconnectPending?: (sessionId: string, runId: string) => boolean;
   onAutoResumeFailed?: (
     sessionId: string, runId: string, listener: (error?: string, stopped?: true) => void,
@@ -4390,7 +4390,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
       let interruptedDoneTimer: NodeJS.Timeout | undefined;
-      let ignorePairedInterruptedDone = false;
+      let interruptedErrorTurn: { owner: Session; generation?: number; instanceId?: string } | undefined;
       let pendingSettleUnsub: (() => void) | undefined;
       let pendingContinuationUnsub: (() => void) | undefined;
       let autoResumeFailureUnsub: (() => void) | undefined;
@@ -4407,8 +4407,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           interruptedDoneTimer = undefined;
         }
       };
-      const isCurrentAutoResumePending = (): boolean =>
-        this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId) === true;
+      const isCurrentAutoResumePending = (owner?: Session, event?: AgentEvent): boolean =>
+        this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId, event && {
+          sessionInstanceId: event.sessionInstanceId ?? owner?.instanceId, turnGeneration: event.sessionTurnGeneration,
+        }) === true;
       const isSharedReconnectPending = (): boolean =>
         this.deps.schedulerQueue?.isSharedReconnectPending?.(sessionId, options.origin.runId) === true;
       const clearSessionListeners = (): void => {
@@ -4526,12 +4528,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (ev.type === 'done') {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          if (ignorePairedInterruptedDone) {
-            ignorePairedInterruptedDone = false;
+          if (interruptedErrorTurn?.owner === owner &&
+            interruptedErrorTurn.instanceId === (ev.sessionInstanceId ?? owner.instanceId) &&
+            interruptedErrorTurn.generation === ev.sessionTurnGeneration) {
+            interruptedErrorTurn = undefined;
             clearInterruptedDoneTimer();
             return;
           }
-          if (isCurrentAutoResumePending()) return;
+          if (isCurrentAutoResumePending(owner, ev)) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
           const terminalStatus = terminalOutcome?.cancelled === true ? 'cancelled' : terminalOutcome?.status;
           if (['cancelled', 'aborted', 'interrupted', 'failed'].includes(String(terminalStatus))) {
@@ -4617,21 +4621,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           }
           lastTerminalError = error;
-          ignorePairedInterruptedDone = true;
+          interruptedErrorTurn = { owner, generation: ev.sessionTurnGeneration, instanceId: ev.sessionInstanceId ?? owner.instanceId };
           clearInterruptedDoneTimer();
           interruptedDoneTimer = setTimeout(() => {
-            ignorePairedInterruptedDone = false;
+            interruptedErrorTurn = undefined;
             interruptedDoneTimer = undefined;
           }, INTERRUPTED_ERROR_DONE_FALLBACK_MS);
           interruptedDoneTimer.unref?.();
           queueMicrotask(() => {
             if (settled) return;
             if (owner === initialSession && isSharedReconnectPending()) {
-              ignorePairedInterruptedDone = false;
+              interruptedErrorTurn = undefined;
               clearInterruptedDoneTimer();
               return;
             }
-            if (!isCurrentAutoResumePending()) fail(new Error(error));
+            if (!isCurrentAutoResumePending(owner, ev)) fail(new Error(error));
           });
         }
       };

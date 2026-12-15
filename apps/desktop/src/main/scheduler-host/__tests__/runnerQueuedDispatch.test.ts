@@ -3163,6 +3163,60 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
   });
 
+  it.each(['queue-head', 'active-turn'] as const)('settles fast done before %s retry send returns', async kind => {
+    const wiring = createSchedulerDispatchRecoveryHarness();
+    const queue = createQueueHarness({ busy: true });
+    queue.deps.isAutoResumePending = wiring.isSchedulerAutoResumePending;
+    const retryTurn = { sessionInstanceId: 'backup-pi', turnGeneration: 4 };
+    const clientId = kind === 'queue-head' ? 'client-1' : 'continuation-1';
+    const send = async (): Promise<{ accepted: true }> => {
+      wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, clientId, kind === 'active-turn', retryTurn);
+      pi.emit({ type: 'done', source: 'pi', data: {}, sessionInstanceId: 'prior', sessionTurnGeneration: 4 });
+      pi.emit({ type: 'done', source: 'pi', data: {}, sessionInstanceId: 'backup-pi', sessionTurnGeneration: 3 });
+      expect(pi.listenerCount()).toBe(1);
+      pi.emit({ type: 'error', source: 'pi', data: { message: 'previous attempt', isTerminal: true },
+        sessionInstanceId: 'backup-pi', sessionTurnGeneration: 3 });
+      pi.emit({ type: 'done', source: 'pi', data: {}, sessionInstanceId: 'backup-pi', sessionTurnGeneration: 4 });
+      expect(pi.listenerCount()).toBe(0);
+      return { accepted: true } as const;
+    };
+    const pi = createSessionHarness(send);
+    Object.assign(pi.session, { instanceId: 'backup-pi', agentKind: 'pi' });
+    const { runner, notifier } = createRunnerHarness(pi.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    wiring.beginSchedulerAutoResume(SESSION_ID, 'run-q1', 2);
+    if (kind === 'queue-head') wiring.onSchedulerQueueHeadRetryClaim(SESSION_ID, clientId, 'run-q1', 2);
+    await queue.accept();
+    await send();
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
+  });
+
+  it('reports a terminal error from the dispatched retry before send returns', async () => {
+    const wiring = createSchedulerDispatchRecoveryHarness();
+    const queue = createQueueHarness({ busy: true });
+    queue.deps.isAutoResumePending = wiring.isSchedulerAutoResumePending;
+    const pi = createSessionHarness(async () => ({ accepted: true }));
+    const { runner } = createRunnerHarness(pi.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    wiring.beginSchedulerAutoResume(SESSION_ID, 'run-q1', 2);
+    const turn = { sessionInstanceId: 'pi', turnGeneration: 4 };
+    wiring.onSchedulerQueueHeadRetryClaim(SESSION_ID, 'original', 'run-q1', 2);
+    expect(wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 1, 'original', false, turn)).toBeUndefined();
+    expect(wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, 'other', false, turn)).toBeUndefined();
+    const undo = wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, 'original', false, turn);
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1', turn)).toBe(false);
+    undo?.();
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1', turn)).toBe(true);
+    wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, 'original', false, turn);
+    pi.emit({ type: 'error', source: 'pi', data: { message: 'backup failed', isTerminal: true },
+      sessionInstanceId: 'pi', sessionTurnGeneration: 4 });
+    await expect(fire).rejects.toThrow('backup failed');
+  });
+
   it('prepares a queued Pi that went cold using its persisted route before acceptance', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     (h.session as { agentKind: string }).agentKind = 'pi';

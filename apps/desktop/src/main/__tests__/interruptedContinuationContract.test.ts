@@ -62,7 +62,8 @@ describe('interrupted continuation enqueue contract', () => {
 
   it('runs dispatched-user side effects only after vendor dispatch is irreversible', () => {
     const dispatchedCall = coordinatorSource.indexOf(
-      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt)',
+      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt,\n' +
+      '            ...(item === head && queueHeadAttemptToken !== undefined ? [queueHeadAttemptToken] : []))',
     );
     expect(dispatchedCall).toBeGreaterThan(-1);
     const sendCall = coordinatorSource.lastIndexOf('const result = await this.deps.sendToAgent(', dispatchedCall);
