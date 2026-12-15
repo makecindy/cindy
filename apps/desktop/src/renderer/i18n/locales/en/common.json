@@ -27694,7 +27694,7 @@
       "entry_other": "Sessions that can move under the new settings: {{count}} · View",
       "title_one": "Adjust sessions to match the new settings ({{count}})",
       "title_other": "Adjust sessions to match the new settings ({{count}})",
-      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions go last and switch after the current turn. Tasks on disabled sources are included regardless of the selected range.",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions go last and switch after the current turn. Sessions on disabled sources are included regardless of the selected range.",
       "plannedTarget": "After applying → {{target}}",
       "pendingEntry_one": "{{count}} session waiting to switch · View",
       "pendingEntry_other": "{{count}} sessions waiting to switch · View",

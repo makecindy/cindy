@@ -27,7 +27,7 @@ function AlignmentSources({ sources, labels }: {
   const labelOf = (id: string) => labels.get(id) ?? t(`${key}.sourceUnknown`);
   return <section className="alignment-source-summary flex flex-col gap-1.5" aria-label={t('modelGroups.settings.sources')}>
     {changed.length > 0 && <ul data-alignment-source-changes={compact ? 'list' : 'cards'} tabIndex={0}
-      className={`alignment-source-changes min-h-0 overflow-y-auto rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${compact
+      className={`alignment-source-changes min-h-0 overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] ${compact
         ? 'divide-y divide-[var(--border-default)] border border-[var(--border-default)] [scrollbar-gutter:stable]'
         : 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,136px),1fr))] gap-2'}`}>
       {changed.map(source => <li key={source.key} className={compact ? 'flex min-h-7 items-center justify-between gap-3 px-3' : 'min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2'}>
@@ -43,11 +43,11 @@ function AlignmentSources({ sources, labels }: {
       <button type="button" data-alignment-unchanged-sources aria-expanded={expanded} aria-controls={unchangedId}
         data-settings-search-action="Expands or collapses the sources whose task counts do not change; changes no setting"
         onClick={() => setExpanded(value => !value)}
-        className="flex min-h-7 w-fit shrink-0 cursor-pointer items-center gap-1 rounded px-2 text-left text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+        className="flex min-h-7 w-fit shrink-0 cursor-pointer items-center gap-1 rounded px-2 text-left text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
         <ChevronRight size={14} aria-hidden className={expanded ? 'shrink-0 rotate-90' : 'shrink-0'} />
         {t(`${key}.unchangedSources`, { count: unchanged.length })}
       </button>
-      <ul id={unchangedId} hidden={!expanded} className="alignment-unchanged-sources min-h-0 divide-y divide-[var(--border-default)] overflow-y-auto rounded-lg border border-[var(--border-default)] [scrollbar-gutter:stable]" tabIndex={0}>
+      <ul id={unchangedId} hidden={!expanded} className="alignment-unchanged-sources min-h-0 divide-y divide-[var(--border-default)] overflow-y-auto rounded-lg border border-[var(--border-default)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] [scrollbar-gutter:stable]" tabIndex={0}>
         {unchanged.map(source => <li key={source.key} className="flex min-h-7 items-center justify-between gap-3 px-3 text-12 text-[var(--text-secondary)]">
           <span className="min-w-0 truncate" title={labelOf(source.key)}>{labelOf(source.key)}</span>
           <span className="shrink-0 tabular-nums">{t(`${key}.taskCount`, { count: source.actual })}</span>
