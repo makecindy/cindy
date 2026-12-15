@@ -3240,6 +3240,26 @@ const SAFE_GIT_FETCH_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
   '--no-write-fetch-head', '-4', '--ipv4', '-6', '--ipv6',
 ]);
 
+const SAFE_GIT_LS_REMOTE_FLAGS: ReadonlySet<string> = new Set([
+  '--heads', '--branches', '--tags', '--refs', '-q', '--quiet', '--symref', '--get-url',
+]);
+
+function isSafeGitLsRemoteArgs(args: readonly string[]): boolean {
+  let optionsEnded = false;
+  for (const token of args) {
+    if (!optionsEnded && token === '--') {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && token.startsWith('-') && token !== '-') {
+      if (!SAFE_GIT_LS_REMOTE_FLAGS.has(token)) return false;
+      continue;
+    }
+    if (!isSafeRemoteGitArg(token)) return false;
+  }
+  return true;
+}
+
 function isSafeRemoteGitArg(token: string): boolean {
   if (/[$`]/.test(token) || isSensitiveCredentialPath(token)) return false;
   if (/^[a-z][\w+.-]*:\/\//i.test(token)) {
@@ -3333,7 +3353,7 @@ function isReadOnlyGitInspection(
     return allowReadOnlyGitFetch && isSafeReadOnlyGitFetch(invocation.args);
   }
   if (invocation.sub === 'ls-remote') {
-    return invocation.args.every(isSafeRemoteGitArg);
+    return isSafeGitLsRemoteArgs(invocation.args);
   }
   return isReadOnlyGitSubcommand(invocation.sub, invocation.args, segment);
 }
@@ -4975,6 +4995,7 @@ function isReadOnlyAttachmentInspection(
   const isSafeScratchOutputPath = (raw: string): boolean => {
     if (raw === '-') return true;
     if (!raw || raw.startsWith('~') || /[$`*?[\]{}]/.test(raw)) return false;
+    if (/^[a-z][\w+.-]+:/i.test(raw)) return false;
     const forward = toForwardSlashes(raw);
     if (forward.split('/').includes('..')) return false;
     if (opts.cwdUnknown && !isAbsolutePath(forward)) return false;
