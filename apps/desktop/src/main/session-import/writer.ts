@@ -3,7 +3,7 @@ import { readToLength } from '../utils/readBoundedFile.js';
 
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionImportTransactionArgs } from '../localDb/client/tx/types.js';
-import { currentImportRequest, importPath, importRuntime } from './sessionImportOwnership.js';
+import { bindImportAttachment, currentImportRequest, importRuntime } from './sessionImportOwnership.js';
 import { createLogger } from '../logger.js';
 import { capImportedToolResultContent } from '../../shared/toolResultPersistCap.js';
 import type { NormalizedImage, NormalizedMessage } from './types.js';
@@ -37,25 +37,25 @@ function normalizeMime(raw: string): string | null {
 async function ingestImage(image: NormalizedImage, sessionId: string, name: string): Promise<{ url: string; mimeType: string; originalName: string } | null> {
   const mimeType = normalizeMime(image.mimeType);
   if (!mimeType) return null;
+  const attachment = !image.base64Data && image.filePath ? bindImportAttachment(image.filePath) : undefined;
   try {
     let buffer: Buffer;
     if (image.base64Data) {
       const data = image.base64Data.replace(/\s/g, '');
       if (Math.floor((data.length * 3) / 4) > MAX_IMAGE_BYTES) return null;
       buffer = Buffer.from(data, 'base64');
-    } else if (image.filePath) {
-      const logical = image.filePath;
+    } else if (attachment) {
       currentImportRequest()?.preSend();
-      const file = await fsp.open(importPath(logical), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      const file = await fsp.open(attachment.path(), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       try {
         const opened = await file.stat({ bigint: true });
         currentImportRequest()?.preSend();
-        const named = lstatSync(importPath(logical), { bigint: true });
+        const named = lstatSync(attachment.path(), { bigint: true });
         if (!named.isFile() || !opened.ino || named.dev !== opened.dev || named.ino !== opened.ino || opened.size > MAX_IMAGE_BYTES) return null;
         buffer = await readToLength(file, Number(opened.size));
         if (buffer.length !== Number(opened.size)) return null;
       } finally { await file.close(); }
-      importPath(logical);
+      attachment.path();
     } else {
       return null;
     }
@@ -73,10 +73,10 @@ async function ingestImage(image: NormalizedImage, sessionId: string, name: stri
     return { url: written.url, mimeType, originalName: `${name}${IMAGE_EXT[mimeType]}` };
   } catch (err) {
     currentImportRequest()?.preSend();
-    if (image.filePath) importPath(image.filePath);
+    attachment?.path();
     log.debug('imported image skipped', { error: err instanceof Error ? err.message : String(err) });
     return null;
-  }
+  } finally { attachment?.close(); }
 }
 
 async function toRow(

@@ -513,7 +513,7 @@ describe('history detail interest', () => {
     expect(subscriptions.projectsHistoryDetails('ctrl', 's1')).toBe(false);
   });
   it('does not clear working history when link acceptance fails', () => {
-    const client = mkClient();
+    const client = { ...mkClient(), getConnectionEpoch: () => 1 };
     subscriptions.subscribe('ctrl', ['session:s1']);
     subscriptions.prepareHistoryView('ctrl', 's1')!.update(['work']);
     client.sendLinkAccept.mockImplementation(() => { throw new Error('backpressure'); });

@@ -1,7 +1,7 @@
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
-import { buildInboundMessageFacts } from '@cindy/im';
+import { buildInboundMessageFacts, reactToMessageAutomatically } from '@cindy/im';
 import { decodeDingTalkLaneUserId, decodeWecomLane } from '@cindy/im';
 import { receivedHistoryScope, recordReceivedImageMessage } from './receivedImageHistory';
 
@@ -20,6 +20,7 @@ import { looksLikeSlashCommand } from './slashCommands';
 import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
+import type { ImRuntimePorts } from './runtimePorts.js';
 import type { PersonalGuestGate } from './guestGate';
 import { describeInteractionSource } from './interactionSource';
 import { buildImReplyContextBlock } from './replyContext';
@@ -47,9 +48,11 @@ export function createMessageHandler(
   turnRunner: ImTurnRunner,
   options: {
     guestGate?: PersonalGuestGate;
+    runInbound?: ImRuntimePorts['runInbound'];
   } = {},
 ): (im: TextChannelIM) => () => void {
   const { ui, channel, threadScoped } = adapter;
+  const runInbound: NonNullable<ImRuntimePorts['runInbound']> = options.runInbound ?? ((_, operation) => operation());
   const richIm = adapter.output?.kind === 'rich-card' ? adapter.output.im : null;
 
   async function consumeOpenerWithText(userId: string, text: string): Promise<boolean> {
@@ -72,7 +75,7 @@ export function createMessageHandler(
     messageId: string,
   ): Promise<string | null> {
     try {
-      return (await im.reactToMessage?.(messageId, adapter.processingEmoji)) ?? null;
+      return await reactToMessageAutomatically(im, messageId, adapter.processingEmoji);
     } catch {
       return null;
     }
@@ -510,14 +513,20 @@ export function createMessageHandler(
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
         scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
         trackBackgroundTask: (operation) => {
-          void runInImAccountGeneration(accountGeneration, operation).catch((err) => {
+          void runInbound(channel, check => runInImAccountGeneration(accountGeneration, () => {
+            if (check) {
+              check();
+              event.assertCurrent?.();
+            }
+            return operation();
+          }).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop background task from stale account generation channel=${channel}`);
               return;
             }
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(`account-scoped background task failed (non-fatal): ${msg}`);
-          });
+          }));
         },
       };
       if (event.delivery) {
@@ -585,7 +594,8 @@ export function createMessageHandler(
   }
 
   return function attachMessageHandler(im: TextChannelIM): () => void {
-    return im.onMessage((event) => {
+    return im.onMessage(source => runInbound(channel, check => {
+      const event = check ? { ...source, assertCurrent() { check(); source.assertCurrent?.(); } } : source;
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
@@ -619,6 +629,6 @@ export function createMessageHandler(
         if (userLocks.get(key) === work) userLocks.delete(key);
       });
       return work;
-    });
+    }));
   };
 }

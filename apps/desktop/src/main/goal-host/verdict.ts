@@ -1,4 +1,4 @@
-export type GoalVerdictStatus = 'complete' | 'continue' | 'blocked';
+export type GoalVerdictStatus = 'complete' | 'continue' | 'blocked' | 'waiting';
 
 export interface GoalVerdict {
   status: GoalVerdictStatus;
@@ -6,7 +6,7 @@ export interface GoalVerdict {
   refinedObjective?: string;
 }
 
-const VALID_STATUS = new Set<GoalVerdictStatus>(['complete', 'continue', 'blocked']);
+const VALID_STATUS = new Set<GoalVerdictStatus>(['complete', 'continue', 'blocked', 'waiting']);
 
 function extractFencedBlocks(text: string): string[] {
   const blocks: string[] = [];
