@@ -736,6 +736,7 @@ import {
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
 import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
+import { ChatWinterCat, useChatWinterCatVisible, type ChatWinterCatHandle } from '@/session/ChatWinterCat';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -15571,6 +15572,11 @@ function SessionComposerInput({
   const windowDimensions = useAdaptiveWindow();
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
+  const showWinterCat = useChatWinterCatVisible() && canUseComposer;
+  const winterCatRef = useRef<ChatWinterCatHandle>(null);
+  const lookAtComposerCaret = useCallback((point: { x: number; y: number }, typing: boolean) => {
+    winterCatRef.current?.lookAtCaret(point, typing);
+  }, []);
   const focusComposer = () => composerInputRef.current?.focus();
   const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, focusComposer);
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
@@ -15958,6 +15964,7 @@ function SessionComposerInput({
                     ) : null}
                   </View>
                 ) : null}
+                {showWinterCat && <ChatWinterCat key={sessionId} ref={winterCatRef} />}
                 <View style={split ? styles.composerSplitRow : styles.composerScrollFrame}>
                   {!composerCardActive && controls.detachedAttachment ? (
                     <ComposerFrame
@@ -16022,6 +16029,7 @@ function SessionComposerInput({
                               setComposerFocused(false);
                               setComposerVoiceHoldArmed(false);
                             }}
+                            onCaretPosition={showWinterCat ? lookAtComposerCaret : undefined}
                             onChangeDocument={applyRichComposerChange}
                             onFocus={() => setComposerFocused(true)}
                             onHeightChange={handleComposerRichInputHeight}
