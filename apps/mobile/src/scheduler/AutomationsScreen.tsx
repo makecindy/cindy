@@ -325,7 +325,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
               onPress: () => {
                 void deleteAutomation(item)
                   .then(() => {
-                    if (selectedKey === item.key) setSelectedKey(null);
+                    setSelectedKey((current) => current === item.key ? null : current);
                   })
                   .catch((err) => {
                     Alert.alert(t('automations.title'), formatRemoteError(err));
@@ -338,7 +338,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         Alert.alert(t('automations.title'), formatRemoteError(err));
       }
     },
-    [deleteAutomation, previewDelete, selectedKey, t],
+    [deleteAutomation, previewDelete, t],
   );
 
   const handleOpenSession = useCallback(
