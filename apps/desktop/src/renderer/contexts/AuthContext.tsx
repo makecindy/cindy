@@ -52,6 +52,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { setModelEnginePrefsOwner } from '@/state/modelEnginePrefs';
+import { setProviderModelPresentationPrefsOwner } from '@/state/providerModelPresentationPrefs';
 import { setModelFavoritesOwner } from '@/state/modelFavorites';
 import { setRecentModelsOwner } from '@/state/recentModels';
 import { setProviderModelMemoryOwner } from '@/state/providerModelMemory';
@@ -311,6 +312,7 @@ export function AuthProvider({
       setModelDisplayNameCacheOwner(state.dataOwnerId);
       setAgentDeviceModelMemoryOwner(state.dataOwnerId);
       setModelEnginePrefsOwner(state.dataOwnerId);
+      setProviderModelPresentationPrefsOwner(state.dataOwnerId);
       setModelFavoritesOwner(state.dataOwnerId);
       setRecentModelsOwner(state.dataOwnerId);
       setFavoriteAnchorMemoryOwner(state.dataOwnerId);

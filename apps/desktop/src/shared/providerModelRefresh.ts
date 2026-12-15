@@ -1,6 +1,12 @@
+import type { ProviderView } from '@cindy/model-providers';
+import { isMagpieProviderView } from './magpieIdentity.js';
+
 export const BUILTIN_REFRESHABLE_PROVIDER_IDS = ['xd', 'anthropic', 'openai', 'xai'] as const;
 
 export type BuiltinRefreshableProviderId = (typeof BUILTIN_REFRESHABLE_PROVIDER_IDS)[number];
+
+export const LOCAL_PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS = 3_000;
+export const LOCAL_PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS = 10_000;
 
 export function isBuiltinRefreshableProviderId(
   value: unknown,
@@ -9,6 +15,10 @@ export function isBuiltinRefreshableProviderId(
     typeof value === 'string' &&
     (BUILTIN_REFRESHABLE_PROVIDER_IDS as readonly string[]).includes(value)
   );
+}
+
+export function isAutoRefreshableCustomProviderView(provider: ProviderView): boolean {
+  return Boolean(provider.connected && isMagpieProviderView(provider));
 }
 
 export interface ProviderModelRefreshResult {

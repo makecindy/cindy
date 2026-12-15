@@ -208,6 +208,10 @@ import {
 } from '../../../shared/subscriptionModels';
 import { extractIpcError } from '@/utils/ipcError';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import {
+  isProviderModelGroupHidden,
+  useProviderModelPresentationPrefsVersion,
+} from '@/state/providerModelPresentationPrefs';
 import { seedDefaultFavorite } from '@/state/modelFavorites';
 import { useProviderModelMemoryVersion } from '@/state/providerModelMemory';
 import { useDeviceLinkModelMirrorVersion } from '@/state/deviceLinkModelMirror';
@@ -1339,6 +1343,7 @@ function ModelSelectorContentView({
   }, [catalogDeviceId, deviceId]);
 
   const visibilityVersion = useModelVisibilityVersion();
+  const presentationPrefsVersion = useProviderModelPresentationPrefsVersion();
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<{ providerId: string | null; modelId: string } | null>(
     null,
@@ -2165,6 +2170,7 @@ function ModelSelectorContentView({
       : new Set(
           (agentKind ? [agentKind] : (['claude-code', 'codex', 'pi'] as const)).flatMap((agent) =>
             visibleModelUnion(providers, agent, (providerId, model) =>
+              !isProviderModelGroupHidden(providerId, model) &&
               isModelEnabled(agent, providerId, model),
             ).map((model) => model.id),
           ),
@@ -2190,6 +2196,7 @@ function ModelSelectorContentView({
     isCurrentModelHidden,
     modelId,
     visibilityVersion,
+    presentationPrefsVersion,
     remoteProviders.modelVisibilityOverrides,
     filterRemoteInvocationOnly,
   ]);
