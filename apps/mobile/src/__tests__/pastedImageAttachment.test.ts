@@ -109,8 +109,9 @@ describe('粘贴接线源码断言(防重构掉线)', () => {
 
   it('发送等待把粘贴占位当在途工作:占位未落定前 waitForPendingUploads 不放行(防抢发漏图)', () => {
     const source = read('src/session/useMobileLocalAttachments.ts');
-    expect(source).toContain('await waitForPastePlaceholders();');
-    expect(source).toContain('const result = await controller.waitForIdle();');
+    expect(source).toContain('await waitForPastePlaceholders(selection);');
+    expect(source).toContain('const result = await controller.waitForIdle(selection);');
+    expect(source).toContain('isAttachmentScopeActive() ? waitForPastePlaceholders() : Promise.resolve()');
     expect(source).toContain('return isAttachmentScopeActive() ? result : { failedCount: 0 };');
     expect(source).toContain('flushPastePlaceholderWaiters();');
   });
@@ -121,8 +122,11 @@ describe('粘贴接线源码断言(防重构掉线)', () => {
     expect(source).toContain('const getPendingSlotCount = () => controller.pendingCount() + getPastePlaceholderTotal();');
     expect(source).toContain('- getPendingSlotCount()');
     expect(source).toContain('getPendingUploadCount: () => (isAttachmentScopeActive() ? getPendingSlotCount() : 0),');
-    expect(source).toContain('const pastePlaceholderBatchesRef = useRef<number[]>([]);');
-    expect(source).toContain('pastePlaceholderBatchesRef.current.shift();');
+    expect(source).toContain('const pastePlaceholderBatchesRef = useRef<{ count: number; includeIn?: Set<string> }[]>([]);');
+    expect(source).toContain('pastePlaceholderBatchesRef.current.reduce((sum, batch) => sum + batch.count, 0)');
+    expect(source).toContain('const selection = pastePlaceholderBatchesRef.current.shift()?.includeIn;');
+    expect(source).toContain('if (selection && selection !== pastePlaceholderBatchesRef.current[0]?.includeIn) {');
+    expect(source).toContain('flushPastePlaceholderWaiters(selection);');
     expect(source).toContain('shiftPastePlaceholderBatch();');
   });
 
@@ -137,8 +141,12 @@ describe('粘贴接线源码断言(防重构掉线)', () => {
     expect(discard).toContain('pastePlaceholderBatchesRef.current = [];');
     expect(discard).toContain('setPastePlaceholderCount(0);');
     expect(discard).toContain('clearTimeout(pastePlaceholderTimerRef.current);');
-    expect(discard).toContain('pastePlaceholderWaitersRef.current = [];');
-    expect(discard).toContain('for (const resolve of waiters) resolve();');
+    expect(discard).toContain('flushPastePlaceholderWaiters();');
+    const flush = source.slice(source.indexOf('const flushPastePlaceholderWaiters ='), source.indexOf('const syncPastePlaceholders ='));
+    expect(flush).toContain('const waiters = pastePlaceholderWaitersRef.current;');
+    expect(flush).toContain('for (const [resolve, selection] of waiters) {');
+    expect(flush).toContain('if (completed && completed !== selection) continue;');
+    expect(flush).toMatch(/waiters\.delete\(resolve\);\s+resolve\(\);/);
     expect(source).toContain('attachmentScopeGenerationRef.current += 1;');
     expect(source).toContain('discardAllPendingUploadsForScopeChange,');
   });
