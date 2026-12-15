@@ -1,0 +1,123 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+
+export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | undefined, owner: string | null) {
+  const list = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState(0);
+  useLayoutEffect(() => {
+    const sections = list.current;
+    const upper = upperRef?.current;
+    if (!owner || !sections || !upper) return;
+    const measure = () => {
+      const height = Math.round(upper.getBoundingClientRect().height + sections.getBoundingClientRect().height);
+      if (height > 0) setAvailable(height);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(upper);
+    observer.observe(sections);
+    return () => observer.disconnect();
+  }, [upperRef, owner]);
+  return { list, available, limit: Math.floor(available * 0.8) };
+}
+
+export function readSavedRatio(storage: Pick<Storage, 'getItem'>, key: string) {
+  try {
+    const ratio = Number(storage.getItem(key));
+    if (ratio > 0 && ratio <= 1) return ratio;
+  } catch { }
+}
+const readRatio = (key: string) => readSavedRatio(localStorage, key);
+
+const SECTION_CHROME = 32 + 12 + 8;
+
+export function useSidebarSectionSize(key: string, available: number, limit: number, active: boolean, label: string) {
+  const [ratio, setRatio] = useState(() => readRatio(key));
+  const latestKey = useRef(key);
+  latestKey.current = key;
+  useLayoutEffect(() => {
+    const saved = readRatio(key);
+    setRatio(saved);
+    setPreview(undefined);
+    drag.current = null;
+  }, [key]);
+  const [preview, setPreview] = useState<number>();
+  const [measured, setMeasured] = useState(0);
+  const body = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ pointer: number; start: number; height: number } | null>(null);
+  const maximum = Math.max(1, limit - SECTION_CHROME);
+  const minimum = Math.min(80, maximum);
+  const clamp = (value: number) => Math.max(minimum, Math.min(maximum, Math.round(value)));
+  const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
+  const current = height ?? Math.max(minimum, Math.min(measured, maximum));
+  useLayoutEffect(() => {
+    if (!active && !drag.current) {
+      drag.current = null;
+      setPreview(undefined);
+      return;
+    }
+    if (!active) return;
+    const element = body.current;
+    if (!element || height !== undefined) return;
+    const measure = () => setMeasured(element.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [active, height === undefined, key]);
+
+  function commit(pixels?: number) {
+    if (!available) return;
+    const next = pixels === undefined ? undefined : clamp(pixels) / available;
+    setRatio(next);
+    try {
+      if (next === undefined) localStorage.removeItem(latestKey.current);
+      else localStorage.setItem(latestKey.current, String(next));
+    } catch { }
+  }
+  function cancel() {
+    drag.current = null;
+    setPreview(undefined);
+  }
+  const handle = active && available > 0 && (
+    <div role="separator" aria-orientation="horizontal" aria-label={label} tabIndex={0}
+      aria-valuemin={Math.round(Math.min(minimum, current) / available * 100)}
+      aria-valuemax={Math.round(maximum / available * 100)} aria-valuenow={Math.round(current / available * 100)}
+      data-manual-height={height !== undefined || undefined}
+      className="group flex h-3 touch-none cursor-row-resize select-none items-center justify-center rounded-full focus-visible:outline focus-visible:outline-sidebar-action-icon"
+      onDoubleClick={() => commit()}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && drag.current) cancel();
+        else if (drag.current) return;
+        else if (event.key === 'ArrowUp') commit(current + 8);
+        else if (event.key === 'ArrowDown') commit(current - 8);
+        else if (event.key === 'Home') commit(minimum);
+        else if (event.key === 'End') commit(maximum);
+        else if (event.key === 'Enter') commit();
+        else return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onPointerDown={event => {
+        if (event.button !== 0 || drag.current) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { pointer: event.pointerId, start: event.clientY, height: current };
+      }}
+      onPointerMove={event => {
+        const origin = drag.current;
+        if (origin?.pointer === event.pointerId && origin.start !== event.clientY)
+          setPreview(clamp(origin.height + origin.start - event.clientY));
+      }}
+      onPointerUp={event => {
+        const origin = drag.current;
+        if (origin?.pointer !== event.pointerId) return;
+        if (origin.start !== event.clientY) commit(origin.height + origin.start - event.clientY);
+        cancel();
+      }}
+      onPointerCancel={cancel} onLostPointerCapture={cancel}>
+      <span className="h-0.5 w-8 rounded-full bg-sidebar-border group-hover:bg-sidebar-action-icon group-focus-visible:bg-sidebar-action-icon" />
+    </div>
+  );
+  return { body, height, handle };
+}

@@ -1756,3 +1756,58 @@ it('binds the pet surface after handshake and only trusts movement from its own 
   } finally { await act(async () => root.unmount()); container.remove(); }
   expect(disconnect).toHaveBeenCalledOnce();
 });
+
+it('resizes a sidebar section manually, ignores later size reports, and restores measuring after reset', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const section = (sidebarHeight?: number) => (
+    <McpAppCard sessionId={null} clientId="plugin:sidebar" title="Sidebar"
+      chrome="panel" sizing="sidebar-section" composerPlacement="panel"
+      sidebarHeight={sidebarHeight} source={{ instanceId: 'plugin', viewId: 'sidebar' }} />
+  );
+  const wrapper = () => container.querySelector<HTMLElement>('dialog > div:last-child')!;
+  const dialog = () => container.querySelector<HTMLDialogElement>('dialog')!;
+  try {
+    await act(async () => root.render(section()));
+    await act(async () => state.intersections.get(dialog())!([{ isIntersecting: true }]));
+    const controller = state.controllers.at(-1)!;
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 132 } });
+    });
+    expect(wrapper().style.height).toBe('132px');
+    await act(async () => root.render(section(280)));
+    expect(wrapper().style.height).toBe('280px');
+    expect(dialog().classList).toContain('h-full');
+    expect(dialog().classList).toContain('flex-1');
+    await act(async () => controller.message({ method: 'ui/notifications/size-changed', params: { height: 140 } }));
+    expect(wrapper().style.height).toBe('280px');
+    await act(async () => root.render(section(360)));
+    expect(wrapper().style.height).toBe('360px');
+    Object.defineProperties(dialog(), { close: { value: () => dialog().removeAttribute('open') }, showModal: { value: () => dialog().setAttribute('open', '') } });
+    await act(async () => controller.message({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' } }));
+    expect(wrapper().classList).toContain('min-h-0');
+    expect(wrapper().style.height).toBe('');
+    await act(async () => controller.message({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'inline' } }));
+    expect(wrapper().style.height).toBe('360px');
+    await act(async () => root.render(section()));
+    expect(wrapper().style.height).toBe('132px');
+    await act(async () => controller.message({ method: 'ui/notifications/size-changed', params: { height: 170 } }));
+    expect(wrapper().style.height).toBe('170px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  }
+});

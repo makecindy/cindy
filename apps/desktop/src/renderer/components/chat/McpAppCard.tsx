@@ -189,6 +189,7 @@ interface McpAppCardProps {
   composerPlacement?: string;
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
+  sidebarHeight?: number;
   source?: McpAppResourceSource | 'session';
   pageSessionDeviceId?: string | null;
   petSurface?: ComposerPetSurface;
@@ -239,7 +240,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -264,7 +265,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
-  const fixed = sizing === 'fill' || mode === 'fullscreen';
+  const manualHeight = sidebarSection && mode === 'inline' ? sidebarHeight : undefined;
+  const fixed = sizing === 'fill' || mode === 'fullscreen' || manualHeight !== undefined;
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
   const [border, setBorder] = useState(true);
   const [visible, setVisible] = useState(false);
@@ -813,7 +815,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     };
   }, [mode]);
   useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixed, mode, chrome, sizing]);
-  useLayoutEffect(() => { updateContextRef.current?.(); }, [fixed, mode]);
+  useLayoutEffect(() => { updateContextRef.current?.(); }, [fixed, mode, manualHeight]);
   const exitFullscreen = () => {
     setMode('inline');
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
@@ -823,7 +825,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer';
   const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
-  const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
+  const sectionHeight = manualHeight ?? height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (
     <div
       ref={root}
@@ -889,11 +891,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       )}
       {sidebarSection ? (
         <div
-          className={fixed ? 'flex min-h-0 flex-1' : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
-          style={{ height: error ? 0 : fixed ? undefined : sidebarHeight }}
+          className={mode === 'fullscreen' ? 'flex min-h-0 flex-1' : manualHeight !== undefined
+            ? 'relative flex min-h-0 shrink-0 overflow-hidden'
+            : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
+          style={{ height: error ? 0 : mode === 'fullscreen' ? undefined : sectionHeight }}
         >
           {frameMount}
-          {!fixed && showSpinner && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner size={16} /></div>}
+          {mode !== 'fullscreen' && showSpinner && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner size={16} /></div>}
         </div>
       ) : frameMount}
     </dialog>
