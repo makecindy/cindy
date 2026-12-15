@@ -54,6 +54,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { Tip } from '@/components/ui/tooltip';
+import { CountBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
@@ -113,7 +114,7 @@ import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
-import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread } from './botReadState';
+import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread, botGroupUnreadCount } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import { botListSubtitleText } from './botListDisplay';
@@ -820,16 +821,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
         : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
-    const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
-      : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
     if (entry.kind === 'group') {
       if (entry.group.notificationMode === 'none') return false;
-      const status = mergeTeammateTaskStatus(baseStatus, nestedTasksByGroup.get(entry.group.id), 'group');
-      if (status === 'awaiting') return true;
       if (!unread) return false;
       if (entry.group.notificationMode === 'mentions') return entry.group.serverUnread?.mentioned === true;
       return true;
     }
+    const baseStatus = entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
     return unread || baseStatus === 'awaiting' || baseStatus === 'error';
   };
   const selectedChatKey = selectedChat?.kind === 'group' ? `group:${selectedChat.group.id}`
@@ -1303,153 +1301,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     else prefetchLocalBotOnPointerDown(event, bot, false);
   };
 
-  const renderHiddenSection = () => (
-    <div className="mt-3 border-t border-[var(--border-default)] pt-3">
-      <button
-        type="button"
-        onClick={() => setShowHidden((value) => !value)}
-        className="mb-1 flex w-full items-center gap-2 px-2.5 text-left text-10 font-medium text-[var(--sidebar-list-muted)]"
-        aria-expanded={showHiddenRows}
-      >
-        {showHiddenRows ? <EyeOff size={12} /> : <Eye size={12} />}
-        <span>{t('bots.list.hidden', { count: hiddenCount })}</span>
-      </button>
-      {showHiddenRows ? (
-        <>
-          {roster.hidden.map((bot) => {
-            const selected = !deviceId && bot.id === botId;
-            return (
-            <div
-              key={bot.id}
-              className="group flex w-full items-center rounded-lg text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
-            >
-              <button
-                type="button"
-                {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
-                onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
-                onFocus={() => preloadLocalBotIntent(bot, selected)}
-                onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
-                onMouseDown={preventMiddleClickAutoscroll}
-                onClick={(event) => {
-                  const route = `/bots/${encodeURIComponent(bot.id)}`;
-                  if (isSidebarNewWindowActivation(event)) {
-                    event.preventDefault();
-                    void openTargetInNewWindow(route);
-                    return;
-                  }
-                  openLocalBot(bot);
-                }}
-                onAuxClick={(event) => {
-                  if (event.button !== 1) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
-                }}
-                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left opacity-60"
-              >
-                <BotAvatar bot={bot} size="sm" />
-                <span className="min-w-0 flex-1 truncate text-13 font-medium">
-                  {botRosterLabel(bot, bots)}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => rosterAction(setBotHidden(bot.id, false), 'bots.list.hideFailed')}
-                className="mr-1 flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)]"
-                aria-label={t('bots.list.unhideNamed', { name: bot.name })}
-              >
-                <Eye size={14} />
-              </button>
-              <Tip text={t('bots.lifecycle.deleteTitle')}>
-                <Button
-                  variant="secondary"
-                  tone="danger"
-                  size="sm"
-                  onClick={() => setDeleteTarget(bot)}
-                  className="mr-1 w-7 px-0"
-                  aria-label={t('bots.lifecycle.deleteTitle')}
-                >
-                  <Trash2 size={14} aria-hidden />
-                </Button>
-              </Tip>
-            </div>
-            );
-          })}
-          {hiddenRemoteBots.map((bot) => {
-            const route = `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}`;
-            const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
-            const selected = bot.id === botId && bot.deviceId === deviceId;
-            return (
-              <div
-                key={remoteBotKey(bot)}
-                className={cn(
-                  'group flex w-full items-center rounded-lg transition-colors',
-                  selected
-                    ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
-                    : 'text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover',
-                )}
-              >
-                <button
-                  type="button"
-                  aria-current={selected ? 'page' : undefined}
-                  {...companionDragProps(route, bot.name)}
-                  onMouseEnter={() => preloadRemoteBotIntent(selected)}
-                  onFocus={() => preloadRemoteBotIntent(selected)}
-                  onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
-                  onMouseDown={preventMiddleClickAutoscroll}
-                  onClick={(event) => {
-                    if (isSidebarNewWindowActivation(event)) {
-                      event.preventDefault();
-                      void openTargetInNewWindow(route);
-                      return;
-                    }
-                    resetPartnerGlanceToOverview(bot.sessionId ?? null);
-                    navigate(route);
-                  }}
-                  onAuxClick={(event) => {
-                    if (event.button !== 1) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    void openTargetInNewWindow(route);
-                  }}
-                  className={cn(
-                    'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                    !selected && 'opacity-60',
-                  )}
-                >
-                  <BotAvatar bot={bot} size="sm" />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-13 font-medium" title={bot.name}>
-                      {bot.name}
-                    </span>
-                    <BotConnectionStatus
-                      inline
-                      online={bot.online}
-                      connectionKnown={bot.connectionKnown}
-                      deviceName={deviceName}
-                      quiet={isCloudCompanionRemote(cloud, bot)}
-                      className={selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'}
-                    />
-                  </span>
-                </button>
-                <Tip text={t('bots.list.unhideNamed', { name: bot.name })}>
-                  <button
-                    type="button"
-                    onClick={() => setRemoteBotHidden(bot, false)}
-                    className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    aria-label={t('bots.list.unhideNamed', { name: bot.name })}
-                  >
-                    <Eye size={14} aria-hidden />
-                  </button>
-                </Tip>
-              </div>
-            );
-          })}
-        </>
-      ) : null}
-    </div>
-  );
-
   const renderChatEntry = (entry: (typeof visibleChats)[number]): ReactNode => {
               if (entry.kind === 'group') return renderGroupRow(entry.group);
               if (entry.kind === 'cindy') {
@@ -1827,6 +1678,235 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               );
   };
 
+  const renderHiddenSection = () => (
+    <div className="mt-3 border-t border-[var(--border-default)] pt-3">
+      <button
+        type="button"
+        onClick={() => setShowHidden((value) => !value)}
+        className="mb-1 flex w-full items-center gap-2 px-2.5 text-left text-10 font-medium text-[var(--sidebar-list-muted)]"
+        aria-expanded={showHiddenRows}
+      >
+        {showHiddenRows ? <EyeOff size={12} /> : <Eye size={12} />}
+        <span>{t('bots.list.hidden', { count: hiddenCount })}</span>
+      </button>
+      {showHiddenRows ? (
+        <>
+          {roster.hidden.map((bot) => {
+            const selected = !deviceId && bot.id === botId;
+            return (
+            <div
+              key={bot.id}
+              className="group flex w-full items-center rounded-lg text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
+            >
+              <button
+                type="button"
+                {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
+                onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
+                onFocus={() => preloadLocalBotIntent(bot, selected)}
+                onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
+                onMouseDown={preventMiddleClickAutoscroll}
+                onClick={(event) => {
+                  const route = `/bots/${encodeURIComponent(bot.id)}`;
+                  if (isSidebarNewWindowActivation(event)) {
+                    event.preventDefault();
+                    void openTargetInNewWindow(route);
+                    return;
+                  }
+                  openLocalBot(bot);
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left opacity-60"
+              >
+                <BotAvatar bot={bot} size="sm" />
+                <span className="min-w-0 flex-1 truncate text-13 font-medium">
+                  {botRosterLabel(bot, bots)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => rosterAction(setBotHidden(bot.id, false), 'bots.list.hideFailed')}
+                className="mr-1 flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)]"
+                aria-label={t('bots.list.unhideNamed', { name: bot.name })}
+              >
+                <Eye size={14} />
+              </button>
+              <Tip text={t('bots.lifecycle.deleteTitle')}>
+                <Button
+                  variant="secondary"
+                  tone="danger"
+                  size="sm"
+                  onClick={() => setDeleteTarget(bot)}
+                  className="mr-1 w-7 px-0"
+                  aria-label={t('bots.lifecycle.deleteTitle')}
+                >
+                  <Trash2 size={14} aria-hidden />
+                </Button>
+              </Tip>
+            </div>
+            );
+          })}
+          {hiddenRemoteBots.map((bot) => {
+            const route = `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}`;
+            const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
+            const selected = bot.id === botId && bot.deviceId === deviceId;
+            return (
+              <div
+                key={remoteBotKey(bot)}
+                className={cn(
+                  'group flex w-full items-center rounded-lg transition-colors',
+                  selected
+                    ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
+                    : 'text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover',
+                )}
+              >
+                <button
+                  type="button"
+                  aria-current={selected ? 'page' : undefined}
+                  {...companionDragProps(route, bot.name)}
+                  onMouseEnter={() => preloadRemoteBotIntent(selected)}
+                  onFocus={() => preloadRemoteBotIntent(selected)}
+                  onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
+                  onMouseDown={preventMiddleClickAutoscroll}
+                  onClick={(event) => {
+                    if (isSidebarNewWindowActivation(event)) {
+                      event.preventDefault();
+                      void openTargetInNewWindow(route);
+                      return;
+                    }
+                    resetPartnerGlanceToOverview(bot.sessionId ?? null);
+                    navigate(route);
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button !== 1) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void openTargetInNewWindow(route);
+                  }}
+                  className={cn(
+                    'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                    !selected && 'opacity-60',
+                  )}
+                >
+                  <BotAvatar bot={bot} size="sm" />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-13 font-medium" title={bot.name}>
+                      {bot.name}
+                    </span>
+                    <BotConnectionStatus
+                      inline
+                      online={bot.online}
+                      connectionKnown={bot.connectionKnown}
+                      deviceName={deviceName}
+                      quiet={isCloudCompanionRemote(cloud, bot)}
+                      className={selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'}
+                    />
+                  </span>
+                </button>
+                <Tip text={t('bots.list.unhideNamed', { name: bot.name })}>
+                  <button
+                    type="button"
+                    onClick={() => setRemoteBotHidden(bot, false)}
+                    className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label={t('bots.list.unhideNamed', { name: bot.name })}
+                  >
+                    <Eye size={14} aria-hidden />
+                  </button>
+                </Tip>
+              </div>
+            );
+          })}
+        </>
+      ) : null}
+    </div>
+  );
+
+  const stripEntries = showIconStrip ? iconChats.map((entry) => {
+    const key = entry.kind === 'group' ? `group:${entry.group.id}`
+      : entry.kind === 'cindy' ? 'cindy-devices'
+        : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : entry.bot.id;
+    const nestedKey = entry.kind === 'group' ? null
+      : entry.kind === 'cindy' ? 'cindy-devices'
+        : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`;
+    const nestedSummary = entry.kind === 'group'
+      ? nestedTasksByGroup.get(entry.group.id)
+      : nestedKey ? nestedTasksByPartner.get(nestedKey) : undefined;
+    const name = entry.kind === 'group' ? entry.group.name
+      : entry.kind === 'cindy' ? currentCindy?.bot.name ?? '' : entry.bot.name;
+    const selected = entry.kind === 'group' ? entry.group.id === selectedGroupId
+      : entry.kind === 'cindy' ? Boolean(routeCindy)
+        : 'deviceId' in entry.bot ? entry.bot.id === botId && entry.bot.deviceId === deviceId
+          : !deviceId && entry.bot.id === botId;
+    const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
+      : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
+        : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
+    const notificationMode = entry.kind === 'group' ? (entry.group.notificationMode ?? 'all') : 'all';
+    const rawMentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
+    const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
+      : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
+    const mergedStatus = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind === 'group' ? 'group' : 'bot');
+
+    let status = mergedStatus;
+    let mentioned = rawMentioned;
+    if (entry.kind === 'group') {
+      if (notificationMode === 'none') {
+        status = 'idle';
+        mentioned = false;
+      } else if (notificationMode === 'mentions') {
+        if (unread && rawMentioned) {
+          status = 'unread';
+          mentioned = true;
+        } else {
+          status = 'idle';
+          mentioned = false;
+        }
+      }
+    }
+
+    const ordinaryWatchedGroupUnread = entry.kind === 'group'
+      && notificationMode === 'all' && unread && !mentioned && status === 'unread';
+    const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
+
+    const taskHints: string[] = [];
+    const activeTaskCount = nestedSummary?.sidebarTasks.length ?? 0;
+    if (nestedSummary && nestedSummary.workingCount > 0) {
+      taskHints.push(t('bots.workspace.summaryInProgress', { count: nestedSummary.workingCount }));
+    } else if (activeTaskCount > 0) {
+      taskHints.push(t('bots.workspace.nestedCount', { count: activeTaskCount }));
+    }
+    const label = [
+      name,
+      ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
+      ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
+      ...(ordinaryWatchedGroupUnread ? [`${ordinaryUnreadCount}`] : []),
+    ].join(' · ');
+    return {
+      entry,
+      key,
+      name,
+      selected,
+      status,
+      mentioned,
+      ordinaryWatchedGroupUnread,
+      ordinaryUnreadCount,
+      label,
+    };
+  }) : [];
+
+  const ordinaryGroupUnreads = stripEntries.filter(item => item.ordinaryWatchedGroupUnread);
+  const ordinaryGroupUnreadTotal = ordinaryGroupUnreads.reduce((sum, item) => sum + item.ordinaryUnreadCount, 0);
+  const ordinaryGroupUnreadLabel = ordinaryGroupUnreadTotal > 0
+    ? [
+        ...ordinaryGroupUnreads.slice(0, 3).map(item => `${item.name} (${item.ordinaryUnreadCount})`),
+        ...(ordinaryGroupUnreads.length > 3 ? [`+${ordinaryGroupUnreads.length - 3}`] : []),
+        t('bots.list.sectionExpand'),
+      ].join(' · ')
+    : '';
+
   return (
     <div ref={sidebarRef} tabIndex={-1} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
       <SidebarScrollAnchorProbe tracker={scrollAnchor} />
@@ -1909,7 +1989,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         )}
       </>)}
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             ref={sectionTitleRef}
             type="button"
@@ -1919,6 +1999,23 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           >
             {t('bots.title')}
           </button>
+          {showIconStrip && ordinaryGroupUnreadTotal > 0 ? (
+            <Tip text={ordinaryGroupUnreadLabel} side="bottom">
+              <button
+                type="button"
+                data-teammate-header-unread
+                onClick={() => {
+                  if (collapsed) toggleCollapsed();
+                  if (viewMode === 'icons') changeViewMode('list');
+                  setShowAllChats(true);
+                }}
+                aria-label={ordinaryGroupUnreadLabel}
+                className="inline-flex shrink-0 items-center rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <CountBadge count={ordinaryGroupUnreadTotal} tone="neutral" />
+              </button>
+            </Tip>
+          ) : null}
           <div className={HEADER_HOVER_ACTION_CLASS}>
             <Tip text={toggleLabel} side="bottom">
               <button type="button" onClick={toggleCollapsed} aria-label={toggleLabel} aria-expanded={!collapsed} className={HEADER_ICON_BUTTON_CLASS}>
@@ -1991,40 +2088,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       {showIconStrip && iconChats.length > 0 ? (
         <div ref={setAvatarRowElement} className={cn('flex items-center gap-1 py-1 pr-0 pl-[22px]', collapsed && !collapsedAvatars ? 'flex-wrap' : 'flex-nowrap overflow-hidden')}>
           {(() => {
-            const entries = iconChats.map((entry) => {
-              const key = entry.kind === 'group' ? `group:${entry.group.id}`
-                : entry.kind === 'cindy' ? 'cindy-devices'
-                  : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : entry.bot.id;
-              const nestedKey = entry.kind === 'group' ? null
-                : entry.kind === 'cindy' ? 'cindy-devices'
-                  : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`;
-              const nestedSummary = entry.kind === 'group'
-                ? nestedTasksByGroup.get(entry.group.id)
-                : nestedKey ? nestedTasksByPartner.get(nestedKey) : undefined;
-              const name = entry.kind === 'group' ? entry.group.name
-                : entry.kind === 'cindy' ? currentCindy?.bot.name ?? '' : entry.bot.name;
-              const selected = entry.kind === 'group' ? entry.group.id === selectedGroupId
-                : entry.kind === 'cindy' ? Boolean(routeCindy)
-                  : 'deviceId' in entry.bot ? entry.bot.id === botId && entry.bot.deviceId === deviceId
-                    : !deviceId && entry.bot.id === botId;
-              const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
-                : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
-                  : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
-              const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
-                : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
-const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind === 'group' ? 'group' : 'bot');
-              const mentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
-              const taskHints: string[] = [];
-              const activeTaskCount = nestedSummary?.sidebarTasks.length ?? 0;
-              if (nestedSummary && nestedSummary.workingCount > 0) {
-                taskHints.push(t('bots.workspace.summaryInProgress', { count: nestedSummary.workingCount }));
-              } else if (activeTaskCount > 0) {
-                taskHints.push(t('bots.workspace.nestedCount', { count: activeTaskCount }));
-              }
-              const label = [name, ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
-                ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
-              return { entry, key, selected, status, mentioned, label };
-            });
+            const entries = stripEntries;
             const overflow = (!collapsed || collapsedAvatars) && entries.length > avatarCapacity;
             let shown = overflow ? entries.slice(0, Math.max(0, avatarCapacity - 1)) : entries;
             const selectedEntry = entries.find((item) => item.selected);
@@ -2032,11 +2096,10 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
               shown = [...shown.slice(0, -1), selectedEntry];
             }
             const hidden = entries.filter((item) => !shown.includes(item));
-            const hiddenMentioned = hidden.some(item => item.mentioned);
-            const hiddenStatus = aggregateTeammateStatus(hidden.map(item => item.status));
-            const hiddenHasNonGroupUnread = hidden.some(item => item.entry.kind !== 'group' && item.status === 'unread');
-            const hiddenGroupAttention = hiddenMentioned
-              || (hiddenStatus === 'unread' && !hiddenHasNonGroupUnread && hidden.some(item => item.entry.kind === 'group' && item.status === 'unread'));
+            const hiddenStrong = hidden.filter(item => !item.ordinaryWatchedGroupUnread);
+            const hiddenMentioned = hiddenStrong.some(item => item.mentioned);
+            const hiddenStatus = aggregateTeammateStatus(hiddenStrong.map(item => item.status));
+            const hiddenGroupAttention = hiddenMentioned;
 
             const moreLabel = [`${t('bots.list.sectionExpand')} · +${hidden.length}`,
               ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');

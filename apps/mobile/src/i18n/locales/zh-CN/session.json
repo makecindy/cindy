@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} 已关闭，请选择已开启的模型后再发送。",
+    "boundByokReselect": "所选模型或推理强度已不可用，请重新选择模型。",
+    "boundByokPluginSignIn": "请在运行此任务的电脑上打开 {{plugin}} 的插件设置，登录后重试。",
     "modelUnavailableReselect": "{{model}} 在这台电脑上已不可用，请重新选择模型后再发送。",
     "cancel": "取消",
     "stopRun": "停止",

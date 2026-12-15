@@ -211,6 +211,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   prepareShareAvailability: 'unbound',
   readZhipuCodingPlanAccountUsage: 'unbound',
   isRemoteProviderInvocationAllowed: 'unbound',
+  mobileBoundByok: 'unbound',
   readKimiCodingAccountUsage: 'unbound',
   readOpenCodeGoAccountUsage: 'unbound',
   executeTaskTags: 'service-gate',

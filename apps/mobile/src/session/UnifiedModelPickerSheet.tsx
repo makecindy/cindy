@@ -56,6 +56,7 @@ import {
   pluginEngineChoiceKey,
   pluginEngineFilterId,
   pluginEngineHostRoutedProviderId,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineModelRows,
   resolveHostRoutedPluginHarnessModelId,
   resolveMobilePluginEngineFavorite,
@@ -3542,24 +3543,26 @@ function UnifiedModelPickerSheetBody(
     : undefined;
   const matchedHostRoutedHarnesses =
     row && pluginEngineOptions && !row.remoteDevice
-      ? matchingHostRoutedPluginHarnesses(
-          pluginEngineOptions.engines,
-          row.entry,
-          null,
-          provider,
-        ).map((engine) => {
-          const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, row.entry.providerId);
-          const wireModelId = resolveHostRoutedPluginHarnessModelId(
-            engine,
-            row.entry,
-            row.config.agent,
-            row.config.modelId,
-          );
+      ? [
+          ...matchingHostRoutedPluginHarnesses(pluginEngineOptions.engines, row.entry, null, provider),
+          ...pluginEngineOptions.engines.filter((engine) => engine.boundByok
+            && pluginEngineHostProviderIdFromProviderId(engine.providerId) === row.entry.providerId
+            && engine.models.some((model) => model.id === row.config.modelId)),
+        ].map((engine) => {
+          const routedProviderId = engine.boundByok
+            ? engine.providerId
+            : pluginEngineHostRoutedProviderId(engine.key, row.entry.providerId);
+          const wireModelId = engine.boundByok
+            ? row.config.modelId
+            : resolveHostRoutedPluginHarnessModelId(engine, row.entry, row.config.agent, row.config.modelId);
+          const effort = engine.boundByok
+            ? resolvePluginEngineEffort(engine, wireModelId, undefined)
+            : row.config.effort;
           const selected =
             effectivePluginEngineOptions?.active?.providerId === routedProviderId
             && effectivePluginEngineOptions?.active?.modelId === wireModelId;
           return {
-            key: engine.key,
+            key: routedProviderId,
             name: engine.name,
             ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
             selected,
@@ -3568,7 +3571,7 @@ function UnifiedModelPickerSheetBody(
                 const applied = await pluginEngineOptions.onSelect({
                   providerId: routedProviderId,
                   modelId: wireModelId,
-                  ...(isPluginEngineEffort(row.config.effort) ? { effort: row.config.effort } : {}),
+                  ...(isPluginEngineEffort(effort) ? { effort } : {}),
                 });
                 if (!isCurrent()) return;
                 if (applied !== false) {

@@ -49,12 +49,13 @@ export function SettingsPageHeader({ title, titleId, description, action, adornm
   </div>;
 }
 
-export function SettingsSection({ title, titleId, count, description, action, caption, children, testId, headingLevel, variant, className, ...rest }: {
+export function SettingsSection({ title, titleId, count, description, action, caption, children, testId, headingLevel, variant, wrapHeader, className, ...rest }: {
   title?: ReactNode; count?: number; action?: ReactNode; caption?: ReactNode; children: ReactNode; testId?: string;
   description?: ReactNode;
   titleId?: string;
   headingLevel?: 2 | 3;
   variant?: 'page';
+  wrapHeader?: boolean;
 } & Omit<HTMLAttributes<HTMLElement>, 'title' | 'children'>) {
   const drawer = useContext(DrawerScope);
   const underPage = useContext(PageScope);
@@ -68,15 +69,19 @@ export function SettingsSection({ title, titleId, count, description, action, ca
       </section>
     </PageScope.Provider>;
   }
+  const headingDescription = description && <p className={cn('text-12 leading-[1.45] text-[var(--settings-section-desc)]',
+    wrapHeader && 'basis-full')}>{description}</p>;
   return <section {...rest} className={cn('flex min-w-0 flex-col', !drawer && 'gap-3.5', className)} data-testid={testId}>
-    {(title || action) && <div className={cn('flex items-center justify-between gap-3', (drawer || action) && 'min-h-6', drawer && 'mb-2')}>
+    {(title || action) && <div className={cn('flex items-center justify-between gap-x-3', wrapHeader ? 'flex-wrap gap-y-1' : 'gap-y-3',
+      (drawer || action) && 'min-h-6', drawer && 'mb-2')}>
       <div className="flex min-w-0 flex-col gap-1">
         <Heading id={titleId} className={cn('min-w-0', drawer ? 'text-13 font-medium leading-[1.38] text-[var(--text-secondary)]' : SETTINGS_SECTION_TITLE_CLASS)}>
           {title}{count !== undefined && <span className="ml-1.5 font-normal tabular-nums text-[var(--text-tertiary)]">{count}</span>}
         </Heading>
-        {description && <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">{description}</p>}
+        {!wrapHeader && headingDescription}
       </div>
       {action}
+      {wrapHeader && headingDescription}
     </div>}
     {children}
     {caption && <p className={cn(drawer && 'mt-2', SETTINGS_HINT)}>{caption}</p>}

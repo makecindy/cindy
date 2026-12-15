@@ -277,7 +277,7 @@ export function createTurnExecutor(deps) {
     if (kind === 'end') {
       if (git.ended) return;
       git.ended = true;
-      void snapshot?.onTurnEnd(sessionId);
+      void snapshot?.onTurnEnd(sessionId, turn.session, turn.generation);
     } else if (kind === 'abort' || kind === 'discard') {
       if (git.ended) return;
       if (kind === 'discard') git.ended = true;

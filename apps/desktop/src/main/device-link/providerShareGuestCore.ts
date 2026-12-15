@@ -33,7 +33,6 @@ const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
 
 type Region = 'cn' | 'global';
-type ConsentSkipFailure = 'not-current' | 'retained' | 'share-not-found' | 'status-paused' | 'member-mismatch';
 
 export interface ProviderShareGuestEvents {
   catalogChanged?(agentDeviceId: string): void;
@@ -88,9 +87,8 @@ export interface ProviderShareGuestPorts {
   onAuthorityObservation: typeof onProviderShareAuthorityObservation;
   crossRegion: ProviderShareGuestCrossRegion;
   prefs: {
-    captureRemoval(shareId: string): () => Promise<void>;
     isCredentialConsentSkipped(shareId: string, mode?: 'diagnostic'): boolean;
-    prune(present: ReadonlySet<string>, confirmedRegions: readonly Region[]): Promise<void> | void;
+    retryRemovals(): Promise<void> | void;
   };
   invalidateMetadata(target: string, options?: { keepDenialNotifications: true }): void;
   resetStandbyBackoff(options: { shareId: string }): void;
@@ -104,7 +102,7 @@ export interface ProviderShareGuestSession {
   refreshMembership(): Promise<void>;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   shareOfMember(memberId: string): string | null;
-  noteLeft(shareId: string | null, memberId: string): void;
+  noteLeft(shareId: string, memberId: string): void;
   dropMember(memberId: string): Promise<void> | void;
 }
 
@@ -190,20 +188,19 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   let leftMemberSequence = 0;
   type DepartureReceipts = { ids: Set<string>; revision: number };
   const pendingDepartures = new Map<string, DepartureReceipts>();
-  const consentDiagnostics = new Map<string, { reason: ConsentSkipFailure; at: number }>();
+  const consentDiagnostics = new Map<string, number>();
 
-  function declineCredentialConsentSkip(shareId: string, reason: ConsentSkipFailure): false {
+  function declineAfterExplicitLeave(shareId: string): false {
     const at = performance.now();
-    const previous = consentDiagnostics.get(shareId);
-    if (previous?.reason === reason && at - previous.at < CONSENT_DIAGNOSTIC_INTERVAL_MS) return false;
+    if (at - (consentDiagnostics.get(shareId) ?? -Infinity) < CONSENT_DIAGNOSTIC_INTERVAL_MS) return false;
     if (!ports.prefs.isCredentialConsentSkipped(shareId, 'diagnostic')) return false;
     consentDiagnostics.delete(shareId);
     if (consentDiagnostics.size >= MAX_CONSENT_DIAGNOSTICS) {
       const oldest = consentDiagnostics.keys().next().value;
       if (oldest !== undefined) consentDiagnostics.delete(oldest);
     }
-    consentDiagnostics.set(shareId, { reason, at });
-    log.info('shared provider credential consent skip declined', { shareRef: shareId.slice(0, 8), reason });
+    consentDiagnostics.set(shareId, at);
+    log.info('shared provider credential consent skip declined', { shareRef: shareId.slice(0, 8), reason: 'explicitly-left' });
     return false;
   }
 
@@ -248,10 +245,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function membershipConfirmedRegions(rt: Runtime): Region[] {
     return [...(rt.listConfirmed ? [ports.authRealm()] : []),
       ...cross.membershipConfirmedRegions()];
-  }
-
-  function trustCleanupConfirmedRegions(rt: Runtime): Region[] {
-    return rt.listConfirmed ? membershipConfirmedRegions(rt) : [];
   }
 
   function isShareLocallyUnavailable(rt: Runtime, shareId: string): boolean {
@@ -312,14 +305,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     const unavailable = unavailableShareIds(rt);
     for (const share of received) {
       if (unavailable.has(share.shareId)) continue;
-      const previous = rt.knownMembers.get(share.shareId);
-      if (previous && previous !== share.memberId) {
-        void ports.prefs.captureRemoval(share.shareId)().catch(() => undefined);
-      }
       rt.knownMembers.set(share.shareId, share.memberId);
     }
     const notified = JSON.stringify([fingerprint, confirmedRegions(rt), cross.isReceivedComplete(), [...unavailable]]);
-    const pruning = ports.prefs.prune(new Set(received.map(share => share.shareId)), trustCleanupConfirmedRegions(rt));
+    const retry = ports.prefs.retryRemovals();
     const notify = () => {
       if (!current(rt)) return;
       const changed = notified !== notifiedFingerprint;
@@ -335,7 +324,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       }
     };
     notify();
-    return pruning;
+    return retry;
   }
 
   const peerRestartListeners = new Set<(event: ProviderSharePeerRestartEvent) => void>();
@@ -635,9 +624,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       active: () => runtime === rt && !rt.stopped,
       refreshMembership: () => refreshReceivedSharesAfterCurrent('already-member', rt),
       settled: (state, preview) => rt.events.settled(state, preview),
-      shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
+      shareOfMember: memberId => allReceived(rt).find(share => share.memberId === memberId)?.shareId
+        ?? [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
-        if (shareId) rt.leftShareIds.add(shareId);
+        rt.leftShareIds.add(shareId);
         const ids = pendingDepartures.get(rt.departureScope)?.ids ?? new Set<string>();
         ids.add(memberId);
         pendingDepartures.set(rt.departureScope, { ids, revision: ++leftMemberSequence });
@@ -710,13 +700,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
       const rt = runtime;
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
-      if (shareId === null) return false;
-      if (!rt || !current(rt)) return declineCredentialConsentSkip(shareId, 'not-current');
-      if (rt.retained.has(shareId)) return declineCredentialConsentSkip(shareId, 'retained');
-      const share = findReceivedShare(shareId);
-      if (!share) return declineCredentialConsentSkip(shareId, 'share-not-found');
-      if (share.status !== 'active') return declineCredentialConsentSkip(shareId, 'status-paused');
-      if (rt.knownMembers.get(shareId) !== share.memberId) return declineCredentialConsentSkip(shareId, 'member-mismatch');
+      if (shareId === null || !ports.isAuthenticated() || ports.isBoundaryPending() ||
+        !ports.ownerPushStamp().dataOwnerId) return false;
+      if (rt && current(rt) && rt.leftShareIds.has(shareId)) return declineAfterExplicitLeave(shareId);
       if (!ports.prefs.isCredentialConsentSkipped(shareId)) return false;
       consentDiagnostics.delete(shareId);
       return true;

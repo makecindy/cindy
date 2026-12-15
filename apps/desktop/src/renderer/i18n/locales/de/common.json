@@ -432,6 +432,7 @@
     "joinedTab": "Meine Beitritte",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "ownedLoadFailed": "Laden nicht möglich",
+    "statusUnconfirmed": "Der Freigabestatus lässt sich gerade nicht bestätigen. Bitte erneut laden.",
     "loadingOwned": "Wird geladen…",
     "retryAction": "Neu laden",
     "invitationCopyFailed": "Einladungslink konnte nicht kopiert werden. Versuche es erneut.",
@@ -15500,6 +15501,41 @@
           "always": "Immer"
         }
       },
+      "plugin": {
+        "disabled": "Plugin deaktiviert",
+        "uninstalled": "Plugin deinstalliert",
+        "settings": "Plugin-Einstellungen",
+        "find": "Plugin suchen",
+        "removeDescription": "Dadurch wird das Plugin von {{name}} getrennt. Der Gesprächsverlauf bleibt erhalten.",
+        "platforms": "Plugin-Plattformen",
+        "privateChatConfigured": "Zugriff im Privatchat aktiviert",
+        "privateChatUnconfigured": "Zugriff im Privatchat aus",
+        "bind": {
+          "action": "Verbinden",
+          "title": "{{platform}} mit {{name}} verbinden?",
+          "description": "Nach dem Verbinden kann das Plugin Nachrichten an {{name}} weiterleiten und im ursprünglichen Chat antworten.",
+          "privateAccess": "Optional. Gib nur die Daten deines eigenen Privatchats ein. So kann {{name}} dort persönliche Erinnerungen und Funktionen auf diesem Gerät nutzen. Andere Privatchats und Gruppenchats bleiben eingeschränkt.",
+          "senderLabel": "Deine Konto-ID",
+          "senderPlaceholder": "Konto-ID aus den Plugin-Einstellungen",
+          "routeLabel": "Privatchat-ID",
+          "routePlaceholder": "Privatchat-ID aus den Plugin-Einstellungen kopieren",
+          "pairRequired": "Fülle beide Felder aus oder lasse beide leer.",
+          "invalid": "Prüfe das Format der Konto-ID und der Privatchat-ID.",
+          "failed": "{{platform}} konnte nicht verbunden werden.",
+          "unavailable": "Dieses Plugin kann nicht mehr verbunden werden.",
+          "openSettings": "Plugin-Einstellungen öffnen",
+          "candidatesLabel": "Direktchat zur Freigabe auswählen",
+          "noPrivateAccess": "Keinen Privatchat freigeben",
+          "manualToggle": "Manuell eingeben",
+          "hideManualToggle": "Manuelle Felder ausblenden"
+        },
+        "edit": {
+          "title": "Verbindung mit {{platform}} bearbeiten",
+          "description": "Lass beide Felder leer, um den Zugriff im Privatchat zu deaktivieren.",
+          "action": "Speichern",
+          "failed": "Die Einstellungen für {{platform}} konnten nicht gespeichert werden."
+        }
+      },
       "lanes": {
         "title": "{{platform}}-Aufgaben",
         "expand": "{{platform}}-Aufgaben aufklappen",
@@ -15974,6 +16010,7 @@
         "remoteUnsupported": "{{device}} benötigt eine neuere Cindy-Version zum Kopieren von Konfigurationen.",
         "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
+        "remoteMainTaskUnavailable": "Die Hauptaufgabe des ausgewählten Freundes ist nicht verfügbar. Öffne {{target}} auf {{device}} und versuche es erneut.",
         "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
         "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
@@ -24376,6 +24413,8 @@
       "plannerTitle": "Neue Aufgabe · Team zusammenstellen",
       "lead": "Lead",
       "writeToLead": "Erste Nachricht schreiben",
+      "cancelTeam": "Team verwerfen und zur Nachricht zurückkehren",
+      "reviewChanges": "Bestätige die Teamänderungen vor dem Senden.",
       "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
       "members": "Mitglieder im Team: {{names}}",
       "sendAndEnable": "Senden und Zusammenarbeit starten",
@@ -24501,6 +24540,7 @@
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
         "blank": "Leeres Team",
+        "restoreDraft": "Vorherigen Entwurf wiederherstellen",
         "modified": "Ungespeichert",
         "adjustedForThisRun": "Nur dieses Mal",
         "restore": "Gespeichertes Team wiederherstellen",
@@ -25358,7 +25398,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Aktuelles Abo",
@@ -27650,6 +27691,10 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Aufgaben an die neuen Einstellungen anpassen",
+      "activityWindow": "Verwendet in den letzten",
+      "activityDays_other": "{{count}} Tage",
+      "activityDays_one": "{{count}} Tag",
       "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
@@ -27860,7 +27905,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
@@ -27877,6 +27922,7 @@
       "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "sourceOffAlignmentHint": "Neue Aufgaben überspringen diese Quelle. Bestehende Aufgaben bleiben bis zur Angleichung, solange die Quelle verfügbar ist.",
+      "sourceOffAlignmentManualHint": "Neue Aufgaben überspringen diese Quelle. Solange sie verfügbar ist, nutzen bisherige Aufgaben sie weiter, bis du die Angleichung anwendest.",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
       "try": {

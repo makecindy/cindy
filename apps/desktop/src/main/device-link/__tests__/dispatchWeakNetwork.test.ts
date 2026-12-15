@@ -1,4 +1,9 @@
-import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import type { CatalogModel, Provider } from '@cindy/model-providers';
+import * as activeCatalog from '../../maker-host/active-catalog.js';
+import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
+import * as byokCredentials from '../../model-access/byokCredentials.js';
+import { setControllerPlatform } from '../controllerPlatform.js';
+import { MOBILE_BOUND_BYOK_PICKER_CAPABILITY, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, routeSessionPeers, type SessionLane } from '@cindy/agent-net';
 import { projectScheduleEvent, type NormalizedSchedulerEvent } from '@cindy/maker-shared/schedule-events';
 import { LatestStatePushStage } from '../latestStatePushStage';
@@ -3341,5 +3346,88 @@ it('shares socket pressure across devices but waits only for the target deviceâ€
     unwire();
     invokeRegistry.reset();
     vi.unstubAllEnvs();
+  }
+});
+
+
+it('negotiates installed enterprise plugin models only with a current same-account phone and rechecks creation', async () => {
+  const providerId = 'byok-enterprise-fixture';
+  const engineKey = 'demo-plugin:demo-engine';
+  const model: CatalogModel = { id: 'enterprise-instruct', name: 'Enterprise Instruct', contextWindow: 100_000, efforts: ['low', 'high'], defaultEffort: 'high',
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' as const } };
+  const provider = {
+    id: providerId, name: 'Organization Provider', source: 'organization', access: { kind: 'managed' },
+    agents: [], auth: { method: 'apiKey' }, routing: {}, models: {}, byokPluginModels: [model],
+  } satisfies Provider;
+  let bound = true;
+  const catalog = activeCatalog.getActiveCatalog();
+  vi.spyOn(activeCatalog, 'getActiveCatalog').mockImplementation(() => ({
+    ...catalog, providers: [provider],
+  }));
+  vi.spyOn(byokCredentials, 'readReadyByokOrganization').mockReturnValue('test-organization');
+  vi.spyOn(pluginEngines, 'listPluginEngineViews').mockImplementation(() => [{
+    key: engineKey, providerId: `acp-plugin:${engineKey}`, name: 'Demo Engine', ghostId: 'demo-plugin', harnessId: 'demo-engine',
+    availability: { state: 'available' }, models: [], byokModelRelay: true,
+    hostModelRouting: { providers: ['byok'], protocols: ['anthropic-messages'] },
+    boundByokModels: { [providerId]: bound ? [model.id] : [] },
+    permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default',
+  }]);
+  const capabilities = [MOBILE_BOUND_BYOK_PICKER_CAPABILITY];
+  const client = mkClient();
+  const create = vi.fn((_event: unknown, payload: unknown) => payload);
+  invokeRegistry.register('maker:provider:list', () => ({ providers: [provider] }));
+  invokeRegistry.register('maker:session:create-and-enqueue', create);
+  __testing.setActiveClient(client as never);
+  let seq = 0;
+  const invoke = async (peer: string, channel: string, ...args: unknown[]) => {
+    await __testing.handleInvoke(client as never, peer, `byok-${++seq}`, { channel, args });
+    return client.sendInvokeResult.mock.lastCall?.[2];
+  };
+  const connect = (peer: string, platform: string, supported: string[]) => {
+    setControllerPlatform(peer, platform);
+    __testing.handleLinkOpen(client as never, peer, `open-${peer}`, {
+      controllerName: peer, appVersion: '1', protocolVersion: PROTOCOL_VERSION, capabilities: supported,
+    });
+  };
+  try {
+    connect('new-phone', 'ios', capabilities);
+    connect('old-phone', 'ios', []);
+    connect('desktop', 'darwin', capabilities);
+    const scoped = sharedTaskGuestPeer('task', 'fixture', 'guest-mobile');
+    sharedTask.refresh.mockResolvedValue(undefined);
+    sharedTask.capture.mockReturnValue({ author: { displayName: 'Guest' }, isCurrent: () => true });
+    connect(scoped, 'ios', [SHARED_TASK_CAPABILITY, ...capabilities]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(scoped, `open-${scoped}`, expect.anything());
+    const routeProviderId = `acp-plugin:${engineKey}@${providerId}`;
+    await expect(invoke('new-phone', 'maker:provider:list', { capabilities })).resolves.toMatchObject({
+      ok: true, result: { mobileBoundByok: { version: 1, routes: [{
+        providerId, modelId: model.id, modelName: model.name, routeProviderId, engineName: 'Demo Engine',
+        efforts: ['low', 'high'], defaultEffort: 'high', pluginOwnLogin: true,
+      }] } },
+    });
+    expect((await invoke('old-phone', 'maker:provider:list', { capabilities: [] })).result).not.toHaveProperty('mobileBoundByok');
+    expect((await invoke('desktop', 'maker:provider:list', { capabilities })).result).not.toHaveProperty('mobileBoundByok');
+    expect(await invoke(scoped, 'maker:provider:list', { capabilities })).not.toHaveProperty('result.mobileBoundByok');
+
+    const request = { agentKind: 'acp', model: model.id, providerId: routeProviderId };
+    const createChannel = 'maker:session:create-and-enqueue';
+    await expect(invoke('old-phone', createChannel, request)).resolves.toMatchObject({ ok: false });
+    await expect(invoke(scoped, createChannel, request)).resolves.toMatchObject({ ok: false });
+    await expect(invoke('new-phone', createChannel, { ...request, agentDeviceId: 'other-computer' }))
+      .resolves.toMatchObject({ ok: false });
+    await expect(invoke('new-phone', createChannel, { ...request, effort: 'max' })).resolves.toMatchObject({ ok: false });
+    expect(create).not.toHaveBeenCalled();
+
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: true, result: { providerId: routeProviderId, model: model.id, effort: 'high' },
+    });
+    bound = false;
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },
+    });
+    expect(create).toHaveBeenCalledOnce();
+  } finally {
+    invokeRegistry.reset();
   }
 });
