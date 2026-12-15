@@ -155,16 +155,23 @@ export function ProjectSettingsSheet({
     !create && !!directory && (snapshot?.settingsVersion ?? 0) >= 4,
   );
   const defaultName = projectDirectoryName(directory);
-  const [name, setName] = useState(title);
+  const [draft, setDraft] = useState<{
+    name: string;
+    repositoryUrl: string;
+    source: "local" | "repository";
+  }>({ name: title, repositoryUrl: "", source: "local" });
+  const { name, repositoryUrl, source } = draft;
+  const latestDraft = useRef(draft);
+  const updateDraft = (patch: Partial<typeof draft>) => {
+    latestDraft.current = { ...latestDraft.current, ...patch };
+    setDraft(latestDraft.current);
+  };
   const nameEdited = useRef(!!title.trim());
-  const [repositoryUrl, setRepositoryUrl] = useState("");
   const [shallowClone, setShallowClone] = useState(false);
-  const [source, setSource] = useState<"local" | "repository">("local");
   const repositoryExpanded = source === "repository";
   const chooseSource = (next: "local" | "repository") => {
-    if (next === source) return;
-    setSource(next);
-    setRepositoryUrl("");
+    if (next === latestDraft.current.source) return;
+    updateDraft({ source: next, repositoryUrl: "" });
     setShallowClone(false);
     setDirectory("");
     setDirectories([]);
@@ -173,8 +180,6 @@ export function ProjectSettingsSheet({
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
   const supportsAsyncImport =
     create && (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT;
-  const useAsyncRepositoryImport =
-    supportsAsyncImport && repositoryExpanded && !!repositoryUrl.trim();
   const automaticDirectory = repositoryCreation && !directory;
   const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
   const formEpoch = useRef(0);
@@ -190,12 +195,16 @@ export function ProjectSettingsSheet({
       )
     : directory;
   const changeRepository = (value: string) => {
+    const { name, repositoryUrl } = latestDraft.current;
     const previous = parseProjectRepository(repositoryUrl);
     const next = parseProjectRepository(value);
-    setRepositoryUrl(value);
+    updateDraft({
+      repositoryUrl: value,
+      name: next && (!name.trim() || name === previous?.name)
+        ? next.name.slice(0, 80)
+        : name,
+    });
     setError(null);
-    if (next && (!name.trim() || name === previous?.name))
-      setName(next.name.slice(0, 80));
   };
   const changeName = (value: string) => {
     nameEdited.current = !!value.trim();
@@ -203,11 +212,10 @@ export function ProjectSettingsSheet({
     const repository =
       repositoryCreation && address ? parseProjectRepository(value) : null;
     if (repository) {
-      if (source !== "repository") chooseSource("repository");
+      chooseSource("repository");
       setError(null);
-      setRepositoryUrl(value.trim());
-      setName(repository.name.slice(0, 80));
-    } else setName(value.slice(0, 80));
+      updateDraft({ repositoryUrl: value.trim(), name: repository.name.slice(0, 80) });
+    } else updateDraft({ name: value.slice(0, 80) });
   };
 
   const [directories, setDirectories] = useState<readonly ProjectDirectory[]>(
@@ -238,7 +246,7 @@ export function ProjectSettingsSheet({
             comparison,
         )?.alias ?? title;
       setInitial({ name: savedName, icon: value });
-      setName(savedName);
+      updateDraft({ name: savedName });
       setIcon(value);
       const roots = resolveProjectDirectories(snapshot, projectKey) ?? [];
       setDirectories(roots);
@@ -269,12 +277,8 @@ export function ProjectSettingsSheet({
     const savedDirectories =
       resolveProjectDirectories(snapshot, projectKey) ?? [];
     const savedMuted = resolveProjectNotificationsMuted(snapshot, projectKey);
-    if (directory) {
-      setName((current) =>
-        !current.trim() || !nameEdited.current
-          ? savedName || projectDirectoryName(directory).slice(0, 80)
-          : current,
-      );
+    if (directory && (!latestDraft.current.name.trim() || !nameEdited.current)) {
+      updateDraft({ name: savedName || projectDirectoryName(directory).slice(0, 80) });
     }
     setIcon((current) => (current === initial.icon ? savedIcon : current));
     setDirectories((current) =>
@@ -367,8 +371,10 @@ export function ProjectSettingsSheet({
     if (conflict?.existingKind === "directory") setDirectory(conflict.requestedPath);
   };
   const save = async (createNumbered = false) => {
+    const { name, repositoryUrl } = repositoryExpanded ? latestDraft.current : draft;
     if (
       lock.current ||
+      latestDraft.current.source !== source ||
       !available ||
       !dirty ||
       (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim()) ||
@@ -415,6 +421,7 @@ export function ProjectSettingsSheet({
       value.directories = directories;
     const isRepositoryImport =
       create && repositoryExpanded && Boolean(repositoryUrl.trim());
+    const useAsyncRepositoryImport = supportsAsyncImport && isRepositoryImport;
     try {
       if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
         const epoch = formEpoch.current;
@@ -827,7 +834,7 @@ export function ProjectSettingsSheet({
                   )}
                   {busy && repositoryUrl && (
                     <Text style={[styles.note, noteColor]}>
-                      {label(useAsyncRepositoryImport ? "startingClone" : "cloning")}
+                      {label(supportsAsyncImport ? "startingClone" : "cloning")}
                     </Text>
                   )}
                 </View>
