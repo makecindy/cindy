@@ -19,6 +19,9 @@ import {
   getSessionRuntimeControlSnapshot,
   type SessionRuntimeProfile,
 } from '../sessionRuntimeControl';
+import { projectAcpRuntimeProfiles } from '../localSessionRuntimeReader';
+import { readAcpSessionRuntimeProfiles } from '../sessionRuntimeSelectionLanding';
+import * as sessionDispatchSnapshot from '../../localDb/sessionDispatchSnapshot';
 
 function setup(running = false) {
   let generation = 4;
@@ -1014,5 +1017,143 @@ describe('runtime harness selection', () => {
       model: 'gemini-4-neon',
     }));
     clearAllSessionRuntimeControlStates();
+  });
+
+  it('preserves host-routed ACP provider IDs from the real profile reader during device-only switches', async () => {
+    clearAllSessionRuntimeControlStates();
+    const pending = createPendingAgentSwitchRegistry();
+    const byokProviderId = 'acp-plugin:sample:engine@byok-example';
+    const sessionRow = {
+      id: 'acp-byok-s1',
+      source: 'desktop',
+      agentKind: 'acp',
+      agentDeviceId: 'offline-mini',
+      model: 'grok-4',
+      providerId: byokProviderId,
+      effort: 'high',
+      permissionMode: 'ask',
+      status: 'active',
+      remoteHostId: null,
+      orcaRole: null,
+      sdkSessionId: 'native-acp-byok-1',
+    };
+    const rowSpy = vi.spyOn(sessionDispatchSnapshot, 'getSessionRowSnapshotStrict')
+      .mockImplementation(async (id) => (id === 'acp-byok-s1' ? sessionRow as never : null));
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      permissionMode: 'ask',
+      engineName: 'Sample BYOK',
+    }));
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      permissionMode: 'ask',
+      engineName: 'Sample BYOK',
+    }));
+    const switchDeps = {
+      getSessionRow: vi.fn(async (id: string) => (id === 'acp-byok-s1' ? sessionRow : null)),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      admitPluginEngineTarget,
+      admitRemotePluginEngineTarget,
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [] as never) }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => undefined) },
+        updateScheduledPreference: vi.fn(async () => true),
+      }),
+      readSessionRuntimeProfiles: vi.fn(async () => null),
+      readAcpSessionRuntimeProfiles: (id) => readAcpSessionRuntimeProfiles(id, () => undefined, pending.get(id)),
+      readUsableAgentDeviceProviders: vi.fn(async () => [] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+
+    try {
+      const movedRemote = await writer({
+        targetSessionId: 'acp-byok-s1',
+        expectedGeneration: 0,
+        patch: { agentDeviceId: 'studio-mac' },
+      });
+      expect(movedRemote).toMatchObject({
+        ok: true,
+        status: 'deferred',
+        effectiveBoundary: 'next_send',
+        effectiveProfile: {
+          agentKind: 'acp',
+          agentDeviceId: 'offline-mini',
+          providerId: byokProviderId,
+          model: 'grok-4',
+          effort: 'high',
+          fastMode: false,
+        },
+        pendingMutation: {
+          source: 'agent',
+          profile: {
+            agentKind: 'acp',
+            agentDeviceId: 'studio-mac',
+            providerId: byokProviderId,
+            model: 'grok-4',
+            effort: 'high',
+            fastMode: false,
+          },
+        },
+      });
+      expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', {
+        providerId: byokProviderId,
+        model: 'grok-4',
+        effort: 'high',
+      });
+
+      const movedLocal = await writer({
+        targetSessionId: 'acp-byok-s1',
+        expectedGeneration: 0,
+        patch: { agentDeviceId: 'self-mac' },
+      });
+      expect(movedLocal).toMatchObject({
+        ok: true,
+        status: 'deferred',
+        effectiveBoundary: 'next_send',
+        pendingMutation: {
+          source: 'agent',
+          profile: {
+            agentKind: 'acp',
+            agentDeviceId: null,
+            providerId: byokProviderId,
+            model: 'grok-4',
+            effort: 'high',
+            fastMode: false,
+          },
+        },
+      });
+      expect(admitPluginEngineTarget).toHaveBeenCalledWith({
+        providerId: byokProviderId,
+        model: 'grok-4',
+        effort: 'high',
+      });
+
+      for (const malformed of [
+        'invalid private value',
+        'acp-plugin:sample:engine@',
+        'acp-plugin:sample:engine~abcd1234@byok-example',
+      ]) {
+        expect(projectAcpRuntimeProfiles({ model: 'grok-4', providerId: malformed }).effective.providerId).toBeNull();
+      }
+    } finally {
+      rowSpy.mockRestore();
+      clearAllSessionRuntimeControlStates();
+    }
   });
 });
