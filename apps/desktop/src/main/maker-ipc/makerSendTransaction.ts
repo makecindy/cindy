@@ -1406,11 +1406,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
       const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
       const localInput = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
-        !isAutoResume && !isSharedTask && !requestedSendOpts.directSessionRecovery &&
+        !isAutoResume && !sharedTaskGuestTurn && !requestedSendOpts.directSessionRecovery &&
         !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
         (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
         requestedSendOpts.persistUserMessage?.delivery !== 'steer';
-      const freshInputClientId = localInput && !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
+      const freshInputClientId = localInput && !isSharedTask && !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
         ? clientId : undefined;
       const receipt = requestedSendOpts.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
       const manualContinuation = localInput && isContinueAfterErrorPrompt && !scheduled && !hasImages &&

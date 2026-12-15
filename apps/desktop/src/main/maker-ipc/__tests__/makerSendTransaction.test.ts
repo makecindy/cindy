@@ -9292,6 +9292,44 @@ describe('inline media continuation', () => {
     expect(pending).toBeNull();
   });
 
+  it.each(['owner', 'guest', 'device', 'mobile', 'ordinary'] as const)(
+    'allows only the local owner to request manual recovery on an active shared task (%s)', async scenario => {
+      const shared = await import('../../device-link/sharedTaskDispatch.js');
+      const lanes = await import('../../im/shared/channelSessionLanes.js');
+      const sessionId = 'active-shared-media';
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-media-'));
+      const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+      const active = vi.spyOn(shared, 'isSessionSharedTaskActive').mockImplementation(id => id === sessionId);
+      const prepareUnhealthySession = vi.fn(async () => {
+        expect(lanes.isSharedChannelSession(sessionId)).toBe(true);
+        return false;
+      });
+      const { deps } = createDeps({ prepareUnhealthySession }, createSession({ id: sessionId, agentKind: 'acp' }));
+      const content = scenario === 'ordinary' ? 'next question' : CONTINUE_AFTER_ERROR_PROMPT;
+      try {
+        await createMakerSendTransaction(deps).sendToAgentAccepted(sessionId, content, undefined, {
+          fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+          persistUserMessage: scenario === 'ordinary' ? { clientId: 'ordinary', content } : {
+            ...trigger,
+            ...(scenario === 'guest' ? {
+              sharedTaskAuthor: { memberId: 'm1', displayName: 'Guest', accountId: 'guest', sharedTaskId: 'shared', sessionId },
+            } : {}),
+          },
+        });
+        if (scenario === 'owner') {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, true);
+        } else {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined);
+        }
+      } finally {
+        active.mockRestore();
+        ownerPath.mockRestore();
+        lanes.forgetNotedChannelSessionsForTest();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['automatic', 'device', 'mobile', 'unmarked', 'schedule', 'app exit'] as const)(
     'does not mark %s as a manual desktop error continuation', async scenario => {
       const prepareUnhealthySession = vi.fn(async () => false);
