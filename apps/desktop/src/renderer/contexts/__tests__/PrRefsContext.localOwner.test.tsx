@@ -2485,7 +2485,7 @@ it('applies a remote push whose observedAt is older than a poll-cached status an
   }
 });
 
-it('does not re-poll local sessions with empty PR refs on periodic ticks or focus until pushed', async () => {
+it('uses one shared probe to restart backfill when all local sessions cached empty PR refs', async () => {
   vi.useFakeTimers();
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
@@ -2543,14 +2543,21 @@ it('does not re-poll local sessions with empty PR refs on periodic ticks or focu
     });
     expect(listPrRefs).toHaveBeenCalledTimes(2);
 
-    pushed = true;
     await act(async () => {
-      onRefsChanged?.({ sessionId: 'empty-local-1' });
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 3);
+      window.dispatchEvent(new Event('focus'));
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(listPrRefs).toHaveBeenCalledTimes(3);
-    expect(screen.getByTestId('refs-empty-local-1').textContent).toBe('1');
-    expect(screen.getByTestId('refs-empty-local-2').textContent).toBe('0');
+
+    pushed = true;
+    await act(async () => {
+      onRefsChanged?.({ sessionId: 'empty-local-2' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listPrRefs).toHaveBeenCalledTimes(4);
+    expect(screen.getByTestId('refs-empty-local-1').textContent).toBe('0');
+    expect(screen.getByTestId('refs-empty-local-2').textContent).toBe('1');
   } finally {
     unmount();
     focus.mockRestore();
