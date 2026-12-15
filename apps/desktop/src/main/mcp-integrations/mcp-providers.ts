@@ -737,6 +737,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   };
 
   const sessionShare = createDesktopSessionShareCallbacks();
+  const hasAccountScopedInput = (sessionId: string, lane: ReturnType<typeof readChannelToolScope>): boolean =>
+    !isSharedGuestTurnActive(sessionId) && (lane?.requesterIsOwner ?? isActiveInputAccountScoped(sessionId));
   const sharedTaskCallerAccess: SharedTaskCallerAccess = {
     caller: context => {
       const sessionId = context.sessionId ?? '';
@@ -747,7 +749,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         key: JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientSnapshot()?.clientEpoch, input.key, input.boundary,
           lane?.channel, lane?.botId, lane?.chatId, lane?.inputClientId,
           session?.stablePermissionModeState, session?.stablePlanModeState]),
-        accountScoped: !isSharedGuestTurnActive(sessionId) && (lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId)),
+        accountScoped: hasAccountScopedInput(sessionId, lane),
         current: !isAppSessionBoundaryPending() && !!tryGetDbClient() &&
           !!context.sessionInstanceId && session?.instanceId === context.sessionInstanceId &&
           input.permission?.isCurrent?.() === true,
@@ -2700,12 +2702,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               return botId && runtime?.isLocalOnly(botId) ? null : runtime;
             },
             isCallerBlocked: (callerSessionId) => {
-              if (isSessionSharedTaskActive(callerSessionId) || isSharedGuestTurnActive(callerSessionId)) return true;
+              if (isSessionSharedTaskActive(callerSessionId)) return true;
               const lane = readChannelToolScope({
                 sessionId: callerSessionId,
                 sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
               });
-              return lane?.requesterIsOwner === false;
+              return !hasAccountScopedInput(callerSessionId, lane);
             },
             authorizeGroupOwner: (callerSessionId, botId) => authorizeGroupTool(callerSessionId, botId, 'owner-action'),
           },
