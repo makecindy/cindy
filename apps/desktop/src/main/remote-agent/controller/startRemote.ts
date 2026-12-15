@@ -64,6 +64,7 @@ import {
   describeStartupMcpError,
   normalizedStartupMcpError,
   startupMcpErrorMessage,
+  startupMcpFailureFields,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
@@ -293,7 +294,7 @@ export function shadowAliases(
   for (;;) {
     const nextShadow = parentOf(shadow);
     const nextReal = realPath.dirname(real);
-    if (!nextShadow || nextReal === real || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
+    if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
     shadow = nextShadow;
     real = nextReal;
     aliases.push({ from: shadow, to: real });
@@ -339,7 +340,19 @@ export function credentialConfirmation(
 }
 
 export function approvalConfirmation(action: ExecutorAction): LocalConfirmation {
-  return confirmationFor(action, { metadata: { permissionScope: 'once' } });
+  return confirmationFor(action, {
+    metadata: { permissionScope: 'once' },
+  });
+}
+
+export function catastrophicDeleteConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
+  return confirmationFor(action, {
+    description,
+    metadata: {
+      permissionScope: 'once',
+      hostOwnedConfirmation: 'catastrophic_delete',
+    },
+  });
 }
 
 function confirmationFor(
@@ -591,7 +604,7 @@ async function prepareAndStartRemoteAgentSession(
       ? { readTaskMedia: (url, mediaSignal) => deps.readTaskMedia!(opts.sessionId!, url, mediaSignal) }
       : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-    confirm: async (action, signal, credential) => {
+    confirm: async (action, signal, credential, catastrophic) => {
       if (credentialConsent && credential) {
         const trustInfo = credentialConsent.trustInfo?.() ?? null;
         const description = typeof credentialConsent.description === 'function'
@@ -604,6 +617,15 @@ async function prepareAndStartRemoteAgentSession(
             trustInfo && credentialConsent.trust
               ? { info: trustInfo, onTrustShare: credentialConsent.trust }
               : undefined,
+          ),
+          signal,
+        ) ?? false;
+      }
+      if (catastrophic) {
+        return controller?.confirm(
+          catastrophicDeleteConfirmation(
+            action,
+            `Dangerous recursive delete targets protected path "${catastrophic.resolvedPath}" on this computer. Confirm before running.`,
           ),
           signal,
         ) ?? false;
@@ -893,7 +915,7 @@ async function prepareAndStartRemoteAgentSession(
       managedAliasFroms = managed;
       const shadow = projection.shadowDir.replace(/[\\/]+$/, '');
       managedSkillOverlays = personalRoots.filter((root) => root.managed).map((root) => ({ agentDir: `${shadow}/${root.relative}`, localDir: root.local }));
-      workspace.setVirtualRoot(virtualRoot);
+      workspace.setVirtualRoot(virtualRoot, projection.previousMirrorRoots);
       if (virtualRoot && attachmentRoots) {
         const native = /^[A-Za-z]:|^\\\\/.test(virtualRoot) ? path.win32 : path.posix;
         workspace.addAliases(Object.entries(attachmentRoots).map(([name, to]) => ({ from: native.join(virtualRoot, 'additional', 'attachments', name), to })));
@@ -1115,12 +1137,14 @@ async function prepareAndStartRemoteAgentSession(
         }, started.model);
       }
       const applicationMcp = payload.options.localApplication?.mcpName;
-      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
+      const handshakes = pluginEngine ? startupHandshakes.finish() : {};
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(handshakes, applicationMcp) : [];
       if (unreadyMcp.length) {
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
           runId: client.runId,
-          ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
-          unreadyServers: unreadyMcp.length,
+          side: 'controller',
+          resumeRequested: !!expectedResume,
+          ...startupMcpFailureFields(handshakes, unreadyMcp, applicationMcp),
         });
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);

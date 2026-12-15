@@ -175,6 +175,33 @@ describe('model group distribution alignment', () => {
     expect(plan.blocked).toEqual([]);
   });
 
+  it.each(['rotate', 'weighted'] as const)('drains the last task from a turned-off source in %s mode', strategy => {
+    const pool = [{ key: 'a', weight: 10, retiring: true as const }, sources[1]];
+    const plan = planModelGroupAlignment(pool, [task('last')], strategy, now);
+    expect(plan.sources.map(item => [item.actual, item.target, item.projected])).toEqual([[1, 0, 0], [0, 1, 1]]);
+    expect(plan.moves.map(item => [item.sessionId, item.to])).toEqual([['last', 'b']]);
+  });
+
+  it('moves recently adjusted tasks off a closed source while leaving running tasks there', () => {
+    const pool = [{ key: 'a', weight: 1, retiring: true as const }, { key: 'b', weight: 3 }];
+    const plan = planModelGroupAlignment(pool, [
+      task('recent', { alignedAt: now - 1 }), task('available'), task('running', { running: true }),
+    ], 'weighted', now);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['available', 'recent']);
+    expect(plan.sources.map(source => source.projected)).toEqual([1, 2]);
+    expect(plan.blocked).toContain('running');
+  });
+
+  it('uses the new proportions among open sources and schedules nothing when all sources are closed', () => {
+    const pool = [{ key: 'a', weight: 1, retiring: true as const }, { key: 'b', weight: 1 }, { key: 'c', weight: 3 }];
+    const rows = Array.from({ length: 7 }, (_, index) => task(String(index), {
+      targets: ['b', 'c'].map(source => ({ source, key: source, accountOnly: false })),
+    }));
+    expect(planModelGroupAlignment(pool, rows, 'weighted', now).sources.map(source => source.projected)).toEqual([0, 2, 5]);
+    const closed = pool.map(source => ({ ...source, retiring: true as const }));
+    expect(planModelGroupAlignment(closed, rows, 'weighted', now).moves).toEqual([]);
+  });
+
   it('explains infeasible alignment instead of using running tasks or a smaller window', () => {
     const plan = planModelGroupAlignment(sources, [task('running', { running: true }),
       task('engine', { targets: [], blocked: [{ source: 'b', reason: 'engine' }] }),

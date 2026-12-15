@@ -181,31 +181,16 @@
 
 .worker-team-lead-line {
   stroke: var(--border-default);
-  overflow: visible;
 }
 
 .worker-team-lead-line[data-team-creating='true'] {
   stroke: var(--status-info);
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
 }
 
-.worker-team-lead-line:has(> .worker-team-creation-particle) > path {
-  stroke-opacity: 0.35;
-}
-
-.worker-team-creation-particle {
-  pointer-events: none;
-  opacity: 0;
-  offset-anchor: 0 0;
-  offset-rotate: 0deg;
-  stroke: none;
-  fill: var(--status-info);
-}
-
-@keyframes worker-team-particle-travel {
-  from { offset-distance: 0%; opacity: 0; transform: scale(0); }
-  24% { opacity: 1; transform: scale(1); }
-  80% { offset-distance: 100%; opacity: 1; transform: scale(1); }
-  to { offset-distance: 100%; opacity: 0; transform: scale(0); }
+@keyframes worker-team-connector-flow {
+  to { stroke-dashoffset: -10; }
 }
 
 .worker-team-device[data-creating='true'] {
@@ -248,11 +233,8 @@
     transition: --worker-team-flow-columns var(--motion-base) var(--motion-ease-out);
   }
 
-  :root:not([data-cindy-reduced-motion='true']) .worker-team-creation-particle {
-    animation-name: worker-team-particle-travel;
-    animation-duration: calc(var(--motion-base) * 6);
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-lead-line[data-team-creating='true'] {
+    animation: worker-team-connector-flow calc(var(--motion-base) * 2) linear infinite;
   }
 
   :root:not([data-cindy-reduced-motion='true']) .worker-team-device[data-creating='true'] {

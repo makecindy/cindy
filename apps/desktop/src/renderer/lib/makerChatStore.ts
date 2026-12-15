@@ -41,7 +41,7 @@ import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
+import { SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
@@ -898,6 +898,7 @@ interface RemoteOptimisticSendRecord {
 
 interface RemoteOptimisticSendScope {
   deviceId: string;
+  companionImageDeviceId?: string;
   dataOwner: DataOwnerGeneration;
   recoverySequence: number;
   clearGeneration: number;
@@ -914,6 +915,7 @@ function captureRemoteOptimisticSendScope(
   if (transition) {
     return {
       deviceId: transition.deviceId,
+      companionImageDeviceId: transition.companionImageDeviceId,
       dataOwner: transition.dataOwner,
       recoverySequence: transition.recoverySequence,
       clearGeneration: transition.clearGeneration,
@@ -921,21 +923,24 @@ function captureRemoteOptimisticSendScope(
     };
   }
   const deviceId = getStickySessionDeviceId(sessionId);
-  return deviceId
-    ? {
-        deviceId,
-        dataOwner: getDataOwnerGeneration(),
-        recoverySequence: nextRemoteOptimisticRecoverySequence++,
-        clearGeneration: rendererClearGenerationBySession.get(sessionId) ?? 0,
-        expectedClearBoundaryMs: getKnownRemoteInputClearBoundary(sessionId),
-      }
-    : null;
+  if (!deviceId) return null;
+  const privateCompanion = !isScopedPeer(deviceId)
+    && remoteProjectsStore.hasRemoteCompanionSessionOrigin(sessionId, deviceId);
+  return {
+    deviceId,
+    companionImageDeviceId: privateCompanion ? deviceId : undefined,
+    dataOwner: getDataOwnerGeneration(),
+    recoverySequence: nextRemoteOptimisticRecoverySequence++,
+    clearGeneration: rendererClearGenerationBySession.get(sessionId) ?? 0,
+    expectedClearBoundaryMs: getKnownRemoteInputClearBoundary(sessionId),
+  };
 }
 
 interface RemoteOptimisticMaterializationRecovery {
   clientId: string;
   sessionId: string;
   deviceId: string;
+  companionImageDeviceId?: string;
   dataOwner: DataOwnerGeneration;
   recoverySequence: number;
   clearGeneration: number;
@@ -1509,6 +1514,7 @@ function registerRemoteOptimisticMaterializationRecovery(
     clientId,
     sessionId,
     deviceId: scope.deviceId,
+    companionImageDeviceId: scope.companionImageDeviceId,
     dataOwner: scope.dataOwner,
     recoverySequence: scope.recoverySequence,
     clearGeneration: scope.clearGeneration,
@@ -13737,9 +13743,10 @@ async function backfillHistoryUntil(
   sessionId: string,
   targetClientId: string,
   epochAtStart: number,
+  isCurrent = () => true,
 ): Promise<{ outcome: JumpBackfillOutcome; ownsPagingLock: boolean }> {
   const epochChanged = () => (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart;
-  if (epochChanged()) return { outcome: 'cancelled', ownsPagingLock: false };
+  if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: false };
 
   if (getOrCreateState(sessionId).isLoadingMore) return { outcome: 'busy', ownsPagingLock: false };
   const stateBeforeFetch = getOrCreateState(sessionId);
@@ -13809,7 +13816,7 @@ async function backfillHistoryUntil(
       if (cursorId) opts.before = cursorId;
 
       const rows = await listMessagesFor(sessionId, opts);
-      if (epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
+      if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
       if (rows.length === 0) {
         hasMoreAtEnd = false;
         publishCollected();
@@ -13842,7 +13849,7 @@ async function backfillHistoryUntil(
     return { outcome: 'unavailable', ownsPagingLock: true };
   } catch (err) {
     log.warn('backfillHistoryUntil failed', { sessionId, err: String(err) });
-    if (epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
+    if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
     publishCollected();
     return { outcome: 'unavailable', ownsPagingLock: true };
   }
@@ -13986,19 +13993,21 @@ async function loadAroundMessageClientId(
   sessionId: string,
   clientId: string,
   opts?: { radius?: number },
+  isCurrent?: () => boolean,
 ): Promise<ChatMessage | null> {
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const view = getRemoteHistoryView(sessionId);
   const rows = await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : opts);
+  if (isCurrent && !isCurrent()) return null;
   if (view?.getSnapshot().ready) {
     const target = rows.find((row) => row.clientId === clientId);
     try {
-      return target ? await view.locate(clientId, target.createdAt) : null;
+      return target ? await view.locate(clientId, target.createdAt, isCurrent) : null;
     } catch (error) {
       if (!isHistoryViewUnavailable(error)) throw error;
       if (getRemoteHistoryView(sessionId) !== view || (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
       releaseRemoteHistoryView(sessionId, view);
-      return loadAroundMessageClientId(sessionId, clientId, opts);
+      return loadAroundMessageClientId(sessionId, clientId, opts, isCurrent);
     }
   }
   if (rows.length === 0) return null;
@@ -14009,8 +14018,14 @@ async function loadAroundMessageClientId(
     (message) => message.clientId === clientId,
   );
 
-  const { outcome, ownsPagingLock } = await backfillHistoryUntil(sessionId, clientId, epochAtStart);
+  const { outcome, ownsPagingLock } = await backfillHistoryUntil(sessionId, clientId, epochAtStart, isCurrent);
 
+  if (isCurrent && !isCurrent()) {
+    if (ownsPagingLock && (_messagesEpoch.get(sessionId) ?? 0) === epochAtStart) {
+      setState(sessionId, state => ({ ...state, isLoadingMore: false }));
+    }
+    return null;
+  }
   if (outcome === 'cancelled' || (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
 
   commitAroundWindow(
@@ -14052,10 +14067,11 @@ function buildQueuedMessage(
     planMode?: boolean;
   },
   identity?: { clientId: string; createdAt: string },
+  companionImageDeviceId?: string,
 ): QueuedMessage {
   const clientId = identity?.clientId ?? crypto.randomUUID();
   const targetRemoteDeviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
-  const attachmentPayload = buildUserMessageAttachmentPayload(files, targetRemoteDeviceId);
+  const attachmentPayload = buildUserMessageAttachmentPayload(files, targetRemoteDeviceId, companionImageDeviceId);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
   const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
@@ -15113,6 +15129,7 @@ function sendMessage(
                       mentions,
                       opts,
                       identity,
+                      remoteScopeAtStart.companionImageDeviceId,
                     ),
                   prepared,
                 );
@@ -15200,6 +15217,7 @@ async function sendMessageCore(
     mentions,
     opts,
     identity,
+    remoteScopeAtStart?.companionImageDeviceId,
   );
   opts?.onInputCreated?.(queued.clientId);
   markLocalSentUserMessage(sessionId, queued.clientId);
@@ -15530,6 +15548,7 @@ function steerMessage(
                       mentions,
                       opts,
                       identity,
+                      remoteScopeAtStart.companionImageDeviceId,
                     ),
                   prepared,
                 );
@@ -15616,6 +15635,7 @@ async function steerMessageCore(
     mentions,
     opts,
     identity,
+    remoteScopeAtStart?.companionImageDeviceId,
   );
   opts?.onInputCreated?.(queued.clientId);
   markLocalSentUserMessage(sessionId, queued.clientId);

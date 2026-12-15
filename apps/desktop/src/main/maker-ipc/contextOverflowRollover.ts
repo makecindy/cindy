@@ -33,6 +33,9 @@ import { decideCindyCompression } from './cindyContextCompression.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildHandoff,
+  buildUserReplayHandoff,
+  type UserReplayHandoff,
+  type UserReplayTarget,
   type HandoffCoverage,
   type BuildHandoffOptions,
   extractPlainText,
@@ -497,6 +500,7 @@ export interface ContextOverflowRolloverDeps {
     meta: {
       reason: ContextRebuildReason;
       handoffCoverage?: HandoffCoverage;
+      accountReplay?: UserReplayHandoff;
       sourceUserClientId: string | null;
       sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
       sourceModel?: string | null;
@@ -512,7 +516,7 @@ export interface ContextOverflowRolloverDeps {
     expectedSdkSessionId: string,
     signal?: AbortSignal,
   ): Promise<void>;
-  setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number): void;
+  setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number, replay?: UserReplayHandoff): void;
   readPendingHandoffGeneration?(sessionId: string): number;
   hasPendingUnconsumedHandoff?(sessionId: string): Promise<boolean> | boolean;
   replayUserMessage(
@@ -541,7 +545,7 @@ export interface ContextOverflowRolloverDeps {
     routeKey?: string,
   ): Promise<boolean> | boolean;
   hasExternalRecoveryOwner?(sessionId: string): boolean;
-  onRebuilt?(sessionId: string): void;
+  onRebuilt?(sessionId: string, source?: 'account-selection'): void;
   withSessionLock?<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   log: {
@@ -644,7 +648,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     target: NativeSessionRecoveryTarget | 'retain-route' | null,
     assertCanCommit: () => void,
     signal?: AbortSignal,
-    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }
+      | { accountSelection: true; replay?: UserReplayTarget },
   ): Promise<void>;
   prepareModelWindowSwitch(
     sessionId: string,
@@ -1269,6 +1274,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
   return {
     async prepareNativeSessionRecovery(sessionId, target, assertCanCommit, signal, retry) {
       if (inFlight.has(sessionId)) throw new Error('Native session recovery is already in progress');
+      const selection = retry && 'accountSelection' in retry;
+      const onRebuilt = () => selection ? deps.onRebuilt?.(sessionId, 'account-selection') : deps.onRebuilt?.(sessionId);
       const controller = target === 'retain-route' ? new AbortController() : undefined;
       if (controller) signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       inFlight.set(sessionId, controller);
@@ -1305,7 +1312,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           if (target === 'retain-route' && (row.contextTokens ?? 0) === 0) {
             if (!row.sdkSessionId) {
               if (source.length === 0) return;
-              if (!retry && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
+              if ((!retry || selection) && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
                 deps.log.info('native session recovery skipped: unconsumed handoff already pending on fresh session', {
                   sessionId,
                 });
@@ -1315,7 +1322,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
               assertReady();
               await deps.clearNativeSession(sessionId, row.clearedAt, row.sdkSessionId, signal);
               assertReady();
-              deps.onRebuilt?.(sessionId);
+              onRebuilt();
               deps.log.info('native session recovery cleared unused native session without writing rebuild card', {
                 sessionId,
               });
@@ -1338,14 +1345,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             ...(await companionRecall(sessionId, companionChat)),
           };
           const { handoff, handoffCoverage } = buildHandoff(source, handoffOptions);
-          const retrySource = target === 'retain-route' && retry
-            ? source.find(message => message.role === 'user' && message.clientId === retry.userClientId)
-            : undefined;
-          const retryHandoff = retrySource ? buildHandoff(source.filter(message => message !== retrySource), handoffOptions).handoff : undefined;
+          const replay = target === 'retain-route' && retry
+            ? buildUserReplayHandoff(source, handoffOptions, selection ? retry.replay : retry.userClientId) : undefined;
           assertReady();
           const commitArgs: Parameters<ContextOverflowRolloverDeps['commitRebuild']> = [sessionId, handoff, {
             reason: 'native-session-recovery',
             handoffCoverage,
+            ...(selection && replay ? { accountReplay: replay } : {}),
             sourceUserClientId: [...source].reverse().find((message) => message.role === 'user')?.clientId ?? null,
             sourceAgentKind: normalizeOverflowDbAgentKind(row.agentKind),
             sourceModel: row.model ?? null,
@@ -1356,9 +1362,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           if (target === 'retain-route') assertReady();
           if (signal) commitArgs[3] = signal;
           await deps.commitRebuild(...commitArgs);
-          deps.setPendingHandoff(sessionId, handoff, generation);
-          if (retryHandoff !== undefined) retry?.onHandoff(handoff, retryHandoff);
-          deps.onRebuilt?.(sessionId);
+          const { accountReplay } = commitArgs[2];
+          if (accountReplay) deps.setPendingHandoff(sessionId, handoff, generation, accountReplay);
+          else deps.setPendingHandoff(sessionId, handoff, generation);
+          if (replay && retry && !selection) retry.onHandoff(handoff, replay.text);
+          onRebuilt();
         });
       } finally {
         inFlight.delete(sessionId);

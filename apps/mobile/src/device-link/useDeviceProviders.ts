@@ -37,6 +37,7 @@ export { evictDeviceProviders } from './deviceProvidersCache';
 
 export interface UseDeviceProvidersResult {
   providers: ProviderView[];
+  mobileBoundByok?: DeviceProvidersPayload['mobileBoundByok'];
   retainedCatalog?: RetainedProviderCatalog;
   pendingCatalog?: RetainedProviderCatalog;
   modelVisibilityOverrides?: Record<string, boolean>;
@@ -136,6 +137,7 @@ export function useDeviceProviders(
       setReadyFor(null);
       if (reason === 'fresh-invalidate') {
         setStaleDeviceId(null);
+        setLoading(false);
         return;
       }
       if (reason === 'stale') {
@@ -275,7 +277,10 @@ export function useDeviceProviders(
       .finally(() => {
         if (!cancelled && getDeviceProvidersGen(deviceId) === requestGen) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setLoading(false);
+    };
   }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
 
   useEffect(() => {
@@ -302,6 +307,8 @@ export function useDeviceProviders(
     [payload, retained.catalog, pending.catalog]);
   return {
     providers: display.providers,
+    mobileBoundByok: ready && getDeviceFetchEpoch(deviceId) === connectionEpoch && status === 'online' && !recovering
+      ? display.mobileBoundByok : undefined,
     modelVisibilityOverrides: display.modelVisibilityOverrides,
     retainedCatalog: retained.catalog,
     pendingCatalog: pending.catalog,

@@ -129,6 +129,7 @@ export class RemoteDaemonBridgeClient {
   private desktopSession?: string;
   private revokeScope?: string;
   private durableRevocation = false;
+  private legacyRevoke = false;
   private revision = 0;
   private daemonVersion: string | null = null;
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
@@ -152,6 +153,10 @@ export class RemoteDaemonBridgeClient {
 
   constructor(options: RemoteDaemonBridgeClientOptions) {
     this.options = options;
+  }
+
+  get supportsOutboundPreSendCheck(): boolean {
+    return this.daemonSupportsOutboundPreSendCheck;
   }
 
   get isConnected(): boolean {
@@ -220,6 +225,7 @@ export class RemoteDaemonBridgeClient {
       this.ws = ws;
       this.connected = false;
       this.revokeScope = undefined;
+      this.legacyRevoke = false;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -269,6 +275,7 @@ export class RemoteDaemonBridgeClient {
           this.revokeScope = 'revokeScope' in msg && typeof msg.revokeScope === 'string' ? msg.revokeScope : undefined;
           this.revision = 0;
           this.durableRevocation = msg.durableRevocation === true;
+          this.legacyRevoke = !('revokeScope' in msg) && !('durableRevocation' in msg);
           this.connected = true;
           this.daemonVersion = msg.daemonVersion;
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
@@ -662,8 +669,11 @@ export class RemoteDaemonBridgeClient {
     const revision = this.revision;
     const socket = this.ws;
     if (!this.endpoint || !this.isConnected) return { status: 'failed', reason: 'disconnected' };
-    if (!scope) return { status: 'failed', reason: 'unconfirmed' };
     try {
+      if (!scope) {
+        if (this.legacyRevoke && 'reason' in action) this.revokeEdge(action.reason);
+        return { status: 'failed', reason: 'unconfirmed' };
+      }
       const route = 'requestId' in action ? 'reconcile' : 'revoke';
       const res = await fetch(`${this.endpoint.url}/api/edge/${route}`, {
         method: 'POST', signal: AbortSignal.timeout(2000), redirect: 'error',

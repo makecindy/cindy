@@ -33,8 +33,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-15
+verifiedRevision: 76fc7f007554dbaf30a8bfef60a46d6b43d89bcc
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -54,9 +55,11 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.
 
-In an open desktop task, hover over the storage indicator below the message box to see used and reclaimable space. Click the gray usage number to open **In use**, or click the reclaimable-space indicator or low-disk warning to open **Reclaimable**.
+In an open desktop task, the storage indicator below the message box shows background estimates of used and reclaimable space. It shows **Not estimated** until a result is available. Hover over the indicator to see when space was estimated, or refresh from the panel to prioritize a new estimate. Low-disk warnings use available disk space.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
@@ -73,6 +76,8 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 ## Switch models within a task
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
+
+If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
 ## Restore an archived task’s worktree
 

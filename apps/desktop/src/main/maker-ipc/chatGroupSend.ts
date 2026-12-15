@@ -7,7 +7,7 @@ import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupChatService.js';
 import { quoteAttachments, type ServerPlan } from './chatExecutionCore.js';
 import { chatSendJournal, type CommitChatSendReceipt } from './chatSendJournal.js';
-import { ChatResponseError, chatErrorDiagnostic, chatGroupFailure } from './chatServerErrors.js';
+import { ChatResponseError, chatErrorDiagnostic, chatGroupFailure, isSlowmodeLimitedError } from './chatServerErrors.js';
 import { bodyText, chatId as id, type ChatRequest, type Member, type Snapshot } from './chatServerGroupCore.js';
 import type { createChatMediaCore } from './chatServerMediaCore.js';
 
@@ -319,7 +319,7 @@ export function createChatGroupSend(ports: {
     } catch (error) {
       if (prepared?.ok) await prepared.discard();
       if (posting && error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408) postedQuotes.delete(quoteKey);
-      if (posting && error instanceof ChatResponseError && error.status === 429)
+      if (posting && error instanceof ChatResponseError && error.status === 429 && !isSlowmodeLimitedError(error))
         throw new MessagePostRateLimited(error.message, error.status, error.retryAt);
       throw error;
     }

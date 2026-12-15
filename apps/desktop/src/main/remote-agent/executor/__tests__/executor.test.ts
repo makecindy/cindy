@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { execServerActions } from '../../controller/execServerRelay';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
 import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
@@ -227,6 +229,162 @@ describe('permission ceiling', () => {
     const full = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'));
     expect(full.authorize({ kind: 'fetch', url: 'http://localhost/' })).toEqual({ ok: true, elevated: true });
   });
+
+  it('requires explicit one-shot confirmation for catastrophic recursive deletes even in full mode', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
+    const protectedTarget = process.platform === 'win32' ? 'C:/Users' : '/Users';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    const catastrophicAction = { kind: 'exec' as const, command: `rm -rf "${protectedTarget}" && ls -lh`, cwd: project };
+    const safeAction = { kind: 'exec' as const, command: 'rm -rf dist', cwd: project };
+
+    expect(gate.authorize(safeAction)).toEqual({ ok: true, elevated: true });
+    const denied = gate.authorize(catastrophicAction);
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain(protectedTarget);
+
+    const headless = new RemoteExecutor({ workspace, gate, rgPath: 'unused' });
+    try {
+      const blocked = await headless.callTool('Bash', { command: catastrophicAction.command });
+      expect(blocked.isError).toBe(true);
+      expect(text(blocked)).toContain(protectedTarget);
+    } finally {
+      await headless.close();
+    }
+
+    const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const interactiveGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    const interactive = new RemoteExecutor({ workspace, gate: interactiveGate, rgPath: 'unused', confirm: ask });
+    try {
+      expect(await interactive.confirm(catastrophicAction)).toBe(false);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenLastCalledWith(
+        catastrophicAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: protectedTarget, reason: 'users-root' }),
+      );
+      expect(interactiveGate.authorize(catastrophicAction).ok).toBe(false);
+
+      expect(await interactive.confirm(catastrophicAction)).toBe(true);
+      expect(interactiveGate.authorize(catastrophicAction)).toEqual({ ok: true, elevated: true });
+      expect(interactiveGate.authorize(catastrophicAction).ok).toBe(false);
+
+      interactiveGate.recordApproval(catastrophicAction);
+      expect(interactiveGate.authorize(catastrophicAction).ok).toBe(false);
+    } finally {
+      await interactive.close();
+    }
+
+    const comboAction = { kind: 'exec' as const, command: `cat .env && rm -rf "${protectedTarget}"`, cwd: project };
+    const comboAsk = vi.fn()
+      .mockResolvedValueOnce('session')
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const comboGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      confirmCredentials: true,
+      homeDir: fakeHome,
+    });
+    const combo = new RemoteExecutor({ workspace, gate: comboGate, rgPath: 'unused', confirm: comboAsk });
+    try {
+      expect(await combo.confirm(comboAction)).toBe(false);
+      expect(comboAsk).toHaveBeenCalledTimes(2);
+      expect(comboAsk).toHaveBeenNthCalledWith(1, comboAction, expect.any(AbortSignal), true);
+      expect(comboAsk).toHaveBeenNthCalledWith(
+        2,
+        comboAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: protectedTarget, reason: 'users-root' }),
+      );
+      expect(comboGate.authorize(comboAction).ok).toBe(false);
+
+      expect(await combo.confirm(comboAction)).toBe(true);
+      expect(comboAsk).toHaveBeenCalledTimes(3);
+      expect(comboAsk).toHaveBeenNthCalledWith(
+        3,
+        comboAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: protectedTarget, reason: 'users-root' }),
+      );
+      expect(comboGate.authorize(comboAction)).toEqual({ ok: true, elevated: true });
+      expect(comboGate.authorize(comboAction).ok).toBe(false);
+    } finally {
+      await combo.close();
+    }
+  });
+
+  it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
+    const fsRoot = path.parse(project).root;
+    const expectedUsers = process.platform === 'win32' ? `${fsRoot.replace(/\\/g, '')}/Users` : '/Users';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const cmdGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      homeDir: fakeHome,
+      shell: 'cmd',
+    });
+
+    expect(cmdGate.authorize({ kind: 'exec', command: 'cd && rd /s /q Users', cwd: fsRoot }).ok).toBe(false);
+    expect(cmdGate.authorize({ kind: 'exec', command: 'cd && rd /s /q Desktop', cwd: outside })).toEqual({ ok: true, elevated: true });
+
+    const cmdArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '/d', '/s', '/c', 'cd && rd /s /q Users'],
+      cwd: fsRoot,
+    }, project);
+    const defaultGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    expect(defaultGate.authorize(cmdArgvActions[0]).ok).toBe(false);
+
+    const safeCmdArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '/c', 'cd && rd /s /q Desktop'],
+      cwd: outside,
+    }, project);
+    expect(defaultGate.authorize(safeCmdArgvActions[0])).toEqual({ ok: true, elevated: true });
+
+    const psArgvActions = execServerActions('process/start', {
+      argv: ['powershell.exe', '-NoProfile', '-Command', `Remove-Item -Recurse -Force "${expectedUsers}"`],
+      cwd: project,
+    }, project);
+    expect(defaultGate.authorize(psArgvActions[0]).ok).toBe(false);
+
+    const spacedTarget = process.platform === 'win32'
+      ? path.win32.join(fakeHome, 'iCloud Drive')
+      : path.posix.join(fakeHome, 'Library', 'Application Support');
+    const spacedArgvActions = execServerActions('process/start', {
+      argv: ['rm', '-rf', spacedTarget],
+      cwd: project,
+    }, project);
+    expect(defaultGate.authorize(spacedArgvActions[0]).ok).toBe(false);
+
+    if (process.platform === 'win32') {
+      vi.stubEnv('CLAUDE_CODE_GIT_BASH_PATH', '');
+      vi.stubEnv('PATH', '');
+      vi.stubEnv('Path', '');
+      vi.stubEnv('ProgramFiles', '');
+      vi.stubEnv('ProgramFiles(x86)', '');
+      vi.stubEnv('LOCALAPPDATA', '');
+      const fallbackWorkspace = new ExecutorWorkspace({ workingDir: fsRoot });
+      const fallbackGate = new ExecutorGate(fallbackWorkspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+      const fallbackExecutor = new RemoteExecutor({ workspace: fallbackWorkspace, gate: fallbackGate, rgPath: 'unused' });
+      try {
+        const blocked = await fallbackExecutor.callTool('Bash', { command: 'cd && rd /s /q Users' });
+        expect(blocked.isError).toBe(true);
+        expect(text(blocked)).toContain(expectedUsers);
+
+        expect(fallbackGate.authorize({ kind: 'exec', command: 'cd && rd /s /q Desktop', cwd: outside }))
+          .toEqual({ ok: true, elevated: true });
+
+        const bashArgvActions = execServerActions('process/start', {
+          argv: ['/bin/bash', '-c', 'cd && rm -rf Desktop'],
+          cwd: outside,
+        }, project);
+        expect(fallbackGate.authorize(bashArgvActions[0]).ok).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+        await fallbackExecutor.close();
+      }
+    }
+  });
 });
 
 describe('Claude Code style file tools', () => {
@@ -265,6 +423,30 @@ describe('Claude Code style file tools', () => {
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
+  it('rejects unreadable PNG pixels even when the image header and dimensions are intact', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, '无法解码.png');
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
+    const damaged = Buffer.from(png);
+    const idat = damaged.indexOf('IDAT');
+    expect(idat).toBeGreaterThan(0);
+    damaged[idat + 4] = 0;
+    await expect(sharp(damaged).metadata()).resolves.toMatchObject({ width: 4, height: 4 });
+    fs.writeFileSync(file, damaged);
+
+    const failed = await executor.callTool('Read', { file_path: file });
+    expect(failed.isError).toBe(true);
+    expect(failed.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+    expect(text(failed)).toContain('无法解码.png');
+    const write = await executor.callTool('Write', { file_path: file, content: 'overwrite' });
+    expect(text(write)).toContain('has not been read yet');
+    expect(fs.readFileSync(file)).toEqual(damaged);
+
+    fs.writeFileSync(file, png);
+    const restored = await executor.callTool('Read', { file_path: file });
+    expect(restored.content).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+  });
+
   it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
     const { executor } = makeExecutor('normal', { allowVideoRead: true, videoMaxBytes: 1024 });
     const lfsPointer = [
@@ -283,7 +465,8 @@ describe('Claude Code style file tools', () => {
     fs.writeFileSync(emptyPng, Buffer.alloc(0));
     fs.writeFileSync(lfsPng, lfsPointer, 'utf8');
     fs.writeFileSync(badPng, '<html>404 Not Found</html>', 'utf8');
-    fs.writeFileSync(jpegAsPng, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]));
+    const jpeg = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).jpeg().toBuffer();
+    fs.writeFileSync(jpegAsPng, jpeg);
     fs.writeFileSync(lfsMp4, lfsPointer, 'utf8');
 
     const emptyResult = await executor.callTool('Read', { file_path: emptyPng });
@@ -305,6 +488,10 @@ describe('Claude Code style file tools', () => {
     const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
     expect(misnamedResult.isError).not.toBe(true);
     expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    fs.writeFileSync(jpegAsPng, jpeg.subarray(0, 12));
+    const truncated = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(truncated.isError).toBe(true);
+    expect(truncated.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
 
     const lfsVideoResult = await executor.callTool('Read', { file_path: lfsMp4 });
     expect(lfsVideoResult.isError).toBe(true);

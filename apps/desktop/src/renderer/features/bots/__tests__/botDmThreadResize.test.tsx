@@ -5,6 +5,9 @@ import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  getProfile: vi.fn(),
+  profiles: [] as import('../botStore').BotProfile[],
+  openTab: vi.fn(),
   ensure: vi.fn(),
   around: vi.fn(),
   list: vi.fn(),
@@ -22,6 +25,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('react-router-dom', () => ({
   useSearchParams: () => [h.params, vi.fn()],
 }));
+vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.openTab }));
 vi.mock('@/lib/messageService', () => ({ aroundClientId: h.around }));
 vi.mock('@/lib/makerChatStore', () => ({
   mapServerMessages: (rows: unknown[]) => rows,
@@ -32,7 +36,7 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => h.running,
   },
 }));
-vi.mock('../botStore', () => ({ useBotProfiles: () => [] }));
+vi.mock('../botStore', () => ({ useBotProfiles: () => h.profiles }));
 vi.mock('../botReadState', () => ({
   botDmThreadReadKey: () => 'dm-thread-read',
   markBotRead: vi.fn(),
@@ -50,6 +54,8 @@ vi.mock('../BotGroupTimelineItem', () => ({
   BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
 }));
 
+import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmThreadHost } from '../BotDmThreadHost';
@@ -71,6 +77,10 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.params = new URLSearchParams();
+  h.profiles = [];
+  h.openTab.mockClear();
+  h.getProfile.mockReset().mockImplementation(async id => h.profiles.find(profile => profile.id === id));
   h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
   h.around.mockReset().mockResolvedValue([]);
@@ -78,7 +88,7 @@ beforeEach(() => {
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: {
-      bots: { dmThread: { ensure: h.ensure, list: h.list } },
+      bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
       messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string }) => void) => {
         h.pushListeners.add(listener);
         return () => h.pushListeners.delete(listener);
@@ -118,6 +128,70 @@ afterEach(() => {
 });
 
 describe('private topic panel resize', () => {
+  it.each([true, false])('browses only this companion chat and resumes the original session (native sidebar=%s)', async native => {
+    const topic = (id: string, rootSessionId: string) => ({ id, title: id, role: 'thread', status: 'active', updatedAt: 1000,
+      threadRoot: { rootSessionId, rootClientId: 'old-message' } });
+    h.snapshots.set('previous', { messages: [] });
+    h.profiles = [
+      { id: 'bot', sessions: [topic('Trip budget', 'previous'), topic('Current topic', 'chat'), { ...topic('Archived', 'chat'), status: 'archived' },
+        { ...topic('Unlinked', 'previous'), threadLinkArchived: true }] },
+      { id: 'other-bot', sessions: [topic('Other companion', 'chat')] },
+    ] as unknown as typeof h.profiles;
+    h.getProfile.mockResolvedValue(h.profiles[0]);
+    h.profiles = h.profiles.map(profile => ({ ...profile, sessions: profile.sessions.map(({ threadLinkArchived: _marker, ...row }) => row) }));
+    function HeaderAction() {
+      const topics = useBotDmThreads();
+      return <button onClick={topics?.toggleIndex}>Topics</button>;
+    }
+    const view = render(<RightSidebarHostProvider value={native ? { isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() } : null}>
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <HeaderAction />
+    </BotDmThreadHost></RightSidebarHostProvider>);
+    fireEvent.click(screen.getByText('Topics'));
+    expect(await screen.findByText('Current topic')).toBeTruthy();
+    expect(screen.queryByText('Archived')).toBeNull();
+    expect(screen.queryByText('Unlinked')).toBeNull();
+    expect(screen.queryByText('Other companion')).toBeNull();
+    fireEvent.click(await screen.findByText('Trip budget'));
+    expect(h.list).toHaveBeenCalledWith({ botId: 'bot', rootSessionId: 'chat' });
+    if (native) {
+      expect(h.openTab).toHaveBeenCalledWith({ botId: 'bot', sidebarSessionId: 'chat', rootSessionId: 'previous', rootClientId: 'old-message',
+        threadSessionId: 'Trip budget', title: 'Trip budget' });
+    } else {
+      await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+      expect(h.around).toHaveBeenCalledWith('previous', 'old-message', { radius: 0 });
+    }
+    expect(h.ensure).not.toHaveBeenCalled();
+  });
+
+  it('does not read local topic history for a Host client or resolve its historical deep link', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    h.params.set('thread', 'old-topic');
+    function HistoryAction() {
+      return useBotDmThreads()?.toggleIndex ? <button>Topic history</button> : null;
+    }
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <HistoryAction />
+    </BotDmThreadHost>);
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Topic history' })).toBeNull();
+    expect(h.getProfile).not.toHaveBeenCalled();
+    expect(h.ensure).not.toHaveBeenCalled();
+    expect(h.openTab).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing main-chat deep link behavior for archived topic projections', async () => {
+    h.params.set('thread', 'archived');
+    h.profiles = [{ id: 'bot', sessions: [{ id: 'archived', role: 'thread', status: 'archived',
+      threadRoot: { rootSessionId: 'chat', rootClientId: 'c1' } }] }] as unknown as typeof h.profiles;
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <span>Chat</span>
+    </BotDmThreadHost>);
+    await waitFor(() => expect(h.ensure).toHaveBeenCalledWith(expect.objectContaining({
+      botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1',
+    })));
+  });
+
   it('distinguishes an unavailable topic list from a successful empty list', async () => {
     h.list.mockRejectedValueOnce(createIpcError('UNSUPPORTED_CAPABILITY', 'topic list'));
     const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
@@ -147,6 +221,53 @@ describe('private topic panel resize', () => {
       await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
       expect(h.ensure).toHaveBeenCalledTimes(2);
     }
+  });
+
+  function restoredTopic() {
+    return <BotDmThreadPanel embedded visible bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" rootClientId="older" state={{ kind: 'ready', sessionId: 'thread-1' }}
+      mentions={[]} lastAssistantAt={null} onClose={vi.fn()} onRetry={vi.fn()} />;
+  }
+
+  it('waits for a cold root after remount and ignores an obsolete owner response', async () => {
+    const pending = () => Promise.withResolvers<{ clientId: string; role: string; content: string }[]>();
+    const first = pending();
+    const second = pending();
+    const third = pending();
+    h.around.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+    render(restoredTopic()).unmount();
+    const view = render(restoredTopic());
+    try {
+      expect(screen.queryByText('bots.dmThread.rootNotLoaded')).toBeNull();
+      act(() => setDataOwnerGeneration('next-owner'));
+      const row = (content: string) => [{ clientId: 'older', role: 'user', content }];
+      await act(async () => third.resolve(row('current root')));
+      await act(async () => { first.resolve(row('unmounted root')); second.resolve(row('previous owner')); });
+      expect(await screen.findByText('current root')).toBeTruthy();
+      expect(screen.queryByText('previous owner')).toBeNull();
+      expect(screen.queryByText('unmounted root')).toBeNull();
+    } finally {
+      view.unmount();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('recovers a visible cold root after the first read fails', async () => {
+    h.around.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValueOnce([
+      { clientId: 'older', role: 'user', content: 'recovered original' },
+    ]);
+    render(restoredTopic());
+    expect(await screen.findByText('recovered original', {}, { timeout: 2000 })).toBeTruthy();
+    expect(h.around).toHaveBeenCalledTimes(2);
+    expect(h.around).toHaveBeenLastCalledWith('chat', 'older', { radius: 0 });
+  });
+
+  it('offers manual recovery after bounded retries and treats a missing root as terminal', async () => {
+    h.around.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('still busy')).mockResolvedValueOnce([]);
+    render(restoredTopic());
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.retry' }));
+    expect(await screen.findByText('bots.dmThread.rootNotLoaded')).toBeTruthy();
+    expect(h.around).toHaveBeenCalledTimes(3);
   });
 
   it('fetches just the old root when a detached topic becomes visible', async () => {

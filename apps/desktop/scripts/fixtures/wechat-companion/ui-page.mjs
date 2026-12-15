@@ -58,8 +58,57 @@ export default {
       viewport: { width: 1280, height: 900 },
       data: { cardWidth: 394, headerAction: true },
     },
+    'local-clean': {
+      about: 'Local teammate messaging drawer when no platform is connected yet',
+      viewport: { width: 420, height: 760 },
+      data: { localClean: true, cardWidth: 388 },
+    },
+    'local-handed-over': {
+      about: 'Local teammate messaging drawer listing handed-over WeChat and X rows directly to Settings',
+      viewport: { width: 420, height: 760 },
+      data: { localHandedOver: true, bound: true, cardWidth: 388 },
+    },
+    'local-legacy': {
+      about: 'Local teammate messaging drawer preserving an existing legacy Feishu connection alongside Settings rows',
+      viewport: { width: 420, height: 760 },
+      data: { localHandedOver: true, hiddenIm: true, bound: true, cardWidth: 388 },
+    },
+    'remote-collapsed': {
+      about: 'Remote teammate messaging drawer with collapsed X and WeChat cards',
+      viewport: { width: 420, height: 760 },
+      data: { remoteX: true, bound: true, companionBotId: 'fixture-cindy', cardWidth: 388 },
+    },
   },
   async check(page, ui) {
+    if (ui.data.localClean) {
+      await page.getByText(await ui.t('bots.channels.emptyTitle'), { exact: true }).waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#companion-im-wechat-trigger').count(), 0, 'local drawer does not embed legacy WeChat card');
+      assert.equal(await page.locator('#cindy-im-x-trigger').count(), 0, 'local drawer does not embed legacy HookConnectionsSection');
+      await ui.capture('local-clean');
+      return;
+    }
+    if (ui.data.localHandedOver) {
+      await page.getByText(await ui.t('bots.channels.manageMoreInSettings'), { exact: true }).waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#companion-im-wechat-trigger').count(), 0, 'local handed-over drawer lists Settings rows directly');
+      if (ui.data.hiddenIm) {
+        const platform = await ui.t('bots.channels.platform.feishu');
+        assert.equal(await page.getByRole('button', { name: await ui.t('bots.channels.lanes.expand', { platform }), exact: true }).count(), 0, 'legacy task list stays out of drawer');
+        await ui.capture('local-legacy-list');
+      } else {
+        await ui.capture('local-handed-over');
+      }
+      return;
+    }
+    if (ui.data.remoteX) {
+      const xTrigger = page.locator('#companion-im-x-trigger');
+      await xTrigger.waitFor({ state: 'visible' });
+      assert.equal(await xTrigger.getAttribute('aria-expanded'), 'false', 'remote X card starts collapsed');
+      await ui.capture('remote-collapsed');
+      await xTrigger.click();
+      await page.locator('#companion-im-x-panel').waitFor({ state: 'visible' });
+      await ui.capture('remote-x-expanded');
+      return;
+    }
     if (ui.data.hiddenIm) {
       const platform = await ui.t('bots.channels.platform.feishu');
       const record = page.locator('[title="拉拉, 徐紫旎, 姚刘浏"]');

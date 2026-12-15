@@ -106,6 +106,8 @@ async function shutdownCodexEnvironment(): Promise<void> {
       activeBridge = null;
       activeBridgeServerNames = null;
     }
+    disabledPluginPolicyByThread.clear();
+    callerProvenanceByThread.clear();
   }
   try {
     shutdownHook?.();

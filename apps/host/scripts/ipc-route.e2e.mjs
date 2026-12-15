@@ -153,6 +153,26 @@ try {
       assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
       continue;
     }
+    if (entry.documentScope === 'connection') {
+      const requestsBefore = sent.length;
+      if (entry.channel === 'maker:composer-draft:mutate') {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'OWNER_CHANGED' }, entry.channel);
+        currentOwner = desktopOwner;
+        try {
+          await assert.rejects(pinnedProxy.invoke(entry, [desktopOwner]), { code: 'PERMISSION_DENIED' }, entry.channel);
+        } finally { currentOwner = signedOut(); }
+      } else {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'PERMISSION_DENIED' }, entry.channel);
+      }
+      assert.deepEqual(sent.slice(requestsBefore).filter(request => request.path !== HOST_IPC_MANIFEST_PATH), [], entry.channel);
+      const denied = await post(hostIpcPath(entry.channel), {
+        'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+        [HOST_IPC_CALLER_DOCUMENT_HEADER]: modelDocument.id, [MODEL_CONNECTION_HEADER]: modelConnection,
+      }, { args: [], owner: { dataOwnerId: desktopOwner.dataOwnerId, ownerGeneration: desktopOwner.ownerGeneration } }, recording);
+      assert.equal(denied.status, 409, entry.channel);
+      assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
+      continue;
+    }
     const sessionArgs = sessionActionArgs.get(entry.channel);
     const hiddenGroups = entry.channel === 'maker:chat-server:hiddenGroups';
     const args = hiddenGroups ? [{ type: 'list' }] : sessionArgs ? [...sessionArgs, desktopOwner] : undefined;

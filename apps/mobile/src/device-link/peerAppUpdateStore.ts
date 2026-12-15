@@ -4,6 +4,7 @@ import {
   parsePeerAppUpdateInstallAccepted,
   parsePeerAppUpdateStatus,
   peerAppUpdateErrorCode,
+  type AutoUpdateWindow,
   type DeviceView,
   type PeerAppUpdateErrorCode,
   type PeerAppUpdateRequest,
@@ -28,6 +29,8 @@ export type PeerUpdateEntry =
       busy: boolean;
       platform?: string;
       ready: boolean;
+      verifiedAt?: number;
+      legacyChannel?: boolean;
     }
   | {
       kind: 'updating';
@@ -35,9 +38,9 @@ export type PeerUpdateEntry =
       currentVersion: string;
       targetVersion: string;
     }
-  | { kind: 'up-to-date'; currentVersion: string }
+  | { kind: 'up-to-date'; currentVersion: string; verifiedAt?: number }
   | { kind: 'unsupported' }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; reason?: string; currentVersion?: string };
 
 export interface PeerUpdateConfirmTarget {
   deviceId: string;
@@ -97,25 +100,49 @@ const WATCH_RELAUNCH_INTERVAL_MS = 4_000;
 const MAX_DOWNLOAD_TICKS = 60;
 const MAX_RELAUNCH_TICKS = 5;
 
+export interface MobilePeerUpdatePolicy {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  timeZone?: string;
+}
+
+export type MobilePeerUpdatePolicyPatch = Partial<Omit<MobilePeerUpdatePolicy, 'timeZone'>>;
+
 interface Snapshot {
   entries: ReadonlyMap<string, PeerUpdateEntry>;
+  policies: ReadonlyMap<string, MobilePeerUpdatePolicy>;
 }
 
 const entries = new Map<string, PeerUpdateEntry>();
 const probedAt = new Map<string, number>();
 const probing = new Map<string, Promise<PeerUpdateEntry>>();
+const freshProbes = new Set<string>();
+const policies = new Map<string, MobilePeerUpdatePolicy>();
+const policyRevision = new Map<string, number>();
 const probingVersion = new Map<string, string>();
+const observedVersions = new Map<string, string>();
 const watchAbort = new Map<string, () => void>();
+
+function currentPolicyRevision(deviceId: string): number {
+  return policyRevision.get(deviceId) ?? 0;
+}
+
+function bumpPolicyRevision(deviceId: string): number {
+  const next = currentPolicyRevision(deviceId) + 1;
+  policyRevision.set(deviceId, next);
+  return next;
+}
 
 function dropInflightProbe(deviceId: string): void {
   probing.delete(deviceId);
+  freshProbes.delete(deviceId);
   probingVersion.delete(deviceId);
 }
-let snapshot: Snapshot = { entries: new Map() };
+let snapshot: Snapshot = { entries: new Map(), policies: new Map() };
 const listeners = new Set<() => void>();
 
 function publish(): void {
-  snapshot = { entries: new Map(entries) };
+  snapshot = { entries: new Map(entries), policies: new Map(policies) };
   for (const listener of listeners) listener();
 }
 
@@ -130,8 +157,12 @@ function clearAllState(): void {
   watchAbort.clear();
   entries.clear();
   probedAt.clear();
+  policies.clear();
+  policyRevision.clear();
+  freshProbes.clear();
   probing.clear();
   probingVersion.clear();
+  observedVersions.clear();
   publish();
 }
 
@@ -154,7 +185,32 @@ export const peerAppUpdateStore = {
   },
 };
 
-function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
+function readPolicy(deviceId: string, status: PeerAppUpdateStatus | null): MobilePeerUpdatePolicy | undefined {
+  if (
+    status?.canManageAutoUpdate === true
+    && status.unattendedInstallSupported === true
+    && status.autoRelaunchOnIdle !== undefined
+    && status.autoUpdateWindow !== undefined
+  ) {
+    const policy = {
+      autoRelaunchOnIdle: status.autoRelaunchOnIdle,
+      autoUpdateWindow: status.autoUpdateWindow,
+      timeZone: status.timeZone,
+    };
+    policies.set(deviceId, policy);
+    return policy;
+  }
+  policies.delete(deviceId);
+  return undefined;
+}
+
+function entryFromStatus(status: PeerAppUpdateStatus, checkedAt?: number): PeerUpdateEntry {
+  const legacyChannel = checkedAt !== undefined && status.channelChecked !== true;
+  const verifiedAt = checkedAt !== undefined && !legacyChannel ? checkedAt : undefined;
+  const verified = verifiedAt !== undefined ? { verifiedAt } : {};
+  if (status.lastErrorCode && verifiedAt === undefined) {
+    return { kind: 'unavailable', reason: status.lastErrorCode, currentVersion: status.currentVersion };
+  }
   switch (status.state) {
     case 'available':
     case 'ready':
@@ -166,6 +222,8 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         busy: status.busy === true,
         platform: status.platform,
         ready: status.state === 'ready',
+        ...verified,
+        ...(legacyChannel ? { legacyChannel } : {}),
       };
     case 'downloading':
     case 'relaunching':
@@ -177,19 +235,45 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         targetVersion: status.targetVersion,
       };
     case 'up-to-date':
-      return { kind: 'up-to-date', currentVersion: status.currentVersion };
+      return legacyChannel
+        ? { kind: 'unavailable', currentVersion: status.currentVersion, reason: 'legacy_channel_unverified' }
+        : { kind: 'up-to-date', currentVersion: status.currentVersion, ...verified };
     case 'unsupported':
       return { kind: 'unsupported' };
     case 'failed':
-      return { kind: 'unavailable' };
+      return { kind: 'unavailable', reason: status.lastErrorCode ?? status.errorCode, currentVersion: status.currentVersion };
   }
 }
 
+function preserveSameVersionVerification(
+  previous: PeerUpdateEntry | undefined,
+  next: PeerUpdateEntry,
+): PeerUpdateEntry {
+  if (!previous) return next;
+  if (
+    previous.kind === 'up-to-date'
+    && next.kind === 'up-to-date'
+    && previous.verifiedAt !== undefined
+    && next.verifiedAt === undefined
+    && previous.currentVersion === next.currentVersion
+  ) {
+    return { ...next, verifiedAt: previous.verifiedAt };
+  }
+  if (
+    previous.kind === 'available'
+    && next.kind === 'available'
+    && previous.verifiedAt !== undefined
+    && next.verifiedAt === undefined
+    && previous.currentVersion === next.currentVersion
+    && previous.targetVersion === next.targetVersion
+  ) {
+    return { ...next, verifiedAt: previous.verifiedAt };
+  }
+  return next;
+}
+
 function isUnsupportedChannelError(error: unknown): boolean {
-  const code = error instanceof DeviceLinkError
-    ? String(error.code)
-    : (error as { code?: unknown } | null)?.code;
-  return code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY';
+  return error === 'CHANNEL_NOT_ALLOWED' || error === 'UNSUPPORTED_CAPABILITY';
 }
 
 function errorMessageOf(error: unknown): string {
@@ -201,7 +285,7 @@ async function askPeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
   request: PeerAppUpdateRequest,
-): Promise<{ ok: true; result: unknown } | { ok: false; unsupported: boolean; message: string }> {
+): Promise<{ ok: true; result: unknown } | { ok: false; unsupported: boolean; code?: string; message: string }> {
   try {
     const result = await invoke<unknown>(deviceId, PEER_APP_UPDATE_CHANNEL, [request], {
       background: true,
@@ -209,30 +293,38 @@ async function askPeerUpdate(
     });
     return { ok: true, result };
   } catch (error) {
+    const code = error instanceof DeviceLinkError ? String(error.code) : (error as { code?: unknown } | null)?.code;
     return {
       ok: false,
-      unsupported: isUnsupportedChannelError(error),
+      unsupported: isUnsupportedChannelError(code),
+      code: typeof code === 'string' ? code : undefined,
       message: errorMessageOf(error),
     };
   }
 }
 
+export function suspendMobilePeerUpdateVerification(deviceId: string): void {
+  watchAbort.get(deviceId)?.();
+  dropInflightProbe(deviceId);
+  bumpPolicyRevision(deviceId);
+  probedAt.delete(deviceId);
+  policies.delete(deviceId);
+  if (entries.get(deviceId)?.kind !== 'updating') setEntry(deviceId, null);
+  else publish();
+}
+
 export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: string | null | undefined): void {
   const clean = typeof observedVersion === 'string' ? observedVersion.trim() : '';
-  if (!clean) return;
+  if (!clean || observedVersions.get(deviceId) === clean) return;
+  observedVersions.set(deviceId, clean);
   const inflightVersion = probingVersion.get(deviceId);
   if (probing.has(deviceId) && inflightVersion !== undefined && inflightVersion !== clean) {
     dropInflightProbe(deviceId);
   }
   const current = entries.get(deviceId);
   if (!current || !('currentVersion' in current) || current.currentVersion === clean) return;
-  watchAbort.get(deviceId)?.();
+  if (current.kind === 'updating') return;
   dropInflightProbe(deviceId);
-  if ((current.kind === 'updating' || current.kind === 'available') && current.targetVersion === clean) {
-    probedAt.set(deviceId, Date.now());
-    setEntry(deviceId, { kind: 'up-to-date', currentVersion: clean });
-    return;
-  }
   probedAt.delete(deviceId);
   setEntry(deviceId, null);
 }
@@ -240,7 +332,7 @@ export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: s
 export async function probeMobilePeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
-  options: { force?: boolean; observedVersion?: string | null; now?: () => number } = {},
+  options: { force?: boolean; silent?: boolean; observedVersion?: string | null; now?: () => number } = {},
 ): Promise<PeerUpdateEntry> {
   const now = options.now ?? Date.now;
   syncMobilePeerUpdateVersion(deviceId, options.observedVersion);
@@ -256,14 +348,24 @@ export async function probeMobilePeerUpdate(
   }
 
   const inflight = probing.get(deviceId);
-  if (inflight) return inflight;
+  if (inflight && (!options.force || freshProbes.has(deviceId))) {
+    if (options.force && !options.silent && existing?.kind !== 'updating') {
+      setEntry(deviceId, { kind: 'checking' });
+    }
+    return inflight;
+  }
 
   const owner = getMobileAuthOwner();
-  if (!existing) {
+  const probePolicyRev = currentPolicyRevision(deviceId);
+  if (options.force) watchAbort.get(deviceId)?.();
+  if (!existing || (options.force && !options.silent && existing.kind !== 'updating')) {
     setEntry(deviceId, { kind: 'checking' });
   }
 
-  const req = askPeerUpdate(invoke, deviceId, { action: 'status' }).then((reply) => {
+  const req = askPeerUpdate(invoke, deviceId, {
+    action: 'status',
+    ...(options.force ? { forceRefresh: true } : {}),
+  }).then((reply) => {
     const stillCurrent = probing.get(deviceId) === req;
     if (stillCurrent) dropInflightProbe(deviceId);
     if (!isMobileAuthOwnerCurrent(owner)) {
@@ -273,14 +375,35 @@ export async function probeMobilePeerUpdate(
       return entries.get(deviceId) ?? ({ kind: 'unavailable' } as PeerUpdateEntry);
     }
     let next: PeerUpdateEntry;
+    let nextPolicyStatus: PeerAppUpdateStatus | null = null;
     if (!reply.ok) {
-      next = reply.unsupported ? { kind: 'unsupported' } : { kind: 'unavailable' };
+      next = reply.unsupported ? { kind: 'unsupported' } : {
+        kind: 'unavailable',
+        ...(reply.code ? { reason: reply.code } : {}),
+      };
     } else {
       const parsed = parsePeerAppUpdateStatus(reply.result);
-      next = parsed ? entryFromStatus(parsed) : { kind: 'unavailable' };
+      nextPolicyStatus = parsed;
+      const stillOnPreviousVersion = existing?.kind === 'updating'
+        && parsed?.state === 'up-to-date' && parsed.currentVersion === existing.currentVersion;
+      if (stillOnPreviousVersion) {
+        next = {
+          kind: 'unavailable',
+          reason: parsed?.lastErrorCode ?? 'running_previous_version',
+          currentVersion: parsed?.currentVersion,
+        };
+      } else if (!parsed) {
+        next = { kind: 'unavailable' };
+      } else {
+        const parsedEntry = entryFromStatus(parsed, options.force ? now() : undefined);
+        next = options.force ? parsedEntry : preserveSameVersionVerification(existing, parsedEntry);
+      }
     }
     if (entries.get(deviceId)?.kind === 'updating' && watchAbort.has(deviceId) && next.kind !== 'updating') {
       return entries.get(deviceId)!;
+    }
+    if (currentPolicyRevision(deviceId) === probePolicyRev) {
+      readPolicy(deviceId, nextPolicyStatus);
     }
     probedAt.set(deviceId, now());
     setEntry(deviceId, next);
@@ -291,6 +414,7 @@ export async function probeMobilePeerUpdate(
   });
 
   probing.set(deviceId, req);
+  if (options.force) freshProbes.add(deviceId);
   const observed = typeof options.observedVersion === 'string' ? options.observedVersion.trim() : '';
   if (observed) probingVersion.set(deviceId, observed);
   else probingVersion.delete(deviceId);
@@ -353,7 +477,8 @@ function watchUpdatingPeer(
     if (ticks >= maxTicks) {
       stop();
       probedAt.delete(deviceId);
-      if (entries.get(deviceId)?.kind === 'updating') setEntry(deviceId, null);
+      const current = entries.get(deviceId);
+      if (current?.kind === 'updating') setEntry(deviceId, { kind: 'unavailable', reason: 'restart_unverified' });
       return;
     }
     const delay = phase === 'downloading' ? WATCH_DOWNLOAD_INTERVAL_MS : WATCH_RELAUNCH_INTERVAL_MS;
@@ -364,17 +489,21 @@ function watchUpdatingPeer(
         return;
       }
       ticks += 1;
+      const watchPolicyRev = currentPolicyRevision(deviceId);
       const reply = await askPeerUpdate(invoke, deviceId, { action: 'status' });
       if (stopped || !isMobileAuthOwnerCurrent(owner)) {
         stop();
         return;
       }
       if (!reply.ok) {
-        if (phase === 'relaunching') {
+        if (reply.unsupported) {
           stop();
+          setEntry(deviceId, { kind: 'unsupported' });
           return;
         }
-        schedule();
+        stop();
+        probedAt.delete(deviceId);
+        setEntry(deviceId, { kind: 'unavailable', reason: reply.code ?? 'restart_unverified' });
         return;
       }
       const status = parsePeerAppUpdateStatus(reply.result);
@@ -382,27 +511,31 @@ function watchUpdatingPeer(
         schedule();
         return;
       }
-      const next = entryFromStatus(status);
       if (status.state === 'downloading' || status.state === 'relaunching') {
         if (status.state === 'relaunching' && phase !== 'relaunching') {
           phase = 'relaunching';
           ticks = 0;
         }
+        const next = entryFromStatus(status);
         if (next.kind === 'updating') {
           setEntry(deviceId, next);
         }
         schedule();
         return;
       }
-      probedAt.set(deviceId, Date.now());
-      setEntry(deviceId, next);
       stop();
       const failureCode = status.state === 'failed'
         ? status.errorCode ?? status.lastErrorCode ?? 'PEER_APP_UPDATE_FAILED'
         : status.lastErrorCode;
       if (failureCode && status.currentVersion !== expectedVersion) {
+        if (currentPolicyRevision(deviceId) === watchPolicyRev) {
+          readPolicy(deviceId, status);
+        }
+        setEntry(deviceId, { kind: 'unavailable', reason: failureCode, currentVersion: status.currentVersion });
         onBackgroundError?.(failureCode);
+        return;
       }
+      await probeMobilePeerUpdate(invoke, deviceId, { force: true });
     }, delay);
   };
 
@@ -445,4 +578,31 @@ export async function startMobilePeerUpdate(
   });
   watchUpdatingPeer(invoke, deviceId, accepted.targetVersion, accepted.state, owner, onBackgroundError);
   return { ok: true, state: accepted.state, targetVersion: accepted.targetVersion };
+}
+
+export async function saveMobilePeerUpdatePolicy(
+  invoke: PeerAppUpdateInvoker,
+  deviceId: string,
+  patch: MobilePeerUpdatePolicyPatch,
+): Promise<boolean> {
+  const owner = getMobileAuthOwner();
+  if (!policies.has(deviceId)) return false;
+  const startRev = bumpPolicyRevision(deviceId);
+  const reply = await askPeerUpdate(invoke, deviceId, { action: 'set-policy', ...patch });
+  if (!isMobileAuthOwnerCurrent(owner)) return false;
+  const readback = await askPeerUpdate(invoke, deviceId, { action: 'status' });
+  if (!isMobileAuthOwnerCurrent(owner)) return false;
+  if (currentPolicyRevision(deviceId) !== startRev) return false;
+  bumpPolicyRevision(deviceId);
+  const policy = readPolicy(deviceId, readback.ok ? parsePeerAppUpdateStatus(readback.result) : null);
+  publish();
+  if (!reply.ok || !policy) return false;
+  const window = patch.autoUpdateWindow;
+  return (patch.autoRelaunchOnIdle === undefined || patch.autoRelaunchOnIdle === policy.autoRelaunchOnIdle)
+    && (window === undefined || (
+      window === null
+        ? policy.autoUpdateWindow === null
+        : window.startHour === policy.autoUpdateWindow?.startHour
+          && window.durationHours === policy.autoUpdateWindow.durationHours
+    ));
 }

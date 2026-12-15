@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -30,6 +30,102 @@ const bundled = await build({
     }
   }]
 });
+test('Harmony hidden directory retains its rows until return and never retains a switched account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeDirectoryState, homeTaskKey, Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#directory');
+  let directory, latest, visible = true;
+  const app = new Workspace(view => {
+    latest = view;
+    directory = homeDirectoryState(view, directory, visible);
+  });
+  const row = { host: 'mac', id: 'task', title: 'before' };
+  app.show({ account: 'a', devices: [{ id: 'mac' }], homeIndex: [row], liveHosts: ['mac'] });
+  const original = directory;
+  const key = homeTaskKey(row);
+  assert.equal(original.tasks.get(key), row);
+  assert.notEqual(key, homeTaskKey({ ...row, host: 'pc' }));
+  app.show({ cloudMessages: [{ id: 'm1' }], liveHosts: ['mac'] });
+  assert.equal(directory, original);
+  assert.equal('cloudMessages' in directory, false);
+  visible = false;
+  app.show({ cloudCompanion: { key: 'group', group: true }, homeIndex: [{ ...row, title: 'intermediate' }] });
+  app.show({ homeIndex: [{ ...row, title: 'latest' }], companions: [{ key: 'group', preview: 'new' }], liveHosts: [] });
+  assert.equal(directory, original);
+  assert.equal(directory.homeIndex[0].title, 'before');
+  assert.equal(latest.homeIndex[0].title, 'latest');
+  directory = homeDirectoryState(latest, directory, true);
+  assert.equal(directory.homeIndex[0].title, 'latest');
+  assert.equal(directory.tasks.get(key).title, 'latest');
+  assert.equal(original.tasks.get(key).title, 'before');
+  const unlinked = homeDirectoryState({ ...latest, linked: false, relay: 'offline' }, directory);
+  assert.equal(unlinked.tasks, directory.tasks);
+  assert.equal(unlinked.relay, 'offline');
+  assert.equal(directory.companions[0].preview, 'new');
+  assert.deepEqual(directory.liveHosts, []);
+  app.show({ account: 'b', homeIndex: [], companions: [], devices: [] });
+  assert.equal(directory.account, 'b');
+  assert.deepEqual(directory.homeIndex, []);
+  assert.equal(directory.tasks.size, 0);
+  assert.deepEqual(directory.companions, []);
+});
+
+test('Harmony task swipes depend on actions and host access, independent of message and task text', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTaskSwipe } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#swipe');
+  const host = { device: 'mac', linked: true, relay: 'online', devices: [{ id: 'mac' }, { id: 'pc' }] };
+  const task = { host: 'mac', id: 'task', status: 'active' };
+  const swipe = (row = {}, state = {}) => homeTaskSwipe({ ...task, ...row }, { ...host, ...state }, false);
+  assert.deepEqual(swipe(), { leading: 'pin', trailing: 'archive' });
+  assert.deepEqual(swipe({ title: 'changed', running: true }, { cloudMessages: [{ id: 'm' }] }), swipe());
+  assert.deepEqual(swipe({ pinnedAt: 'now' }), { leading: 'unpin', trailing: 'archive' });
+  assert.deepEqual(swipe({ status: 'archived' }), { leading: '', trailing: 'restore' });
+  assert.deepEqual(swipe({ status: 'archived', pinnedAt: 'now' }), { leading: 'unpin', trailing: 'restore' });
+  assert.equal(homeTaskSwipe(task, host, true), undefined);
+  assert.equal(swipe({ automationGroup: { key: 'automation' } }), undefined);
+  assert.equal(swipe({}, { linked: false }), undefined);
+  assert.deepEqual(swipe({ host: 'pc' }, { linked: false }), swipe());
+  assert.equal(swipe({}, { relay: 'connecting' }), undefined);
+  assert.equal(swipe({}, { devices: [] }), undefined);
+  assert.equal(swipe({}, { devices: [{ id: 'mac', offline: true }] }), undefined);
+});
+
+test('Harmony home task sort preserves status order, timestamp fallbacks, and stable ties', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { sortHomeRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-sort');
+  const at = (minute) => new Date(Date.UTC(2026, 11, 13, 0, minute)).toISOString();
+  const list = [
+    { id: 'old', updated: at(8), created: at(8) },
+    { id: 'running', updated: at(10), created: at(1), running: true },
+    { id: 'needs-action', updated: at(4), created: 'invalid', interrupted: true },
+    { id: 'same-a', updated: at(9), created: at(5) },
+    { id: 'same-b', updated: at(9), created: at(5) },
+    { id: 'created-missing', updated: at(7), rightStatus: 'done' },
+    { id: 'before-epoch', updated: '1969-12-31T23:59:59.000Z' },
+  ];
+  const ids = (rows) => rows.map(row => row.id);
+  assert.deepEqual(ids(sortHomeRows(list, false, false)), ['running', 'same-a', 'same-b', 'old', 'created-missing', 'needs-action', 'before-epoch']);
+  assert.deepEqual(ids(sortHomeRows(list, true, false)), ['old', 'created-missing', 'same-a', 'same-b', 'running', 'needs-action', 'before-epoch']);
+  assert.deepEqual(ids(sortHomeRows(list, false, true)), ['needs-action', 'created-missing', 'running', 'same-a', 'same-b', 'old', 'before-epoch']);
+  assert.deepEqual(ids(list), ['old', 'running', 'needs-action', 'same-a', 'same-b', 'created-missing', 'before-epoch']);
+  for (const row of sortHomeRows(list, true, true)) assert.ok(list.includes(row));
+
+  const parse = Date.parse;
+  let parses = 0;
+  try {
+    Date.parse = (value) => {
+      parses++;
+      return parse(value);
+    };
+    sortHomeRows(list, true, true);
+    assert.equal(parses, list.length);
+  } finally {
+    Date.parse = parse;
+  }
+});
+
 test('task question history shows each answer once and waits for the pending request list', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

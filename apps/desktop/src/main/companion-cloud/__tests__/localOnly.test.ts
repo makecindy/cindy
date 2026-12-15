@@ -451,4 +451,50 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({ ok: false, code: 'BUSY' });
     expect(t.writeCloudSync).not.toHaveBeenCalled();
   });
+
+  it('supports searchOwnRoom and cached readOwnRoomHistory for local-home companions while respecting localOnly and excludeBotId', async () => {
+    let historyCalls = 0;
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [{ id: 's1', seq: '1', authorId: 'actor-1', createdAt: new Date(1_000).toISOString(), content: [{ type: 'text', text: 'coffee notes' }] }];
+        }
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          historyCalls += 1;
+          if (route.includes('before=1')) return [];
+          return [{ id: 'm1', seq: '1', authorId: 'human', createdAt: new Date(2_000).toISOString(), content: [{ type: 'text', text: 'from old mac' }] }];
+        }
+        return [];
+      },
+    });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    const searched = await t.runtime.searchOwnRoom('bot_mia', 'coffee');
+    expect(searched?.hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's1']]);
+
+    const [first, second] = await Promise.all([
+      t.runtime.readOwnRoomHistory('bot_mia'),
+      t.runtime.readOwnRoomHistory('bot_mia'),
+    ]);
+    const third = await t.runtime.readOwnRoomHistory('bot_mia');
+    expect(historyCalls).toBe(1);
+    expect(first?.messages.map(m => m.id)).toEqual(['m1']);
+    expect(second?.messages.map(m => m.id)).toEqual(['m1']);
+    expect(third?.messages.map(m => m.id)).toEqual(['m1']);
+    await expect(t.runtime.readOwnRoomHistory('bot_mia', '2')).resolves.toEqual(first);
+    expect(historyCalls).toBe(1);
+    await expect(t.runtime.readOwnRoomHistory('bot_mia', '1')).resolves.toMatchObject({ messages: [], snapshotBefore: '1' });
+    await expect(t.runtime.readOwnRoomHistory('bot_mia')).resolves.toEqual(first);
+    expect(historyCalls).toBe(3);
+
+    const excluded = await t.runtime.searchOtherRooms('coffee', { excludeBotId: 'bot_other' });
+    expect(excluded.hits).toEqual([]);
+
+    const off = setup({ sync: { off: true } });
+    off.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    expect(await off.runtime.searchOwnRoom('bot_mia', 'coffee')).toBeNull();
+    expect(await off.runtime.readOwnRoomHistory('bot_mia')).toBeNull();
+  });
 });

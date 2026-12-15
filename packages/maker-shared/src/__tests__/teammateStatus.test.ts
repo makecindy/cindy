@@ -11,13 +11,15 @@ import {
 } from '../teammateStatus';
 
 describe('teammate avatar status', () => {
-  it('keeps group unread and waits independent of task activity while preserving private status', () => {
+  it('keeps group outer status independent of task activity while preserving private bot status', () => {
     const tasks = { sidebarTasks: [{}], workingCount: 1, unreadDoneCount: 1, awaitingCount: 0, errorCount: 0 };
     expect(mergeTeammateTaskStatus('idle', tasks, 'group')).toBe('idle');
     expect(mergeTeammateTaskStatus('unread', tasks, 'group')).toBe('unread');
-    expect(mergeTeammateTaskStatus('idle', { ...tasks, awaitingCount: 1 }, 'group')).toBe('awaiting');
+    expect(mergeTeammateTaskStatus('idle', { ...tasks, awaitingCount: 1 }, 'group')).toBe('idle');
+    expect(mergeTeammateTaskStatus('idle', { ...tasks, errorCount: 1 }, 'group')).toBe('idle');
     expect(mergeTeammateTaskStatus('idle', tasks)).toBe('running');
     expect(mergeTeammateTaskStatus('idle', { ...tasks, workingCount: 0 })).toBe('done');
+    expect(mergeTeammateTaskStatus('idle', { ...tasks, awaitingCount: 1 })).toBe('awaiting');
   });
 
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {

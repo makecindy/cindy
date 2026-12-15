@@ -9,7 +9,14 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { browserPath, chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
+import {
+  browserPath,
+  chunkOverviewRows,
+  createPreviewCapture,
+  overviewHtml,
+  runPlan,
+  sweepScratch,
+} from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -660,6 +667,55 @@ test(
     assert.equal(leftoverRunners(), '');
   },
 );
+
+test('preview keeps the last five successful reload screenshots within one run', async (t) => {
+  const evidence = await mkdtemp(path.join(dir, 'preview-'));
+  const other = await mkdtemp(path.join(dir, 'preview-'));
+  const page = { screenshot: async () => Buffer.from('shot') };
+  const capture = createPreviewCapture(page, evidence);
+  await createPreviewCapture(page, other)(1);
+  const untouched = ['initial.png', 'notes.txt', 'reload-7.png'];
+  for (const name of untouched) await writeFile(path.join(evidence, name), 'keep');
+  const check = async (...numbers) => {
+    const expected = [...untouched, ...numbers.map((n) => `reload-${n}.png`)];
+    assert.deepEqual((await readdir(evidence)).sort(), expected.sort());
+  };
+  for (let n = 1; n <= 5; n++) await capture(n);
+  await check(1, 2, 3, 4, 5);
+  t.mock.method(page, 'screenshot', async () => {
+    throw new Error('capture failed');
+  }, { times: 1 });
+  await assert.rejects(capture(6), /capture failed/);
+  await assert.rejects(capture(7), { code: 'EEXIST' });
+  await check(1, 2, 3, 4, 5);
+  await capture(8);
+  await check(2, 3, 4, 5, 8);
+  for (let n = 9; n <= 13; n++) await capture(n);
+  await check(9, 10, 11, 12, 13);
+  for (const name of untouched)
+    assert.equal(await readFile(path.join(evidence, name), 'utf8'), 'keep');
+  assert.equal(await readFile(path.join(other, 'reload-1.png'), 'utf8'), 'shot');
+});
+
+test('missing or blocked old screenshots do not stop preview rotation', async (t) => {
+  const evidence = await mkdtemp(path.join(dir, 'preview-'));
+  const capture = createPreviewCapture({ screenshot: async () => Buffer.from('shot') }, evidence);
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (let n = 1; n <= 5; n++) await capture(n);
+  for (let n = 1; n <= 3; n++) {
+    const file = path.join(evidence, `reload-${n}.png`);
+    await rm(file);
+    if (n > 1) await mkdir(file);
+  }
+  await capture(6);
+  assert.equal(warn.mock.callCount(), 0);
+  for (let n = 7; n <= 9; n++) await capture(n);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.deepEqual(
+    (await readdir(evidence)).sort(),
+    [2, 3, 5, 6, 7, 8, 9].map((n) => `reload-${n}.png`),
+  );
+});
 
 test('scratch sweep preserves legacy previews and live runners', async () => {
   const tmp = await mkdtemp(path.join(dir, 'scratch-sweep-'));

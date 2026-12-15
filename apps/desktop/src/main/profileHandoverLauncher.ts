@@ -7,12 +7,16 @@ import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
-import { recoveryFailure, recoveryStage } from './profileHandoverRecovery.js';
+import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import {
   authenticateCutoverClient, cutoverScope, retirementFileIdentity, type CutoverEndpoint,
 } from './host-cutover-launch.js';
-import { linuxCutoverPaths, linuxDesktopTarget, readLinuxCutover } from './linuxCutoverBinding.js';
+import { linuxCutoverPaths, linuxDesktopTarget, readLinuxCutover, type LinuxPaths } from './linuxCutoverBinding.js';
+import {
+  resolveVerifiedWindowsPhysicalPath,
+  sameVerifiedWindowsPhysicalPath,
+} from './windowsPhysicalPathCore.js';
 
 type Context = Readonly<{
   packaged: boolean;
@@ -67,9 +71,38 @@ function requireMatch(ok: unknown): asserts ok {
   if (!ok) throw new Error('HANDOVER_UNVERIFIED');
 }
 
-function physical(path: string) {
-  requireMatch(path === realpathSync.native(path) && path === path.trim());
-  return cutoverScope(path);
+const physicalPathIo = { lstatSync, realpathSync };
+
+function verifyPhysicalPath(targetPath: string, kind: 'file' | 'directory', platform: NodeJS.Platform = process.platform) {
+  try {
+    return resolveVerifiedWindowsPhysicalPath(physicalPathIo, targetPath, { kind, platform }).canonical;
+  } catch {
+    throw new Error('HANDOVER_UNVERIFIED');
+  }
+}
+
+function assertSamePhysicalFile(left: string, right: string, platform: NodeJS.Platform = process.platform) {
+  try {
+    sameVerifiedWindowsPhysicalPath(physicalPathIo, left, right, { kind: 'file', platform });
+  } catch {
+    throw new Error('HANDOVER_UNVERIFIED');
+  }
+}
+
+function verifiedSource(raw: string, expected: string, platform: NodeJS.Platform) {
+  if (platform !== 'win32') {
+    requireMatch(raw === expected);
+    return raw;
+  }
+  try {
+    return sameVerifiedWindowsPhysicalPath(physicalPathIo, raw, expected, { kind: 'directory', platform }).canonical;
+  } catch {
+    throw new Error('HANDOVER_UNVERIFIED');
+  }
+}
+
+function physical(path: string, platform: NodeJS.Platform = process.platform) {
+  return cutoverScope(verifyPhysicalPath(path, 'directory', platform));
 }
 
 function receipt(ports: Pick<ProfileHandoverPorts, 'readMacReceipt'>, plan: Target, fingerprint?: string, witnessBoot?: string): Retirement {
@@ -144,20 +177,23 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
     let stage: Stage = 'binding';
     try {
       const initial = { ...ports.current() };
-      const { packaged, managed, platform, version, region, source, appData, machine, boot } = initial;
+      const { packaged, managed, platform, version, region, source: rawSource, machine, boot } = initial;
       if (!packaged || !managed || (platform !== 'darwin' && platform !== 'linux' && !(platform === 'win32' && initial.windowsEnabled === true))) return { stage: 'disabled' };
-      const paths = linuxCutoverPaths(appData, region);
-      requireMatch(version.trim() && version === version.trim() && source === paths.source &&
+      const currentPaths = () => linuxCutoverPaths(managedAppData(initial), region);
+      const paths = currentPaths();
+      const source = verifiedSource(rawSource, paths.source, platform);
+      requireMatch(version.trim() && version === version.trim() &&
         hash.test(machine) && boot.startsWith(platform + ':') &&
         /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot.slice(platform.length + 1)) &&
         !boot.endsWith(':00000000-0000-0000-0000-000000000000'));
       const target = platform === 'linux' ? paths.target : source;
       const sourceScope = physical(source);
-      const plan: Target = Object.freeze({ ...initial, sourceScope, target, argument: '--handover-to-host' });
+      const plan: Target = Object.freeze({ ...initial, source, sourceScope, target, argument: '--handover-to-host' });
       let targetScope = lstatSync(target, { bigint: true, throwIfNoEntry: false }) && physical(target);
       const check = () => {
         const now = ports.current();
         requireMatch((Object.keys(initial) as (keyof Context)[]).every(key => now[key] === initial[key]) &&
+          source === verifiedSource(rawSource, currentPaths().source, platform) &&
           sourceScope === physical(source) && (!targetScope || physical(target) === targetScope));
       };
       stage = 'lock';
@@ -304,7 +340,8 @@ const readTable = "SELECT name FROM sqlite_master WHERE type='table' AND name=?"
 const readWindows = 'SELECT * FROM windows_reboot WHERE id=1';
 const readMac = 'SELECT * FROM reboot WHERE id=1';
 
-export function readManagedReceipt(file: string, windows: boolean): TransportSnapshot {
+export function readManagedReceipt(raw: string, windows: boolean): TransportSnapshot {
+  const file = windows ? verifyPhysicalPath(raw, 'file', 'win32') : raw;
   const key = retirementFileIdentity(file, 1n, windows);
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -323,7 +360,8 @@ export function readManagedReceipt(file: string, windows: boolean): TransportSna
         typeof reboot.scope === 'string' && (!windows ||
           reboot.receipt === createHash('sha256').update(JSON.stringify(transport)).digest('hex')));
     }
-    requireMatch(key === retirementFileIdentity(file, 1n, windows));
+    requireMatch(key === retirementFileIdentity(file, 1n, windows) &&
+      (!windows || file === verifyPhysicalPath(raw, 'file', 'win32')));
     return { transport, reboot } as TransportSnapshot;
   } finally { db.close(); }
 }
@@ -331,9 +369,10 @@ export function readManagedReceipt(file: string, windows: boolean): TransportSna
 type Installation = Pick<Context, 'platform' | 'version' | 'source' | 'appData' | 'region'>;
 type Phase = 'coordinate' | 'preflight' | 'start';
 function locations(input: Installation) {
-  const { platform, version, region, source, appData } = input;
-  const paths = linuxCutoverPaths(appData, region);
-  requireMatch(['darwin', 'linux', 'win32'].includes(platform) && source === paths.source && version && version.trim() === version);
+  const { platform, version, region, source: rawSource } = input;
+  const paths = linuxCutoverPaths(managedAppData(input), region);
+  const source = verifiedSource(rawSource, paths.source, platform);
+  requireMatch(['darwin', 'linux', 'win32'].includes(platform) && version && version.trim() === version);
   const linux = platform === 'linux';
   return { paths, target: linux ? paths.target : source,
     file: linux ? paths.receipt : join(source, 'handover-reboot.sqlite') };
@@ -343,7 +382,18 @@ const present = (path: string) => !!lstatSync(path, { bigint: true, throwIfNoEnt
 export function managedBinding(input: Installation) {
   const { target, paths, file } = locations(input);
   const row = input.platform === 'linux' ? readLinuxCutover(paths) : readManagedReceipt(file, input.platform === 'win32').transport;
-  return digest([input.platform, input.version, input.region, physical(input.source), physical(target), row.id, row.boot, row.owner, row.generation]);
+  return digest([input.platform, input.version, input.region, physical(input.source, input.platform), physical(target), row.id, row.boot, row.owner, row.generation]);
+}
+
+function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' | 'pending' {
+  try {
+    requireMatch(linuxDesktopTarget(paths, paths.source) === paths.target);
+    return 'sealed';
+  } catch (error) {
+    if (!allowPending || !(error instanceof AdmissionError) || error.code !== 'WRITER_RESTART_REQUIRED' ||
+        present(join(paths.target, 'host-endpoint.json')) || recoveryStage(unavailableHost(paths.target)) !== 'PENDING') throw error;
+    return 'pending';
+  }
 }
 
 export async function managedRoute(input: Installation, result?: string) {
@@ -359,7 +409,7 @@ export async function managedRoute(input: Installation, result?: string) {
         const { transport, reboot } = readManagedReceipt(file, input.platform === 'win32');
         requireMatch(reboot && checkpoint.id === transport.id && checkpoint.boot === transport.boot &&
           checkpoint.fingerprint === reboot.fingerprint && checkpoint.witnessBoot === reboot.boot &&
-          checkpoint.binding === digest([input.platform, input.version, input.region, reboot.machine, physical(input.source), physical(target)]));
+          checkpoint.binding === digest([input.platform, input.version, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]));
       }
       throw recoveryFailure('REBOOT');
     }
@@ -368,7 +418,7 @@ export async function managedRoute(input: Installation, result?: string) {
     throw recoveryFailure('VERIFY');
   }
   if (isHostProfileAdopted(target)) {
-    if (input.platform === 'linux') requireMatch(linuxDesktopTarget(paths, input.source) === target);
+    if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
     const probe = await probeHostEndpoint(target);
     if (probe.status === 'live') return 'attach';
     if (result) throw recoveryFailure('OFFLINE');
@@ -379,16 +429,20 @@ export async function managedRoute(input: Installation, result?: string) {
 }
 
 function bundle(resources: string, input: Installation) {
-  const root = join(resources, 'cindy-host');
+  const canonicalResources = verifyPhysicalPath(resources, 'directory', input.platform);
+  const root = join(canonicalResources, 'cindy-host');
   const node = join(root, 'bin', input.platform === 'win32' ? 'node.exe' : 'node');
   const main = join(root, 'bin', 'host.mjs');
-  const desktop = join(dirname(resources), input.platform === 'darwin' ? 'MacOS/Cindy' : input.platform === 'win32' ? 'Cindy.exe' : 'Cindy');
+  const desktop = join(dirname(canonicalResources), input.platform === 'darwin' ? 'MacOS/Cindy' : input.platform === 'win32' ? 'Cindy.exe' : 'Cindy');
   const manifest = join(root, 'release.json');
-  for (const path of [manifest, node, main, desktop]) requireMatch(realpathSync.native(path) === path && lstatSync(path, { bigint: true }).isFile());
-  const release = JSON.parse(readFileSync(manifest, 'utf8'));
+  const verifiedManifest = verifyPhysicalPath(manifest, 'file', input.platform);
+  const verifiedNode = verifyPhysicalPath(node, 'file', input.platform);
+  const verifiedMain = verifyPhysicalPath(main, 'file', input.platform);
+  const verifiedDesktop = verifyPhysicalPath(desktop, 'file', input.platform);
+  const release = JSON.parse(readFileSync(verifiedManifest, 'utf8'));
   requireMatch(release.version === input.version && release.platform === input.platform && release.arch === process.arch &&
     release.region === input.region && !release.environment);
-  return { node, main, desktop };
+  return { node: verifiedNode, main: verifiedMain, desktop: verifiedDesktop };
 }
 
 function cleanEnvironment() {
@@ -409,7 +463,8 @@ function hostChild(input: Installation, resources: string, phase: Phase, binding
   return spawn(node, args, { detached: true, windowsHide: true, stdio: 'ignore', env });
 }
 
-let retirement: { input: Installation; resources: string; scope: string; owner?: Owner } | undefined;
+let retirement: { input: Installation; resources: string; scope: string; owner?: Owner; check: () => void } | undefined;
+export function hasManagedRetirement() { return !!retirement; }
 export function requestManagedRetirement(owner: Owner) {
   if (!retirement || retirement.owner || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
   retirement.owner = { ...owner };
@@ -417,23 +472,28 @@ export function requestManagedRetirement(owner: Owner) {
 }
 export function pendingManagedRetirement(profile: string, owner: Owner) {
   if (!retirement?.owner || retirement.owner.dataOwnerId !== owner.dataOwnerId || retirement.owner.generation !== owner.generation) return;
-  const { input, resources, scope } = retirement;
-  requireMatch(input.source === profile && physical(profile) === scope);
+  const { input, resources, scope, check } = retirement;
+  check();
+  const checkProfile = () => requireMatch(physical(verifiedSource(profile, input.source, input.platform)) === scope);
+  checkProfile();
   return async () => {
-    requireMatch(physical(profile) === scope);
+    check();
+    checkProfile();
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
     await once(child, 'spawn');
     child.unref();
   };
 }
 
-export async function enterManagedDesktop(input: Installation, resources: string, result?: string) {
+export async function enterManagedDesktop(input: Installation, resources: string, verify: () => Promise<() => void>, result?: string) {
   try {
+    const check = await verify();
     const route = await managedRoute(input, result);
+    check();
     if (route === 'attach') return route;
-    requireMatch(bundle(resources, input).desktop === process.execPath);
+    assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
     if (route === 'retire') {
-      retirement = { input, resources, scope: physical(input.source) };
+      retirement = { input, resources, scope: physical(input.source, input.platform), check };
       return route;
     }
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
@@ -474,9 +534,15 @@ export async function waitForRetiringDesktop(pid: number, signal: AbortSignal) {
   }
 }
 
+function managedAppData(input: Installation) {
+  return input.platform === 'win32' ? verifyPhysicalPath(input.appData, 'directory', 'win32') : input.appData;
+}
+
 export function acquireManagedLock(input: Installation) {
-  const path = join(input.appData, '.cindy-handover-' + input.region + '.sqlite');
+  const appData = managedAppData(input);
+  const path = join(appData, '.cindy-handover-' + input.region + '.sqlite');
   function identity() {
+    requireMatch(appData === managedAppData(input));
     const stat = lstatSync(path, { bigint: true });
     requireMatch(stat.isFile() && stat.nlink === 1n && stat.ino && realpathSync.native(path) === path);
     return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
@@ -497,7 +563,7 @@ export function acquireManagedLock(input: Installation) {
 function checkpointPath(input: Installation) {
   const { paths, file } = locations(input);
   const id = input.platform === 'linux' ? readLinuxCutover(paths).id : readManagedReceipt(file, input.platform === 'win32').transport.id;
-  return join(input.appData, '.cindy-handover-' + input.region + '-' + digest([id]) + '.json');
+  return join(managedAppData(input), '.cindy-handover-' + input.region + '-' + digest([id]) + '.json');
 }
 
 function loadCheckpoint(input: Installation): Checkpoint | null {
@@ -595,8 +661,8 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
       },
     };
     if (isHostProfileAdopted(target)) {
-      const plan = { ...input, target, sourceScope: physical(input.source), argument: '--handover-to-host' } as const;
-      if (input.platform === 'linux') requireMatch(linuxDesktopTarget(paths, input.source) === target);
+      const plan = { ...input, source: windows ? target : input.source, target, sourceScope: physical(input.source, input.platform), argument: '--handover-to-host' } as const;
+      if (input.platform === 'linux') verifyLinuxTarget(paths, probe.status === 'absent');
       if (probe.status === 'live') {
         check();
         result = 'CLIENT';
@@ -606,6 +672,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
         const endpoint = await ports.waitForAdmission(plan, signal);
         await authenticateCutoverClient(target, endpoint);
         endpointMatches(target, endpoint);
+        if (input.platform === 'linux') verifyLinuxTarget(paths, false);
         check();
         result = 'CLIENT';
       }
@@ -632,7 +699,8 @@ export async function managedServe(layout: { packaged: boolean; version: string 
   const { phase, pid, binding } = validateManagedServe(input, target, layout.packaged, process.argv.slice(2), process.env);
   const resources = dirname(dirname(dirname(process.argv[1])));
   const install = bundle(resources, input);
-  requireMatch(process.execPath === install.node && process.argv[1] === install.main);
+  assertSamePhysicalFile(process.execPath, install.node, input.platform);
+  assertSamePhysicalFile(process.argv[1], install.main, input.platform);
   if (phase === 'coordinate') {
     if (process.platform === 'darwin' && process.uptime() < 1.1) await delay(1100);
     const result = await runManagedCoordinator({ ...input, ...await readBoot(), managed: true, packaged: true, windowsEnabled: true },

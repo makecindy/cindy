@@ -586,6 +586,12 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
           await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sessionId));
           row.summary = null;
         }
+        if (terminal && options.delivery && options.beforeWrite) {
+          try { options.beforeWrite(); } catch {
+            options.delivery();
+            return sessionToCamel(row);
+          }
+        }
         cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
         if (terminal) {
           await effects.closeShared(sessionId, dbClient, options.beforeWrite);

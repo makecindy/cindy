@@ -74,6 +74,102 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('rejects URL-encoded virtual workspace paths and unmapped virtual-root paths without writing', async () => {
+    const { workingDir, workspace, executor } = setup();
+    const encodedShadow = SHADOW.replace('Application Support', 'Application%20Support');
+    const previousRoot = '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/0123456789abcdef/prev/fs';
+    workspace.setVirtualRoot(VIRTUAL_ROOT, [previousRoot]);
+    try {
+      const encodedWrite = await executor.callTool('Write', {
+        file_path: `${encodedShadow}/readme.txt`,
+        content: 'must not write',
+      });
+      expect(encodedWrite.isError).toBe(true);
+      expect(readBack(encodedWrite)).toContain('URL-encode');
+      expect(fs.existsSync(path.join(workingDir, 'readme.txt'))).toBe(false);
+
+      const unmappedVirtual = await executor.callTool('Write', {
+        file_path: `${VIRTUAL_ROOT}/workspace/Users/yaobo/readme.txt`,
+        content: 'must not write',
+      });
+      expect(unmappedVirtual.isError).toBe(true);
+
+      const unmappedPrevious = await executor.callTool('Write', {
+        file_path: `${previousRoot}/workspace/Users/yaobo/readme.txt`,
+        content: 'must not write',
+      });
+      expect(unmappedPrevious.isError).toBe(true);
+
+      const literalPercentFile = await executor.callTool('Write', {
+        file_path: `${SHADOW}/notes%20v1.txt`,
+        content: 'literal percent ok',
+      });
+      expect(literalPercentFile.isError).toBeFalsy();
+      expect(fs.readFileSync(path.join(workingDir, 'notes%20v1.txt'), 'utf8')).toBe('literal percent ok');
+
+      const backslashShadow = SHADOW.replace(/\//g, '\\');
+      const backslashPrevious = previousRoot.replace(/\//g, '\\');
+      const mixedLeadingBackslash = '\\' + SHADOW.slice(1).replace('/workspace/', '\\workspace/');
+
+      for (const escapePath of [
+        `${SHADOW}/../../Users/yaobo/readme.txt`,
+        `${SHADOW}/..\\..\\Users/yaobo/readme.txt`,
+        `${SHADOW}\\..\\..\\Users/yaobo/readme.txt`,
+        `${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`,
+        `${backslashShadow}\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\Users\\yaobo\\readme.txt`,
+        `${mixedLeadingBackslash}\\..\\..\\Users/yaobo/readme.txt`,
+        `${VIRTUAL_ROOT}/workspace%5Cp%5Cp/readme.txt`,
+        `${PARENT}%5C..%5CUsers/yaobo/readme.txt`,
+        `${SHADOW}/../../../../../../../../../../../../Users/yaobo/readme.txt`,
+        `${previousRoot}/workspace/p/p/../../Users/yaobo/readme.txt`,
+        `${previousRoot}/workspace/p/p\\..\\..\\Users/yaobo/readme.txt`,
+        `${backslashPrevious}\\workspace\\p\\p\\..\\..\\Users\\yaobo\\readme.txt`,
+      ]) {
+        const escaped = await executor.callTool('Write', {
+          file_path: escapePath,
+          content: 'must not write',
+        });
+        expect(escaped.isError, escapePath).toBe(true);
+      }
+      expect(() => workspace.resolve(`${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`)).toThrow();
+
+      const mappedSibling = await executor.callTool('Write', {
+        file_path: `${SHADOW}/../mapped-sibling/ok.txt`,
+        content: 'sibling ok',
+      });
+      expect(mappedSibling.isError).toBeFalsy();
+      expect(fs.readFileSync(path.join(path.dirname(workingDir), 'mapped-sibling', 'ok.txt'), 'utf8')).toBe('sibling ok');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('does not disguise non-explicit filesystem root paths via toAgentPath', () => {
+    const { workingDir, workspace } = setup();
+    const fsRoot = path.parse(workingDir).root;
+    workspace.addAliases([{ from: `${VIRTUAL_ROOT}/workspace`, to: fsRoot }]);
+    const outsideTarget = path.join(fsRoot, 'Users', 'yaobo', 'readme.txt');
+    expect(workspace.toAgentPath(outsideTarget)).toBe(outsideTarget);
+  });
+
+  it.skipIf(process.platform !== 'win32')('rejects unmapped POSIX absolute paths in virtual workspace mode on Windows', async () => {
+    const { workingDir, executor } = setup();
+    try {
+      for (const filePath of [
+        '/Users/yaobo/Library/Application%20Support/Cindy/readme.txt',
+        '/Users/yaobo/stray.txt',
+        '/tmp/host-only.txt',
+      ]) {
+        const result = await executor.callTool('Write', { file_path: filePath, content: 'must not write' });
+        expect(result.isError).toBe(true);
+      }
+      expect((await executor.callTool('Write', { file_path: 'normal.txt', content: 'normal' })).isError).toBeFalsy();
+      expect(fs.readFileSync(path.join(workingDir, 'normal.txt'), 'utf8')).toBe('normal');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.each(['flash-party-retro.git', 'flash-party-retro-v1'])('keeps the sibling folder %s apart from the workspace everywhere', async (sibling) => {
     const { parent, workspace, executor } = setup();
     const real = path.join(parent, sibling, 'fp-devlog', 'v20', '验收报告.html');

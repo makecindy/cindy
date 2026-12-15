@@ -66,6 +66,7 @@ import {
   resolveEffectiveSparseProfile,
   writeWorktreeSparseProfilePref,
 } from '@/lib/worktreeSparseProfilePref';
+import type { DetectCwdResp } from '@/lib/worktree.types';
 import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 
 export type FolderPickerMode = 'folder' | 'project';
@@ -81,6 +82,14 @@ export interface CheckoutBranchView {
   deviceId: string | null;
   displayedBranch: string | null;
   refresh: () => void;
+}
+
+export interface WorktreeDetectView {
+  cwd: string | null;
+  deviceId: string | null;
+  status: 'idle' | 'loading' | 'ready' | 'failed';
+  resolve: () => Promise<DetectCwdResp | null>;
+  retry: () => void;
 }
 
 export interface DivergedBranchResolveInfo {
@@ -154,6 +163,7 @@ export interface WorktreeChipsRowProps {
   branchPreferenceError?: boolean;
   onDefaultSourceBranchChange?: (value: WorktreeDefaultSource) => void;
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
+  onDetectViewChange?: (value: WorktreeDetectView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
   onBaseRepoChange?: (baseRepo: string | null) => void;
   onDemandSupportChange?: (supported: boolean) => void;
@@ -205,6 +215,7 @@ export function WorktreeChipsRow({
   onDefaultSourceBranchChange,
   onCheckoutBusyChange,
   onCheckoutBranchViewChange,
+  onDetectViewChange,
   onBaseRepoChange,
   onDemandSupportChange,
   onRecoveryKeyDiscardSupportChange,
@@ -295,6 +306,32 @@ export function WorktreeChipsRow({
     onRecoveryKeyDiscardSupportChange,
     onConfirmedIneligibleChange,
   ]);
+
+  const detectStatus: WorktreeDetectView['status'] =
+    !cwd || worktreeDisabled
+      ? 'idle'
+      : detect.loading
+        ? 'loading'
+        : detect.data
+          ? 'ready'
+          : detect.failed
+            ? 'failed'
+            : 'idle';
+
+  useLayoutEffect(() => {
+    if (!cwd || worktreeDisabled) {
+      onDetectViewChange?.(null);
+      return;
+    }
+    onDetectViewChange?.({
+      cwd,
+      deviceId: deviceLinkDeviceId ?? null,
+      status: detectStatus,
+      resolve: detect.resolve,
+      retry: detect.retry,
+    });
+    return () => onDetectViewChange?.(null);
+  }, [cwd, worktreeDisabled, deviceLinkDeviceId, detectStatus, detect.resolve, detect.retry, onDetectViewChange]);
 
   const cantUseReason = useMemo<string | null>(() => {
     if (detect.loading) return t('newChat.worktree.detecting');
@@ -713,6 +750,8 @@ export function WorktreeChipsRow({
           checkboxDisabled={switchDisabled || checkout.busy}
           exitDisabled={disabled || checkout.busy || preferenceSaving}
           cantUseReason={cantUseReason ?? undefined}
+          detectFailed={detect.failed}
+          onRetryDetect={detect.retry}
           sparseProfiles={sparseProfiles.profiles}
           selectedSparseProfile={resolvedSparseProfile}
           onSparseProfileChange={handleSparseProfileChange}
@@ -745,6 +784,9 @@ export function WorktreeChipsRow({
             branches.refetch();
           }}
           onOpenRequested={() => {
+            if (detect.failed) {
+              detect.retry();
+            }
             void checkout.refresh();
             setBranchListWanted(true);
             branches.refetch();
@@ -974,6 +1016,8 @@ export function BranchWorktreeChip({
   checkboxDisabled,
   exitDisabled = false,
   cantUseReason,
+  detectFailed = false,
+  onRetryDetect,
   sparseProfiles,
   selectedSparseProfile,
   onSparseProfileChange,
@@ -995,15 +1039,7 @@ export function BranchWorktreeChip({
   optionAutoWorktree,
   onResolveBranchConflict,
   onOrganizeWorkspace,
-  worktreeField,
 }: {
-  worktreeField?: {
-    label: string;
-    directLabel: string;
-    direct: boolean;
-    onChooseDirect: () => void;
-    createLabel: (branch: string) => string;
-  };
   menuHeader?: ReactNode;
   currentBranchRunning?: boolean;
   optionDisabledReason?: (branch: string) => string | undefined;
@@ -1036,6 +1072,8 @@ export function BranchWorktreeChip({
   checkboxDisabled?: boolean;
   exitDisabled?: boolean;
   cantUseReason?: string;
+  detectFailed?: boolean;
+  onRetryDetect?: () => void;
   sparseProfiles?: readonly WorktreeSparseProfileOption[];
   selectedSparseProfile?: string | null | undefined;
   onSparseProfileChange?: (profileId: string | null) => void;
@@ -1386,6 +1424,7 @@ export function BranchWorktreeChip({
 
   const capsuleTooltipText = (() => {
     if (!branchOnly && clutter.showRedDot && clutter.summary) {
+      if (clutter.summary.countsPartial) return t('newChat.workspaceCleanup.entrySuggestTitle');
       return t('newChat.workspaceCleanup.capsuleRedDotTooltip', {
         branches: clutter.summary.localBranchCount,
         worktrees: clutter.summary.idleWorktreeCount,
@@ -1434,10 +1473,6 @@ export function BranchWorktreeChip({
     (sync.visible && (sync.busy || sync.done)) ||
     showWarningBadge ||
     showBehindBadge;
-  const fieldValue = worktreeField
-    ? worktreeField.direct ? worktreeField.directLabel : worktreeField.createLabel(branchDisplayLabel ?? branchLabel)
-    : branchDisplayLabel;
-
   const branchTrigger = (
     <button
       type="button"
@@ -1449,13 +1484,12 @@ export function BranchWorktreeChip({
       onMouseEnter={sync.visible ? sync.onHover : undefined}
       onFocus={sync.visible ? sync.onHover : undefined}
       className={cn(
-        'relative inline-flex min-w-0 items-center border transition-colors',
-        worktreeField ? 'w-full max-w-full overflow-hidden rounded-lg' : 'rounded-full',
+        'relative inline-flex min-w-0 items-center rounded-full border transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--create-agent-focus-ring)]',
         compact
           ? cn(
               'h-[30px] gap-1.5 border-[var(--create-agent-control-border)] bg-[var(--create-agent-control-bg)] px-2.5 text-12 font-medium leading-[1.167] text-[var(--create-agent-control-text)]',
-              !worktreeField && (capsuleMode === 'main' ? 'max-w-[260px]' : 'max-w-[280px]'),
+              capsuleMode === 'main' ? 'max-w-[260px]' : 'max-w-[280px]',
             )
           : cn(
               'h-[40px] gap-2 border-[var(--border-default)] bg-[var(--chat-input-bg)] px-3.5 text-13 font-medium text-[var(--text-primary)]',
@@ -1472,7 +1506,7 @@ export function BranchWorktreeChip({
             : 'cursor-pointer hover:bg-[var(--surface-hover)]'
           : 'cursor-default',
       )}
-      aria-label={worktreeField?.label ?? t(branchDisplayLabel === null ? 'newChat.workspaceCapsule.popoverTitle' : 'newChat.branchChip.label')}
+      aria-label={t(branchDisplayLabel === null ? 'newChat.workspaceCapsule.popoverTitle' : 'newChat.branchChip.label')}
     >
       {branchDisplayLabel !== null && (
         <>
@@ -1484,10 +1518,10 @@ export function BranchWorktreeChip({
           />
           <span
             data-testid="create-agent-branch-name"
-            className={cn('min-w-0 truncate', worktreeField && 'flex-1 text-left')}
-            title={fieldValue ?? undefined}
+            className="min-w-0 truncate"
+            title={branchDisplayLabel}
           >
-            {fieldValue}
+            {branchDisplayLabel}
           </span>
         </>
       )}
@@ -1567,8 +1601,7 @@ export function BranchWorktreeChip({
   );
 
   const branchTipped = (
-    <Tip text={worktreeField ? fieldValue : capsuleTooltipText} disabled={branchMenuOpen}
-      contentClassName={worktreeField ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
+    <Tip text={capsuleTooltipText} disabled={branchMenuOpen}>
       {branchTrigger}
     </Tip>
   );
@@ -1637,9 +1670,7 @@ export function BranchWorktreeChip({
           <div style={WINDOW_NO_DRAG_STYLE} className="flex min-h-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3 py-1.5">
               <span className="text-12 font-semibold text-[var(--text-primary)]">
-                {worktreeField?.label ?? (branchOnly
-                  ? t('newChat.branchChip.label')
-                  : t('newChat.workspaceCapsule.popoverTitle'))}
+                {branchOnly ? t('newChat.branchChip.label') : t('newChat.workspaceCapsule.popoverTitle')}
               </span>
               <div className="inline-flex items-center gap-0.5">
                 {sync.visible && (
@@ -1699,6 +1730,8 @@ export function BranchWorktreeChip({
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}
+                  detectFailed={detectFailed}
+                  onRetryDetect={onRetryDetect}
                   sparseProfiles={sparseProfiles}
                   selectedSparseProfile={selectedSparseProfile}
                   onSparseProfileChange={onSparseProfileChange}
@@ -1753,17 +1786,6 @@ export function BranchWorktreeChip({
 
             <div ref={noticesRef} className="shrink-0 empty:hidden px-1 pt-1" data-testid="checkout-menu-notices">
               {menuHeader}
-              {worktreeField && <>
-                <Button size="sm" variant="secondary" tone="quiet" className="w-full justify-start"
-                  aria-pressed={worktreeField.direct} onClick={() => {
-                    worktreeField.onChooseDirect();
-                    closeMenu();
-                  }}>{worktreeField.directLabel}</Button>
-                {branchLabel && !allBranches.includes(branchLabel) && <Button size="sm" variant="secondary" tone="quiet"
-                  className="w-full justify-start" aria-pressed={!worktreeField.direct} onClick={() => pickBranch(branchLabel)}>
-                  {worktreeField.createLabel(branchDisplayLabel ?? branchLabel)}
-                </Button>}
-              </>}
             </div>
 
             {!branchInteractive ? branchDisplayLabel !== null && (
@@ -1980,7 +2002,7 @@ export function BranchWorktreeChip({
                         {values.map((b) => {
                           const key = `${group}:${b}`;
                           const index = optionIndexByKey.get(key) ?? -1;
-                          const isSelected = !worktreeField?.direct && !existingWorktree && b === branchLabel;
+                          const isSelected = !existingWorktree && b === branchLabel;
                           const isRemoteOption = group === 'remote';
                           const isMainRepoBranch =
                             !isRemoteOption &&
@@ -2013,7 +2035,7 @@ export function BranchWorktreeChip({
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5">
                                   <span className="min-w-0 break-words font-medium">
-                                    {worktreeField ? worktreeField.createLabel(displayBranch(b)) : displayBranch(b)}
+                                    {displayBranch(b)}
                                   </span>
                                   {isRemoteOption && (
                                     <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--status-success)]">
@@ -2116,7 +2138,7 @@ export function BranchWorktreeChip({
     <div
       data-testid="create-agent-branch-worktree"
       style={WINDOW_NO_DRAG_STYLE}
-      className={cn('items-center', worktreeField ? 'flex w-full min-w-0 max-w-full' : 'inline-flex')}
+      className="inline-flex min-w-0 max-w-full items-center"
     >
       {branchArea}
     </div>
