@@ -2383,7 +2383,6 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       try {
         if (input.mentions.all && !mentions.size && !supportsMentionAudiences && self) mentions.add(self);
         const normalizedTitle = !input.threadRootId && input.conversationKind !== 'direct' ? normalizeBotGroupTopicTitle(input.title) : null;
-        // Durable delivery expands botIds for broadcasts; only explicit names belong in personal history.
         const explicitMentionIds = durable?.explicitMentionIds ?? input.mentions.botIds;
         const body: ChatSendBody = { operationId: input.clientId,
           ...(normalizedTitle ? { title: normalizedTitle } : {}),
