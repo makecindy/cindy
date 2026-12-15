@@ -67,6 +67,7 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
     captureDataOwnerBroadcastScope: () => owner,
     broadcastSessionPatched: vi.fn(),
     broadcastBotProfileChanged: vi.fn(),
+    broadcastWorktreeChanged: vi.fn(),
     startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance, startWorktreeRecycleMaintenance,
     dbClientLog: { warn: vi.fn() },
     MAKER_PUSH: { PROVIDER_OAUTH_PROGRESS: 'progress' }, hasGrokOAuthLogin: () => true,
@@ -315,11 +316,15 @@ it('prevents client worktree and bot session maintenance even when ready', async
   expect(client.startIdleWorktreeMaintenance).not.toHaveBeenCalled();
   expect(client.startBotCanonicalRotationMaintenance).not.toHaveBeenCalled();
   expect(client.startWorktreeRecycleMaintenance).not.toHaveBeenCalled();
-  const embedded = fixture(false);
+  const broadcastWorktreeChanged = vi.fn();
+  const embedded = fixture(false, { broadcastWorktreeChanged });
   embedded.api.startReadyWorktreeMaintenance();
   expect(embedded.startIdleWorktreeMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startBotCanonicalRotationMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
+  const [options] = embedded.startWorktreeRecycleMaintenance.mock.calls[0];
+  options.onWorktreeChanged('locked-wt');
+  expect(broadcastWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
 });
 
 it('wires desktop draft checks, runtime close, and broadcasts for companion native rotation', async () => {
