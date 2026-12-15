@@ -28137,6 +28137,8 @@
     "useExistingFolder": "Vorhandenen Ordner verwenden",
     "createNamedFolder": "{{name}} erstellen",
     "checkLocationFailed": "Der Speicherort konnte nicht geprüft werden. Bitte erneut versuchen.",
+    "chooseImportParent": "Übergeordneten Ordner wählen",
+    "thisImport": "Für diesen Import ausgewählt",
     "automaticMain": "Voraussichtlicher Speicherort. Gibt es den Ordner bereits, hängt Cindy -2, -3 usw. an.",
     "source_local": "Lokaler Ordner",
     "sourceShort_local": "Lokaler Ordner",

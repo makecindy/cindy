@@ -234,7 +234,7 @@ import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assem
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
-import { createWave4RuntimeOwners } from './agent/wave4/runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
@@ -249,6 +249,7 @@ import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
+import type { DeletionRetirement } from './agent/wave4/runtimeOwners.js';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
 import { createHostMemoryReceipts } from './agent/memory-receipts.js';
@@ -256,6 +257,7 @@ import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from '../../desktop/src/main/maker-ipc/orcaLeadReviewContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
 import { removeTurnChangeSetsForSession } from '../../desktop/src/main/turn-change-set/store.js';
 import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/session-model-interface.js';
@@ -1150,35 +1152,42 @@ async function performAuthRefresh(): Promise<boolean> {
 }
 
 let invalidation: Promise<void> | null = null;
+let deletionFlight: 'preparing' | 'committed' | undefined;
 function invalidateHostSession(_reason: string): Promise<void> {
   if (invalidation) return invalidation;
-  if (authClosed) return Promise.resolve();
+  const deleted = deletionFlight === 'committed';
+  if (!deleted && authClosed) return Promise.resolve();
   const targetEpoch = authRefreshEpoch;
   const targetGeneration = getActiveAppSession().generation;
-  const targetActive = () => !authClosed
-    && authRefreshEpoch === targetEpoch
+  const targetActive = () => (deleted
+    ? deletionFlight === 'committed'
+    : !authClosed && authRefreshEpoch === targetEpoch)
     && getActiveAppSession().generation === targetGeneration;
   let release = () => {};
   let applied = false;
+  let ran = false;
   const finishInvalidation = () => {
     if (!applied) return;
     applied = false;
-    commitVolatileAppSession('signed-out', null, true);
+    if (!deleted) commitVolatileAppSession('signed-out', null, true);
     release();
     runtime.state = 'uninitialized'; runtime.owner = null; runtime.storage = 'unopened';
-    runtime.detail = 'Sign-in expired. Stop the Host, sign in again, then start it.';
+    if (!deleted) runtime.detail = 'Sign-in expired. Stop the Host, sign in again, then start it.';
     eventHub.clear();
   };
   invalidation = runOwnerBoundary(ownerBoundary, {
     shouldRun: targetActive,
     beforeDispose: async () => {
       applied = true;
+      ran = true;
       server.freezeOwnerRequests();
       authClosed = true;
       endAuthRefreshes();
       release = await beginHostOwnerHandoff();
+      if (deleted) loginFlow.dispose();
       await retireRemoteDaemon('logout');
-      account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
+      if (deleted) await deviceLink?.sshAccessSignedOut().catch(() => undefined);
+      else account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
       currentSessionToken = null;
       remoteIdentityReady = false;
       await Promise.resolve();
@@ -1195,8 +1204,17 @@ function invalidateHostSession(_reason: string): Promise<void> {
       try { await disposeOwnerRuntime(); }
       finally { finishInvalidation(); }
     },
-  }).then(({ errors }) => { if (errors.length) throw errors[0]; }).finally(() => {
+  }).then(({ errors }) => {
     finishInvalidation();
+    if (errors.length) throw errors[0];
+    if (ran && deleted && !shuttingDown) {
+      runtime.unavailable = null;
+      server.resumeOwnerRequests();
+      eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+    }
+  }).finally(() => {
+    finishInvalidation();
+    if (deleted) deletionFlight = undefined;
     invalidation = null;
   });
   return invalidation;
@@ -1643,7 +1661,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(reportClientId ? { reportClientId } : {}),
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       onReportRejected }));
-  const confirmations = wave4.bindConfirmations(createHostConfirmations({ current: toolOwnerCurrent }));
+  const confirmations = wave4.bindConfirmations(createHostConfirmations({
+    current: toolOwnerCurrent,
+    onRegistered: createWave4WindowRegistrar(wave4.registerSessionWindow),
+  }));
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
     runtime: 'host',
@@ -2152,6 +2173,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     agentGraph.autoReview.setContextResolver(createHostReviewContextResolver({
       acceptedInput: (id: string) => inputQueue.acceptedInputProvenance(id),
       orcaWorkerApproval,
+      reviewOrcaLead: createOrcaLeadReviewContext({
+        getOwner: () => toolOwnerCurrent() ? getCurrentDbClientSnapshot() : null,
+        getSession: id => agentGraph?.maker.getSession(id),
+        drainLeadHistory: id => inputQueue.drainHistory(id),
+      }),
     }));
     attachAgentsToMakerMemory(makerMemory, agentGraph.instances);
     offMakerSessionClosed = runtimeSelection.attachMaker(agentGraph.maker);
@@ -3325,6 +3351,7 @@ const setLegacySessionExtraDirs = sessionControlAdmission
 
 const hostGoal = createHostGoalRuntime({
   admission: sessionControlAdmission,
+  assertStandaloneWrite: profileOccupancy.admission === null ? () => assertHostIpcWritable() : undefined,
   input: {
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHoldReason: inputQueue.profileHoldReason,
@@ -3678,6 +3705,57 @@ function captureOfficialIm() {
   const lease = sessionControlAdmission?.current();
   return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
 }
+let detachingDeletion = false;
+const suspendDeletion: DeletionRetirement['suspend'] = original => {
+  const check = () => {
+    if (shuttingDown || authClosed || invalidation || logoutInFlight || loginFlow.isCommitSealed() ||
+        inputQueue.hasRunningTurns() || accountUser?.id !== original.id || accountUser.passportId !== original.passportId ||
+        account.realm !== original.realm || getActiveAppSession().generation !== original.epoch)
+      throwIpcError('PRECONDITION_FAILED', 'Account transition unavailable');
+  };
+  check();
+  deletionFlight = 'preparing';
+  return {
+    async drain() {
+      clearAuthRefreshTimer();
+      loginFlow.cancel();
+      await authRefreshFlight;
+      check();
+    },
+    detach() {
+      check();
+      if (authRefreshFlight) throwIpcError('PRECONDITION_FAILED', 'Account refresh in progress');
+      detachingDeletion = true;
+      queueMicrotask(() => { detachingDeletion = false; });
+    },
+    restore() {
+      detachingDeletion = false;
+      deletionFlight = undefined;
+      if (!authClosed && !logoutInFlight && !shuttingDown) scheduleAuthRefresh();
+    },
+    committed() {
+      detachingDeletion = false;
+      deletionFlight = 'committed';
+      authClosed = true;
+      remoteIdentityReady = false;
+      currentSessionToken = null;
+      accountUser = null;
+      account = { authenticated: false, realm: original.realm };
+      endAuthRefreshes();
+    },
+    finished() {
+      queueMicrotask(() => {
+        const next = getActiveAppSession();
+        if (deletionFlight !== 'committed') return;
+        if (next.mode !== 'signed-out' || next.generation !== original.epoch + 1 || shuttingDown) {
+          deletionFlight = undefined;
+          return;
+        }
+        void invalidateHostSession('account-deleted').catch(() => hostLog.warn('Deletion cleanup incomplete'));
+      });
+    },
+  };
+};
 const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   currentDeviceId: () => currentDeviceId,
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
@@ -3692,6 +3770,7 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
       ...mapMembershipToAuthUser(me.membership, me.passportId), orgSlug: accountUser?.orgSlug ?? null,
     }, sequence, original.realm, 'auth'),
   },
+  deletion: { suspend: suspendDeletion, busy: () => accountSwitcher.isBusy(), handoff: () => withNativeSkillHandoff(() => {}) },
 });
 const wave4 = createWave4RuntimeOwners({
   signedOut: wave4Wiring.signedOut,
@@ -3707,7 +3786,13 @@ function stopWave4Ingress() {
   void wave4.retire().catch(error => hostLog.warn('Owner runtime retirement failed', { error }));
 }
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
-const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.retire(); stopWave4Ingress(); retireMaintenance(); hostConfirmations?.retireDocuments(); });
+const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
+  liveRuntime.retire(); stopWave4Ingress(); retireMaintenance();
+  if (!detachingDeletion) {
+    if (deletionFlight === 'preparing') deletionFlight = undefined;
+    hostConfirmations?.retireDocuments();
+  }
+});
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
@@ -3771,6 +3856,7 @@ function resumeCompanionInvitations(): void {
     companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
 }
 const ipcRoute = createSkillhubHostIpcRoute({
+  deletionReplies: true,
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
   captureReplyScope: createHostReplyScopes(hostAssemblyContext),
@@ -4292,6 +4378,7 @@ const serverDeps = {
   },
   logout: async () => {
     await startup;
+    if (deletionFlight === 'committed') throwIpcError('PRECONDITION_FAILED', 'Account deletion in progress');
     logoutInFlight = true;
     liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
@@ -4915,7 +5002,7 @@ const accountSwitcher = createHostAccountSwitcher({
   withVaultLock: hostAccountVaultLock(resolveHostDataDir()),
   createAuthClient: createHostAuthClient,
   isProfileHeld: checkHostProfileHeldForAuth,
-  isLogoutInFlight: () => logoutInFlight,
+  isLogoutInFlight: () => logoutInFlight || !!deletionFlight,
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
   hasActiveRuntime: () => activeOwner !== null,
   hasRunningTurns: () => inputQueue.hasRunningTurns(),
@@ -5132,7 +5219,8 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
 }) : null;
 
 const service = createHostService(serverDeps);
-const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient, declareStartupResume,
+const nativeWindowPublicKey = await receiveHostWindowKey(instanceId);
+const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey, platformClient: () => platformClient, declareStartupResume,
   ...(localModeCutover ? { localMode: localModeCutover.localMode } : {}),
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');

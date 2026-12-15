@@ -6,15 +6,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createWave4Wiring } from './wave4-wiring.js';
 
-test('createWave4Wiring opens signed-out credentials on demand and guards companion device lookup', async t => {
-  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-wave4-wiring-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const opened: Array<{ userDataDir: string; keyringApplication?: string }> = [];
-  let deviceId: string | null = null;
-  let current = true;
-  let link: { listCompanionDevices(): Promise<Array<{ deviceId: string }>> } | null = null;
-  const fakeStore = { read: () => null, write() {}, remove() {} } as never;
-  const services = {
+function wiringServices(root: string) {
+  return {
     profileDir: root,
     layout: { configDir: root, drizzleDir: path.join(root, 'drizzle') },
     runtime: { owner: 'fixture' },
@@ -37,6 +30,17 @@ test('createWave4Wiring opens signed-out credentials on demand and guards compan
     currentDeviceId: null,
     plugins: null,
   } as never;
+}
+
+test('createWave4Wiring opens signed-out credentials on demand and guards companion device lookup', async t => {
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-wave4-wiring-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const opened: Array<{ userDataDir: string; keyringApplication?: string }> = [];
+  let deviceId: string | null = null;
+  let current = true;
+  let link: { listCompanionDevices(): Promise<Array<{ deviceId: string }>> } | null = null;
+  const fakeStore = { read: () => null, write() {}, remove() {} } as never;
+  const services = wiringServices(root);
   const wiring = createWave4Wiring(() => services, {
     currentDeviceId: () => deviceId,
     keyringApplication: () => 'custom-keyring',
@@ -76,4 +80,54 @@ test('createWave4Wiring opens signed-out credentials on demand and guards compan
   assert.deepEqual(await sources.second.setup.listCompanionDevices(), [{ deviceId: 'peer-1' }]);
   current = false;
   assert.throws(() => sources.second.setup.listCompanionDevices(), /Device link unavailable/);
+});
+
+test('createWave4Wiring hands the deletion port with its own store to both signed-out and startup accounts', async t => {
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-wave4-wiring-deletion-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const signedOutStore = { read: () => null, write() {}, remove() {} } as never;
+  const startupStore = { read: () => null, write() {}, remove() {} } as never;
+  const deletion = {
+    suspend: (() => { throw new Error('unused'); }) as never,
+    busy: () => false,
+    handoff: async () => {},
+  };
+  const deps = {
+    currentDeviceId: () => 'device',
+    openCredentialStore: async () => signedOutStore,
+    withRefreshFlight: ((_original: unknown, renew: () => Promise<unknown>) => renew()) as never,
+    publishAccessToken() {},
+    profile: { dispatchProjection: () => 0, publish: () => true },
+  };
+  const startupInput = {
+    current: () => true,
+    credentials: startupStore,
+    modelAccess: {} as never,
+    config: {} as never,
+    modelGroups: {} as never,
+    fallback: async () => undefined as never,
+    observeControl() {},
+    invalidateBot() {},
+    auxiliary: {} as never,
+    members: {} as never,
+    drizzleDir: path.join(root, 'resources', 'drizzle'),
+    plugins: () => null,
+    deviceLink: () => null,
+  };
+  const wiring = createWave4Wiring(() => wiringServices(root), { ...deps, deletion });
+  const signedOutAccount = await wiring.signedOut();
+  assert.equal(signedOutAccount.store, signedOutStore);
+  assert.equal(signedOutAccount.deletion?.store, signedOutStore);
+  assert.equal(signedOutAccount.deletion?.suspend, deletion.suspend);
+  assert.equal(signedOutAccount.deletion?.busy, deletion.busy);
+  assert.equal(signedOutAccount.deletion?.handoff, deletion.handoff);
+  const startupAccount = wiring.startupSources(startupInput).batch.account;
+  assert.equal(startupAccount?.store, startupStore);
+  assert.equal(startupAccount?.deletion?.store, startupStore);
+  assert.equal(startupAccount?.deletion?.suspend, deletion.suspend);
+  assert.equal(startupAccount?.deletion?.busy, deletion.busy);
+  assert.equal(startupAccount?.deletion?.handoff, deletion.handoff);
+  const plain = createWave4Wiring(() => wiringServices(root), deps);
+  assert.equal((await plain.signedOut()).deletion, undefined);
+  assert.equal(plain.startupSources(startupInput).batch.account?.deletion, undefined);
 });

@@ -28088,6 +28088,8 @@
     "useExistingFolder": "Gunakan folder yang ada",
     "createNamedFolder": "Buat {{name}}",
     "checkLocationFailed": "Lokasi tidak dapat diperiksa. Coba lagi.",
+    "chooseImportParent": "Pilih folder induk",
+    "thisImport": "Dipilih untuk impor ini",
     "automaticMain": "Perkiraan lokasi. Jika folder sudah ada, Cindy menambahkan -2, -3, dan seterusnya pada namanya.",
     "source_local": "Folder lokal",
     "sourceShort_local": "Folder lokal",
