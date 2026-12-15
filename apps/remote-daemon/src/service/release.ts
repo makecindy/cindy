@@ -35,14 +35,20 @@ export async function readDaemonRelease(
   }
 
   const helpers = target.platform === 'darwin'
-    ? ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input']
+    ? ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu']
     : target.platform === 'win32'
-      ? ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe']
+      ? ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe', 'cindy-remote-launcher.exe']
       : target.platform === 'linux'
         ? ['cindy-remote-media', 'cindy-linux-desktop-capture']
         : null;
   if (!helpers) throw new Error('REMOTE_DAEMON_RELEASE_PLATFORM_UNSUPPORTED');
-  const requiredFiles = ['daemon.mjs', ...helpers.map((name) => path.join('native', name))];
+  const runtime = target.platform === 'win32' ? 'node.exe' : 'node';
+  const requiredFiles = ['daemon.mjs', 'core.wasm', path.join('native', runtime), ...helpers.map((name) => path.join('native', name))];
+  if (target.platform === 'darwin') {
+    const contents = 'CindyRemoteDaemon.app/Contents';
+    requiredFiles.push(contents + '/MacOS/CindyRemoteDaemon', contents + '/Resources/core.wasm',
+      ...helpers.map(name => contents + '/Resources/tools/remote-desktop/' + name));
+  }
   for (const file of requiredFiles) {
     const stat = await fs.lstat(path.join(sourceDir, file));
     if (!stat.isFile() || stat.size === 0) {

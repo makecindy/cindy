@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CollaborationSection } from '../CollaborationSection';
+import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -11,6 +12,19 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/lib/toast', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
+}));
+
+vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => ['codex'] }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: [] }) }));
+vi.mock('../useSettingsPluginEngines', () => ({ useSettingsPluginEngines: () => ({ hasSources: false }) }));
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  ModelSelector: (props: ModelSelectorProps) => <>
+    <button onClick={() => props.onUnifiedSelect?.({
+      engine: 'codex', modelId: 'gpt-5.5', providerId: 'lead-only', effort: 'high', fast: false, favoriteUid: null,
+    })}>choose</button>
+    <button onClick={() => props.onEffortChange('low')}>{props.modelId}/{props.effort}</button>
+    <button onClick={() => props.fallbackOption?.onSelect()}>{props.fallbackOption?.active ? 'automatic' : 'clear'}</button>
+  </>,
 }));
 
 type Wire = {
@@ -23,7 +37,7 @@ type Wire = {
 const DEFAULT_WIRE: Wire = {
   workerSoftLimit: 5,
   workerHardLimit: 8,
-  workerIdleReleaseMinutes: 0,
+  workerIdleReleaseMinutes: 30,
   isCustomized: false,
 };
 
@@ -62,6 +76,36 @@ describe('CollaborationSection', () => {
     cleanup();
   });
 
+  it('keeps automatic selection until the user chooses a model and clears it separately from limits', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, workerHardLimit: 12 });
+    render(<CollaborationSection />);
+    await screen.findByText('automatic');
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('choose'));
+    fireEvent.click(await screen.findByText('gpt-5.5/high'));
+    await screen.findByText('gpt-5.5/low');
+    expect(api.setCollaborationSetting).toHaveBeenLastCalledWith('remoteWorkerModel', {
+      agent: 'codex', model: 'gpt-5.5', effort: 'low',
+    });
+    fireEvent.click(screen.getByText('clear'));
+    await screen.findByText('automatic');
+    expect(api.setCollaborationSetting).toHaveBeenLastCalledWith('remoteWorkerModel', null);
+    expect(api.resetCollaborationSettings).not.toHaveBeenCalled();
+    expect(limitInputs()[1]!.value).toBe('12');
+  });
+
+  it('shows the remote Worker choice while saving and restores the prior value on failure', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const saving = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(saving.promise);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('choose'));
+    expect(screen.getByText('gpt-5.5/high')).toBeTruthy();
+    saving.reject(new Error('write failed'));
+    await screen.findByText('automatic');
+    expect(screen.queryByText('gpt-5.5/high')).toBeNull();
+  });
+
   it('renders the three worker limits', async () => {
     installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);
@@ -69,12 +113,31 @@ describe('CollaborationSection', () => {
     await waitFor(() => {
       expect(screen.getByText('settings.collaboration.title')).toBeTruthy();
     });
-    expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '0']);
+    expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '30']);
     for (const input of limitInputs()) {
       expect(input.className).toContain('text-[var(--settings-input-text)]');
       expect(input.className).toContain('border-[var(--settings-input-border)]');
       expect(input.className).toContain('focus:border-[var(--settings-input-border-focus)]');
     }
+  });
+
+  it('falls back to the shared defaults, releasing idle Workers after 30 minutes, when settings cannot be read', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    api.getCollaborationSettings.mockRejectedValueOnce(new Error('unavailable'));
+    render(<CollaborationSection />);
+
+    await waitFor(() => {
+      expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '30']);
+    });
+  });
+
+  it('shows an explicitly saved zero so the user keeps auto-release off', async () => {
+    installElectronApi({ ...DEFAULT_WIRE, workerIdleReleaseMinutes: 0, isCustomized: true });
+    render(<CollaborationSection />);
+
+    await waitFor(() => {
+      expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '0']);
+    });
   });
 
   it('writes the soft limit on change without waiting for blur', async () => {

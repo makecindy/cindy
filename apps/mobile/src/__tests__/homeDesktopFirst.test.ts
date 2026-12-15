@@ -553,7 +553,8 @@ describe('mobile home desktop-first surface', () => {
     expect(vendorIconSource).toContain('Easing.inOut(Easing.ease)');
     expect(homeSource).toContain('const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;');
     expect(homeSource).not.toContain('useRemoteSessionStoreVersion();');
-    expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(homeSource).toContain('remoteSessionStore.subscribeHomeStatus');
     expect(homeSource).toContain('useRemoteSessionMessagePreview(item.session.id)');
     expect(homeSource).toContain('useRemoteMessageVersion(normalizedSearchQuery.length > 0)');
     expect(readSource('src/session/HomeSessionInfoMeta.tsx')).toContain('useMinuteNow();');
@@ -1224,9 +1225,10 @@ describe('Home list sync wiring', () => {
     expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
     expect(publishBlock).toContain('if (policy.publishIdentity)');
     expect(publishBlock).toContain('if (policy.publishDirectory)');
-    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    const presenceStart = publishBlock.indexOf('useDeviceLinkPresenceBatchEffect(');
     expect(presenceStart).toBeGreaterThan(-1);
     const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect).toContain('deviceIdentityCacheReady');
     expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
       .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
     const revokedEffect = source.slice(revokedStart, revokedEnd);

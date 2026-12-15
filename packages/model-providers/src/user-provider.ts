@@ -360,6 +360,24 @@ function toRouting(
   return r;
 }
 
+function bareModelLimits(registry: ModelRegistry | undefined, model: ProviderRuntimeModelConfig): ModelMetadata | undefined {
+  const { id } = model;
+  if (!registry?.baseModels || model.opaqueModelId || model.selectedInterface || id.includes('/')) return;
+  const suffix = `/${id}`;
+  const matches = registry.baseModels.filter(base => base.id.endsWith(suffix));
+  if (matches.length !== 1 || findBaseModel(registry, id)) return;
+  const [base] = matches;
+  let referenced = false;
+  for (const entry of registry.models) {
+    if (!entry.modelRef || entry.status === 'retired' || !entry.routes.some(route => route.modelId === id)) continue;
+    if (entry.modelRef !== base.id) return;
+    referenced = true;
+  }
+  if (!referenced) return;
+  const { contextWindow, maxOutputTokens, efforts, defaultEffort } = base.defaults;
+  return { contextWindow, maxOutputTokens, efforts, defaultEffort };
+}
+
 export interface BuildUserProviderOptions {
   modelRegistry?: ModelRegistry | null;
   presets?: readonly import("./types.js").ProviderPreset[];
@@ -560,8 +578,10 @@ export function buildUserProvider(
             withoutTrailingSlashes(candidate.route?.baseUrl ?? resolvedBaseUrl) !== withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) ||
             (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
         const candidateRow = providerModelRecord(candidate.id, candidate.route?.baseUrl ?? resolvedBaseUrl, candidateProtocol);
+        const candidateFollowsConnectionRoute = !candidate.api && !candidate.piApi && !candidate.route;
         generationCandidates.push({ id: candidate.id, metadata: mergeModelMetadata(
-          ...registrySources.map(source => resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
+          ...registrySources.map(source => candidateFollowsConnectionRoute
+            || resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
             ? findBaseModel(source, candidate.id)?.defaults : undefined),
           candidateRow ? providerModelMetadata(candidateRow) : undefined,
           candidate.discoveredMetadata,
@@ -571,6 +591,8 @@ export function buildUserProvider(
       const generationDefaults = mergeModelMetadata(
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
           .map(candidate => generationCapabilities(candidate.metadata)),
+        presetDefaults || catalogDefaults || (imported && !imported.inheritedFrom)
+          ? undefined : bareModelLimits(interfaceRegistry, m),
       );
       const exactRelayDefaults = imported?.inheritedFrom === m.id && !registrySources.some(source =>
         findBaseModel(source, m.id) || source?.models.some(entry =>

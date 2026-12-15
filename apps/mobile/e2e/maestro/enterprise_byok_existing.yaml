@@ -1,0 +1,41 @@
+appId: ${APP_ID}
+---
+- assertVisible:
+    id: session.screen
+- tapOn:
+    point: '45%,92%'
+- tapOn:
+    id: session.composerModelButton
+- extendedWaitUntil:
+    visible: '.*Fixture Plugin Only.*'
+    timeout: 15000
+- tapOn:
+    id: 'session\.modelSheet\.pluginEngine\..*#fixture-plugin-only\.quick$'
+- tapOn:
+    text: '低|Low'
+- tapOn:
+    point: '25%,50%'
+- tapOn:
+    id: 'session\.modelSheet\.pluginEngine\..*#fixture-mixed$'
+- runFlow:
+    when:
+      notVisible:
+        id: session.modelSheet.source.all
+    commands:
+      - tapOn:
+          id: session.composerModelButton
+- tapOn:
+    id: session.modelSheet.source.all
+- tapOn:
+    id: 'session\.modelSheet\.pluginEngine\..*#fixture-login$'
+- tapOn:
+    point: '44%,88%'
+- inputText: Fixture needs sign-in
+- tapOn:
+    id: session.sendButton
+- extendedWaitUntil:
+    visible: '.*(On the computer running Fixture Login Engine|Fixture Login Engine 的插件设置).*'
+    timeout: 20000
+- assertNotVisible: 'Fixture plugin diagnostic should be hidden'
+- takeScreenshot:
+    path: byok-plugin-sign-in

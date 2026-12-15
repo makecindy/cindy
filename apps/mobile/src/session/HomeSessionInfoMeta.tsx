@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useRef,
   useSyncExternalStore,
 } from 'react';
 import { AppState, StyleSheet, View, type StyleProp, type TextStyle } from 'react-native';
@@ -205,26 +206,46 @@ export function useHomeSessionPr(
       target,
     ),
   );
+  const refreshKeyRef = useRef(refreshKey);
+  refreshKeyRef.current = refreshKey;
+  const refreshActionRef = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!key || !deviceId || !online) return;
+    if (!key || !deviceId || !online) {
+      refreshActionRef.current = null;
+      return;
+    }
+    let disposed = false;
+    let cancelPending: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let retryDeadline = Number.POSITIVE_INFINITY;
     let retryEventful = false;
     let retryReuseRecent = false;
     let retryForce = false;
     const invoke = guardPrReads(link.invoke, linkGeneration);
+    const canRead = () => !disposed && AppState.currentState === 'active' && (foreground || isActive());
     const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false, force = false) => {
-      if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
+      if (!canRead()) return;
       const now = Date.now();
       let started = false;
       const retryIn = refreshHomeSessionPr(key, (previous, load) => {
         started = true;
-        return loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic);
+        const pending = loadHomeSessionPr(
+          invoke,
+          deviceId,
+          sessionId,
+          previous,
+          includeRelated,
+          load?.reuseStatuses,
+          periodic,
+          foreground ? undefined : { batchGenerationKey: linkGeneration(deviceId), shouldContinue: canRead },
+        );
+        cancelPending = pending?.cancel;
+        return pending;
       }, {
         eventful: eventful || force,
         now,
         persist: userId ? { deviceId, related: includeRelated, scope, sessionId, userId } : undefined,
-        refreshKey,
+        refreshKey: refreshKeyRef.current,
         ...(reuseRecentStatuses && !force ? { reuseRecentStatuses: true } : {}),
         ...(force ? { bypassMinRefetch: true } : {}),
       });
@@ -260,8 +281,9 @@ export function useHomeSessionPr(
         retryForce = false;
       }
     };
+    refreshActionRef.current = () => refresh();
     const stopInvalidation = subscribeHomeSessionPrInvalidation(key, () => {
-      if (AppState.currentState === 'active' && (foreground || isActive())) {
+      if (canRead()) {
         refresh(true, false, false, true);
       } else {
         expireHomeSessionPr(key);
@@ -274,12 +296,21 @@ export function useHomeSessionPr(
     });
     const stopResume = onResume(() => refresh(true, false, true));
     return () => {
+      disposed = true;
+      refreshActionRef.current = null;
+      cancelPending?.();
       stopSchedule();
       if (retry !== undefined) clearTimeout(retry);
       stopInvalidation();
       stopResume();
     };
-  }, [connectionEpoch, deviceId, foreground, includeRelated, isActive, key, link.invoke, onResume, online, refreshKey, scope, sessionId, userId]);
+  }, [connectionEpoch, deviceId, foreground, includeRelated, isActive, key, link.invoke, onResume, online, scope, sessionId, userId]);
+  const lastRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (lastRefreshKeyRef.current === refreshKey) return;
+    lastRefreshKeyRef.current = refreshKey;
+    refreshActionRef.current?.();
+  }, [refreshKey]);
   return value;
 }
 

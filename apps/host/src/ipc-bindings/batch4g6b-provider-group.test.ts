@@ -15,10 +15,14 @@ test('provider-group:command stays out of the production Host registry: 读写�
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
       && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts')
       && file !== path.join('agent', 'provider-share-received.ts'));
-  const users = production.filter(file => new RegExp(['provider-group(-runtime)?\\.(js|ts)[\'"]', 'provider-share-received\\.(js|ts)[\'"]',
-    'providerGroupReadBindings', 'PROVIDER_GROUP_COMMAND_IPC', 'createHostProviderGroupRuntime', 'createHostProviderShareGuest',
-    'createHostReceivedShareAuthority'].join('|')).test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
-  assert.deepEqual(users, [], 'a production Host module wires the provider-group binding, runtime or received-share poller before the switch package');
+  const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
+  const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority/;
+  const guestWiring = /(?:provider-share-received|providerGuestCatalog)\.[jt]s['"]|createHostProviderShareGuest|createProviderGuestCatalog/;
+  const users = production.filter(file => {
+    const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    return groupWiring.test(source) || (file !== guestCatalog && guestWiring.test(source));
+  });
+  assert.deepEqual(users, [], '切换包前禁止接入 provider-group 或启动分享轮询；仅来宾目录内部可引用轮询器，生产入口也不能通过来宾目录间接启动它');
 });
 
 test('every Host read action answers during a profile hold and writes nothing', async t => {

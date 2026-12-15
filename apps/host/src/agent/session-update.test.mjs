@@ -113,7 +113,7 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -515,7 +515,7 @@ function closeFixture(t) {
     resolveConfiguredContextWindow: () => null, readStoredSessionContextWindowBudget: () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -1331,7 +1331,15 @@ test('soft delete receipts settle through the Host and Device Link without repla
 });
 
 test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
-  const f = await fixture(t);
+  const binding = { selection: { type: 'route', id: 'fixture' }, routeName: 'Fixture', autoSwitch: true };
+  let projectedBinding = binding;
+  const f = await fixture(t, {
+    modelGroups: readTask => ({
+      projectBinding: () => projectedBinding,
+      readBeforeSendSessionRow: readTask,
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'no-alternative' }),
+    }),
+  });
   const id = 'host-sched-clear';
   await f.task(id);
   f.runtime(id, { usage: { contextWindow: 200_000 } });
@@ -1345,10 +1353,12 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
     fastMode: false,
   });
   await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: remoteBaseline }).where(eq(sessions.id, id));
+  assert.deepEqual(f.selection.sessionRuntimeProjector(await f.row(id)).modelGroupBinding, binding);
 
   await f.update(id, { model: 'small' });
   assert.equal(intentOf(f)?.agentDeviceId, null, 'staged intent overrides the projected remote device');
 
+  projectedBinding = null;
   f.events.length = 0;
   await f.selection.applyPendingAgentSwitch(id);
   assert.equal((await f.row(id)).scheduledModelBaseline, null, 'landing clears scheduledModelBaseline');
@@ -1357,6 +1367,9 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
   const serialized = JSON.parse(JSON.stringify(routePatches.at(-1).patch));
   assert.equal(serialized.agentDeviceId, null);
   assert.equal(serialized.model, 'small');
+  assert.equal(serialized.modelGroupBinding, null);
+  assert.equal(serialized.modelGroupCurrentBinding, null);
+  assert.equal(Object.hasOwn(f.selection.sessionRuntimeProjector(await f.row(id)), 'modelGroupBinding'), false);
 });
 
 test('Host smart-route recovery normalizes an offline scheduled baseline permission for the landed engine', { timeout: 30_000 }, async t => {

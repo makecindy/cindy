@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -41,7 +41,7 @@ export interface ModelGroupsPickerProps {
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
   managedMeta?: ModelGroupSessionBindingView | null;
-  onDetach?(): void | boolean;
+  onDetach?(): void | boolean | Promise<boolean>;
   detachDisabled?: boolean;
   memberPinned?: boolean;
   onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
@@ -136,6 +136,7 @@ export function ModelGroupsPickerSection({
   picker,
   query,
   onPicked,
+  detachGeneration,
   variant = 'rail',
   deviceId,
   hideSectionTitle = false,
@@ -146,6 +147,7 @@ export function ModelGroupsPickerSection({
   picker: ModelGroupsPickerProps;
   query: string;
   onPicked(): void;
+  detachGeneration?: RefObject<number>;
   variant?: ModelGroupsPickerVariant;
   deviceId?: string;
   hideSectionTitle?: boolean;
@@ -187,9 +189,26 @@ export function ModelGroupsPickerSection({
     picker.onManage?.();
     onPicked();
   };
+  const applyChoice = async (
+    run: () => void | boolean | Promise<void | boolean>,
+    pickerGeneration?: RefObject<number>,
+  ) => {
+    if (selectionInFlight.current) return;
+    selectionInFlight.current = true;
+    const generation = pickerGeneration?.current;
+    try {
+      const result = run();
+      const applied = result && typeof result === 'object' ? await result : result;
+      const current = pickerGeneration ? pickerGeneration.current === generation : mountedRef.current;
+      if (applied !== false && current) onPicked();
+    } catch {
+      return;
+    } finally {
+      selectionInFlight.current = false;
+    }
+  };
   const detach = () => {
-    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
-    onPicked();
+    if (!picker.detachDisabled && picker.onDetach) void applyChoice(picker.onDetach, detachGeneration);
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
   const activeEffortCanOpen = !!activeEffort && activeEffort.efforts.length >= 2;
@@ -248,22 +267,7 @@ export function ModelGroupsPickerSection({
             const choose = () => {
               if (selectionInFlight.current) return;
               quickEffort.close();
-              const result = picker.onSelect(row.selection);
-              if (result && typeof result === 'object' && 'then' in result) {
-                selectionInFlight.current = true;
-                void Promise.resolve(result)
-                  .then(
-                    (applied) => {
-                      if (applied !== false && mountedRef.current) onPicked();
-                    },
-                    () => {},
-                  )
-                  .finally(() => {
-                    selectionInFlight.current = false;
-                  });
-                return;
-              }
-              if (result !== false) onPicked();
+              void applyChoice(() => picker.onSelect(row.selection));
             };
             return (
               <div

@@ -1,11 +1,16 @@
 import WebSocket from 'ws';
+import type { TransportCloseReceipt } from '@cindy/device-link';
 import type { LinkTrafficTotals } from '../../shared/deviceLinkIpc';
 import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop';
 import { currentLinkTraffic } from './linkTraffic.desktop';
 
-export async function openLinkWebSocket(protocol: keyof LinkTrafficTotals, url: string, options: WebSocket.ClientOptions): Promise<WebSocket> {
+export async function openLinkWebSocket(
+  protocol: keyof LinkTrafficTotals,
+  url: string,
+  options: WebSocket.ClientOptions,
+): Promise<WebSocket & TransportCloseReceipt> {
   const meter = currentLinkTraffic();
-  return new WebSocket(url, {
+  const ws = new WebSocket(url, {
     ...options,
     agent: await createOutboundHttpAgent(url),
     finishRequest(request, ws) {
@@ -25,4 +30,12 @@ export async function openLinkWebSocket(protocol: keyof LinkTrafficTotals, url: 
       else request.end();
     },
   });
+  const executorClosed = new Promise<void>((resolve, reject) => {
+    ws.once('close', () => {
+      if (ws.readyState !== WebSocket.CLOSED) reject(new Error('DISCONNECT_UNVERIFIED'));
+      else resolve();
+    });
+  });
+  void executorClosed.catch(() => {});
+  return Object.assign(ws, { executorClosed });
 }

@@ -20,6 +20,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 
 import { remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
+import { createSingleFlightMap } from '../botGroupRemoteResourceCore.js';
 import {
   botGroupMembersVisibleRemotely,
   botGroupRemoteChatData,
@@ -762,6 +763,77 @@ describe('bot group remote resources', () => {
     const changed = botGroupRemoteItem(summary({ assistantSessionIds: [...sessionIds.slice(0, 199), 'replaced'] }));
     expect(busy.revision.length).toBeLessThanOrEqual(1_024);
     expect(changed.revision).not.toBe(busy.revision);
+  });
+
+  it('coalesces concurrent remote list requests into one listGroups fetch while applying per-request filters', async () => {
+    let release!: (value: { ok: true; groups: BotGroupSummary[] }) => void;
+    service.listGroups.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+
+    const first = remoteResourceRegistry.list(context, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      query: '官网',
+      client: client(),
+    });
+    const second = remoteResourceRegistry.list({ controllerDeviceId: 'tablet-2' }, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      query: '产品',
+      client: client(),
+    });
+    const third = remoteResourceRegistry.list({ controllerDeviceId: 'mac-3' }, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      limit: 1,
+      client: client(),
+    });
+
+    expect(service.listGroups).toHaveBeenCalledTimes(1);
+    release({
+      ok: true,
+      groups: [
+        summary({ id: 'g1', name: '官网介绍页' }),
+        summary({ id: 'g2', name: '产品评审' }),
+      ],
+    });
+
+    const [r1, r2, r3] = await Promise.all([first, second, third]);
+    expect(r1.items.map(item => item.ref.id)).toEqual(['g1']);
+    expect(r2.items.map(item => item.ref.id)).toEqual(['g2']);
+    expect(r3.items.map(item => item.ref.id)).toEqual(['g1']);
+
+    service.listGroups.mockResolvedValueOnce({ ok: true, groups: [summary({ id: 'g3', name: '新群' })] });
+    const after = await remoteResourceRegistry.list(context, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      client: client(),
+    });
+    expect(service.listGroups).toHaveBeenCalledTimes(2);
+    expect(after.items.map(item => item.ref.id)).toEqual(['g3']);
+    expect(after.revision).toMatch(/^[0-9a-f]{32}$/);
+    expect(after.revision).not.toBe(r1.revision);
+  });
+
+  it('releases single-flight slots on rejection and invalidation without clobbering newer requests', async () => {
+    const flight = createSingleFlightMap<string, string>();
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: (value: string) => void;
+    const loader = vi.fn<() => Promise<string>>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+
+    const p1 = flight.run('k', loader);
+    const p1Joined = flight.run('k', loader);
+    expect(p1Joined).toBe(p1);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    flight.delete('k');
+    const p2 = flight.run('k', loader);
+    expect(p2).not.toBe(p1);
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    rejectFirst(new Error('boom'));
+    await expect(p1).rejects.toThrow('boom');
+    expect(flight.run('k', loader)).toBe(p2);
+
+    resolveSecond('ok');
+    await expect(p2).resolves.toBe('ok');
   });
 
 });

@@ -46,6 +46,7 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
       storageDirectory: input.localApplicationStorage,
     } } : {}),
     sessionId: input.hostSessionId,
+    ...(input.startupSignal ? { startupSignal: input.startupSignal } : {}),
     ...(input.confirmRuntimeSelection ? { confirmHostedRuntimeSelection: true } : {}),
     workingDir: input.shadowDir,
     model: options.model,

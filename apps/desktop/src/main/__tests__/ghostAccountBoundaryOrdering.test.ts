@@ -24,7 +24,9 @@ describe('Ghost account-boundary teardown ordering', () => {
       getGhostConfirmDialogBridge: () => null, getGhostFormDialogBridge: () => null, modelPickerSingleton: null,
       getForgeOidcInstallConfirmBridge: () => null, installConsentWindowBridge: { cancelAll() {} },
       abortAllGhostInstallConsentPrompts() {}, runtimeSingleton: null, fsSlotSingleton: null, networkSlotSingleton: null,
-      resetNodeRuntimeBrokerForAccountBoundary() { events.push('broker'); }, pluginDeviceSync: { reset() {} },
+      resetNodeRuntimeBrokerForAccountBoundary() { events.push('broker'); },
+      liveScreenHostSingleton: { clearAll() { events.push('liveScreens'); } },
+      pluginDeviceSync: { reset() {} },
       pluginLiveScreenViews: { endAll() {} }, getGhostLibrarySlot: () => ({ disposeAll: async () => {} }),
       panelGuestRegistrySingleton: null, libraryExtraDirSync: null, getGhostSetupCoordinator: () => ({
         waitForActionsIdle: async () => { events.push('cleanup'); if (mode === 'both') throw Error('cleanup failed'); },
@@ -40,7 +42,7 @@ describe('Ghost account-boundary teardown ordering', () => {
     const result = teardownGhostProjectionBoundary('switch').then(() => null, error => error as Error);
     await vi.advanceTimersByTimeAsync(5);
     const error = await result;
-    expect(events).toEqual(['servers', 'broker', 'cleanup', 'leases', 'suspend']);
+    expect(events).toEqual(['servers', 'broker', 'liveScreens', 'cleanup', 'leases', 'suspend']);
     if (mode === 'success') expect(error).toBeNull();
     else {
       const messages = (value: unknown): string[] => value instanceof AggregateError

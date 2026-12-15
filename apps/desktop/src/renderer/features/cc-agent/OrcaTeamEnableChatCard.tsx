@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import { Bot, Check, Clock3, SquareTerminal, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { workerDeviceName } from './workerArchive';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -9,7 +10,8 @@ import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
 import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { useWorkerProjection } from './hooks/workerProjectionStore';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export const OrcaTeamProgressViewContext = createContext<string | null>(null);
@@ -63,7 +65,7 @@ function MemberStatus({ member, progress, assignmentReceipt }: {
 
 function retryableFailures(run: TeamEnableRun) {
   return run.queue.getSnapshot().members
-    .filter(({ id, progress }) => progress.status === 'not-created' && run.queue.canRetry(id))
+    .filter(({ id, progress }) => (run.single || progress.status === 'not-created') && run.queue.canRetry(id))
     .map(({ id }) => id);
 }
 
@@ -72,20 +74,22 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const viewId = useContext(OrcaTeamProgressViewContext);
   const { queue } = run;
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const { workers } = useWorkerProjection(snapshot.leadSessionId ?? undefined);
   const firstAssignmentReceipt = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getFirstAssignmentReceipt(run));
   const assignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const running = snapshot.status !== 'finished';
   const ready = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
   const total = snapshot.members.length;
+  const display = getTeamEnableDisplay(run, snapshot, t, workers);
   const allReady = ready === total;
   const status = running ? 'creating' : allReady ? 'finished' : ready > 0 ? 'partial' : 'incomplete';
-  const title = t(run.appendTeam ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
+  const title = t(run.appendTeam || run.single ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
   const canRetry = viewId !== null && retryableFailures(run).length > 0;
   const leadComputer = run.canvas?.lead.computer;
   const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
-  const defaultDevice = leadComputerName || t(run.leadDeviceId || leadComputer?.isCurrent === false
-    ? 'orca.teamChatCard.taskComputer' : 'orca.createWorker.thisComputer');
+  const leadRunsHere = leadComputer?.isCurrent ?? !run.leadDeviceId;
+  const defaultDevice = workerDeviceName(t, leadRunsHere ? undefined : { deviceName: leadComputerName }, 'orca.teamChatCard.taskComputer');
 
   return (
     <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
@@ -103,11 +107,13 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
       <ul className="divide-y divide-[var(--border-default)] border-b border-[var(--border-default)]">
         {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
-          const { form, displayName, modelLabel, pluginEngineName } = member;
+          const { form, pluginEngineName } = member;
+          const { name, model } = display.members[index];
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
-          const device = form.executionDeviceName ?? defaultDevice;
-          const model = modelLabel || form.model;
+          const device = form.executionDeviceId
+            ? workerDeviceName(t, { deviceName: form.executionDeviceName })
+            : defaultDevice;
           const followsCompanion = !!form.botId && !form.model;
           const customConnection = !!form.modelGroup && !form.providerId;
           const Icon = form.botId ? Bot : SquareTerminal;
@@ -118,13 +124,13 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                   <Icon size={13} aria-hidden />
                 </span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-13 font-medium [overflow-wrap:anywhere]">{displayName}</span>
+                  <span className="text-13 font-medium [overflow-wrap:anywhere]">{name}</span>
                   <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                     <span>{device}</span>
                     <span aria-hidden>·</span>
                     {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
                       <>
-                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? modelLabel : pluginEngineName} />
+                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? member.modelLabel : pluginEngineName} />
                         {model && <span>{model}</span>}
                       </>
                     )}
