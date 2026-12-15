@@ -17,6 +17,7 @@ import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { formatWorkerModelName, useWorkerModelName } from './workerModelName';
@@ -316,8 +317,8 @@ export function WorkerTeamView({
   const submitText = submitLabel ?? (existingMembers ? t('orca.teamView.appendMembers', { count })
     : count > 0 ? t('orca.teamView.start', { count }) : t('orca.createWorker.enableCollabSubmit'));
   const cancelEmpty = count === 0 ? onCancelEmpty : undefined;
-  const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
-  latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
+  const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites, draftMemoryScope });
+  latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites, draftMemoryScope };
   const canAdd = fitsTeamSize(limits, count + 1);
   const addCapacityBlockedReason = canAdd ? undefined : hardLimitWarning ?? t('orca.teamView.limitsUnavailable');
   const showAppendEmptyState = count === 0 && (existingMembers?.length ?? 0) > 0;
@@ -399,16 +400,16 @@ export function WorkerTeamView({
 
   const afterVoiceSettles = async (
     action: (stopped?: StoppedTask) => void,
-    favoriteScope?: Pick<typeof favorites, 'isCurrent' | 'isDraftCurrent'>,
+    actionScope?: Pick<typeof favorites, 'isCurrent' | 'isDraftCurrent'>,
   ) => {
-    if (settlingVoiceRef.current || favoriteScope?.isCurrent() === false) return;
+    if (settlingVoiceRef.current || actionScope?.isCurrent() === false) return;
     const voice = voiceRef.current;
     if (!selectedId || !voice || !voiceIsBusy(voice)) {
       action();
       return;
     }
     settlingVoiceRef.current = true;
-    const isDraftCurrent = favoriteScope?.isDraftCurrent;
+    const isDraftCurrent = actionScope?.isDraftCurrent;
     settlingDraftScope.current = isDraftCurrent;
     setSettlingVoice(true);
     try {
@@ -419,7 +420,7 @@ export function WorkerTeamView({
       onDraftChange((current) => isDraftCurrent?.() === false ? current : ({
         ...current, members: updateStoppedTask(current.members, stopped),
       }));
-      if (favoriteScope?.isCurrent() !== false) action(stopped);
+      if (actionScope?.isCurrent() !== false) action(stopped);
     } finally {
       settlingVoiceRef.current = false;
       settlingDraftScope.current = undefined;
@@ -502,30 +503,41 @@ export function WorkerTeamView({
     }));
   });
 
-  const applyTemplate = (id: string) => void afterVoiceSettles((stopped) => {
-    const latest = latestView.current;
-    if (id === 'blank') {
+  const clearTeamDraft = () => {
+    const owner = draftMemoryScope?.owner ?? getDataOwnerGeneration();
+    const isDraftCurrent = () => latestView.current.open
+      && latestView.current.draftMemoryScope?.key === draftMemoryScope?.key
+      && isDataOwnerGenerationCurrent(owner);
+    void afterVoiceSettles(() => {
       if (replaceTeam([])) {
-        latest.favorites.clearSelection();
+        latestView.current.favorites.clearSelection();
         setTemplateSelection('blank');
       }
+    }, { isCurrent: isDraftCurrent, isDraftCurrent });
+  };
+
+  const applyTemplate = (id: string) => {
+    if (id === 'blank') {
+      clearTeamDraft();
       return;
     }
-    if (id === 'restore-draft') {
-      if (latest.favorites.canRestoreDraft && latest.favorites.isDraftCurrent()) {
-        latest.favorites.restoreUnsaved(updateStoppedTask(latest.draft.members, stopped), replaceTeam);
+    void afterVoiceSettles((stopped) => {
+      const latest = latestView.current;
+      if (id === 'restore-draft') {
+        if (latest.favorites.canRestoreDraft && latest.favorites.isDraftCurrent()) {
+          latest.favorites.restoreUnsaved(updateStoppedTask(latest.draft.members, stopped), replaceTeam);
+        }
+        return;
       }
-      return;
-    }
-    const template = WORKER_TEAM_TEMPLATES.find((item) => item.id === id);
-    if (!template || !fitsTeamSize(latest.limits, template.roles.length)) return;
-    const members = template.roles.map((role) => createMember({ kind: 'worker', role, executionDeviceId: null }));
-    setSelectedId(null);
-    setTemplateSelection({ id: template.id, signature: workerTeamDraftSignature(members) });
-    latest.favorites.markTemplate(members, updateStoppedTask(latest.draft.members, stopped));
-    onDraftChange((current) => ({ ...current, members, pinnedDevices: [] }));
-  }, (id === 'restore-draft' || (id === 'blank' && draftMemoryScope))
-    ? { isCurrent: favorites.isDraftCurrent, isDraftCurrent: favorites.isDraftCurrent } : undefined);
+      const template = WORKER_TEAM_TEMPLATES.find((item) => item.id === id);
+      if (!template || !fitsTeamSize(latest.limits, template.roles.length)) return;
+      const members = template.roles.map((role) => createMember({ kind: 'worker', role, executionDeviceId: null }));
+      setSelectedId(null);
+      setTemplateSelection({ id: template.id, signature: workerTeamDraftSignature(members) });
+      latest.favorites.markTemplate(members, updateStoppedTask(latest.draft.members, stopped));
+      onDraftChange((current) => ({ ...current, members, pinnedDevices: [] }));
+    }, id === 'restore-draft' ? { isCurrent: favorites.isDraftCurrent, isDraftCurrent: favorites.isDraftCurrent } : undefined);
+  };
 
   const replaceTeam = (members: readonly WorkerMemberDraft[]) => {
     const latest = latestView.current;

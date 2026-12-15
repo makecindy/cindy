@@ -123,6 +123,7 @@ const newTaskRoutes: Array<{
   recoveryRemoteDraft?: boolean;
   switchToSingleAfterRejection?: boolean;
   memberProjects?: boolean;
+  clearRemoteTeam?: boolean;
   withdrawTeam?: 'close' | 'cancel action' | 'close from single mode';
 }> = [
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, memberProjects: true, reloadAssignments: true },
@@ -133,6 +134,7 @@ const newTaskRoutes: Array<{
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, withdrawTeam: 'close' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, withdrawTeam: 'cancel action' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, withdrawTeam: 'close from single mode' },
+  { route: 'remote', retry: false, workerSnapshotDelay: 0, clearRemoteTeam: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true, recoveryRemoteDraft: true },
   { route: 'goal', retry: false, workerSnapshotDelay: 0 },
@@ -160,7 +162,7 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: true, workerSnapshotDelay: 0, switchToSingleAfterRejection: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft, single after rejection: $switchToSingleAfterRejection, member projects: $memberProjects, withdraw team: $withdrawTeam)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam, recoveryRemoteDraft, switchToSingleAfterRejection, memberProjects, withdrawTeam }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft, single after rejection: $switchToSingleAfterRejection, member projects: $memberProjects, withdraw team: $withdrawTeam, clear remote team: $clearRemoteTeam)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam, recoveryRemoteDraft, switchToSingleAfterRejection, memberProjects, withdrawTeam, clearRemoteTeam }) => {
   const workerDir = '/fixture/worker-project';
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
@@ -499,6 +501,20 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await setInitialTask(initialTasksByRole[role]);
       if (memberProjects && role === 'tester') await chooseWorkerProject(false);
     }
+  }
+  if (clearRemoteTeam) {
+    const memberName = (role: 'developer' | 'reviewer') => i18n.t(`orca.createWorker.templates.${role}.name`);
+    const remoteScope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), remoteNewMakerDraftKey(deviceId), deviceId)!;
+    expect(readWorkerTeamDraftMemory(remoteScope).draft?.members).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.favorites.blank') }));
+    expect(screen.getByRole('button', { name: i18n.t('orca.teamView.favorites.blank'), pressed: true })).toBeTruthy();
+    expect(teamCanvas().queryByRole('button', { name: memberName('developer') })).toBeNull();
+    expect(teamCanvas().queryByRole('button', { name: memberName('reviewer') })).toBeNull();
+    expect(screen.queryByRole('button', { name: i18n.t('orca.teamView.favorites.restoreDraft') })).toBeNull();
+    expect(readWorkerTeamDraftMemory(remoteScope).draft).toBeUndefined();
+    await user.click(screen.getByRole('button', { name: i18n.t('orca.newTaskTeam.cancelTeam') }));
+    expect(editor.textContent).toBe(leadText);
+    return;
   }
   if (sendWithoutConfirmingTeam) {
     const unsentTask = 'An instruction for the unsent team';
