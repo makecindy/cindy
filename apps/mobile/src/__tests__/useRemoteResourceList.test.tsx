@@ -543,3 +543,20 @@ it('skips host refresh attempts while link is connecting or stopped after roster
   expect(h.list.mock.calls.length).toBeGreaterThan(readsBefore);
   expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-resumed', 'pc-resumed']);
 });
+
+it('reuses healthy online hosts across focus returns even when another host is offline without a subscription', async () => {
+  vi.useFakeTimers();
+  h.link.getPresenceAvailability.mockImplementation(id => id !== 'pc');
+  h.link.getSubscriptionIdentity.mockImplementation((id?: string) => (id === 'pc' ? null : 1));
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-fresh`)] }));
+  await render();
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac']);
+
+  for (let i = 0; i < 5; i += 1) {
+    h.focused = false;
+    await render();
+    h.focused = true;
+    await render();
+  }
+  expect(h.list).toHaveBeenCalledTimes(1);
+});

@@ -18819,4 +18819,40 @@ describe('superseded inbound peer retirement and cancel logging', () => {
       vi.useRealTimers();
     }
   });
+
+  it('parses each non-segmented reliable frame payload once instead of twice', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const offHost = host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        host.sendInvokeResult(env.src, env.id, { ok: true, result: { marker: 'single-parse-check' } });
+      }
+    });
+    host.start();
+    controller.start();
+    await relay.settleUntil(() => host.getStatus() === 'online' && controller.getStatus() === 'online');
+    await Promise.all([
+      controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500),
+      relay.settle(),
+    ]);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const pending = controller.invoke('desktop', { channel: 'test:single-parse', args: [] }, 1_000);
+      await relay.settle();
+      await expect(pending).resolves.toEqual({ ok: true, result: { marker: 'single-parse-check' } });
+      const payloadParses = parseSpy.mock.calls.filter(([text]) =>
+        typeof text === 'string' && text.includes('single-parse-check') && text.startsWith('{"ok":true'),
+      );
+      expect(payloadParses).toHaveLength(1);
+    } finally {
+      parseSpy.mockRestore();
+      offHost();
+      controller.stop();
+      host.stop();
+    }
+  });
 });
