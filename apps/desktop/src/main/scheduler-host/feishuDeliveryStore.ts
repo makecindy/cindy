@@ -154,6 +154,33 @@ export async function writeScheduleGrant(
   }, { assertCurrent: check, assertWritable: options?.assertWritable });
 }
 
+export async function retargetScheduleGrants(
+  previousSessionId: string,
+  nextSessionId: string,
+  scheduleIds: readonly string[],
+  options?: { assertCurrent?: () => void; assertWritable?: () => void },
+): Promise<number> {
+  if (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId || scheduleIds.length === 0) return 0;
+  const targetKeys = new Set(scheduleIds.map(id => digest(id)));
+  const previousDigest = digest(previousSessionId);
+  const nextDigest = digest(nextSessionId);
+  const before = grants.inspect();
+  if (before.status !== 'ready' || !before.value.entries.some(e => targetKeys.has(e.key) && e.value.target === previousDigest)) {
+    return 0;
+  }
+  let updated = 0;
+  await grants.commitAtomic(({ value }) => {
+    updated = 0;
+    const entries = value.entries.map(entry => {
+      if (!targetKeys.has(entry.key) || entry.value.target !== previousDigest) return entry;
+      updated += 1;
+      return { key: entry.key, value: { ...entry.value, target: nextDigest } };
+    });
+    return updated > 0 ? { set: { entries } } : {};
+  }, { assertCurrent: options?.assertCurrent, assertWritable: options?.assertWritable });
+  return updated;
+}
+
 export interface OrphanGrantSweep {
   pruned: number;
   settled: boolean;

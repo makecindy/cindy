@@ -21,7 +21,12 @@ import {
   type InterruptedTurnAutoResumeHookPorts,
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
+import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
 
+const malformedToolMarkup = {
+  reason: 'malformed-tool-markup',
+  message: '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
+} as const;
 
 function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<InterruptedTurnAutoResumeHookPorts<object>, 'sleepGate' | 'isLocalSleepExecution'>) {
   const item = { clientId: 'input', createOpts: {} };
@@ -279,6 +284,7 @@ describe('Bot candidate recovery', () => {
 
   it.each([
     { reason: 'tool_use_loop_detected', message: 'Connection error.' },
+    malformedToolMarkup,
     { reason: 'context_overflow', errorStatus: 503 },
     { reason: 'user_denied', errorStatus: 403, message: 'Permission denied' },
     { message: 'Permission denied' },
@@ -550,6 +556,7 @@ describe('model group failure handling', () => {
     ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
     ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
     ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
+    ['translator-classified malformed tool markup', malformedToolMarkup, 'transient'],
     ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
     ['a verified Codex SSE server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'transient'],
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
@@ -683,7 +690,17 @@ describe('model group failure handling', () => {
         fallbackReason: call[6],
       };
     };
-    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    const failAfterText = async (signals: Record<string, unknown>) => {
+      const steps = { interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: { settleOutcome: vi.fn() } } as never;
+      const turn = { source: 'claude-code', turnAttemptToken: lastDispatchedToken } as const;
+      const session = { id: 's' };
+      for (const text of ['<｜｜DSML｜｜ calls>', '<｜｜DSML｜｜ invoke name="Read">']) {
+        noteAutoResumeProgress(steps, session, { ...turn, type: 'text', data: { text } });
+      }
+      settleAutoResumeAttemptOnTerminalError(steps, session, { ...turn, type: 'error', data: { ...signals, isTerminal: true } });
+      return fail(signals, lastDispatchedToken !== undefined);
+    };
+    return { fail, failAfterText, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   it.each([
@@ -723,6 +740,40 @@ describe('model group failure handling', () => {
     expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
   });
 
+  it('keeps the retry count through malformed text and starts fresh after switching sources', async () => {
+    const h = groupHarness();
+    for (const attempt of [1, 2, 3, 1, 2, 3]) {
+      const switching = attempt === 3;
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: switching ? 'switched' : 'unchanged' });
+      expect(await h.failAfterText(malformedToolMarkup)).toMatchObject({
+        progress: { attempt, recoveryAction: switching ? 'switch-source' : 'retry-source' },
+        requireRouteChange: switching,
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('keeps the ordinary retry bound when every attempt emits malformed text', async () => {
+    const h = groupHarness('disabled');
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      expect(await h.failAfterText(malformedToolMarkup)).toMatchObject({ progress: { attempt } });
+    }
+    expect(await h.failAfterText(malformedToolMarkup)).toBeNull();
+    expect(h.resume).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps malformed tool markup on the existing non-model-group retry budget', async () => {
+    const h = harness(false);
+    const signals = malformedToolMarkup;
+    expect(isBotCandidateUnavailable(signals)).toBe(false);
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
+    expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
+    });
+    await h.run();
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+  });
+
   it('gives the same source a fresh retry after substantive output', async () => {
     const h = groupHarness();
     const signals = { errorStatus: 503 };
@@ -735,6 +786,7 @@ describe('model group failure handling', () => {
 
   it.each([
     ['an unclassified provider error', { message: 'weird upstream boom' }, 'failed'],
+    ['translator-classified malformed tool markup', malformedToolMarkup, 'failed'],
     ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }, 'failed'],
     ['a verified upstream server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'overload'],
   ] as const)('retries twice and then switches on %s', async (_name, signals, expectedCause) => {
@@ -869,9 +921,13 @@ describe('model group failure handling', () => {
     expect(h.resume).toHaveBeenCalledTimes(2);
   });
 
-  it('a disabled model group does not inherit global fallback when interrupted-turn resume is off', async () => {
+  it.each([
+    { errorStatus: 503 },
+    malformedToolMarkup,
+  ])('a disabled model group does not inherit global fallback when interrupted-turn resume is off (%j)', async signals => {
     const h = groupHarness('disabled', false);
-    expect(await h.fail({ errorStatus: 503 })).toBeNull();
+    expect(isInterruptedTurnError(signals)).toBe(true);
+    expect(await h.fail(signals)).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
   });
 

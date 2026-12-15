@@ -6,6 +6,7 @@ import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../shared/appearanceSetting
 import { createIpcError } from '../shared/ipc-errors.js';
 import type { ModelPageConnection } from '../shared/officialModelPaging.js';
 import type { HostIpcOwnerView } from './host-ipc-proxy.js';
+import { isRegionalRequest, regionalConnectionId, regionalDesktopId, regionalSigningBytes, type RegionalCommand } from './im/regionalControlProtocolCore.js';
 
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
@@ -97,7 +98,8 @@ export function createHostWindowRoles(source: WindowSource) {
     target.check();
     if (target.id !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
         !matchesHostIpcOwnerStamp(stream.owner, owner)) expired();
-    const ownerStamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration };
+    const ownerStamp = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
+    const instanceId = stream.instance, streamId = stream.id, connectionGeneration = generation;
     const message = JSON.stringify(['cindy-window-open', 1, 2, stream.instance, stream.id, progress.windowChallenge,
       generation, documentId, born, ownerStamp.dataOwnerId, ownerStamp.ownerGeneration, target.role]);
     const proof = sign(null, Buffer.from(message), identity.privateKey).toString('base64url');
@@ -111,6 +113,18 @@ export function createHostWindowRoles(source: WindowSource) {
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
+      signRegionalControl(documentTicket: string, command: RegionalCommand) {
+        check();
+        if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
+          || !matchesHostIpcOwnerStamp(stream.owner, ownerStamp)
+          || (target.role !== 'main' && !command.operation.startsWith('wx.'))) expired();
+        const request = { ...command, version: 2 as const, requestId: randomUUID(), expiresAt: Date.now() + 30_000,
+          owner: ownerStamp, peerInstance: regionalDesktopId(instanceId, identity.publicKey), documentTicket };
+        if (!isRegionalRequest(request)) expired();
+        const connectionId = regionalConnectionId(streamId, documentId, documentTicket);
+        const bytes = regionalSigningBytes({ instanceId, streamId, documentId, connectionGeneration, connectionId }, request);
+        return { ...request, proof: sign(null, bytes, identity.privateKey).toString('base64url') };
+      },
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {
         check();
