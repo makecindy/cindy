@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { captureSshAgentSession, captureSshKeySelection, createSshKeyOperations } from '../../remote-ssh/sshKeyOperationsCore.js';
 import type { AddKeyToAgentResult } from '../../remote-ssh/ssh-keys.js';
 import { createSshKeyActionCore, type SshKeyAction } from '../sshKeyActionCore.js';
@@ -19,22 +19,37 @@ async function agentServer(root: string) {
   const pipe = process.platform === 'win32';
   const address = pipe ? String.raw`\\.\pipe\cindy-key-action-` + randomUUID() : path.join(root, 'agent.sock');
   const received: string[] = [];
+  const errors: Error[] = [];
   let generation = 0;
   let server: net.Server;
   const listen = () => new Promise<void>((resolve, reject) => {
     server = net.createServer(socket => {
       let text = '';
-      socket.on('data', chunk => { text += chunk; });
-      socket.on('end', () => { received.push(text); socket.end('ok'); });
+      socket.on('error', error => errors.push(error));
+      socket.setEncoding('utf8').on('data', chunk => {
+        text += chunk;
+        if (text.endsWith('\n')) {
+          received.push(text.slice(0, -1));
+          socket.end('ok');
+        }
+      });
     });
-    server.once('error', reject).listen(address, () => resolve());
+    server.once('error', reject).listen(address, () => {
+      server.off('error', reject);
+      server.on('error', error => errors.push(error));
+      resolve();
+    });
   });
   await listen();
-  cleanups.push(() => new Promise(resolve => server.close(resolve)));
+  const close = async () => {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    expect(errors).toEqual([]);
+  };
+  cleanups.push(close);
   return {
     address, received, identity: () => `agent-${generation}`,
     async replace() {
-      await new Promise(resolve => server.close(resolve));
+      await close();
       if (!pipe) fs.rmSync(address, { force: true });
       generation++;
       await listen();
@@ -44,19 +59,24 @@ async function agentServer(root: string) {
 
 function send(address: string, text: string) {
   return new Promise<void>((resolve, reject) => {
-    const client = net.connect(address, () => client.end(text));
-    client.on('data', () => undefined).once('error', reject).once('close', () => resolve());
+    let reply = '';
+    const client = net.connect(address, () => client.write(text + '\n'));
+    client.setEncoding('utf8').on('data', chunk => { reply += chunk; });
+    client.once('error', reject).once('close', () => {
+      if (reply === 'ok') resolve();
+      else reject(Error('Missing agent acknowledgement'));
+    });
   });
 }
 
-async function fixture(options: { session?: boolean } = {}) {
+async function fixture(options: { session?: boolean; unverified?: boolean } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'key-action-')));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'home'));
   const directory = path.join(root, 'home', '.ssh');
   const agent = await agentServer(root);
   const state = {
-    owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, session: 'login-1', socket: agent.address as string | undefined,
+    owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, session: 'login-1', socket: options.unverified ? undefined : agent.address,
     writable: true, authorized: true, clock: 1_000, writes: 0, result: loaded,
     loads: [] as { privateKeyPath: string; passphrase?: string }[],
     afterWrite: async () => {}, duringLoad: async () => {},
@@ -102,7 +122,10 @@ async function fixture(options: { session?: boolean } = {}) {
       const login = state.session;
       return () => { if (state.session !== login) throw Error('login changed'); };
     },
-    captureAgent: () => captureSshAgentSession(() => state.socket, process.platform, agent.identity),
+    captureAgent: () => captureSshAgentSession(() => state.socket, process.platform, () => {
+      if (!state.socket) throw Error('agent unavailable');
+      return agent.identity();
+    }),
     createOperations: createSshKeyOperations, keys, now: () => state.clock, ticketMs: 5_000,
   });
   const core = bind();
@@ -115,6 +138,52 @@ async function fixture(options: { session?: boolean } = {}) {
 function hidden(value: unknown) {
   expect(JSON.stringify(value) ?? '').not.toContain(secret);
 }
+
+it.each(['birthtimeNs', 'ctimeNs'] as const)('rejects a different socket %s at the same path, device and inode', field => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'socket-identity-')));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stat = fs.statSync(root, { bigint: true });
+  const socket = Object.assign(stat, { isSocket: () => true });
+  const probe = vi.spyOn(fs, 'statSync');
+  try {
+    probe.mockReturnValueOnce(socket);
+    const check = captureSshAgentSession(() => root, 'darwin');
+    probe.mockReturnValueOnce(socket);
+    check();
+    probe.mockReturnValueOnce({ ...socket, [field]: socket[field] + 1n });
+    expect(check).toThrow('PRECONDITION_FAILED');
+  } finally { probe.mockRestore(); }
+});
+
+it('rejects an unlinked Linux socket even with identical path metadata and releases the pin once', () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'socket-pin-')));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const socket = Object.assign(fs.statSync(root, { bigint: true }), { isSocket: () => true });
+  const open = vi.spyOn(fs, 'openSync').mockReturnValueOnce(123);
+  const close = vi.spyOn(fs, 'closeSync').mockImplementation(() => {});
+  const pinned = vi.spyOn(fs, 'fstatSync').mockReturnValue(socket);
+  const named = vi.spyOn(fs, 'statSync').mockReturnValue(socket);
+  try {
+    const check = captureSshAgentSession(() => root, 'linux');
+    check();
+    expect(open).toHaveBeenCalledWith(root, 0o10000000);
+    pinned.mockReturnValueOnce({ ...socket, nlink: 0n });
+    expect(check).toThrow('PRECONDITION_FAILED');
+    expect(check).toThrow('PRECONDITION_FAILED');
+    expect(close).toHaveBeenCalledExactlyOnceWith(123);
+  } finally {
+    named.mockRestore();
+    pinned.mockRestore();
+    close.mockRestore();
+    open.mockRestore();
+  }
+});
+
+it('refuses to write with an unverifiable original agent even if it stays unavailable', async () => {
+  const f = await fixture({ unverified: true });
+  await expect(f.core.generate(f.event, f.ticket('generate'), { name: 'fixture' })).rejects.toThrow('PRECONDITION_FAILED');
+  expect([f.state.writes, f.state.loads.length, f.agent.received.length, fs.existsSync(f.directory)]).toEqual([0, 0, 0, false]);
+});
 
 it('generates and loads through the original agent with single-use tickets and acknowledgements', async () => {
   const f = await fixture();
@@ -159,6 +228,7 @@ it('keeps a generated key and reports a failed agent load without leaking the pa
   const replaced = await f.core.generate(f.event, f.ticket('generate'), { name: 'replaced', passphrase: secret });
   expect(replaced).toMatchObject({ outcome: 'generated-load-failed', agentFailureReason: 'agent_unavailable' });
   expect([f.exists('refused'), f.exists('replaced'), f.state.writes, f.state.loads.length]).toEqual([true, true, 2, 1]);
+  expect(f.agent.received).toEqual(['refused']);
   const g = await fixture();
   g.keys.generate = async () => { throw Error(`ssh-keygen saw ${secret}`); };
   const failure = await g.core.generate(g.event, g.ticket('generate'), { name: 'broken', passphrase: secret }).catch(error => error);

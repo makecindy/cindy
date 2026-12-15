@@ -26,7 +26,7 @@ export interface SshKeyActionPorts {
   assertAuthorized(): void;
   assertWritable(): void;
   captureSessionIdentity?: () => () => void;
-  captureAgent(): () => void;
+  captureAgent(): (() => void) & { release?(): void };
   createOperations: CreateOperations;
   keys: Omit<OperationPorts, 'captureAgent'>;
   now?: () => number;
@@ -72,7 +72,6 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
     try { return ports.captureSessionIdentity?.() ?? null; } catch { return null; }
   })();
   const agent = ports.captureAgent();
-  const hadAgent = passes(agent);
   const operations = ports.createOperations({ ...ports.keys, captureAgent: () => agent, async generate(input, admitted, directory) {
     const made = await ports.keys.generate(input, admitted, directory);
     generated.add(input);
@@ -80,6 +79,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
   } });
   const retire = () => {
     if (lifetime.signal.aborted) return;
+    agent.release?.();
     tickets.clear();
     acks.clear();
     ports.signal.removeEventListener('abort', retire);
@@ -111,7 +111,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
     try { session(); } catch { retire(); changed('The Desktop login session changed'); }
   }
   function agentCurrent() {
-    if (hadAgent ? !passes(agent) : passes(ports.captureAgent())) changed('The SSH agent changed');
+    if (!passes(agent)) changed('The SSH agent changed');
   }
   function sender(event: Sender) {
     if (event.sender !== window || event.senderFrame !== frame)
