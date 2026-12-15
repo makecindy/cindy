@@ -4610,12 +4610,12 @@ describe('mobile group threads', () => {
     expect(sheet()?.textContent).toContain('Alex');
 
     await show(2, false, 2);
-    expect(requests).toHaveLength(1); // Another tab changing does not fetch this tab again.
+    expect(requests).toHaveLength(1);
     await show(field === 'count' ? 3 : 2, field === 'viewer', 2);
     expect(byId('botGroup.reactions.tab.👍')?.textContent).toBe(field === 'count' ? '👍3' : '👍2');
     expect(requests.map(({ emoji }) => emoji)).toEqual(['👍', '👍']);
     expect(requests[0]!.signal?.aborted).toBe(true);
-    expect(sheet()?.textContent).toContain('Alex'); // Keep visible names while refreshing.
+    expect(sheet()?.textContent).toContain('Alex');
 
     await show(4, true, 2);
     expect(requests.map(({ emoji }) => emoji)).toEqual(['👍', '👍', '👍']);

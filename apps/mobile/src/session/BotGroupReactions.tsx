@@ -85,7 +85,6 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
   const rosterScope = useMemo(() => ({ messageId, selectedEmoji, onLoadReactors }), [messageId, selectedEmoji, onLoadReactors]);
   const [loadedReactors, setReactors] = useState<{ scope: typeof rosterScope; loading: boolean; list: BotGroupReactor[]; failed: boolean } | null>(null);
   const reactors = loadedReactors?.scope === rosterScope ? loadedReactors : null;
-  // Keep the displayed counts optimistic, but listen for confirmed updates before reloading names.
   const confirmedReaction = confirmedReactions?.find(item => item.emoji === selectedEmoji);
   const confirmedCount = confirmedReaction?.count;
   const confirmedMine = confirmedReaction?.me;
