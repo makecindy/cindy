@@ -186,6 +186,7 @@ export function PreviewHeader({
   closeTestID = "preview.close",
   standalone = true,
   sheetMenu = false,
+  additionalHorizontalPadding,
 }: {
   name: string;
   showTitle?: boolean;
@@ -196,6 +197,7 @@ export function PreviewHeader({
   closeTestID?: string;
   standalone?: boolean;
   sheetMenu?: boolean;
+  additionalHorizontalPadding?: { left: number; right: number };
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -219,8 +221,8 @@ export function PreviewHeader({
       height: chrome.documentHeaderHeight,
       minHeight: chrome.documentHeaderHeight,
       paddingBottom: chrome.sharedStatusRow || chrome.documentHeaderHeight < PREVIEW_HEADER_HEIGHT ? 0 : spacing.sm,
-      paddingLeft: chrome.left,
-      paddingRight: chrome.right,
+      paddingLeft: chrome.left + (additionalHorizontalPadding?.left ?? 0),
+      paddingRight: chrome.right + (additionalHorizontalPadding?.right ?? 0),
     },
   ];
   if (NATIVE_PREVIEW_CHROME)

@@ -3,6 +3,7 @@ import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
+import { useRawPayloadHingeInsets } from "./useRawPayloadHingeInsets";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
@@ -8865,6 +8866,9 @@ export function MessagePayloadModal({
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
   const previewChrome = usePreviewChromeFrame();
+  const rawHingeInsets = useRawPayloadHingeInsets(
+    payload?.kind === 'text', safeAreaInsets, previewChrome,
+  );
   const headerLayout = buildPayloadHeaderLayout({
     canCopy: canCopyPayload,
     canOpen: canOpenPayloadUrl,
@@ -9074,8 +9078,8 @@ export function MessagePayloadModal({
           styles.payloadModal,
           {
             paddingBottom: modalSafeArea.paddingBottom,
-            paddingLeft: safeAreaInsets.left,
-            paddingRight: safeAreaInsets.right,
+            paddingLeft: safeAreaInsets.left + (rawHingeInsets?.body.left ?? 0),
+            paddingRight: safeAreaInsets.right + (rawHingeInsets?.body.right ?? 0),
             paddingTop: previewChrome.documentContentTop,
             },
         ]}
@@ -9084,6 +9088,7 @@ export function MessagePayloadModal({
         <PreviewHeader
             name={payloadSummary?.title ?? ''}
             detail={payloadDetailText}
+            additionalHorizontalPadding={rawHingeInsets?.header}
             onClose={onClose}
             actions={[
               ...(canCopyPayload
