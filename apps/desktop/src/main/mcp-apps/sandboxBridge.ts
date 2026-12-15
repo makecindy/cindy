@@ -50,6 +50,10 @@ async function invoke(input){
 window.addEventListener('message',event=>{
  const message=event.data;
  if(event.source===window.parent){
+  if(message?.type==='cindy:composer-pet'&&!stopped&&!windowPaused&&!closingRetained&&initialized){
+   frame.contentWindow.postMessage(message,resourceOrigin);
+   return;
+  }
   if(message?.type==='cindy:sandbox-color-scheme' && Object.keys(message).length===2 &&
      (message.scheme==='light'||message.scheme==='dark'))document.documentElement.style.colorScheme=message.scheme;
   if(windowPaused&&message?.type==='cindy:sandbox-close-retained'&&Object.keys(message).length===1){
@@ -62,6 +66,16 @@ window.addEventListener('message',event=>{
   return;
  }
  if(stopped||event.source!==frame.contentWindow)return;
+ if(message?.type==='cindy:pet-position'||message?.type==='cindy:pet-visibility'){
+  if(event.origin!==resourceOrigin||windowPaused||closingRetained||!initialized)return;
+  const {type,left,lift,settled,visible}=message;
+  if(type==='cindy:pet-visibility'){
+   if(typeof visible==='boolean')window.parent.postMessage({type,visible},'*');
+  }else if(Number.isFinite(left)&&Number.isFinite(lift)){
+   window.parent.postMessage({type,left,lift,...(settled===true?{settled:true}:{})},'*');
+  }
+  return;
+ }
  if(message?.type==='cindy:resource-presented'){
   if(event.origin===resourceOrigin)localNotice('ui/notifications/sandbox-resource-loaded');
   return;

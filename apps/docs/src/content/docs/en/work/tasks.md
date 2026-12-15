@@ -56,7 +56,7 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.
 
-In an open desktop task, hover over the storage indicator below the message box to see used and reclaimable space. Click the gray usage number to open **In use**, or click the reclaimable-space indicator or low-disk warning to open **Reclaimable**.
+In an open desktop task, the storage indicator below the message box shows background estimates of used and reclaimable space. It shows **Not estimated** until a result is available. Hover over the indicator to see when space was estimated, or refresh from the panel to prioritize a new estimate. Low-disk warnings use available disk space.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
 

@@ -1546,6 +1546,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "このプロバイダーは SSH リモートセッションに対応していません。別のソースを選択してください",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "リモートタスクでは Claude サブスクリプションを使用できません。ゲートウェイまたは API キーのモデルを選択してください",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "対象デバイスから現在応答がありません。ネットワークが遅いか、デバイスが混み合っている可能性があります。Cindy が自動で確認を続けるので、接続が回復してから再試行してください。",
+    "DB_SCAN_TIMEOUT": "データベースのスキャンがタイムアウトしました。しばらくしてからもう一度お試しください。",
     "INTERNAL": "操作に失敗しました。しばらくしてから再試行してください。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 設定がディスク上で変更されました。再読み込みしてからもう一度お試しください。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定は保存されましたが、Cindy で再読み込みできませんでした。SSH 設定を再読み込みしてください。",
@@ -3121,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux のインストールと更新",
-        "description": "Ubuntu はシステムの .deb パッケージを使用します。Arch Linux と Omarchy は、同じ検証済み .deb の内容をユーザーディレクトリにインストールします。Debian のパッケージマネージャーは不要です。",
-        "item1": "Ubuntu：sudo apt install ./cindy-<version>-<arch>.deb を実行します。Arch/Omarchy：docs/linux.md のユーザーインストール手順に従ってください。",
+        "description": "Ubuntu はシステムの .deb パッケージを使用します。Arch Linux、Omarchy、Fedora は、同じ検証済み .deb の内容をユーザーディレクトリにインストールします。Debian のパッケージマネージャーは不要です。",
+        "item1": "Ubuntu：sudo apt install ./cindy-<version>-<arch>.deb を実行します。Arch/Omarchy/Fedora：docs/linux.md のユーザーインストール手順に従ってください。",
         "item2": "更新時、システムの .deb インストールは認証を要求します。ユーザーインストールはシステムパスワードなしでバージョンを切り替えます。それ以外は対応するパッケージマネージャーで更新してください。",
         "item3": "Linux x64 と arm64 は Beta チャネルに対応しています。ユーザーインストールはアイドル時に更新を自動でインストールできます。パスワードなしの認証を設定したシステム .deb インストールもアイドル時に更新を自動でインストールできます。それ以外のシステム .deb インストールでは、再起動を選択したときのみ更新が適用されます。"
       },
@@ -3665,7 +3666,14 @@
           "recordingFailed": "ショートカットの記録を開始できませんでした: {{error}}",
           "listenerUnavailable": "ショートカット監視を開始できませんでした。Cindy を再起動してから再試行してください",
           "pendingInputMonitoring": "ショートカットを保存しました。ショートカット監視を許可すると有効になります"
-        }
+        },
+        "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
+        "waylandPortalHyprlandAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Hyprland では認識されたテキストがアクティブなアプリに自動で貼り付けられ、自動貼り付けが利用できない場合はクリップボードにコピーされます。",
+        "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalHelperDependencyMissing": "Wayland でのグローバル音声ショートカットには PyGObject が必要ですが、このシステムにはインストールされていません。インストール後に Cindy を再起動するか（Ubuntu/Debian: sudo apt install python3-gi / Arch: sudo pacman -S python-gobject / Fedora: sudo dnf install python3-gobject）、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalBound": "バインド済み",
+        "waylandPortalHyprlandHint": "Hyprland に登録済みです。Hyprland の設定でキーを {{shortcutId}} に割り当ててください。例：{{legacyBind}}、または Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "許可済み",
@@ -4870,6 +4878,12 @@
           "noPricing": "このルートの料金データがありません",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
+          "reasoningToggle": "自動 · 思考のオン／オフ",
+          "reasoningManual": "手動 · {{levels}}",
+          "reasoningOmit": "指定なし",
+          "reasoningUnknownHint": "段階は不明です。サービスの対応を確認してから手動で選択してください。",
+          "reasoningManualHint": "このモデルにのみ適用されます。サービス側の対応が必要です。",
+          "reasoningOmitHint": "推論強度を送信せず、サービスの既定値を使います。",
           "defaultEffort": "既定の推論強度",
           "defaultEffortHint": "新しいタスクの初期推論強度です。タスク内でも変更できます。",
           "contextLimit": "コンテキスト上限",
@@ -9776,7 +9790,10 @@
       "resetAllConfirm": {
         "heading": "すべてのショートカットをデフォルトに戻しますか？",
         "message": "カスタマイズした {{count}} 件のショートカットが初期設定に戻ります。"
-      }
+      },
+      "waylandPortalConfigure": "システムショートカットを設定",
+      "waylandUnsupportedBadge": "非対応",
+      "waylandScreenshotUnavailable": "範囲スクリーンショットは Wayland ではまだ利用できません。使用するにはログイン時に X11 (Xorg) デスクトップを選択してください。"
     },
     "ghosts": {
       "title": "プラグイン",
@@ -10444,6 +10461,7 @@
         "uiHost": "Cindy に画面とホスト操作を追加",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "入力欄の上にペットを表示します。チャット内のポインターの相対移動、入力状況、カーソル位置、タスクの状態を受け取ります。メッセージ本文は含まれません。",
           "viewScope": "プラグインページを表示（{{scope}}）",
           "view": "リソース「{{name}}」で{{scope}}ページを表示する",
           "resource": "{{kind}}リソース「{{name}}」を使用する",
@@ -11036,9 +11054,6 @@
         "cancel": "キャンセル",
         "action": "レビューを書く",
         "distribution": "評価の分布",
-        "open": "プラグインを評価",
-        "collapse": "レビューを閉じる",
-        "choosePlugin": "評価するプラグインを選択",
         "loading": "レビューを読み込み中…",
         "loadFailed": "レビューを読み込み、または保存できませんでした。",
         "notInstalled": "このプラグインをインストールすると評価できます。",
@@ -14183,7 +14198,11 @@
         "removeTopicTitle": "トピックタイトルを削除",
         "topicPostManagersOnly": "新しいトピックを投稿できるのはグループオーナーと管理者のみです。既存のトピックを開いて返信できます。",
         "newTopic": "新しいトピック",
-        "closeNewTopic": "作成欄を閉じる"
+        "closeNewTopic": "作成欄を閉じる",
+        "slowmodeActive": "低速モード：{{duration}}ごとに 1 件",
+        "slowmodeTopicActive": "低速モード：{{duration}}ごとに新規トピック 1 件",
+        "slowmodeCooldown": "低速モード · あと {{duration}} で送信可能",
+        "slowmodeTopicCooldown": "低速モード · あと {{duration}} で新規トピック作成可能"
       },
       "outbox": {
         "sending": "送信中…",
@@ -14225,7 +14244,14 @@
         "deleteMessage": "削除",
         "deleteMessageTitle": "このメッセージを削除しますか？",
         "deleteMessageHint": "グループ内の全員からこのメッセージが削除されます。",
-        "deleteMessageFailed": "メッセージを削除できませんでした。"
+        "deleteMessageFailed": "メッセージを削除できませんでした。",
+        "lockTopic": "トピックをロック",
+        "unlockTopic": "ロックを解除",
+        "lockTopicFailed": "トピックのロック状態を変更できませんでした。",
+        "chatModeSwitchedToTopic": "ここからトピックモードです",
+        "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
+        "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -14359,7 +14385,10 @@
         "topicPostForbidden": "新しいトピックを作成できるのはグループオーナーと管理者のみです。",
         "threadShareForbidden": "トピックモードでは返信をメインタイムラインに共有できません。",
         "topicRootDeleted": "元のトピックは削除されました。新しく返信できません。",
-        "messageDeleteForbidden": "このメッセージを削除する権限がありません。"
+        "messageDeleteForbidden": "このメッセージを削除する権限がありません。",
+        "slowmodeLimited": "低速モードが有効です。待機時間後に再送信できます。",
+        "topicLocked": "このトピックはロックされているため返信できません。",
+        "topicLockForbidden": "トピックのロック・解除はグループ管理者のみ可能です。"
       },
       "organizer": "まとめ役",
       "plan": {
@@ -14853,7 +14882,17 @@
           "transferLeaveLabel": "新しい管理者",
           "transferLeaveConfirm": "譲渡して退出",
           "transferLeaveRowHint": "新しい管理者を選んで一度に退出",
-          "hideQuiet": "リストから非表示にするのみ"
+          "hideQuiet": "リストから非表示にするのみ",
+          "slowmodeOff": "オフ",
+          "slowmodeSeconds": "{{count}}秒",
+          "slowmodeMinutes": "{{count}}分",
+          "slowmodeHours": "{{count}}時間",
+          "messageSlowmode": "発言間隔（低速モード）",
+          "messageSlowmodeHint": "メンバーの連続送信の最小間隔。グループオーナー、管理者、仲間は対象外です。",
+          "topicPostSlowmode": "新規トピックの間隔",
+          "topicPostSlowmodeHint": "メンバーの新規トピック作成の最小間隔。グループオーナー、管理者、仲間は対象外です。",
+          "topicReplySlowmode": "トピック内の返信間隔",
+          "topicReplySlowmodeHint": "メンバーのトピック内連続返信の最小間隔。グループオーナー、管理者、仲間は対象外です。"
         },
         "edit": {
           "bannerTitle": "メッセージを編集",
@@ -14915,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "トピックに返信",
         "expand": "展開",
-        "collapse": "折りたたむ"
+        "collapse": "折りたたむ",
+        "lockedBadge": "ロック中",
+        "viewTopic": "トピックを見る"
       }
     },
     "joined": {
@@ -15064,7 +15105,8 @@
       "useAvatar": "この画像を使う",
       "liveAvatars": "ライブアバター",
       "liveBlackCat": "ミニマル黒猫",
-      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応"
+      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応",
+      "remoteCreateUnsupported": "{{device}} の Cindy が古いためリモートで仲間を作成できません。アップデートしてから再試行してください。"
     },
     "import": {
       "title": "仲間をインポート",
@@ -15290,7 +15332,16 @@
         "offline": "クラウドに接続できません。しばらくしてからもう一度お試しください",
         "stillClearing": "クラウドの内容を削除中です。完了してから同期をオンにしてください",
         "failed": "{{name}} のクラウド同期を変更できませんでした。しばらくしてからもう一度お試しください"
-      }
+      },
+      "requestRemoteControl": "リモート操作の許可を求める",
+      "requestRemoteControlPurpose": "別のパソコンから仲間「{{name}}」に接続するため",
+      "requestRemoteControlPending": "「{{device}}」にリクエストを送信しました。相手のパソコンで承認を待っています…",
+      "requestRemoteControlEnabled": "「{{device}}」でリモート操作が有効になりました。再接続しています…",
+      "requestRemoteControlDeclined": "「{{device}}」でリモート操作のリクエストが拒否されました。",
+      "requestRemoteControlExpired": "「{{device}}」の確認がタイムアウトしました。",
+      "requestRemoteControlBusy": "「{{device}}」は別の確認を処理中か、直前にリクエストを受け取っています。しばらくしてから再試行してください。",
+      "requestRemoteControlNoResponse": "「{{device}}」から応答がありません。到達できないか、古い Cindy の可能性があります。",
+      "requestRemoteControlUnavailable": "「{{device}}」にリクエストを送信できません。オンラインか確認してください。"
     },
     "market": {
       "heading": "仲間を探す",
@@ -15793,6 +15844,42 @@
       "metaSource": "元",
       "metaWorkspace": "ワークスペース",
       "metaGoal": "目標"
+    },
+    "configSync": {
+      "title": "「{{name}}」の設定をコピー",
+      "description": "メインのパソコンを移動せず、人柄・プロフィール・固有スキル・機能設定だけを別のパソコンにコピーします。",
+      "syncToComputer": "別のパソコンに設定をコピー…",
+      "copyToThisComputer": "このパソコンに設定をコピー…",
+      "copyHereShort": "設定をここにコピー",
+      "settingsLocalRow": "別のパソコンに設定をコピー",
+      "settingsRemoteRow": "このパソコンに設定をコピー",
+      "targetComputer": "コピー先のパソコン",
+      "noTargetComputer": "リモート操作が有効な他のオンラインパソコンがありません。",
+      "modeLabel": "コピー方法",
+      "modeCreate": "新しい独立した仲間として作成",
+      "modeUpdate": "既存の仲間の設定を更新",
+      "newBuddyName": "新しい仲間の名前",
+      "targetBuddy": "更新対象の仲間",
+      "confirmOverwrite": "「{{name}}」の説明・人柄・アバター・固有スキル・機能設定を上書きします（会話履歴・記憶・作業フォルダ・モデル・権限・連携チャネルは保持されます）。",
+      "scopeIncluded": "コピー対象：人柄、説明、ユーザー背景、アバター、固有スキル、機能設定。",
+      "scopeExcluded": "コピー対象外：会話履歴、記憶、作業フォルダ、IM連携、認証情報、シークレット。モデルと権限はコピー先の既定値を使用します。",
+      "submitCreate": "新しい仲間としてコピー",
+      "submitUpdate": "設定を上書き",
+      "created": "{{device}} に新しい仲間「{{name}}」を作成しました。",
+      "updated": "{{device}} の「{{name}}」の設定を更新しました。",
+      "openBuddy": "仲間を開く",
+      "missingCapabilitiesNotice": "コピー先に未導入の関連機能が {{count}} 件あります（{{items}}）。",
+      "partialSkillsNotice": "{{count}} 件の固有スキルをコピーできませんでした。",
+      "errors": {
+        "snapshotMissing": "クラウドに「{{name}}」の設定スナップショットがありません。メインのパソコンをオンラインにして同期するか、リモート操作を有効にしてください。",
+        "remoteUnsupported": "{{device}} の Cindy が古いため設定をコピーできません。アップデートしてください。",
+        "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
+        "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
+        "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
+        "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
+        "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
+        "partialRemoteCreate": "「{{device}}」に「{{createdName}}」を作成しましたが、設定の適用に失敗しました。下で確定して更新を再試行してください。"
+      }
     }
   },
   "common": {
@@ -18277,7 +18364,9 @@
       "inputFailed": "入力に失敗しました",
       "transcriptKept": "認識したテキストは保持しています",
       "permissionRequired": "権限が必要です",
-      "error": "音声入力に失敗しました"
+      "error": "音声入力に失敗しました",
+      "copiedToClipboard": "クリップボードにコピーしました",
+      "clipboardUnconfirmed": "手動でコピーしてください"
     },
     "hint": "もう一度ショートカットで入力",
     "placeholder": "話し始めてください…",
@@ -18288,7 +18377,9 @@
       "unconfirmed": "自動入力が成功したか確認できません。必要に応じて認識テキストをコピーしてください。",
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
       "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
-      "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。"
+      "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
+      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。",
+      "clipboardUnconfirmed": "システムのクリップボードが更新されたか確認できませんでした。コピーをクリックして手動でコピーしてください。"
     },
     "permissionPrompts": {
       "microphone": {
@@ -18661,6 +18752,7 @@
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
       "sharedTurnStopped": "メッセージは送信されませんでした。Agent を実行しているパソコンが送信前に停止しました。",
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+      "acpExecutorStepInterrupted": "プラグインエンジンで内部実行状態のエラーが発生し、この応答が中断されました。このタスクで再試行または続行すると、新しいエンジンプロセスで再開できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
       "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
@@ -18688,6 +18780,8 @@
       "gatewayQuotaExhausted": "Cindy AI の残高が不足しています。チャージすると続行できます。",
       "viewBalance": "残高を見る",
       "pluginEngineSignIn": "ログイン",
+      "pluginLoginRequired": "{{pluginName}} へのログインが必要です。プラグイン設定でログインしてから、もう一度お試しください。",
+      "openPluginSettings": "プラグイン設定を開く",
       "viewBalanceTitle": "「使用量と請求」を開いて残高を確認・チャージ",
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このタスクで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",
       "accountBoundaryPending": "Cindy がアカウント状態を切り替え中のため、まだこのタスクを開始できません。少し待ってから「再試行」を押してください。繰り返し表示される場合は Cindy を再起動してください。",
@@ -21559,6 +21653,14 @@
       "infoGit": "マージまたはプッシュ済みでローカル変更のない未使用コピーのみを削除し、進行中のタスクは保護します。",
       "infoMacOsNote": "macOS APFS では共有ブロックのため上限の推定値になります。",
       "loadingTip": "worktree 容量を集計中…",
+      "notChecked": "未確認",
+      "nextBatch": "次のグループ",
+      "cleanBatch": "このグループをクリーンアップ",
+      "retryScanLater": "チェックが進みませんでした。しばらくしてから再試行してください。",
+      "measurementProgress": "今回の計測済み {{measured}}/{{total}}",
+      "notCounted": "未計測",
+      "notMeasured": "未計測",
+      "lastMeasured": "前回の計測 {{time}}",
       "diskLowSummary": "ディスク空き {{free}}（{{percent}}%）",
       "shortDirty": "未保存の変更 {{count}} 件",
       "shortUnpushed": "未送信のコミット {{count}} 件",
@@ -21913,6 +22015,7 @@
       "boundPluginEngineSelectionLocationRecovery": "選択したプラグインエンジンの実行場所では、この自動化を実行できません。自動化のモデル設定で、対応するコンピューター上のエンジンを選んでください。",
       "boundPluginEngineTaskLocationRecovery": "紐づけたタスクのプラグインエンジンの実行場所では、この自動化を実行できません。タスクのエンジンを対応するコンピューターに移すか、対応するタスクに紐づけてください。",
       "boundPluginEngineModelRecovery": "自動化のモデル設定が、紐づけたタスクのプラグインエンジンに対応していません。自動化でタスクのモデルを使うように設定してください。",
+      "sleepCatchUp": "スリープ解除後に実行（当初の予定：{{time}}）",
       "queueWaitTimeoutRecovery": "待機時間を超えたため、プロンプトは送信されませんでした。対象のタスクが空いたら「{{action}}」で実行できます。",
       "prHookStatusOnlyRecovery": "今回は PR の状態のみを確認し、前置チェックスクリプトは実行していません。選択した変化があったときに実行されます。毎回実行するには、トリガー条件を「更新時」に変更します。",
       "automationHost": {
@@ -27471,6 +27574,7 @@
       "quotaOf": "クォータ：{{name}}",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
+      "bindingUnconfirmed": "スマートルーティングの設定を確認できませんでした。このタスクのモデルを確認してください。",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "スマートモデル",
       "routeDefault": "ルート既定",
@@ -27863,6 +27967,8 @@
     "useExistingFolder": "既存のフォルダを使用",
     "createNamedFolder": "{{name}} を作成",
     "checkLocationFailed": "保存先を確認できませんでした。もう一度お試しください。",
+    "chooseImportParent": "親フォルダーを選択",
+    "thisImport": "今回のインポートで選択",
     "automaticMain": "作成予定の場所。同名のフォルダがある場合、末尾に -2、-3 などの番号が付きます。",
     "source_local": "ローカルフォルダ",
     "sourceShort_local": "ローカルフォルダ",

@@ -507,6 +507,7 @@ import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  bindHostModelGroupSession,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
   hostModelGroupRowEffort,
@@ -5439,6 +5440,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ),
                 );
               }
+              let preboundModelGroup = false;
+              const taskEffortOptions = customRouteTaskEffortAtSend
+                ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
+                : undefined;
               return {
                 draft: routedDraft,
                 confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine
@@ -5453,6 +5458,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       t,
                     ),
                 authGateHint: agentAuthGateHint(routedDraft.agentKind),
+                beforeSessionCreate: async (targetSessionId: string) => {
+                  preboundModelGroup = await bindHostModelGroupSession(
+                    submissionMaker, targetSessionId, explicitOrImplicitRouteId, modelGroupResult, taskEffortOptions,
+                  );
+                },
                 onSessionCreated: (createdSessionId: string) => applyHostModelGroupResult(
                   submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
                   buildHostModelGroupRouteNote(
@@ -5460,9 +5470,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
                       ?? t('models.modelGroups.anotherDevice'),
                   ),
-                  customRouteTaskEffortAtSend
-                    ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
-                    : undefined,
+                  {
+                    ...taskEffortOptions,
+                    ...(preboundModelGroup ? { skipBind: true } : {}),
+                  },
                 ),
               };
             }
@@ -6307,6 +6318,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       if (!isCurrentOwner()) return;
       if (await abortIfDeviceSwitched()) return;
+      const goalTaskEffortOptions = goalCustomRouteTaskEffort
+        ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
+        : undefined;
+      const preboundGoalModelGroup = goalRouteId
+        ? await bindHostModelGroupSession(maker, sessionId, goalRouteId, goalModelGroupResult, goalTaskEffortOptions)
+        : false;
+      if (!isCurrentOwner()) return;
+      if (await abortIfDeviceSwitched()) return;
       let guardResult: SubmitGuardCatalog = {
         rows: [], providers: [], catalogKnown: false, genAt: getDeviceProvidersGen(guardDeviceId),
       };
@@ -6464,9 +6483,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
               ?? t('models.modelGroups.anotherDevice'),
           ),
-          goalCustomRouteTaskEffort
-            ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
-            : undefined,
+          {
+            ...goalTaskEffortOptions,
+            ...(preboundGoalModelGroup ? { skipBind: true } : {}),
+          },
         );
       }
       let collabEnabled = false;
