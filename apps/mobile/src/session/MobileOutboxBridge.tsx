@@ -171,7 +171,7 @@ export function MobileOutboxBridge() {
         void finishNativeBackgroundUploadEvents().catch(() => undefined);
       },
     });
-    const { hidden, invokeOwned, readSessionOnce, canRun, sessionPolicy } = createOutboxSessionAccess({
+    const { hidden, invokeOwned, readSessionOnce, canRun, canInspectSent, sessionPolicy } = createOutboxSessionAccess({
       getSessions: () => remoteSessionStore.getSessions(),
       getRecords: () => mobileDurableOutbox.getSnapshot(),
       isCurrent,
@@ -265,6 +265,13 @@ export function MobileOutboxBridge() {
       store: mobileDurableOutbox,
       isCurrent,
       canRun,
+      recoveryView: record => {
+        if (!canInspectSent(record)) return undefined;
+        const view = findRemoteHistoryView(record.deviceId, record.item.sessionId);
+        if (!view?.isActive() || view.isBridgingGap()) return undefined;
+        const snapshot = view.getSnapshot();
+        return snapshot.ready && !snapshot.stale && !snapshot.error ? view : undefined;
+      },
       observeCreationStatus: (record) => {
         const sessionId = record.item.sessionId;
         const statusWrite = sessionMetaWriteGuard.begin(sessionId, [], ['status', 'archive-preflight']);
