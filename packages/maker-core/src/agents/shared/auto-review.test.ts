@@ -4738,6 +4738,10 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       'git push origin main',
       'git ls-remote http://127.0.0.1:8080/repo',
       "git ls-remote -u 'sh payload' origin",
+      './env cat README.md',
+      '/tmp/env cat README.md',
+      'env ./env cat README.md',
+      'FOO=1 ./nice cat README.md',
       "git ls-remote -o x origin",
       "git ls-remote --exec=./x origin",
       "awk '{system(\"id\")}' file.txt",
@@ -4755,6 +4759,24 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       'ls &',
     ]) {
       expect(isReadOnlyShellInspectionCommand(rejected, roots, { allowReadOnlyGitFetch: true }), rejected).toBe(false);
+    }
+  });
+});
+
+describe('read-only attachment inspection scratch output symlinks', () => {
+  it.skipIf(process.platform === 'win32')('rejects scratch outputs that resolve outside the writable roots through a symlink', () => {
+    const videoBlob = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/ab1234.mp4';
+    const scratch = mkdtempSync(join(tmpdir(), 'ar-symlink-'));
+    const outside = mkdtempSync('/var/tmp/ar-outside-');
+    try {
+      symlinkSync(outside, join(scratch, 'escaped-frames'));
+      const viaSymlink = `ffmpeg -i "${videoBlob}" -frames:v 1 "${join(scratch, 'escaped-frames', 'out.png')}"`;
+      const direct = `ffmpeg -i "${videoBlob}" -frames:v 1 "${join(scratch, 'out.png')}"`;
+      expect(isReadOnlyShellInspectionCommand(viaSymlink, ['/ws'], { readOnlyAttachmentPaths: [videoBlob] })).toBe(false);
+      expect(isReadOnlyShellInspectionCommand(direct, ['/ws'], { readOnlyAttachmentPaths: [videoBlob] })).toBe(true);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 });

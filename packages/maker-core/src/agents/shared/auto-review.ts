@@ -5027,7 +5027,8 @@ function isReadOnlyAttachmentInspection(
     if (opts.cwdUnknown && !isAbsolutePath(forward)) return false;
     const base = opts.cwd ?? workspaceRoots[0];
     if (!isAbsolutePath(forward) && !base) return false;
-    const resolved = canonicalPath(normalizeTarget(raw, base ? [base] : []), aliasFirmlinks);
+    const normalizedTarget = normalizeTarget(raw, base ? [base] : []);
+    const resolved = canonicalPath(normalizedTarget, aliasFirmlinks);
     if (allowedSet.has(resolved) || isProtectedSystemPath(resolved) || isSensitiveCredentialPath(resolved)) {
       return false;
     }
@@ -5037,7 +5038,19 @@ function isReadOnlyAttachmentInspection(
       '/private/tmp',
       tmpdir(),
     ];
-    return isInsideWorkspace(resolved, allowedRoots, aliasFirmlinks);
+    if (!isInsideWorkspace(resolved, allowedRoots, aliasFirmlinks)) return false;
+    const realTarget = resolveDestructiveTargetPath(normalizedTarget);
+    if (realTarget === null) return false;
+    const realResolved = canonicalPath(realTarget, aliasFirmlinks);
+    if (allowedSet.has(realResolved) || isProtectedSystemPath(realResolved) || isSensitiveCredentialPath(realResolved)) {
+      return false;
+    }
+    const realRoots: string[] = [];
+    for (const root of allowedRoots) {
+      const realRoot = resolveDestructiveTargetPath(root);
+      if (realRoot !== null) realRoots.push(canonicalPath(realRoot, aliasFirmlinks));
+    }
+    return isInsideWorkspace(realResolved, realRoots, aliasFirmlinks);
   };
 
   const args = tokens.slice(1);
@@ -5162,6 +5175,8 @@ function isReadOnlyAttachmentInspection(
   return false;
 }
 
+const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
+
 export function isReadOnlyShellInspectionCommand(
   command: string,
   workspaceRoots: string[],
@@ -5222,6 +5237,10 @@ export function isReadOnlyShellInspectionCommand(
       continue;
     }
 
+    if (strippedTokens.some((t) =>
+      t.includes('/') && COMMAND_WRAPPERS.has(executableName(t)) && !TRUSTED_SYSTEM_BIN_PATH.test(t.replace(/\\/g, '')))) {
+      return false;
+    }
     const unwrapped = unwrapCommand(strippedTokens, trackedCwd, trackedCwdUnknown);
     if (unwrapped.wrapperUnresolved || unwrapped.tokens.length === 0) return false;
     const tokens = unwrapped.tokens;
@@ -5243,7 +5262,7 @@ export function isReadOnlyShellInspectionCommand(
           }, [])
           .join('/')
       : cmd0Raw;
-    if (cmd0.includes('/') && !/^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//.test(cmd0)) {
+    if (cmd0.includes('/') && !TRUSTED_SYSTEM_BIN_PATH.test(cmd0)) {
       return false;
     }
 
