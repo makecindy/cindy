@@ -3,6 +3,16 @@ import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwn
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import type { WorkerInfo } from '../hooks/useWorkers';
 
+function compareUnorderedWorkers(left: WorkerInfo, right: WorkerInfo) {
+  const leftDate = left.createdAt;
+  const rightDate = right.createdAt;
+  if (leftDate && rightDate) {
+    return leftDate.localeCompare(rightDate) || left.workerId.localeCompare(right.workerId);
+  }
+  if (leftDate || rightDate) return leftDate ? -1 : 1;
+  return left.workerId.localeCompare(right.workerId);
+}
+
 export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string) {
   const owner = getDataOwnerGeneration();
   const hostId = getStickySessionDeviceId(leadSessionId) ?? 'local';
@@ -21,34 +31,25 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
     }
   }, [scope]);
   const [order, setOrder] = useState<{ scope: string | null; ids: string[] } | null>(null);
-  const rememberedIds = order?.scope === scope ? order.ids : stored;
-  const knownIds = new Set(rememberedIds);
-  const newcomers = workers.filter((worker) => !knownIds.has(worker.workerId));
-  if (rememberedIds.length) {
-    newcomers.reverse().sort((left, right) =>
-      (left.createdAt ?? '').localeCompare(right.createdAt ?? '') ||
-      (left.createdAt && right.createdAt ? left.workerId.localeCompare(right.workerId) : 0),
-    );
+  const savedIds = order?.scope === scope ? order.ids : stored;
+  let ordered = workers;
+  if (savedIds.length) {
+    const byId = new Map(workers.map((worker) => [worker.workerId, worker]));
+    const prefix = savedIds.flatMap((id) => {
+      const worker = byId.get(id);
+      if (!worker) return [];
+      byId.delete(id);
+      return [worker];
+    });
+    ordered = [...prefix, ...Array.from(byId.values()).sort(compareUnorderedWorkers)];
   }
-  const ids = newcomers.length
-    ? [...rememberedIds, ...newcomers.map((worker) => worker.workerId)]
-    : rememberedIds;
-  if (order?.scope !== scope || newcomers.length) setOrder({ scope, ids });
-  const byId = new Map(workers.map((worker) => [worker.workerId, worker]));
-  const ordered = ids.flatMap((id) => {
-    const worker = byId.get(id);
-    if (!worker) return [];
-    byId.delete(id);
-    return [worker];
-  });
-  ordered.push(...byId.values());
 
   const reorder = (nextIds: string[]) => {
     if (!isDataOwnerIdCurrent(owner)) return;
     const currentIds = new Set(workers.map((worker) => worker.workerId));
     const next = [...new Set(nextIds)].filter((id) => currentIds.has(id));
     const retained = new Set(next);
-    next.push(...workers.filter((worker) => !retained.has(worker.workerId)).map((worker) => worker.workerId));
+    next.push(...ordered.filter((worker) => !retained.has(worker.workerId)).map((worker) => worker.workerId));
     if (next.every((id, index) => id === ordered[index]?.workerId)) return;
     setOrder({ scope, ids: next });
     if (!scope) return;

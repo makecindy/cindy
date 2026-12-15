@@ -156,12 +156,17 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2']);
   });
 
-  it('keeps consecutive arrivals in creation order after remounting a saved order', () => {
-    const workers = manyWorkers(4);
+  it.each([
+    { scenario: 'different dates', firstDate: '2026-12-15T00:00:00Z', secondDate: '2026-12-15T00:00:01Z', tail: ['worker-z', 'worker-c'] },
+    { scenario: 'equal dates', firstDate: '2026-12-15T00:00:00Z', secondDate: '2026-12-15T00:00:00Z', tail: ['worker-c', 'worker-z'] },
+    { scenario: 'one missing date', firstDate: undefined, secondDate: '2026-12-15T00:00:00Z', tail: ['worker-c', 'worker-z'] },
+    { scenario: 'two missing dates', firstDate: undefined, secondDate: undefined, tail: ['worker-c', 'worker-z'] },
+  ])('keeps the unsaved tail stable during refresh and remount with $scenario', ({ firstDate, secondDate, tail }) => {
+    const workers = manyWorkers(2);
     const props = {
       leadSessionId: 'lead-remount',
       worker: workers[0],
-      workers: workers.slice(0, 2),
+      workers,
       selectedWorkerId: workers[0].workerId,
       activeWorkerCount: 2,
       softLimit: 5,
@@ -174,15 +179,24 @@ describe('WorkerTabsList overflow scrolling', () => {
       .map((row) => row.dataset.sortableId);
     const view = render(<WorkerListToolbar {...props} />);
     fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
-    expect(order()).toEqual(['worker-1', 'worker-0']);
+    const prefix = ['worker-1', 'worker-0'];
+    expect(order()).toEqual(prefix);
+
     const write = vi.spyOn(Storage.prototype, 'setItem');
-    view.rerender(<WorkerListToolbar {...props} workers={[workers[2], ...props.workers]} />);
-    const newestFirst = [workers[3], workers[2], ...props.workers];
-    view.rerender(<WorkerListToolbar {...props} workers={newestFirst} />);
-    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3']);
+    const first = worker({ workerId: 'worker-z', sessionId: 'session-z', createdAt: firstDate, focused: false });
+    const second = worker({ workerId: 'worker-c', sessionId: 'session-c', createdAt: secondDate, focused: false });
+    view.rerender(<WorkerListToolbar {...props} workers={[first, ...workers]} />);
+    expect(order()).toEqual([...prefix, 'worker-z']);
+    view.rerender(<WorkerListToolbar {...props} workers={[second, first, ...workers]} />);
+    const expected = [...prefix, ...tail];
+    expect(order()).toEqual(expected);
+
+    const shuffled = [first, workers[1], second, workers[0]];
+    view.rerender(<WorkerListToolbar {...props} workers={shuffled} />);
+    expect(order()).toEqual(expected);
     view.unmount();
-    render(<WorkerListToolbar {...props} workers={newestFirst} />);
-    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3']);
+    render(<WorkerListToolbar {...props} workers={shuffled} />);
+    expect(order()).toEqual(expected);
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -235,18 +249,25 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(props.onArchiveWorker).not.toHaveBeenCalled();
   });
 
-  it('appends arrivals before manual sorting without writing projection updates to storage', () => {
+  it('follows the host roster before any manual sort, including after remount', () => {
     const workers = manyWorkers(4);
-    const props = { leadSessionId: 'lead-arrivals', worker: workers[0], workers: workers.slice(0, 2),
+    const props = { leadSessionId: 'lead-arrivals', worker: workers[0], workers: [workers[1], workers[0]],
       selectedWorkerId: workers[0].workerId, activeWorkerCount: 4, softLimit: 5, hardLimit: 8,
       onSwitchFocus: vi.fn(), onOpenCreate: vi.fn(), onArchiveWorker: vi.fn() };
+    const order = () => [...screen.getByTestId('worker-tabs-scroller').querySelectorAll<HTMLElement>('[data-sortable-id]')]
+      .map((row) => row.dataset.sortableId);
     const write = vi.spyOn(Storage.prototype, 'setItem');
     const view = render(<WorkerListToolbar {...props} />);
+    expect(order()).toEqual(['worker-1', 'worker-0']);
     view.rerender(<WorkerListToolbar {...props} workers={[workers[2], ...props.workers]} />);
-    view.rerender(<WorkerListToolbar {...props} workers={[workers[3], workers[2], ...props.workers]} />);
-    const order = Array.from(screen.getByTestId('worker-tabs-scroller')
-      .querySelectorAll('[data-sortable-id]')).map((el) => el.getAttribute('data-sortable-id'));
-    expect(order).toEqual(['worker-0', 'worker-1', 'worker-2', 'worker-3']);
+    expect(order()).toEqual(['worker-2', 'worker-1', 'worker-0']);
+    const newestFirst = [workers[3], workers[2], ...props.workers];
+    view.rerender(<WorkerListToolbar {...props} workers={newestFirst} />);
+    const expected = newestFirst.map((item) => item.workerId);
+    expect(order()).toEqual(expected);
+    view.unmount();
+    render(<WorkerListToolbar {...props} workers={newestFirst} />);
+    expect(order()).toEqual(expected);
     expect(write).not.toHaveBeenCalled();
     expect(props.onSwitchFocus).not.toHaveBeenCalled();
   });
