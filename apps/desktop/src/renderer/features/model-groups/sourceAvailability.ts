@@ -42,6 +42,25 @@ export function quotaResetText(resetAt: number, t: TFunction, now = Date.now(), 
   return t('modelGroups.settings.quotaResetOn', { time: new Intl.DateTimeFormat(locale, { ...day, ...clock }).format(resetAt) });
 }
 
+export function isQuotaResetReason(reason: string | false | null | undefined, t: TFunction): reason is string {
+  if (!reason) return false;
+  const placeholder = 'QUOTA_RESET_TIME';
+  return (['modelGroups.settings.quotaResetTime', 'modelGroups.settings.quotaResetOn'] as const).some(key => {
+    const template = t(key, { time: placeholder });
+    const [prefix = '', suffix] = template.split(placeholder);
+    if (suffix === undefined) return reason === template;
+    return !!(prefix || suffix) && reason.startsWith(prefix) && reason.endsWith(suffix)
+      && reason.length > prefix.length + suffix.length;
+  });
+}
+
+export function sourceQuotaForDisplay<T extends { left: number | null; credits: CreditsBackup | null }>(
+  quota: T | null, reason: string | false | null | undefined, t: TFunction,
+): T | null {
+  if (quota?.left !== 0 || !isQuotaResetReason(reason, t)) return quota;
+  return quota.credits ? { ...quota, left: null } : null;
+}
+
 function pluginWindowGroupKey(window: PluginQuotaWindow): string {
   const modelsKey = window.models?.length
     ? [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join(',')

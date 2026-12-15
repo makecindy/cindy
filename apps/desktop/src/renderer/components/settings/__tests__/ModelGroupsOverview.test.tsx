@@ -958,7 +958,8 @@ describe('ModelGroupsSection route edits', () => {
       const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
       const exhausted = sparkUsed === 100;
       const source = () => view.container.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]');
-      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent).toContain(`${100 - sparkUsed}%`));
+      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent)
+        .toMatch(exhausted ? /modelGroups\.settings\.quotaReset/ : `${100 - sparkUsed}%`));
       const edge = view.container.querySelector('svg path[d^="M10 0 C"]')!;
       expect(edge).not.toBeNull();
       expect(edge.getAttribute('stroke-dasharray')).toBe(exhausted ? '3 3' : null);
@@ -1157,7 +1158,8 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => expect(cell().getAttribute('aria-label')).toMatch(/quotaReset/));
       expect(cell().className).toContain('opacity-60');
       expect(cell().querySelector('[data-model-group-node-credits]')).toBeNull();
-      expect(cell().querySelector('[data-source-quota-percent]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-quota-percent]')).toBeNull();
+      expect(cell().querySelector('[data-model-group-node-left]')?.textContent).toMatch(/quotaReset/);
     } finally {
       cleanup();
     }
