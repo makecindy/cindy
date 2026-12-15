@@ -48,6 +48,7 @@ export interface FeishuIMOptions {
   redactRestErrors?: boolean;
   requestGuard?: FeishuRequestGuard;
   resultOnlyReplies?: () => boolean;
+  minimalProgressReplies?: () => boolean;
   reactionsEnabled?: () => boolean;
 }
 
@@ -71,6 +72,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   private retryFlushAttempt = 0;
   private disposed = false;
   private readonly resultOnlyReplies: () => boolean;
+  private readonly minimalProgressReplies: () => boolean;
   private readonly reactionsEnabled?: () => boolean;
   private replyFileRecoveryKick?: () => void;
 
@@ -78,6 +80,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     super('feishu', host);
     this.reactionsEnabled = options.reactionsEnabled;
     this.resultOnlyReplies = options.resultOnlyReplies ?? (() => false);
+    this.minimalProgressReplies = options.minimalProgressReplies ?? (() => false);
     this.scope = createFeishuScope({
       host,
       log: this.log,
@@ -499,7 +502,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     initial?: string,
     opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
-    return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
+    return streamingText.start(userId, initial, opts, {
+      resultOnly: this.resultOnlyReplies(),
+      minimalProgress: this.minimalProgressReplies(),
+    });
   }
 
   resolveGroupTopicReplyAnchor(

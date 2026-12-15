@@ -108,12 +108,25 @@ afterEach(async () => {
 });
 
 describe('Feishu automatic replies', () => {
+  it('keeps interactive cards available when minimal progress is enabled', async () => {
+    const im = await connect(makeHost(''), { minimalProgressReplies: () => true });
+    const sendInteractive = vi.spyOn(outbound, 'sendInteractive').mockResolvedValue({ messageId: 'om_approval' });
+    const spec = { title: 'Confirmation', body: 'Approve this action?', buttons: [{ id: 'approve', label: 'Approve' }] };
+    try {
+      await im.sendInteractiveCard('ou_owner', spec);
+      expect(sendInteractive).toHaveBeenCalledExactlyOnceWith('ou_owner', spec, undefined);
+    } finally {
+      sendInteractive.mockRestore();
+    }
+  });
+
   it.each([[true, true], [true, false], [false, true], [false, false]])(
     'keeps reactions=%s independent of progressCard=%s',
     async (reactions, progressCard) => {
       const im = await connect(makeHost(''), {
         reactionsEnabled: () => reactions,
         resultOnlyReplies: () => !progressCard,
+        minimalProgressReplies: () => true,
         shouldAnnounceLifecycle: () => false,
       });
       const add = vi.spyOn(outbound, 'addReaction').mockResolvedValue('reaction-id');

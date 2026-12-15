@@ -180,7 +180,7 @@ describe('bot im connection store', () => {
   });
 
   it('isolates Feishu preferences by account and connection and merges simultaneous writes', async () => {
-    const change = (id: string, setting: 'progressCard' | 'reactions', enabled: boolean) =>
+    const change = (id: string, setting: 'progressCard' | 'reactions' | 'minimalProgressCard', enabled: boolean) =>
       setBotImConnectionFeishuReplySetting({ id, setting, enabled });
     expect(personalFeishuReply()).toBeUndefined();
     await change('personal', 'progressCard', false);
@@ -198,6 +198,14 @@ describe('bot im connection store', () => {
       await change(target, 'progressCard', true);
       expect(read()).toEqual({ reactions: false });
       await change(target, 'reactions', true);
+      expect(read()).toBeUndefined();
+      await change(target, 'minimalProgressCard', true);
+      expect(read()).toEqual({ minimalProgressCard: true });
+      await change(target, 'progressCard', false);
+      expect(read()).toEqual({ progressCard: false, minimalProgressCard: true });
+      await change(target, 'minimalProgressCard', false);
+      expect(read()).toEqual({ progressCard: false });
+      await change(target, 'progressCard', true);
       expect(read()).toBeUndefined();
     }
     await change(id, 'reactions', false);
@@ -219,7 +227,7 @@ describe('bot im connection store', () => {
     expect(await change(other.id, false)).toBe(false);
     expect(await change('nope', false)).toBe(false);
     const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    raw.connections[id].feishuReply = { progressCard: 'no', reactions: 0 };
+    raw.connections[id].feishuReply = { progressCard: 'no', reactions: 0, minimalProgressCard: 'yes' };
     raw.connections[other.id].feishuReply = { progressCard: false };
     fs.writeFileSync(file(), JSON.stringify(raw));
     expect(readBotImConnection(id)).not.toHaveProperty('feishuReply');

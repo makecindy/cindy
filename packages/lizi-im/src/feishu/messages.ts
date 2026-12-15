@@ -30,6 +30,9 @@ export const messages = {
     },
   },
   streaming: {
+    minimalProgress(elapsed: string): string {
+      return tt(K + '.streaming.minimalProgress', '处理中 · {{elapsed}}', { elapsed });
+    },
     randomThinking(): string {
       const [name, fallback] = THINKING_VARIANTS[Math.floor(Math.random() * THINKING_VARIANTS.length)];
       return tt(`${K}.streaming.thinking.${name}`, fallback);
