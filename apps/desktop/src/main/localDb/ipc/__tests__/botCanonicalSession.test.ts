@@ -757,6 +757,15 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('keeps daily context opt-in on the selected buddy across profile reads', async () => {
+    const read = async () => (await invoke('local-db:bots:get', 'bot-1')).capabilities.dailyFreshContext;
+    expect(await read()).toBeUndefined();
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { dailyFreshContext: true } });
+    expect(await read()).toBe(true);
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { dailyFreshContext: false } });
+    expect(await read()).toBeUndefined();
+  });
+
   it('reads the stored 代输入 and follow-by-scheduler choices back into the settings profile', async () => {
     expect((await invoke('local-db:bots:get', 'bot-1')).capabilities).not.toHaveProperty('inputHandoff');
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { inputHandoff: false, allowSchedulerFollow: true } });

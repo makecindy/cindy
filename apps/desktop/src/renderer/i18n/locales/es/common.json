@@ -15218,6 +15218,11 @@
       "mcpLoadFailed": "No se pudo cargar la lista de servidores MCP.",
       "empty_mcp": "No se han agregado servidores MCP personalizados.",
       "empty_skill": "No hay habilidades disponibles para seleccionar.",
+      "dailyFreshContext": {
+        "group": "Chat principal",
+        "title": "Empezar cada día con un contexto nuevo",
+        "description": "Si el chat está inactivo, tu primer mensaje del día inicia un contexto nuevo según la fecha local del equipo principal. Se conservan el historial, la memoria y las tareas del proyecto."
+      },
       "inputHandoff": {
         "title": "Entrada manual",
         "description": "Cuando este amigo llegue a un inicio de sesión, una contraseña o un código que no pueda ingresar por sí mismo, puede pedirte que lo ingreses en cualquiera de tus dispositivos. Los datos que ingreses nunca se comparten con él."

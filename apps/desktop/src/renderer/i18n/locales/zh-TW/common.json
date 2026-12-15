@@ -15015,6 +15015,11 @@
       "mcpLoadFailed": "無法載入 MCP 服務清單。",
       "empty_mcp": "尚未新增自訂 MCP 服務。",
       "empty_skill": "暫無可選的技能。",
+      "dailyFreshContext": {
+        "group": "主對話",
+        "title": "每天使用新上下文",
+        "description": "依主電腦的本機日期，每天你傳來第一則訊息時，閒置的主對話會從新上下文開始。保留對話記錄和長期記憶，不影響專案任務。"
+      },
       "inputHandoff": {
         "title": "代輸入",
         "description": "遇到需要你本人輸入的登入資訊、密碼或驗證碼時，允許這位夥伴請你在任意裝置上填寫。你填寫的內容不會交給它。"

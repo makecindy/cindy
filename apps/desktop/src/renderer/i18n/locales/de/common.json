@@ -15084,6 +15084,11 @@
       "mcpLoadFailed": "Die MCP-Serverliste konnte nicht geladen werden.",
       "empty_mcp": "Es wurden keine eigenen MCP-Server hinzugefügt.",
       "empty_skill": "Keine Skills zur Auswahl verfügbar.",
+      "dailyFreshContext": {
+        "group": "Hauptchat",
+        "title": "Jeden Tag mit neuem Kontext beginnen",
+        "description": "Ist der Hauptchat frei, beginnt er bei deiner ersten Nachricht des Tages mit neuem Kontext. Es gilt die Ortszeit des Hauptcomputers. Verlauf, Erinnerungen und Projektaufgaben bleiben erhalten."
+      },
       "inputHandoff": {
         "title": "Eingabeübergabe",
         "description": "Wenn dieser Freund bei einer Anmeldung, einem Passwort oder einem Code ankommt, den er nicht selbst eingeben kann, kann er dich bitten, die Eingabe auf einem deiner Geräte zu übernehmen. Deine Eingaben werden niemals mit ihm geteilt."

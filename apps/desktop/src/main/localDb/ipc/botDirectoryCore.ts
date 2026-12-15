@@ -317,6 +317,7 @@ export async function readBotProfileProjection(
         ? { mcpServerNames: Object.fromEntries(Object.entries(config.mcpServerNames as Record<string, unknown>)
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
       memory: config.memory !== false,
+      ...(config.dailyFreshContext === true ? { dailyFreshContext: true } : {}),
       permissions: config.permissions === 'trusted' || config.permissions === 'auto' ? config.permissions : 'ask',
       ...(config.inputHandoff === false ? { inputHandoff: false } : {}),
       ...(config.allowSchedulerFollow === true ? { allowSchedulerFollow: true } : {}),

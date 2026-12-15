@@ -545,6 +545,55 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).not.toHaveBeenCalled();
   });
 
+  it('starts an opted-in new day without replaying tool output and never commits twice for overlapping sends', async () => {
+    const deps = makeDeps([msg('user', 'old', 'yesterday'), msg('tool_result', 'old output', 'result')], 'codex');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical', sdkSessionId: 'old-native' });
+    const readBoundary = vi.fn(async () => ({ clientId: 'yesterday', createdAt: 1 }));
+    const dailyContext = vi.fn(() => ({ readBoundary, blocked: async () => false }));
+    const rollover = createContextOverflowRollover({ ...deps, dailyContext });
+    const first = rollover.prepareUnhealthySession('s1', 'first', {});
+    const second = rollover.prepareUnhealthySession('s1', 'second', {});
+    expect(await first).toBe(true);
+    expect(await second).toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', '', expect.objectContaining({
+      reason: 'idle-gap', sourceUserClientId: 'yesterday', expectedSdkSessionId: 'old-native',
+    }), expect.any(AbortSignal));
+    expect(deps.listMessages).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    readBoundary.mockResolvedValue({ clientId: 'marker', createdAt: Date.now() });
+    const restarted = createContextOverflowRollover({ ...deps, dailyContext });
+    expect(await restarted.prepareUnhealthySession('s1', 'next', {})).toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
+  it('leaves background sends, project work, approvals, running turns and pending handoffs alone', async () => {
+    const deps = makeDeps([], 'codex');
+    const base = await deps.getSessionRow();
+    const dailyContext = vi.fn(() => ({
+      readBoundary: async () => ({ clientId: 'old', createdAt: 1 }), blocked: async () => true,
+    }));
+    const rollover = createContextOverflowRollover({ ...deps, dailyContext });
+    await rollover.prepareUnhealthySession('s1', 'project', {});
+    deps.getSessionRow.mockResolvedValue({ ...base, source: 'bot', botRole: 'delegation' });
+    await rollover.prepareUnhealthySession('s1', 'delegation', {});
+    deps.getSessionRow.mockResolvedValue({ ...base, source: 'bot', botRole: 'canonical' });
+    await rollover.prepareUnhealthySession('s1');
+    deps.getLiveSession.mockReturnValueOnce({ isTurnRunning: () => true });
+    await rollover.prepareUnhealthySession('s1', 'busy', {});
+    expect(dailyContext).not.toHaveBeenCalled();
+    await rollover.prepareUnhealthySession('s1', 'approval', {});
+    expect(dailyContext).toHaveBeenCalledOnce();
+    const pending = createContextOverflowRollover({
+      ...deps, dailyContext: () => ({ ...dailyContext(), blocked: async () => false }),
+      hasPendingUnconsumedHandoff: () => true,
+    });
+    await pending.prepareUnhealthySession('s1', 'pending', {});
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it.each(['cc', 'pi'])('recovers a full %s companion through the ordinary Session guard, retaining outcomes without replay', async (agentKind) => {
     const deps = makeDeps([
       msg('user', 'Keep the game keyboard accessible', 'u1'),

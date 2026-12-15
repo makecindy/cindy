@@ -3702,6 +3702,23 @@ describe('maker SEND transaction', () => {
       .toBeUndefined();
   });
 
+  it('offers daily context only for fresh explicit input with a recreatable runtime', async () => {
+    const { deps, session } = createDeps();
+    deps.prepareUnhealthySession = vi.fn(async () => false);
+    const transaction = createMakerSendTransaction(deps);
+    const send = (clientId: string, extra: Record<string, unknown>) => transaction.sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Hello' },
+      { id: 'session-1', workingDir: session.workDir, agentKind: session.agentKind, model: 'model' },
+      { persistUserMessage: { clientId, content: 'Hello', ...extra } },
+    );
+    await send('human', {});
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'human', expect.any(Object));
+    await send('silent', { silentInput: true });
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'silent', undefined);
+    await send('steer', { delivery: 'steer' });
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, undefined);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
@@ -3744,14 +3761,14 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', undefined);
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, undefined);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
   });
 
@@ -9021,7 +9038,7 @@ describe('repeatable environment notes are sent only when they change', () => {
         automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
       },
     });
-    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }), undefined);
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }), undefined, undefined);
     expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 

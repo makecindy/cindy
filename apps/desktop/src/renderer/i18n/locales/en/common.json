@@ -15083,6 +15083,11 @@
       "mcpLoadFailed": "Couldn’t load the MCP server list.",
       "empty_mcp": "No custom MCP servers have been added.",
       "empty_skill": "No skills are available to select.",
+      "dailyFreshContext": {
+        "group": "Main chat",
+        "title": "Start fresh each day",
+        "description": "Your first message of the day on the main computer’s local calendar starts a fresh context when the chat is idle. Chat history, memory and project sessions stay intact."
+      },
       "inputHandoff": {
         "title": "Input Handoff",
         "description": "When this buddy reaches a sign-in, password or code it can't type itself, it may ask you to type it on any of your devices. Your values are never shared with it."

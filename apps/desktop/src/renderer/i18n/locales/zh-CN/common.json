@@ -15015,6 +15015,11 @@
       "mcpLoadFailed": "无法加载 MCP 服务列表。",
       "empty_mcp": "尚未添加自定义 MCP 服务。",
       "empty_skill": "暂无可选的技能。",
+      "dailyFreshContext": {
+        "group": "主对话",
+        "title": "每天使用新上下文",
+        "description": "按主电脑的本地日期，每天你发来第一条消息时，空闲的主对话会从新上下文开始。保留对话记录和长期记忆，不影响项目任务。"
+      },
       "inputHandoff": {
         "title": "代输入",
         "description": "遇到需要你本人输入的登录信息、密码或验证码时，允许这位伙伴请你在任意设备上填写。你填写的内容不会交给它。"

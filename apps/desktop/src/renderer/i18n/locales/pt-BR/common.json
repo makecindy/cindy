@@ -15218,6 +15218,11 @@
       "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Nenhum servidor MCP personalizado foi adicionado.",
       "empty_skill": "Nenhuma Skill disponível para selecionar.",
+      "dailyFreshContext": {
+        "group": "Conversa principal",
+        "title": "Começar cada dia com um novo contexto",
+        "description": "Se a conversa estiver ociosa, sua primeira mensagem do dia inicia um novo contexto pela data local do computador principal. O histórico, a memória e as tarefas do projeto são preservados."
+      },
       "inputHandoff": {
         "title": "Entrada manual",
         "description": "Quando este amigo encontrar um login, senha ou código que não consegue digitar, ele poderá pedir que você o digite em qualquer um dos seus dispositivos. Os valores digitados nunca são compartilhados com ele."

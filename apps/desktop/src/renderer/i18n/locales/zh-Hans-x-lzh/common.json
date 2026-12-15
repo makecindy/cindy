@@ -15015,6 +15015,11 @@
       "mcpLoadFailed": "MCP 服务之目未能载入。",
       "empty_mcp": "尚未增自订 MCP 服务。",
       "empty_skill": "暂无可选之技艺。",
+      "dailyFreshContext": {
+        "group": "主谈",
+        "title": "逐日更始",
+        "description": "以主机之日为准，每日首讯至，主谈若闲，则另起新篇。旧录与长忆俱存，项目诸务如故。"
+      },
       "inputHandoff": {
         "title": "代书",
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"

@@ -15068,6 +15068,11 @@
       "mcpLoadFailed": "Daftar server MCP gagal dimuat.",
       "empty_mcp": "Belum ada server MCP kustom yang ditambahkan.",
       "empty_skill": "Belum ada Skill yang bisa dipilih.",
+      "dailyFreshContext": {
+        "group": "Obrolan utama",
+        "title": "Mulai dengan konteks baru setiap hari",
+        "description": "Jika obrolan sedang tidak aktif, pesan pertama Anda setiap hari memulai konteks baru sesuai tanggal lokal komputer utama. Riwayat, memori, dan tugas proyek tetap tersimpan."
+      },
       "inputHandoff": {
         "title": "Serah terima input",
         "description": "Saat Rekan ini menemui info login, kata sandi, atau kode verifikasi yang harus kamu isi sendiri, ia boleh memintamu mengisinya di perangkat mana pun. Isianmu tidak diberikan kepadanya."
