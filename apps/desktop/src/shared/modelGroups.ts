@@ -113,7 +113,7 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
-  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string };
+  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
   stayReason?: ModelGroupAlignmentStayReason;
 }

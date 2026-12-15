@@ -5,7 +5,7 @@ import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 import { modelGroupSourceKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, describeProviderTaskTarget, providerTaskKey, localProviderTaskIndex, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, describeProviderTaskTarget, providerTaskKey, localProviderTaskIndex, providerTaskModels, recordedProviderTaskSource, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
@@ -22,6 +22,28 @@ const task = (id: string, extra: Partial<Session> = {}) => ({
 } as Session);
 
 describe('provider tasks in use', () => {
+  it('uses the same concrete source for model-route alignment and the next turn when device names match', () => {
+    const model = 'gpt-6-luna';
+    const deviceId = 'mbp-a';
+    const makeProvider = (name: string) => provider('openai', { name: 'OpenAI', models: {
+      codex: [{ id: model, name, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+    } });
+    const index = {
+      ...localProviderTaskIndex([makeProvider('GPT-6 Luna')], providerTaskKey(null, 'openai'), 'self'),
+      remote: new Map([[deviceId, { providers: [makeProvider('GPT-6-Luna')] }]]),
+      deviceNames: new Map([[deviceId, 'Demo MBP (9)'], ['mbp-b', 'Demo MBP (9)']]),
+    };
+    const target = { providerId: 'openai', agentKind: 'codex', model, deviceId };
+    const description = describeProviderTaskTarget(index, deviceId, target);
+    const source = recordedProviderTaskSource(index, target, description, 'GPT-6-Luna · OpenAI · Demo MBP (9) (1) · Codex');
+    expect(source).toBe('OpenAI · Demo MBP (9)');
+    expect(describeProviderTaskTarget(index, null, target).modelName).toBe('GPT-6 Luna');
+    expect(resolveProviderTaskNextTurn(task('model-alignment', { model, modelGroupBinding: {
+      selection: { type: 'route', id: 'model-route' }, routeName: 'Model route', autoSwitch: true,
+      alignmentTarget: { providerId: 'openai', agentKind: 'codex', model, agentDeviceId: deviceId },
+    } }), index, { routes: [] }, null)).toEqual({ kind: 'pendingSwitch', modelName: 'GPT-6-Luna', source });
+  });
+
   it('shares actual/default/retained and plugin source attribution with the menubar', () => {
     expect(sessionProviderSource(task('default', { providerId: null }), providers)).toBe('openai');
     expect(sessionProviderSource(task('retained', { model: 'removed' }), providers)).toBe('openai');

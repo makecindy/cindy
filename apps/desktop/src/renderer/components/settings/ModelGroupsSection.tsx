@@ -74,7 +74,8 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
-import type { ProviderTaskRouteIndex } from './providerTaskRows';
+import { describeProviderTaskTarget, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
 import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
@@ -616,6 +617,16 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
       return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
     };
+    const alignmentSourceLabel = (candidate: ModelGroupCandidate) => {
+      const merged = mergedOf(candidate);
+      if (merged) return merged.name;
+      const fallback = namesOf(candidate).sourceLabel;
+      if (!taskRouteIndex) return fallback;
+      const deviceId = candidate.agentDeviceId ?? null;
+      const target = describeProviderTaskTarget(taskRouteIndex, deviceId, candidate);
+      const source = recordedProviderTaskSource(taskRouteIndex, { ...candidate, deviceId }, target, fallback);
+      return typeof source === 'string' ? source : source ? providerDisplayName(source, t) : fallback;
+    };
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
       const to = index + delta;
@@ -827,7 +838,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               title={t('modelGroups.settings.sources')}
               wrapHeader={modelGroupUsesAlignment(route.strategy)}
               action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
-                sourceLabels={new Map(expandMergedSources(route, config).candidates.map(candidate => [modelGroupCandidateRowKey(candidate), candidateLabel(candidate)]))} />}
+                sourceLabels={new Map(route.candidates.map(candidate => [modelGroupCandidateRowKey(candidate), alignmentSourceLabel(candidate)]))} />}
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'

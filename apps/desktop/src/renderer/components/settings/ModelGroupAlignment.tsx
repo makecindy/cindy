@@ -8,7 +8,7 @@ import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentDetails, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupStrategy } from '../../../shared/modelGroups';
-import { describeProviderTaskTarget, localProviderTaskIndex, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { describeProviderTaskTarget, localProviderTaskIndex, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderTaskListPanel, ProviderTaskListRow } from './ProviderTasksInUse';
 
 const key = 'modelGroups.alignment';
@@ -178,14 +178,19 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
     ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView, phase: 'proposed' | 'pending' | 'unchanged') => {
     const destination = task.destination;
+    const deviceId = destination?.agentDeviceId ?? null;
+    const target = destination && describeProviderTaskTarget(index, deviceId, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null });
+    const fallbackSource = destination && (sourceLabels.get(destination.source) ?? destination.providerId ?? t(`${key}.sourceUnknown`));
+    const source = destination?.providerId && target
+      ? recordedProviderTaskSource(index, { ...destination, providerId: destination.providerId, deviceId }, target, fallbackSource)
+      : fallbackSource;
     const { modelName, engine } = describeProviderTaskTarget(index, null, { ...task, providerId: task.providerId ?? null });
     const statusText = task.stayReason ? t(`${key}.stay.${task.stayReason}`)
       : phase === 'pending' ? t(`${key}.waiting`)
         : task.reasons?.length ? task.reasons.map(reason => t(`${key}.reason.${reason}`)).join(' · ') : undefined;
     return <ProviderTaskListRow key={task.sessionId} fallback={task} statusText={statusText} planned={phase === 'proposed'} onClose={close}
       row={{ status: task.running ? 'running' : 'idle', activityAt: new Date(task.activeAt).toISOString(), agentKind: task.agentKind, modelName, pluginEngine: engine,
-        ...(destination ? { nextTurn: { kind: 'pendingSwitch', modelName: describeProviderTaskTarget(index, destination.agentDeviceId ?? null, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName,
-          source: sourceLabels.get(destination.source) ?? destination.providerId ?? t(`${key}.sourceUnknown`) } } : {}) }} />;
+        ...(target ? { nextTurn: { kind: 'pendingSwitch', modelName: target.modelName, source } } : {}) }} />;
   };
 
   return <>

@@ -114,6 +114,7 @@ function alignmentDetails(
     if (candidate) return {
       source: source ?? route.sourceKey(candidate), model: candidate.model, providerId: candidate.providerId,
       ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
+      ...(candidate.accountId ? { accountId: candidate.accountId } : {}),
     };
     const [, providerId, model] = key.split('\u0000');
     return { source: source ?? '', model: model ?? '', providerId };

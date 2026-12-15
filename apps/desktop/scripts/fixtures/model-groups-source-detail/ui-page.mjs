@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 
 export default {
   name: 'model-groups-source-detail', entry: './fixture.tsx', viewport: { width: 820, height: 1080 },
-  real: 'Production SourceRouteDetail + ModelGroupRoutePreview: flat numbered local accounts, BYOK, and shared sources with individual switches, zero nested auto rows, and flat dry-run trace',
+  real: 'Production source and model route settings, task alignment and provider task lists',
   notCovered: 'Main-process automatic route deduplication (covered by sourceRoutes.test.ts) and live provider IPC',
   stubs: {
+    'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ mode: "local", dataOwnerId: null, user: null });' },
     'src/renderer/hooks/useProviders': { partial: 'export const useProviders = () => window.sourceDetailFixture.local;' },
     'src/renderer/hooks/useDevicesProviders': { partial: 'export const useDevicesProviders = () => window.sourceDetailFixture.remote;' },
     'src/renderer/hooks/useControllableDevices': { partial: 'export const useSelectableDevices = () => window.sourceDetailFixture.selectable;' },
@@ -31,6 +32,7 @@ export default {
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
     'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
     'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
+    'alignment-model-route': { about: 'Model route alignment and task list share a label for a device whose name is duplicated', data: { mode: 'alignment-model-route' } },
     'alignment-many-sources': { about: 'Six of ten sources change, with the unchanged sources collapsed', data: { mode: 'alignment', alignmentState: 'many-sources' } },
     'alignment-short-window': { about: 'The same ten sources in a short window with tasks visible', viewport: { width: 760, height: 440 }, data: { mode: 'alignment', alignmentState: 'many-sources' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
@@ -38,6 +40,23 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'alignment-model-route') {
+      await page.locator('[data-model-group-route="fixture-model-alignment"]').click();
+      await page.locator('[data-model-group-alignment-entry]').click();
+      const dialog = page.getByRole('dialog');
+      const sourceNames = await dialog.locator('[data-alignment-source-changes] li [title]').allTextContents();
+      assert.deepEqual(sourceNames, ['演示订阅 · 本机回环', 'OpenAI · 演示 MBP (9)']);
+      const target = 'GPT-6-Luna · OpenAI · 演示 MBP (9)';
+      assert.equal(await dialog.locator('[data-provider-task-planned-target]').textContent(), await ui.t('modelGroups.alignment.plannedTarget', { target }));
+      await dialog.getByText('GPT-6 Luna', { exact: true }).waitFor();
+      await ui.capture('model-route-alignment');
+      await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('[data-model-alignment-task-list] [data-provider-tasks-pill] button').click();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').textContent(), await ui.t('settings.providers.tasksInUse.nextTurnTarget', { target }));
+      await ui.capture('model-route-task-list');
+      return;
+    }
     if (ui.case === 'alignment-note') {
       await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
       await ui.capture('switch-note');

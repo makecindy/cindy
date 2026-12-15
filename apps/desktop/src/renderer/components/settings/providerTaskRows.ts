@@ -264,6 +264,22 @@ function taskRouteProvider(index: ProviderTaskRouteIndex, route: TaskRouteTarget
   return { share, providerId, modelKey };
 }
 
+export function recordedProviderTaskSource(
+  index: ProviderTaskRouteIndex,
+  target: { providerId: string; deviceId: string | null; accountId?: string },
+  { provider, engine }: ReturnType<typeof describeProviderTaskTarget>,
+  fallback?: string,
+): string | TaskProviderName | undefined {
+  const { providerId, deviceId, accountId } = target;
+  const key = modelGroupSourceKey({ providerId, agentDeviceId: deviceId ?? undefined, accountId });
+  const label = index.sourceLabels?.get(key);
+  if (label) return label;
+  const location = deviceId ? index.deviceNames?.get(deviceId) : undefined;
+  const name = engine?.name ?? provider?.name ?? providerId;
+  if (location) return `${name} · ${location}`;
+  return fallback ?? (deviceId ? name : accountId ? undefined : engine?.name ?? provider);
+}
+
 function taskRouteChanges(
   index: ProviderTaskRouteIndex,
   current: TaskRouteTarget,
@@ -280,14 +296,14 @@ function taskRouteChanges(
   const agentKind = normalizeDbEngineKind(target.agentKind);
   const engineChanged = agentKind !== normalizeDbEngineKind(current.agentKind);
   if (!sourceChanged && !modelChanged && !engineChanged) return undefined;
-  const { modelName, provider, engine } = describeProviderTaskTarget(index, target.deviceId, { ...target, providerId });
+  const description = describeProviderTaskTarget(index, target.deviceId, { ...target, providerId });
+  const { modelName, provider, engine } = description;
   const sourceKey = providerId ? modelGroupSourceKey({
     providerId, agentDeviceId: target.deviceId ?? undefined, accountId: target.accountId,
   }) : undefined;
   const labeledSource = sourceKey && (target.accountId || target.deviceId) ? index.sourceLabels?.get(sourceKey) : undefined;
-  const knownLocation = target.deviceId ? index.deviceNames?.get(target.deviceId) : undefined;
-  const recordedSource = recordedAlignment && target.deviceId && providerId
-    ? [engine?.name ?? provider?.name ?? providerId, knownLocation].filter(Boolean).join(' · ') : undefined;
+  const recordedSource = recordedAlignment && providerId
+    ? recordedProviderTaskSource(index, { ...target, providerId }, description) : undefined;
   const source = sourceChanged
     ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
     : undefined;

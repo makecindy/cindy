@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
+import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
+import { useProviderTaskHeader } from '../../../src/renderer/components/settings/ProviderTasksInUse';
+import { useProviderTasksInUse } from '../../../src/renderer/components/settings/useProviderTasksInUse';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
@@ -14,6 +17,7 @@ import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccou
 import { collectRemoteProviderGroups } from '../../../src/shared/remoteProviderGroups';
 import type { ProviderGroupConfig } from '../../../src/shared/providerGroup';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
+import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../../src/shared/subagentModelSettings';
 
 const provider = (id: string, name: string, models: [string, string][], extra: Record<string, unknown> = {}) => ({
   id, name, source: 'builtin', agents: ['codex'], auth: { method: 'oauth' }, connected: true, routing: { codex: {} },
@@ -133,6 +137,38 @@ const alignmentTaskRows = (applied: boolean): Session[] => alignmentTasks.map(({
 const alignmentIndex: ProviderTaskRouteIndex = {
   ...taskRouteIndex, remote: new Map([...taskRouteIndex.remote, [alignmentDevice.deviceId, catalog(shareProviders)]]),
 };
+
+const modelRouteName = '模型路由验收';
+const modelRouteId = 'fixture-model-alignment';
+const modelRouteModel = 'gpt-6-luna';
+const modelRouteDeviceName = '演示 MBP (9)';
+const modelRouteDevices = ['model-route-mbp-a', 'model-route-mbp-b'].map(deviceId => ({ deviceId, name: modelRouteDeviceName }));
+const modelRouteLocal = provider('loopback-fixture', '演示订阅 · 本机回环', [[modelRouteModel, 'GPT-6 Luna']]);
+const modelRouteRemote = provider('openai', 'OpenAI', [[modelRouteModel, 'GPT-6-Luna']], { remoteInvocationEnabled: true });
+const modelRouteFrom = { agentKind: 'codex', providerId: modelRouteLocal.id, model: modelRouteModel, off: true } as const;
+const modelRouteTo = { agentKind: 'codex', providerId: modelRouteRemote.id, model: modelRouteModel, agentDeviceId: modelRouteDevices[0]!.deviceId } as const;
+const modelRouteConfig: ModelGroupsConfig = {
+  routes: [{ id: modelRouteId, name: modelRouteName, strategy: 'weighted', candidates: [modelRouteFrom, modelRouteTo] }],
+};
+const modelRouteRemoteCatalogs = new Map(modelRouteDevices.map(({ deviceId }) => [deviceId, catalog([modelRouteRemote])]));
+const modelRouteIndex: ProviderTaskRouteIndex = {
+  ...taskRouteIndex, local: [modelRouteLocal], remote: modelRouteRemoteCatalogs,
+  visible: new Set([providerTaskKey(null, modelRouteLocal.id)]),
+  deviceNames: new Map(modelRouteDevices.map(({ deviceId, name }) => [deviceId, name])),
+};
+const modelRouteTaskId = 'fixture-model-route-task';
+const modelRouteBinding = { selection: { type: 'route', id: modelRouteId }, routeName: modelRouteName, autoSwitch: true } as const;
+
+function ModelRouteAlignmentDemo() {
+  const usage = useProviderTasksInUse(providerTaskKey(null, modelRouteLocal.id), modelRouteIndex.local, modelRouteIndex);
+  const tasks = useProviderTaskHeader(usage, { providerName: modelRouteLocal.name });
+  return <ConfirmDialogProvider>
+    <main className="mx-auto w-full max-w-[780px] p-6">
+      <div ref={tasks.rootRef} data-model-alignment-task-list>{tasks.usageStatus}{tasks.dialog}</div>
+      <ModelGroupsSection taskRouteIndex={modelRouteIndex} />
+    </main>
+  </ConfirmDialogProvider>;
+}
 
 const modelFilterSessions: Session[] = [
   ...fixtureSessions,
@@ -383,6 +419,48 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
 void mountPage({
   route: '/settings?tab=model-groups',
   host: (ctx) => {
+    if (ctx.data.mode === 'alignment-model-route') {
+      Object.assign(sourceDetailFixture, {
+        local: catalog([modelRouteLocal]), remote: modelRouteRemoteCatalogs,
+        selectable: { devices: modelRouteDevices.map(device => ({ ...device, online: true, platform: 'darwin' })) },
+        modelRouteDevices: { devices: modelRouteDevices, leadAgentDeviceId: null },
+      });
+      let applied = false;
+      const from = modelGroupCandidateKey(modelRouteFrom);
+      const to = modelGroupCandidateKey(modelRouteTo);
+      const sources = [{ key: from, actual: 1, projected: 0, target: 0 }, { key: to, actual: 0, projected: 1, target: 1 }];
+      const task = { sessionId: modelRouteTaskId, title: '整理交接记录', agentKind: 'codex', model: modelRouteModel,
+        providerId: modelRouteLocal.id, running: false, activeAt: Date.now(), destination: { ...modelRouteTo, source: to },
+      } satisfies ModelGroupAlignmentTaskView;
+      return {
+        maker: {
+          auxiliaryModelHealthGet: async () => ({ status: 'ok' }),
+          auxiliaryModelSettingsGet: async () => ({ models: [], defaults: { models: [] }, isCustomized: false, customizedKeys: [] }),
+          subagentModelSettingsGet: async () => ({
+            ...SUBAGENT_MODEL_SETTINGS_DEFAULTS, defaults: SUBAGENT_MODEL_SETTINGS_DEFAULTS, isCustomized: false, customizedKeys: [],
+          }),
+        },
+        localDb: { sessions: { list: async () => [{
+          ...fixtureSessions[0], ...modelRouteFrom, id: modelRouteTaskId, title: task.title,
+          modelGroupBinding: { ...modelRouteBinding, ...(applied ? { alignmentTarget: modelRouteTo } : {}) },
+        }] } },
+        modelGroups: {
+          get: async () => modelRouteConfig,
+          decisions: async () => [],
+          alignmentPlan: async (): Promise<ModelGroupAlignmentPlanView> => ({
+            planId: 'fixture-model-alignment-plan', total: 1, unassigned: 0, sources, aligned: applied,
+            moves: applied ? [] : [{ sessionId: task.sessionId, title: task.title, from, to, targetKey: to }], blocked: [],
+            details: { older: 0, actualRatio: [1, 0], targetRatio: [0, 1], sources, unchanged: [], unchangedCounts: [],
+              pending: applied ? [{ ...task, planId: 'fixture-model-alignment-plan' }] : [], proposed: applied ? [] : [task] },
+          }),
+          alignmentApply: async () => {
+            applied = true;
+            sessionsStore.patchLocal(modelRouteTaskId, { modelGroupBinding: { ...modelRouteBinding, alignmentTarget: modelRouteTo } });
+            return { planId: 'fixture-model-alignment-plan', pending: 1 };
+          },
+        },
+      };
+    }
     const weighted = ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment';
     const now = Date.parse('2026-11-28T10:00:00Z');
     const creditsDemo = ctx.data.mode === 'credits';
@@ -602,7 +680,7 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => ctx.data.mode === 'alignment-note' ? (
+  render: (ctx) => ctx.data.mode === 'alignment-model-route' ? <ModelRouteAlignmentDemo /> : ctx.data.mode === 'alignment-note' ? (
     <main className="mx-auto max-w-[680px] px-8 py-10">
       <SystemCard cardType="plugin-model-route" data={{
         pluginName: 'OpenAI', outcome: 'routed', modelName: 'GPT-6.2-Sol', source: 'model-group',
