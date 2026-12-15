@@ -6538,14 +6538,21 @@ const sessionTurnLeaseTracker = new SessionTurnLeaseTracker({
   now: Date.now,
   warn: (message, fields) => log.warn(message, fields),
 });
-export async function assertBotCanonicalReplacementIdle(sessionId: string): Promise<void> {
+export function assertBotCanonicalReplacementIdleSync(sessionId: string): void {
+  const coordinator = agentInputCoordinatorHolder;
+  const queueStateUnavailable = !coordinator || !coordinator.isQueueRestored(sessionId);
+  const pendingQueuedInput = coordinator
+    ? coordinator.hasPendingWorkForCanonicalReplacement(sessionId)
+    : false;
   const live = getMakerIfReady()?.getSession(sessionId);
   const busy = isBotCanonicalReplacementBusy({
     turnRunning: live?.isTurnRunning() === true,
     backgroundTaskCount: live?.listBackgroundTasks().length ?? 0,
     trackedTurn: sessionTurnActivityTracker.isSessionInTurn(sessionId),
-    leasedTurn: await sessionTurnLeaseTracker.isTurnActive(sessionId),
+    leasedTurn: false,
     pendingInteraction: hasPendingAgentInteractionForSession(sessionId),
+    pendingQueuedInput,
+    queueStateUnavailable,
   });
   if (busy) {
     throwIpcError(
@@ -6554,11 +6561,56 @@ export async function assertBotCanonicalReplacementIdle(sessionId: string): Prom
     );
   }
 }
-configureBotCanonicalReplacementCoordinator((sessionId, operation) =>
-  withSendToSessionLock(sessionId, async () => {
-    await assertBotCanonicalReplacementIdle(sessionId);
-    return operation();
-  }),
+export async function assertBotCanonicalReplacementIdle(sessionId: string): Promise<void> {
+  const coordinator = agentInputCoordinatorHolder;
+  if (coordinator) {
+    await coordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+  }
+  const leasedTurn = await sessionTurnLeaseTracker.isTurnActive(sessionId);
+  const sameCoordinator = coordinator !== null && coordinator === agentInputCoordinatorHolder;
+  const queueStateUnavailable = !sameCoordinator || !coordinator.isQueueRestored(sessionId);
+  const pendingQueuedInput = sameCoordinator
+    ? coordinator.hasPendingWorkForCanonicalReplacement(sessionId)
+    : false;
+  const live = getMakerIfReady()?.getSession(sessionId);
+  const busy = isBotCanonicalReplacementBusy({
+    turnRunning: live?.isTurnRunning() === true,
+    backgroundTaskCount: live?.listBackgroundTasks().length ?? 0,
+    trackedTurn: sessionTurnActivityTracker.isSessionInTurn(sessionId),
+    leasedTurn,
+    pendingInteraction: hasPendingAgentInteractionForSession(sessionId),
+    pendingQueuedInput,
+    queueStateUnavailable,
+  });
+  if (busy) {
+    throwIpcError(
+      'SESSION_RUNNING',
+      '伙伴主任务仍在运行或等待处理，现在不能恢复替代任务',
+    );
+  }
+}
+export async function hasPendingBotCanonicalRotationInput(sessionId: string): Promise<boolean> {
+  const coordinator = agentInputCoordinatorHolder;
+  if (!coordinator) return true;
+  await coordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+  if (coordinator !== agentInputCoordinatorHolder || !coordinator.isQueueRestored(sessionId)) {
+    return true;
+  }
+  return coordinator.hasPendingWorkForCanonicalReplacement(sessionId);
+}
+configureBotCanonicalReplacementCoordinator(
+  (sessionId, operation) =>
+    withSendToSessionLock(sessionId, async () => {
+      await assertBotCanonicalReplacementIdle(sessionId);
+      return operation();
+    }),
+  {
+    assertIdleBeforeCommit: assertBotCanonicalReplacementIdle,
+    assertIdlePreSendSync: assertBotCanonicalReplacementIdleSync,
+    onReplaced: (sessionId) => {
+      agentInputCoordinatorHolder?.invalidateInputGenerationForCanonicalReplacement(sessionId);
+    },
+  },
 );
 let reviewOwnerLivenessHandle: ReviewOwnerLivenessHandle | null = null;
 const ensureReviewOwnerLivenessReady = createRetryableReviewInitialization(async () => {

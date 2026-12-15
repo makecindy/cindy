@@ -1,16 +1,25 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { botInvitationProgress } from '../../../shared/botInvitation.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { missingBotModelError } from '../../../shared/ipc-errors.js';
-import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import {
+  assertBotCanonicalReplacementBeforeCommit,
+  assertBotCanonicalReplacementPreSendSync,
+  beginBotCanonicalReplacementInputFence,
+  coordinateBotCanonicalReplacement,
+  notifyBotCanonicalReplacementCommitted,
+} from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
+import type { ScheduleReplyOrigins } from '../../scheduler-host/replyOrigin.js';
+import { scheduleReplyOrigins as defaultScheduleReplyOrigins } from '../../scheduler-host/replyOriginStore.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { getDbClient } from '../client/current.js';
+import { isDbTransportOutcomeUnknown } from '../client/DbTransport.js';
 import type { BotsReplaceCanonicalSessionResult } from '../client/tx/types.js';
 import { sessionToCamel } from '../mapper.js';
-import { botProfiles, botProfileVersions, sessions } from '../schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, schedules, sessions } from '../schema.js';
 import { openSession } from '../sessionOpening.js';
 import {
   buildBotCanonicalRotationHandoff,
@@ -64,6 +73,7 @@ interface CanonicalPorts {
     nextAgentKind: string;
   }): Promise<BotCanonicalRotationHandoffMarker | null>;
   onCanonicalRotated?(event: BotCanonicalRotatedRuntimeEvent): Promise<void> | void;
+  scheduleReplyOrigins?: ScheduleReplyOrigins;
 }
 
 type CanonicalOwner = ReturnType<CanonicalPorts['captureOwner']>;
@@ -97,12 +107,70 @@ function parseJson(value: string, fallback: Record<string, unknown> = {}): Recor
   }
 }
 
+async function listRotatableScheduleIds(
+  client: ReturnType<typeof getDbClient>,
+  sessionId: string,
+): Promise<string[]> {
+  try {
+    const rows = await client.drizzle
+      .select({ id: schedules.id })
+      .from(schedules)
+      .where(
+        and(
+          eq(schedules.targetSessionId, sessionId),
+          inArray(schedules.status, ['active', 'paused']),
+        ),
+      );
+    return rows.map((row) => row.id);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return [];
+    throw error;
+  }
+}
+
+async function listCanonicalHistorySessionIds(
+  client: ReturnType<typeof getDbClient>,
+  botId: string,
+): Promise<ReadonlySet<string>> {
+  try {
+    const rows = await client.drizzle
+      .select({ sessionId: botSessionLinks.sessionId })
+      .from(botSessionLinks)
+      .where(
+        and(
+          eq(botSessionLinks.botId, botId),
+          eq(botSessionLinks.role, 'history'),
+          isNull(botSessionLinks.routeKey),
+        ),
+      );
+    return new Set(rows.map((row) => row.sessionId));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return new Set();
+    throw error;
+  }
+}
+
+async function hasLiveSession(
+  client: ReturnType<typeof getDbClient>,
+  sessionId: string,
+): Promise<boolean> {
+  const [row] = await client.drizzle
+    .select({ status: sessions.status })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  return Boolean(row && row.status !== 'deleted');
+}
+
 export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
   const createBotCanonicalSessionUnlocked = async (
     input: CreateBotCanonicalSessionInput,
     owner: CanonicalOwner,
     beforeCommit?: () => Promise<void>,
     hostOptions?: CreateBotCanonicalSessionHostOptions,
+    guardReplacement = true,
   ): Promise<CreateBotCanonicalSessionResult> => {
     if (typeof input.botId !== 'string') throwIpcError('INVALID_PARAMS', 'botId 必须是字符串');
     const botId = input.botId.trim();
@@ -196,77 +264,189 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       }
       owner.assertCurrent();
     }
-    const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
-      assertWritable: owner.assertWritable,
-      body: { title: profile.displayName, ...workspace, ...routeFields },
-    }, async (insertRow, assertCurrent) => {
-      await beforeCommit?.();
-      assertCurrent();
-      return client.tx<BotsReplaceCanonicalSessionResult>('bots.replaceCanonicalSession', {
-        botId,
-        expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
-        compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
-        expectedProfileVersion,
-        ...(input.allowRotateActive ? { allowRotateActive: true } : {}),
-        ...(handoffMarker ? { handoffMarker } : {}),
-        session: botSessionPayload(insertRow),
-        now,
-      }, undefined, owner.assertWritable);
-    });
-    const canonicalSessionId = result.canonicalSessionId;
-    const archivedCanonicalSessionId = result.archivedCanonicalSessionId;
-    const created = result.created;
-
-    owner.assertCurrent();
-    if (!canonicalSessionId) {
-      throwIpcError('PRECONDITION_FAILED', 'Bot 主任务创建失败');
-    }
-    if (created && archivedCanonicalSessionId && input.allowRotateActive) {
-      const syncRotated = ports.onCanonicalRotated ?? syncPostCanonicalRotationRuntime;
-      await Promise.resolve(
-        syncRotated({
-          botId,
-          previousSessionId: archivedCanonicalSessionId,
-          nextSessionId: canonicalSessionId,
-          retargetedScheduleIds: result.retargetedScheduleIds ?? [],
-          retargetedImBindings: result.retargetedImBindings ?? 0,
-          retargetedDelegations: result.retargetedDelegations ?? 0,
-          assertCurrent: owner.assertCurrent,
-          assertWritable: owner.assertWritable,
-          warn: ports.warn,
-        }),
-      ).catch((error) => {
-        ports.warn('Post-rotation runtime synchronization failed', {
-          botId,
-          previousSessionId: archivedCanonicalSessionId,
-          nextSessionId: canonicalSessionId,
-          error: String(error),
-        });
+    const shouldGuardPrevious = guardReplacement && Boolean(expectedCanonicalSessionId && !recoverableCompatibilityMirror);
+    const shouldRotateReplyOrigins = Boolean(
+      input.allowRotateActive && expectedCanonicalSessionId && !recoverableCompatibilityMirror,
+    );
+    const replyOrigins = ports.scheduleReplyOrigins ?? defaultScheduleReplyOrigins;
+    const preSend = shouldGuardPrevious
+      ? () => {
+          owner.assertWritable?.();
+          assertBotCanonicalReplacementPreSendSync(expectedCanonicalSessionId!);
+        }
+      : owner.assertWritable;
+    let releaseInputFence: () => void = () => {};
+    let shouldInvalidateReplacedSession = false;
+    try {
+      const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
+        assertWritable: owner.assertWritable,
+        body: { title: profile.displayName, ...workspace, ...routeFields },
+      }, async (insertRow, assertCurrent) => {
+        await beforeCommit?.();
+        assertCurrent();
+        if (shouldGuardPrevious) {
+          await assertBotCanonicalReplacementBeforeCommit(expectedCanonicalSessionId!);
+          assertCurrent();
+        } else if (expectedCanonicalSessionId && !recoverableCompatibilityMirror) {
+          if (!(await hasLiveSession(client, expectedCanonicalSessionId))) {
+            throwIpcError('PRECONDITION_FAILED', 'Bot 主任务已变化，请刷新后重试');
+          }
+          assertCurrent();
+        }
+        const rotatableScheduleIds = shouldRotateReplyOrigins
+          ? await listRotatableScheduleIds(client, expectedCanonicalSessionId!)
+          : [];
+        const predecessorSessionIds =
+          shouldRotateReplyOrigins && rotatableScheduleIds.length > 0
+            ? await listCanonicalHistorySessionIds(client, botId)
+            : undefined;
+        const preparedReplyOrigins = shouldRotateReplyOrigins
+          ? await replyOrigins.prepareRotation(
+              rotatableScheduleIds,
+              expectedCanonicalSessionId!,
+              sessionId,
+              assertCurrent,
+              predecessorSessionIds,
+            )
+          : null;
+        if (shouldGuardPrevious) {
+          releaseInputFence = beginBotCanonicalReplacementInputFence(expectedCanonicalSessionId!);
+        }
+        let rotatedResult: BotsReplaceCanonicalSessionResult | null = null;
+        let txOutcomeUnknown = false;
+        try {
+          if (shouldGuardPrevious) {
+            await assertBotCanonicalReplacementBeforeCommit(expectedCanonicalSessionId!);
+            assertCurrent();
+          }
+          const txResult = await client.tx<BotsReplaceCanonicalSessionResult>('bots.replaceCanonicalSession', {
+            botId,
+            expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
+            compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
+            expectedProfileVersion,
+            ...(input.allowRotateActive ? { allowRotateActive: true } : {}),
+            ...(handoffMarker ? { handoffMarker } : {}),
+            session: botSessionPayload(insertRow),
+            now,
+          }, undefined, preSend);
+          rotatedResult = txResult;
+          return txResult;
+        } catch (error) {
+          if (isDbTransportOutcomeUnknown(error)) {
+            txOutcomeUnknown = true;
+          }
+          throw error;
+        } finally {
+          if (
+            shouldGuardPrevious &&
+            (txOutcomeUnknown ||
+              (rotatedResult?.created &&
+                rotatedResult.archivedCanonicalSessionId === expectedCanonicalSessionId))
+          ) {
+            shouldInvalidateReplacedSession = true;
+          }
+          if (preparedReplyOrigins && !txOutcomeUnknown) {
+            if (
+              rotatedResult?.created &&
+              rotatedResult.archivedCanonicalSessionId === expectedCanonicalSessionId &&
+              rotatedResult.canonicalSessionId === sessionId
+            ) {
+              await replyOrigins
+                .commitRotation(
+                  preparedReplyOrigins,
+                  rotatedResult.retargetedScheduleIds ?? [],
+                  expectedCanonicalSessionId!,
+                  sessionId,
+                  assertCurrent,
+                )
+                .catch((error) => {
+                  ports.warn('Failed to commit schedule reply origins after canonical rotation', {
+                    botId,
+                    previousSessionId: expectedCanonicalSessionId,
+                    nextSessionId: sessionId,
+                    error: String(error),
+                  });
+                });
+            } else {
+              await replyOrigins.rollbackRotation(preparedReplyOrigins, assertCurrent).catch((error) => {
+                ports.warn('Failed to roll back staged schedule reply origins after canonical rotation', {
+                  botId,
+                  previousSessionId: expectedCanonicalSessionId,
+                  nextSessionId: sessionId,
+                  error: String(error),
+                });
+              });
+            }
+          }
+        }
       });
+      const canonicalSessionId = result.canonicalSessionId;
+      const archivedCanonicalSessionId = result.archivedCanonicalSessionId;
+      const created = result.created;
+
+      owner.assertCurrent();
+      if (!canonicalSessionId) {
+        throwIpcError('PRECONDITION_FAILED', 'Bot 主任务创建失败');
+      }
+      if (created && archivedCanonicalSessionId && input.allowRotateActive) {
+        const syncRotated = ports.onCanonicalRotated ?? syncPostCanonicalRotationRuntime;
+        await Promise.resolve(
+          syncRotated({
+            botId,
+            previousSessionId: archivedCanonicalSessionId,
+            nextSessionId: canonicalSessionId,
+            retargetedScheduleIds: result.retargetedScheduleIds ?? [],
+            retargetedImBindings: result.retargetedImBindings ?? 0,
+            retargetedDelegations: result.retargetedDelegations ?? 0,
+            assertCurrent: owner.assertCurrent,
+            assertWritable: owner.assertWritable,
+            warn: ports.warn,
+          }),
+        ).catch((error) => {
+          ports.warn('Post-rotation runtime synchronization failed', {
+            botId,
+            previousSessionId: archivedCanonicalSessionId,
+            nextSessionId: canonicalSessionId,
+            error: String(error),
+          });
+        });
+      }
+      if (archivedCanonicalSessionId) {
+        await ports.closeSession(archivedCanonicalSessionId)
+          .catch(() => undefined);
+      }
+      const [canonical] = await db
+        .select()
+        .from(sessions)
+        .where(eq(sessions.id, canonicalSessionId))
+        .limit(1);
+      owner.assertCurrent();
+      if (!canonical) throwIpcError('NOT_FOUND', 'Bot 主任务不存在');
+      ports.onChanged(botId);
+      return {
+        created,
+        canonicalSessionId,
+        ...(missingModel ? { missingModel: true } : {}),
+        session: sessionToCamel({
+          ...canonical,
+          messageCount: 0,
+          latestMessageContent: null,
+          latestMessageRole: null,
+        }),
+      };
+    } finally {
+      try {
+        if (shouldInvalidateReplacedSession && expectedCanonicalSessionId) {
+          try {
+            owner.assertCurrent();
+            notifyBotCanonicalReplacementCommitted(expectedCanonicalSessionId);
+          } catch {
+          }
+        }
+      } finally {
+        releaseInputFence();
+      }
     }
-    if (archivedCanonicalSessionId) {
-      await ports.closeSession(archivedCanonicalSessionId)
-        .catch(() => undefined);
-    }
-    const [canonical] = await db
-      .select()
-      .from(sessions)
-      .where(eq(sessions.id, canonicalSessionId))
-      .limit(1);
-    owner.assertCurrent();
-    if (!canonical) throwIpcError('NOT_FOUND', 'Bot 主任务不存在');
-    ports.onChanged(botId);
-    return {
-      created,
-      canonicalSessionId,
-      ...(missingModel ? { missingModel: true } : {}),
-      session: sessionToCamel({
-        ...canonical,
-        messageCount: 0,
-        latestMessageContent: null,
-        latestMessageRole: null,
-      }),
-    };
   };
 
   const createBotCanonicalSessionPrepared = async (
@@ -276,12 +456,21 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     hostOptions?: CreateBotCanonicalSessionHostOptions,
   ) => {
     owner.assertCurrent();
-    await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn, owner.assertWritable);
+    const reconciled = await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn, owner.assertWritable);
     owner.assertCurrent();
     const previousSessionId = input.expectedCanonicalSessionId;
-    if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions);
+    if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions, false);
+    const willAttemptReplacement =
+      input.allowRotateActive === true ||
+      input.recoverMissingOnly === true ||
+      reconciled.canonicalSessionId !== previousSessionId ||
+      !(await hasLiveSession(owner.client, previousSessionId));
+    owner.assertCurrent();
+    if (!willAttemptReplacement) {
+      return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions, false);
+    }
     return coordinateBotCanonicalReplacement(previousSessionId, () =>
-      createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions),
+      createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions, true),
     );
   };
 

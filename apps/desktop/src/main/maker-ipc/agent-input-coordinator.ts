@@ -5,6 +5,7 @@ import { compactDispatchReceipt, compactDispatchException, isSessionRunningError
 import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
+import { assertBotCanonicalReplacementNotInProgress } from './botCanonicalReplacementCoordinator.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -2104,6 +2105,30 @@ export class AgentInputCoordinator {
     return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
   }
 
+  hasPendingWorkForCanonicalReplacement(sessionId: string): boolean {
+    if (!this.isQueueRestored(sessionId)) return true;
+    const state = this.states.get(sessionId);
+    return (
+      this.hasPendingQueuedWork(sessionId) ||
+      this.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) ||
+      this.shouldQueueNewTurn(sessionId) ||
+      this.hasClaimedWorkForMaintenance(sessionId) ||
+      this.isAutoResumePending(sessionId) ||
+      this.isAutoResumeDeferred(sessionId) ||
+      this.hasQueuedAutoResume(sessionId) ||
+      this.getAutoResumeAttemptToken(sessionId) !== null ||
+      (state?.directSteeringItems.length ?? 0) > 0 ||
+      (state?.unsentInputs.size ?? 0) > 0
+    );
+  }
+
+  invalidateInputGenerationForCanonicalReplacement(sessionId: string): void {
+    const state = this.getState(sessionId);
+    state.generation += 1;
+    this.abortInputBoundary(sessionId);
+    this.onSessionClosed(sessionId);
+  }
+
   hasQueuedItemWhere(
     sessionId: string,
     predicate: (item: AgentInputQueuedMessage) => boolean,
@@ -2356,6 +2381,7 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     opts?.beforeNewInput?.();
+    assertBotCanonicalReplacementNotInProgress(sessionId);
     this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
@@ -2498,6 +2524,7 @@ export class AgentInputCoordinator {
     }
 
     opts?.beforeNewInput?.();
+    assertBotCanonicalReplacementNotInProgress(sessionId);
     this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     this.priorityInputs.add(item);
@@ -2532,6 +2559,7 @@ export class AgentInputCoordinator {
     opts?: { userName?: string; beforeMutation?: () => Promise<void>; ownerConfirmed?: boolean },
   ): Promise<AgentInputProjection> {
     const state = this.getState(sessionId);
+    assertBotCanonicalReplacementNotInProgress(sessionId);
     this.deps.assertNewInputAccepted?.();
     this.cancelPreparedAutoResume(sessionId, state);
     this.deps.onUserEnqueue?.(sessionId);
@@ -2746,6 +2774,7 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     opts: SteerOptions | undefined,
   ): Promise<SteerObservation & { accepted: boolean }> {
+    assertBotCanonicalReplacementNotInProgress(sessionId);
     const observation: SteerObservation = { providerAccepted: null, policyBlocked: false };
     const accepted = await this.steerWithinBoundary(sessionId, item, opts, observation);
     if (observation.providerAccepted) {

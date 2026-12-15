@@ -192,6 +192,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       seedCompanion(sqlite, { botId: 'bot-small', sessionId: 'sess-small', createdAt: 45_000, lastActivityAt: 48_000, messageCount: 3 });
       seedCompanion(sqlite, { botId: 'bot-paused', sessionId: 'sess-paused', status: 'paused', createdAt: 10_000, lastActivityAt: 20_000, messageCount: 12 });
       seedCompanion(sqlite, { botId: 'bot-draft', sessionId: 'sess-draft', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-queued', sessionId: 'sess-queued', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
       seedCompanion(sqlite, { botId: 'bot-busy', sessionId: 'sess-busy', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
 
       const rotate = vi.fn(async (input) => {
@@ -209,6 +210,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         client,
         assertCurrent: () => {},
         hasDraft: sessionId => sessionId === 'sess-draft',
+        hasPendingInput: async sessionId => sessionId === 'sess-queued',
         rotate,
         now: () => now,
         policy,
@@ -231,6 +233,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         allowRotateActive: true,
       });
       expect(rotate).not.toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-draft' }));
+      expect(rotate).not.toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-queued' }));
       expect(rotate).not.toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-paused' }));
       expect(rotate).not.toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-small' }));
     } finally {

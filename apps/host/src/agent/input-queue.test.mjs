@@ -12773,3 +12773,63 @@ test('session controls dispatch one ordinary compact only under its original acc
   await rejected;
   assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });
+
+test('canonical replacement guard fails closed on cold snapshots, blocks restored queued work, and avoids AB-BA lock deadlocks', async t => {
+  const restored = new Map([
+    ['cold-idle', []],
+    ['cold-queued', [{
+      clientId: 'persisted-q1',
+      text: 'pending prompt',
+      persistedContent: 'pending prompt',
+      model: 'claude-sonnet-4-6',
+      workingDir: '/tmp/workspace',
+      effort: 'high',
+      permissionMode: 'ask',
+      chatMessage: { clientId: 'persisted-q1', role: 'user', content: 'pending prompt' },
+      createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp/workspace' },
+    }]],
+    ['race-session', []],
+  ]);
+  const restoreEntered = Promise.withResolvers();
+  const restoreGate = Promise.withResolvers();
+  const h = createHarness({
+    loadQueueSnapshot: async (id) => {
+      if (id === 'race-session') {
+        restoreEntered.resolve();
+        await restoreGate.promise;
+      }
+      return restored.get(id) ?? [];
+    },
+    readSession: async (id) => ({ ...startupRow, id, status: 'active' }),
+  });
+  setSessionRouteLockImplementation(withSendToSessionLock);
+  t.after(async () => {
+    restoreGate.resolve();
+    await h.queue.dispose();
+  });
+
+  assert.equal(h.queue.isQueueRestored('cold-idle'), false);
+  assert.equal(h.queue.hasPendingWorkForCanonicalReplacement('cold-idle'), true);
+  await h.queue.ensureQueueRestored('cold-idle');
+  assert.equal(h.queue.isQueueRestored('cold-idle'), true);
+  assert.equal(h.queue.hasPendingWorkForCanonicalReplacement('cold-idle'), false);
+
+  assert.equal(h.queue.hasPendingWorkForCanonicalReplacement('cold-queued'), true);
+  await h.queue.ensureQueueRestored('cold-queued');
+  assert.equal(h.queue.isQueueRestored('cold-queued'), true);
+  assert.equal(h.queue.hasPendingWorkForCanonicalReplacement('cold-queued'), true);
+
+  const restoreOp = h.queue.restoreSession('race-session', () => {});
+  await restoreEntered.promise;
+  const canonicalGuardOp = (async () => {
+    await h.queue.ensureQueueRestored('race-session');
+    return withSendToSessionLock('race-session', async () => h.queue.hasPendingWorkForCanonicalReplacement('race-session'));
+  })();
+  restoreGate.resolve();
+  const [, busy] = await Promise.all([restoreOp, canonicalGuardOp]);
+  assert.equal(busy, false);
+
+  const generationBefore = h.queue.orcaCoordinator().getGeneration('race-session');
+  h.queue.invalidateCanonicalSessionInput('race-session');
+  assert.equal(h.queue.orcaCoordinator().isGenerationCurrent('race-session', generationBefore), false);
+});

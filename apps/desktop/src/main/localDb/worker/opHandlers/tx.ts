@@ -830,6 +830,7 @@ function botsReplaceCanonicalSession(
     );
     if (rotatingActive && canonicalSessionId) {
       if (hasSqliteTable(db, 'schedules')) {
+        const scheduleColumns = sqliteTableColumnNames(db, 'schedules');
         const scheduleRows = db
           .prepare(
             "SELECT id FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')",
@@ -837,11 +838,12 @@ function botsReplaceCanonicalSession(
           .all(canonicalSessionId) as Array<{ id: string }>;
         retargetedScheduleIds = scheduleRows.map(row => row.id);
         if (retargetedScheduleIds.length > 0) {
-          db.prepare(
-            "UPDATE schedules SET target_session_id = ?, updated_at = ? WHERE target_session_id = ? AND status IN ('active', 'paused')",
-          ).run(sessionId, now, canonicalSessionId);
+          const updateTargetSql = scheduleColumns.has('schedule_revision')
+            ? "UPDATE schedules SET target_session_id = ?, updated_at = ?, schedule_revision = schedule_revision + 1 WHERE target_session_id = ? AND status IN ('active', 'paused')"
+            : "UPDATE schedules SET target_session_id = ?, updated_at = ? WHERE target_session_id = ? AND status IN ('active', 'paused')";
+          db.prepare(updateTargetSql).run(sessionId, now, canonicalSessionId);
         }
-        if (sqliteTableColumnNames(db, 'schedules').has('skip_log_session_id')) {
+        if (scheduleColumns.has('skip_log_session_id')) {
           db.prepare(
             "UPDATE schedules SET skip_log_session_id = ?, updated_at = ? WHERE skip_log_session_id = ? AND status IN ('active', 'paused')",
           ).run(sessionId, now, canonicalSessionId);
@@ -851,6 +853,12 @@ function botsReplaceCanonicalSession(
         retargetedImBindings = db
           .prepare('UPDATE im_bindings SET target_session_id = ? WHERE target_session_id = ?')
           .run(sessionId, canonicalSessionId).changes;
+      }
+      if (hasSqliteTable(db, 'im_notification_origins')) {
+        db.prepare('UPDATE im_notification_origins SET session_id = ? WHERE session_id = ?').run(
+          sessionId,
+          canonicalSessionId,
+        );
       }
       if (hasSqliteTable(db, 'bot_delegations')) {
         retargetedDelegations += db

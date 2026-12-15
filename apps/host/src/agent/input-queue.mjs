@@ -2469,6 +2469,36 @@ export function createInputQueue(deps) {
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
       hasQueuedItems: id => coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }),
+      isQueueRestored: id => coordinator.isQueueRestored(id),
+      hasPendingWorkForCanonicalReplacement(id) {
+        if (closing || ownerStopping || profileHold !== null) return true;
+        if (deps.getOwner && owner !== undefined && !isCurrent()) return true;
+        if (!coordinator.isQueueRestored(id)) return true;
+        const state = states.get(id);
+        if (state?.persistenceError || state?.pendingSnapshotWrites) return true;
+        if (
+          coordinator.hasPendingWorkForCanonicalReplacement(id) ||
+          executor.isRunning(id) ||
+          executor.isRecovering(id) ||
+          executor.isSettling(id) ||
+          Boolean(executor.pendingExclusiveSettlement(id)) ||
+          (deps.interactions?.pending(id)?.length ?? 0) > 0
+        ) {
+          return true;
+        }
+        let live = null;
+        try {
+          live = deps.getMaker?.()?.getSession(id) ?? null;
+        } catch {
+          live = null;
+        }
+        return live?.isTurnRunning?.() === true || (live?.listBackgroundTasks?.().length ?? 0) > 0;
+      },
+      invalidateCanonicalSessionInput(id) {
+        const state = states.get(id);
+        if (state) state.admission += 1;
+        coordinator.invalidateInputGenerationForCanonicalReplacement(id);
+      },
       resetAutoResumeForExplicitStop: id => autoResume.resetForExplicitStop(id),
       pauseGoalForExplicitStop: pauseGoalForStop,
       async disposeSession(id, options) {

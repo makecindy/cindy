@@ -437,6 +437,7 @@ import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-
 import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
+import { isBotCanonicalReplacementBusy } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementGuard.js';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
@@ -2393,6 +2394,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         client: snapshot.client,
         assertCurrent,
         hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
+        hasPendingInput: async id => {
+          await inputQueue.ensureQueueRestored(id).catch(() => undefined);
+          if (!inputQueue.isQueueRestored(id)) return true;
+          return inputQueue.hasPendingWorkForCanonicalReplacement(id) || hasPersistedHostRecoveryWait(id);
+        },
         rotate: input => createCanonical(input, undefined, { allowMissingModel: true }),
         log: companionProfilePorts.log,
       };
@@ -3072,11 +3078,58 @@ bindOrcaTeamStoreOutput({
   broadcastSessionPatch: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
   compactSessionToolResults: input => compactSessionToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() }),
 });
-configureBotCanonicalReplacementCoordinator((id, operation) => withSendToSessionLock(id, async () => {
-  if (inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id))
+function hasPersistedHostRecoveryWait(id: string): boolean {
+  try {
+    return (
+      startupUsageLimitWaits.readAllStrict().some((wait) => wait.sessionId === id) ||
+      startupNetworkWaits
+        .readAllStrict()
+        .some((wait) => wait.sessionId === id && wait.autoResumeStoppedAt === undefined)
+    );
+  } catch {
+    return true;
+  }
+}
+function assertHostBotCanonicalReplacementIdleSync(id: string): void {
+  const live = agentGraph?.maker.getSession(id);
+  const queueStateUnavailable = !inputQueue.isQueueRestored(id);
+  const pendingQueuedInput =
+    inputQueue.hasPendingWorkForCanonicalReplacement(id) || hasPersistedHostRecoveryWait(id);
+  const pendingInteraction =
+    interactionBroker.hasPending(id) ||
+    fileConfirmation.pendingSnapshots(id).length > 0 ||
+    (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0;
+  const busy = isBotCanonicalReplacementBusy({
+    turnRunning: live?.isTurnRunning() === true || inputQueue.isTurnRunning(id),
+    backgroundTaskCount: live?.listBackgroundTasks().length ?? 0,
+    trackedTurn: inputQueue.isTurnRecovering(id) || inputQueue.isTurnSettling(id),
+    leasedTurn: false,
+    pendingInteraction,
+    pendingQueuedInput,
+    queueStateUnavailable,
+  });
+  if (busy) {
     throwIpcError('SESSION_RUNNING', 'Companion task is still running');
-  return operation();
-}));
+  }
+}
+configureBotCanonicalReplacementCoordinator(
+  async (id, operation) => {
+    await inputQueue.ensureQueueRestored(id).catch(() => undefined);
+    return withSendToSessionLock(id, async () => {
+      assertHostBotCanonicalReplacementIdleSync(id);
+      return operation();
+    });
+  },
+  {
+    assertIdleBeforeCommit: async (id) => {
+      assertHostBotCanonicalReplacementIdleSync(id);
+    },
+    assertIdlePreSendSync: assertHostBotCanonicalReplacementIdleSync,
+    onReplaced: (id) => {
+      inputQueue.invalidateCanonicalSessionInput(id);
+    },
+  },
+);
 configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   acquireSessionLock: acquireSendToSessionLock,
   cancelRecovery: () => {},

@@ -7,6 +7,7 @@ import { createSessionExecutionResolver } from '../../../maker-ipc/sessionExecut
 import { setSessionOpeningModelAdmission } from '../../sessionOpening';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import type { DbTransport } from '../../client/DbTransport';
+import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../client/DbTransport';
 import { getSelectedNewMakerRoute, setNewMakerDraftCache } from '../../../maker-host/newMakerDefaultsCache';
 import { setModelVisibilityMirror } from '../../../maker-host/model-visibility-mirror';
 import { setMainLocale } from '../../../i18n.desktop';
@@ -99,7 +100,7 @@ const h = await vi.hoisted(async () => {
   dbReady: true,
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as Database.Database | null,
-  tx: null as null | ((name: string, args: unknown) => Promise<unknown>),
+  tx: null as null | ((name: string, args: unknown, options?: unknown, preSend?: () => void) => Promise<unknown>),
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   nextSession: 0,
   worktrees: [] as Array<{
@@ -172,7 +173,7 @@ vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: (() => {
     let current: { key: string; userId: string; client: {
       readonly drizzle: typeof h.db;
-      tx: (name: string, args: unknown) => Promise<unknown>;
+      tx: (name: string, args: unknown, options?: unknown, preSend?: () => void) => Promise<unknown>;
       query: (sql: string, params: unknown[]) => Promise<unknown[]>;
     } } | null = null;
     return () => {
@@ -181,7 +182,7 @@ vi.mock('../../client/current', () => ({
         userId: h.ownerScopeKey.replace(/:\d+$/, ''),
         client: {
           get drizzle() { return h.db; },
-          tx: (name, args) => h.tx!(name, args),
+          tx: (name, args, options, preSend) => h.tx!(name, args, options, preSend),
           query: async (sql, params) => h.sqlite!.prepare(sql).all(...params),
         },
       };
@@ -304,7 +305,12 @@ import {
 } from '../../../maker-ipc/botProfileRuntime';
 import { botRuntimeRefreshNeedsReplacement } from '../../../maker-ipc/botCompactRuntimeRefresh';
 import { createBotDirectMessageService } from '../../../maker-ipc/botDirectMessageService';
-import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator';
+import {
+  configureBotCanonicalReplacementCoordinator,
+  isBotCanonicalReplacementInProgress,
+} from '../../../maker-ipc/botCanonicalReplacementCoordinator';
+import { createBotCanonicalSessionCore } from '../botCanonicalSessionCore';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../../scheduler-host/replyOrigin';
 import type { MakerSessionCreateOpts } from '../../../maker-ipc/sessionRequest';
 import { readRemoteBotSessionAccess } from '../botRemoteSessionAccess';
 import { assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush } from '../../../device-link/remoteBotSessionBoundary';
@@ -543,7 +549,10 @@ function createDb(filename = ':memory:'): void {
     },
   });
   h.db = rawDb;
-  h.tx = async (name, args) => runWorkerTx(sqlite, { name: name as never, args } as never);
+  h.tx = async (name, args, _options, preSend) => {
+    preSend?.();
+    return runWorkerTx(sqlite, { name: name as never, args } as never);
+  };
 }
 
 async function invoke(channel: string, body: unknown): Promise<any> {
@@ -6710,4 +6719,302 @@ describe('Bot capability Skill catalog', () => {
       }
     },
   );
+});
+
+describe('Bot canonical rotation safety guards and reply origin reconciliation', () => {
+  function createReplyOriginStore() {
+    const records = new Map<string, string>();
+    const store = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {},
+      async read(id: string) {
+        return records.get(id) ?? null;
+      },
+      async write(id: string, value: string) {
+        records.set(id, value);
+      },
+    }));
+    return { store, records };
+  }
+
+  function createCoreForRotation(
+    scheduleReplyOrigins?: ScheduleReplyOrigins,
+    hooks?: { onChanged?: () => void },
+  ) {
+    return createBotCanonicalSessionCore({
+      captureOwner: () => ({
+        client: currentDb.getDbClient(),
+        userDataDir: h.userDataDir,
+        assertCurrent() {},
+      }),
+      readPrimaryRoute: async () => ({
+        harness: 'pi',
+        providerId: 'xd',
+        model: 'z-ai/glm-5.3-flash',
+        effort: 'high',
+        fastMode: false,
+      }),
+      reconcileProfileFolder: async () => null,
+      closeSession: async () => undefined,
+      onChanged: () => hooks?.onChanged?.(),
+      warn: () => undefined,
+      onCanonicalRotated: async () => undefined,
+      scheduleReplyOrigins,
+    });
+  }
+
+  it('re-checks idle state before commit and synchronously in preSend to block lock-bypass races', async () => {
+    const first = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1',
+      expectedCanonicalSessionId: null,
+      expectedProfileVersion: 1,
+    });
+    const oldId = first.canonicalSessionId as string;
+    const core = createCoreForRotation();
+
+    let busyAtBeforeCommit = false;
+    let busyAtPreSend = false;
+    configureBotCanonicalReplacementCoordinator(
+      async (_sessionId, operation) => operation(),
+      {
+        assertIdleBeforeCommit: async () => {
+          if (busyAtBeforeCommit) {
+            throw Object.assign(new Error('busy before commit'), { code: 'SESSION_RUNNING' });
+          }
+        },
+        assertIdlePreSendSync: () => {
+          if (busyAtPreSend) {
+            throw Object.assign(new Error('busy at preSend'), { code: 'SESSION_RUNNING' });
+          }
+        },
+      },
+    );
+
+    busyAtBeforeCommit = true;
+    await expect(
+      core({
+        botId: 'bot-1',
+        expectedCanonicalSessionId: oldId,
+        expectedProfileVersion: 1,
+        allowRotateActive: true,
+      }),
+    ).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(h.sqlite!.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(oldId);
+
+    busyAtBeforeCommit = false;
+    busyAtPreSend = true;
+    await expect(
+      core({
+        botId: 'bot-1',
+        expectedCanonicalSessionId: oldId,
+        expectedProfileVersion: 1,
+        allowRotateActive: true,
+      }),
+    ).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(h.sqlite!.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(oldId);
+    expect(isBotCanonicalReplacementInProgress(oldId)).toBe(false);
+
+    const coordinatorSpy = vi.fn(async (_sessionId: string, operation: () => Promise<unknown>) => operation());
+    configureBotCanonicalReplacementCoordinator(coordinatorSpy as never, {
+      assertIdleBeforeCommit: async () => {
+        throw Object.assign(new Error('legacy welcome queued'), { code: 'SESSION_RUNNING' });
+      },
+      assertIdlePreSendSync: () => {
+        throw Object.assign(new Error('legacy welcome queued'), { code: 'SESSION_RUNNING' });
+      },
+    });
+    const resolvedExisting = await core({
+      botId: 'bot-1',
+      expectedCanonicalSessionId: oldId,
+      expectedProfileVersion: 1,
+    });
+    expect(resolvedExisting.created).toBe(false);
+    expect(resolvedExisting.canonicalSessionId).toBe(oldId);
+    expect(coordinatorSpy).not.toHaveBeenCalled();
+
+    const lifecycleOrder: string[] = [];
+    let fencedAtChanged = false;
+    const replacedIds: string[] = [];
+    let fencedAtReplaced = false;
+    const lifecycleCore = createCoreForRotation(undefined, {
+      onChanged: () => {
+        lifecycleOrder.push('onChanged');
+        fencedAtChanged = isBotCanonicalReplacementInProgress(oldId);
+      },
+    });
+    configureBotCanonicalReplacementCoordinator(async (_sessionId, operation) => operation(), {
+      onReplaced: (sessionId) => {
+        lifecycleOrder.push('onReplaced');
+        replacedIds.push(sessionId);
+        fencedAtReplaced = isBotCanonicalReplacementInProgress(sessionId);
+      },
+    });
+    let fencedDuringTx = false;
+    const baseTx = h.tx!;
+    h.tx = async (name, args, options, preSend) => {
+      if (name === 'bots.replaceCanonicalSession') {
+        fencedDuringTx = isBotCanonicalReplacementInProgress(oldId);
+      }
+      return baseTx(name, args, options, preSend);
+    };
+    try {
+      const rotated = await lifecycleCore({
+        botId: 'bot-1',
+        expectedCanonicalSessionId: oldId,
+        expectedProfileVersion: 1,
+        allowRotateActive: true,
+      });
+      expect(rotated.created).toBe(true);
+      expect(fencedDuringTx).toBe(true);
+      expect(fencedAtChanged).toBe(true);
+      expect(lifecycleOrder).toEqual(['onChanged', 'onReplaced']);
+      expect(replacedIds).toEqual([oldId]);
+      expect(fencedAtReplaced).toBe(true);
+      expect(isBotCanonicalReplacementInProgress(oldId)).toBe(false);
+    } finally {
+      h.tx = baseTx;
+    }
+  });
+
+  it('prepares, commits, rolls back, and postpones schedule reply origins end to end during rotation', async () => {
+    h.sqlite!.exec(`
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT 's',
+        prompt TEXT NOT NULL DEFAULT 'p',
+        job_type TEXT NOT NULL DEFAULT 'prompt',
+        execution_mode TEXT NOT NULL DEFAULT 'agent',
+        legacy_session_fallback INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL DEFAULT 'cron',
+        cron_expr TEXT NOT NULL DEFAULT '* * * * *',
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        recurring INTEGER NOT NULL DEFAULT 1,
+        manual INTEGER NOT NULL DEFAULT 0,
+        agent_kind TEXT NOT NULL DEFAULT 'pi',
+        fast_mode INTEGER NOT NULL DEFAULT 0,
+        workspace_kind TEXT NOT NULL DEFAULT 'dialogue',
+        use_worktree INTEGER NOT NULL DEFAULT 0,
+        target_session_id TEXT,
+        persistent_session INTEGER NOT NULL DEFAULT 0,
+        silent_when_idle INTEGER NOT NULL DEFAULT 0,
+        skip_log_session_id TEXT,
+        notify_desktop INTEGER NOT NULL DEFAULT 1,
+        notify_feishu INTEGER NOT NULL DEFAULT 0,
+        notify_wecom_group INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL DEFAULT 1,
+        schedule_revision INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+
+    const first = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1',
+      expectedCanonicalSessionId: null,
+      expectedProfileVersion: 1,
+    });
+    const oldId = first.canonicalSessionId as string;
+    h.sqlite!.prepare(
+      "INSERT INTO schedules (id, target_session_id, status) VALUES ('sched-active', ?, 'active'), ('sched-paused', ?, 'paused')",
+    ).run(oldId, oldId);
+
+    const { store, records } = createReplyOriginStore();
+    await withScheduleReplyOrigin(
+      { targetSessionId: oldId, request: { sessionId: oldId, clientId: 'feishu-msg-1' } },
+      async () => {
+        await (await store.prepare('sched-active', oldId))();
+      },
+    );
+    await withScheduleReplyOrigin(
+      { targetSessionId: oldId, request: { sessionId: oldId, clientId: 'feishu-msg-2' } },
+      async () => {
+        await store.prepare('sched-paused', oldId);
+      },
+    );
+
+    const core = createCoreForRotation(store);
+    await expect(
+      core({
+        botId: 'bot-1',
+        expectedCanonicalSessionId: oldId,
+        expectedProfileVersion: 1,
+        allowRotateActive: true,
+      }),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(JSON.parse(records.get('sched-active')!).pendingRotation).toBeUndefined();
+    expect(h.sqlite!.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(oldId);
+
+    await withScheduleReplyOrigin(
+      { targetSessionId: oldId, request: { sessionId: oldId, clientId: 'feishu-msg-2' } },
+      async () => {
+        await (await store.prepare('sched-paused', oldId))();
+      },
+    );
+
+    configureBotCanonicalReplacementCoordinator(
+      async (_sessionId, operation) => operation(),
+      {
+        assertIdlePreSendSync: () => {
+          throw Object.assign(new Error('busy right before tx'), { code: 'SESSION_RUNNING' });
+        },
+      },
+    );
+    await expect(
+      core({
+        botId: 'bot-1',
+        expectedCanonicalSessionId: oldId,
+        expectedProfileVersion: 1,
+        allowRotateActive: true,
+      }),
+    ).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(JSON.parse(records.get('sched-active')!).pendingRotation).toBeUndefined();
+    expect(JSON.parse(records.get('sched-paused')!).pendingRotation).toBeUndefined();
+    expect(await store.read('sched-active', oldId)).toEqual({ sessionId: oldId, clientId: 'feishu-msg-1' });
+
+    const unknownReplacedIds: string[] = [];
+    configureBotCanonicalReplacementCoordinator(async (_sessionId, operation) => operation(), {
+      onReplaced: (sessionId) => {
+        unknownReplacedIds.push(sessionId);
+      },
+    });
+    const originalTx = h.tx!;
+    let unknownNextId = '';
+    h.tx = async (name, args, options, preSend) => {
+      if (name === 'bots.replaceCanonicalSession') {
+        const result = await originalTx(name, args, options, preSend) as { canonicalSessionId: string };
+        unknownNextId = result.canonicalSessionId;
+        throw Object.assign(new Error('db transport outcome unknown'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+      }
+      return originalTx(name, args, options, preSend);
+    };
+    try {
+      await expect(
+        core({
+          botId: 'bot-1',
+          expectedCanonicalSessionId: oldId,
+          expectedProfileVersion: 1,
+          allowRotateActive: true,
+        }),
+      ).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    } finally {
+      h.tx = originalTx;
+    }
+    expect(unknownReplacedIds).toEqual([oldId]);
+    expect(unknownNextId).toBeTruthy();
+    expect(await store.read('sched-active', unknownNextId)).toEqual({ sessionId: unknownNextId, clientId: 'feishu-msg-1' });
+    expect(await store.read('sched-paused', unknownNextId)).toEqual({ sessionId: unknownNextId, clientId: 'feishu-msg-2' });
+
+    const rotated = await core({
+      botId: 'bot-1',
+      expectedCanonicalSessionId: unknownNextId,
+      expectedProfileVersion: 1,
+      allowRotateActive: true,
+    });
+    expect(rotated.created).toBe(true);
+    const nextId = rotated.canonicalSessionId;
+    expect(nextId).not.toBe(unknownNextId);
+    expect(await store.read('sched-active', nextId)).toEqual({ sessionId: nextId, clientId: 'feishu-msg-1' });
+    expect(await store.read('sched-paused', nextId)).toEqual({ sessionId: nextId, clientId: 'feishu-msg-2' });
+    expect(JSON.parse(records.get('sched-active')!).pendingRotation).toBeUndefined();
+    await expect(store.read('sched-active', unknownNextId)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
 });
