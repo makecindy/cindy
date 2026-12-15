@@ -24760,6 +24760,7 @@
         },
         "blank": "Equipa vazia",
         "modified": "Por guardar",
+        "adjustedForThisRun": "Só desta vez",
         "restore": "Restaurar a equipa guardada",
         "removeConfirmTitle": "Remover a equipa guardada?",
         "removeConfirmBody": "A equipa «{{name}}» será removida das equipas guardadas. As equipas e os membros já criados não serão afetados.",

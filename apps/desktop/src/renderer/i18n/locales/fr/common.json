@@ -24760,6 +24760,7 @@
         },
         "blank": "Équipe vide",
         "modified": "Non enregistré",
+        "adjustedForThisRun": "Cette fois seulement",
         "restore": "Restaurer l’équipe enregistrée",
         "removeConfirmTitle": "Retirer l’équipe enregistrée ?",
         "removeConfirmBody": "« {{name}} » sera retirée des équipes enregistrées. Les équipes et les membres déjà créés ne seront pas affectés.",

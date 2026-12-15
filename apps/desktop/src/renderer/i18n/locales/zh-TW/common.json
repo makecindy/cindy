@@ -24339,6 +24339,7 @@
         },
         "blank": "空白團隊",
         "modified": "變更未儲存",
+        "adjustedForThisRun": "僅本次調整",
         "restore": "還原為已儲存的團隊",
         "removeConfirmTitle": "移除常用團隊？",
         "removeConfirmBody": "「{{name}}」會從常用團隊中移除，已建立的團隊與成員不受影響。",
