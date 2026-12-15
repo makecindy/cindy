@@ -174,6 +174,14 @@ const SNAPSHOT_REUSE_MS = 30_000;
 const SUMMARY_REUSE_MS = 60_000;
 const SUMMARY_CONCURRENCY = 8;
 const DETACHED_ROOM_WRITE_CONCURRENCY = 4;
+const LIST_CLEANUP_WARN_INTERVAL_MS = 60_000;
+function listedCleanupErrorCode(error: unknown): string | undefined {
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  const { code } = chatErrorDiagnostic(error);
+  if ((error as { name?: unknown } | null)?.name === 'AbortError'
+    || ['ABORT_ERR', 'OWNER_CHANGED', 'ROOM_ACCESS_REVOKED', 'ENOENT'].includes(code)) return;
+  return ['EACCES', 'EPERM', 'EIO', 'EROFS', 'ENOSPC', 'EMFILE', 'ENFILE'].includes(code) ? code : 'UNKNOWN';
+}
 export const REACTION_REVISION_MESSAGE_LIMIT = 500;
 let reactionRevisionSequence = 0;
 export function isRetiredGroupWelcomeInput(item: { clientId: string; retrySourceClientId?: string; persistedContent: string }): boolean {
@@ -682,6 +690,7 @@ function createChatServer(
   }
   const pendingRoomLists = new Set<Set<string>>();
   const listedCleanups = new Map<string, { actor: string; reason: 'left' | 'dissolved' }>();
+  const nextListedCleanupWarning = new Map<string, number>();
   const cleanupWrites = Array.from({ length: DETACHED_ROOM_WRITE_CONCURRENCY }, () => Promise.resolve());
   function runCleanupWrite(valid: () => boolean, write: () => Promise<void> | undefined): Promise<void> {
     const previous = cleanupWrites.shift()!;
@@ -696,9 +705,16 @@ function createChatServer(
     const ticket = { actor: selfId, reason };
     listedCleanups.set(roomId, ticket);
     const currentCleanup = () => listedCleanups.get(roomId) === ticket;
-    void cleanupDetachedRoom(roomId, reason, currentCleanup).finally(() => {
+    void cleanupDetachedRoom(roomId, reason, currentCleanup).catch(error => {
+      if (!currentCleanup() || !current() || selfId !== ticket.actor || !canWriteRoom(roomId)) return;
+      const code = listedCleanupErrorCode(error);
+      const now = Date.now();
+      if (!code || now < (nextListedCleanupWarning.get(code) ?? 0)) return;
+      nextListedCleanupWarning.set(code, now + LIST_CLEANUP_WARN_INTERVAL_MS);
+      deps.log?.warn('Chat group cleanup failed', { phase: 'list', code });
+    }).finally(() => {
       if (currentCleanup()) listedCleanups.delete(roomId);
-    }).catch(() => undefined);
+    });
   }
   let reconcileInFlight: Promise<void> | null = null;
   function noteRoomTouched(roomId: string) {

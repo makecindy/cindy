@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[] }));
+const fixture = vi.hoisted(() => ({ download: vi.fn(), forgetRoom: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[] }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: fixture.download }) }));
@@ -8,7 +8,7 @@ vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ 
 vi.mock('../chatInviteShares.js', () => ({ chatInviteShareBase: () => 'https://share.example',
   createChatInviteShare: async () => 'https://share.example/chat-invite/test', notifyChatInviteRevoked: vi.fn(), resolveChatInviteShare: vi.fn() }));
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => false, read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
-vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
+vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: fixture.forgetRoom }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -589,6 +589,40 @@ describe('Chat Server membership notices', () => {
     expect(await listing).toMatchObject({ ok: true, groups: [] });
     await vi.advanceTimersByTimeAsync(0);
     expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
+  it('throttles safe diagnostics for listed cleanup failures without blocking later cleanup', async () => {
+    service.dispose();
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, ...args) =>
+      route === '/conversations?limit=100' ? { body: [] } : previous(route, ...args));
+    const warn = vi.fn();
+    const archiveGroupLanes = vi.fn(async () => {});
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => [roomId], archiveGroupLanes, log: { warn },
+    } as unknown as BotGroupChatServiceDeps);
+    const refreshWithFailure = async (error: unknown) => {
+      fixture.forgetRoom.mockImplementationOnce(() => { throw error; });
+      expect(await service.listGroups()).toEqual({ ok: true, groups: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await refreshWithFailure(new DOMException('cancelled', 'AbortError'));
+    await refreshWithFailure(new Error('OWNER_CHANGED'));
+    expect(warn).not.toHaveBeenCalled();
+    const invalid = new SyntaxError('private message content');
+    await refreshWithFailure(invalid);
+    await refreshWithFailure(invalid);
+    await refreshWithFailure(Object.assign(new Error('private journal path'), { code: 'EACCES' }));
+    await refreshWithFailure(new Error('PRIVATE_MESSAGE'));
+    expect(warn.mock.calls).toEqual(['INVALID_JSON', 'EACCES', 'UNKNOWN'].map(code =>
+      ['Chat group cleanup failed', { phase: 'list', code }]));
+    vi.setSystemTime(Date.now() + 60_000);
+    await refreshWithFailure(invalid);
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(archiveGroupLanes).not.toHaveBeenCalled();
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archiveGroupLanes).toHaveBeenCalledWith(roomId, expect.any(Function));
   });
 
   it.each([true, false])('bounds cleanup across successive dissolved group lists and respects owner changes (current=%s)', async stillCurrent => {
