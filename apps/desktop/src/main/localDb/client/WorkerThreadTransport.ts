@@ -113,6 +113,14 @@ function scanQuotedIdentifier(sql: string, start: number, close: string): number
   return sql.length;
 }
 
+const SQL_NUMERIC_LITERAL_RE = /(?:0[xX][0-9A-Fa-f_]*|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)[A-Za-z0-9_$]*/y;
+
+function scanNumericLiteral(sql: string, start: number): number {
+  SQL_NUMERIC_LITERAL_RE.lastIndex = start;
+  const match = SQL_NUMERIC_LITERAL_RE.exec(sql);
+  return match ? start + match[0].length : start + 1;
+}
+
 function maskSqlLiteralsAndComments(sql: string): string {
   let out = '';
   let i = 0;
@@ -134,6 +142,9 @@ function maskSqlLiteralsAndComments(sql: string): string {
       const end = scanQuotedIdentifier(sql, i, ch === '[' ? ']' : ch);
       out += sql.slice(i, end);
       i = end;
+    } else if (ch === '.' && /\d/.test(next ?? '') && !/[A-Za-z0-9_$"`\]]/.test(sql[i - 1] ?? '')) {
+      i = scanNumericLiteral(sql, i);
+      out += '?';
     } else if (/[A-Za-z0-9_$]/.test(ch)) {
       let end = i + 1;
       while (end < sql.length && /[A-Za-z0-9_$]/.test(sql[end]!)) end += 1;
@@ -141,13 +152,8 @@ function maskSqlLiteralsAndComments(sql: string): string {
       if (/^[xX]$/.test(word) && sql[end] === "'") {
         i = scanQuotedLiteral(sql, end);
         out += '?';
-      } else if (/^\d+$/.test(word)) {
-        let numberEnd = end;
-        if (sql[numberEnd] === '.' && /\d/.test(sql[numberEnd + 1] ?? '')) {
-          numberEnd += 1;
-          while (numberEnd < sql.length && /\d/.test(sql[numberEnd]!)) numberEnd += 1;
-        }
-        i = numberEnd;
+      } else if (/^\d/.test(word)) {
+        i = scanNumericLiteral(sql, i);
         out += '?';
       } else {
         out += word;

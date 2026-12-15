@@ -927,6 +927,13 @@ describe('WorkerThreadTransport', () => {
       'SELECT ? , "col--x" FROM t WHERE n = ?',
     );
 
+    expect(sanitizeSqlFingerprint('SELECT 0x123456789ABCDEF, 123456789e0, 1.5E+3, .25, 1_000, 5. FROM t1 WHERE col_2 = 0Xff')).toBe(
+      'SELECT ?, ... FROM t1 WHERE col_2 = ?',
+    );
+    expect(sanitizeSqlFingerprint('SELECT t.col1, a.b2 FROM t WHERE x BETWEEN -1e-5 AND +.5')).toBe(
+      'SELECT t.col1, a.b2 FROM t WHERE x BETWEEN -? AND +?',
+    );
+
     const longSql = `SELECT ${Array.from({ length: 40 }, (_, i) => `column_name_${i}`).join(', ')} FROM messages`;
     const fingerprint = sanitizeSqlFingerprint(longSql)!;
     expect(fingerprint.length).toBeLessThanOrEqual(240);
