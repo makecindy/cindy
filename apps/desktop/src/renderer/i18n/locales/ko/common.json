@@ -20927,6 +20927,13 @@
           "system": "상태"
         }
       },
+      "hiddenProjects": {
+        "title": "숨긴 프로젝트",
+        "restore": "복원",
+        "restoreLabel": "“{{name}}” 복원",
+        "restoreFailed": "프로젝트를 복원하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "restored": "“{{name}}” 복원됨"
+      },
       "projectAction": {
         "menu": "{{name}} 프로젝트 메뉴",
         "previewFailed": "이 프로젝트의 작업을 불러오지 못했습니다. 다시 시도하세요.",
@@ -20936,7 +20943,7 @@
         "unpin": "프로젝트 고정 해제",
         "hideProject": "프로젝트 숨기기",
         "hideProjectTitle": "프로젝트 목록에서 {{name}}을(를) 숨길까요?",
-        "hideProjectDescription": "{{path}}의 파일과 작업 기록은 유지됩니다. 보관된 작업을 포함한 이전 작업은 검색에서 열 수 있습니다.",
+        "hideProjectDescription": "{{path}}의 파일과 작업 기록은 유지됩니다. 보관된 작업을 포함한 이전 작업은 검색에서 열 수 있습니다. 프로젝트 목록 아래의 “숨긴 프로젝트”에서 언제든 복원할 수 있습니다.",
         "hideProjectFailed": "프로젝트를 숨길 수 없습니다.",
         "removeFromSidebar": "Cindy에서 프로젝트 제거…",
         "removeFromSidebarConfirmTitle": "Cindy에서 {{name}} 프로젝트를 제거할까요?",

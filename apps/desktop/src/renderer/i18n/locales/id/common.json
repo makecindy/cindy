@@ -21020,6 +21020,13 @@
           "system": "Status"
         }
       },
+      "hiddenProjects": {
+        "title": "Proyek tersembunyi",
+        "restore": "Pulihkan",
+        "restoreLabel": "Pulihkan “{{name}}”",
+        "restoreFailed": "Proyek gagal dipulihkan. Coba lagi nanti.",
+        "restored": "“{{name}}” dipulihkan"
+      },
       "projectAction": {
         "menu": "Menu proyek '{{name}}'",
         "previewFailed": "Tidak dapat membaca tugas proyek ini. Coba lagi.",
@@ -21029,7 +21036,7 @@
         "unpin": "Batalkan sematan proyek",
         "hideProject": "Sembunyikan proyek",
         "hideProjectTitle": "Sembunyikan {{name}} dari daftar proyek?",
-        "hideProjectDescription": "File di {{path}} dan riwayat tugas tetap tersimpan. Gunakan pencarian untuk membuka tugas sebelumnya, termasuk yang diarsipkan.",
+        "hideProjectDescription": "File di {{path}} dan riwayat tugas tetap tersimpan. Gunakan pencarian untuk membuka tugas sebelumnya, termasuk yang diarsipkan. Pulihkan kapan saja lewat “Proyek tersembunyi” di bagian bawah daftar proyek.",
         "hideProjectFailed": "Proyek tidak dapat disembunyikan.",
         "removeFromSidebar": "Hapus proyek dari sidebar",
         "removeFromSidebarConfirmTitle": "Hapus “{{name}}”?",

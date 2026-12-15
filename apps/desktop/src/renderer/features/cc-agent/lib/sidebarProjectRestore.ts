@@ -1,6 +1,6 @@
 import type { Session } from '@/lib/ccAgent.types';
 
-import { projectKeyComparisonKey } from '../../../../shared/projectKeys';
+import { projectKeyComparisonKey, type ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { sessionActivityMs } from './dateSessionGrouping';
 import {
   filterPersistentLocalProjectsByLastActivity,
@@ -144,6 +144,30 @@ export async function restoreHiddenProjectIfPresent({
 
   ensureProjectIncluded(currentProjectKey);
   return true;
+}
+
+interface RestoreHiddenProjectFromSidebarOptions {
+  projectKey: string;
+  hiddenProjectKeys: ReadonlySet<string>;
+  setProjectHidden: (projectKey: string, hidden: boolean) => Promise<boolean>;
+  ensureProjectIncluded: (projectKey: string) => void;
+  expandProject: (projectKey: string) => void;
+  localPlatform: ProjectKeyComparisonScope;
+}
+
+export async function restoreHiddenProjectFromSidebar({
+  projectKey,
+  hiddenProjectKeys,
+  setProjectHidden,
+  ensureProjectIncluded,
+  expandProject,
+  localPlatform,
+}: RestoreHiddenProjectFromSidebarOptions): Promise<boolean> {
+  const wasHidden = isProjectHidden(projectKey, hiddenProjectKeys, localPlatform);
+  await setProjectHidden(projectKey, false);
+  ensureProjectIncluded(projectKey);
+  expandProject(projectKey);
+  return wasHidden;
 }
 
 interface RestoreSelectedHiddenProjectOptions {

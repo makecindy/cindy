@@ -20927,6 +20927,13 @@
           "system": "狀"
         }
       },
+      "hiddenProjects": {
+        "title": "已隱之項目",
+        "restore": "復顯",
+        "restoreLabel": "復顯「{{name}}」",
+        "restoreFailed": "未能復顯此項目，請稍後再試。",
+        "restored": "已復顯項目「{{name}}」"
+      },
       "projectAction": {
         "menu": "「{{name}}」專案之目",
         "previewFailed": "未能讀取此專案諸務，請再試。",
@@ -20936,7 +20943,7 @@
         "unpin": "解置頂此案",
         "hideProject": "隱專案",
         "hideProjectTitle": "自專案錄隱「{{name}}」乎？",
-        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。",
+        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。可於側欄之末「已隱之項目」隨時復顯。",
         "hideProjectFailed": "專案未能隱。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",

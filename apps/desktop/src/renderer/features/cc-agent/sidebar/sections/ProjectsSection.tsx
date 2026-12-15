@@ -67,6 +67,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import { ProjectNode } from './ProjectNode';
+import { HiddenProjectsSection } from './HiddenProjectsSection';
 import { UnclassifiedSection } from './UnclassifiedSection';
 import { getSessionListCollapseView } from '../../lib/sessionListCollapse';
 import {
@@ -207,6 +208,9 @@ export interface ProjectsSectionProps {
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
   inboxHealthAlertsDefaultExpanded?: boolean;
   projects: ProjectNodeData[];
+  hiddenProjects?: readonly ProjectNodeData[];
+  restoringHiddenProjectKey?: string | null;
+  onRestoreHiddenProject?: (project: ProjectNodeData) => void;
   dialogues: Session[];
   dialogueActionSessions?: readonly Session[];
   allKnownProjects: ProjectNodeData[];
@@ -266,6 +270,9 @@ export function ProjectsSection({
   onDismissInboxHealthAlert,
   inboxHealthAlertsDefaultExpanded,
   projects,
+  hiddenProjects = [],
+  restoringHiddenProjectKey = null,
+  onRestoreHiddenProject,
   dialogues,
   dialogueActionSessions = dialogues,
   allKnownProjects,
@@ -1529,6 +1536,13 @@ export function ProjectsSection({
             <ShowAllEntriesButton count={projectsTotal} onClick={() => setShowAllProjects(true)} />
           )}
         </div>
+      ) : null}
+      {taskListMode === 'tasks' && onRestoreHiddenProject ? (
+        <HiddenProjectsSection
+          projects={hiddenProjects}
+          restoringProjectKey={restoringHiddenProjectKey}
+          onRestore={onRestoreHiddenProject}
+        />
       ) : null}
       {taskListMode === 'inbox' && visibleProjectImports.length > 0 && (
         <div className="px-3 pt-1 pb-1">

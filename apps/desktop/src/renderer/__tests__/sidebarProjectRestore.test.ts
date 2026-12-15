@@ -4,6 +4,7 @@ import {
   collectRestorableProjectKeys,
   registerSidebarProjectRestoreHandler,
   requestSidebarProjectRestore,
+  restoreHiddenProjectFromSidebar,
   restoreHiddenProjectIfPresent,
   restoreSelectedHiddenProject,
 } from '@/features/cc-agent/lib/sidebarProjectRestore';
@@ -456,6 +457,86 @@ describe('restoreSelectedHiddenProject', () => {
     ).resolves.toBe(true);
 
     expect(ensureProjectIncluded).toHaveBeenCalledWith(PROJECT_KEY);
+  });
+});
+
+describe('restoreHiddenProjectFromSidebar', () => {
+  it('clears the hidden marker, admits the project to the filter, and expands it', async () => {
+    const order: string[] = [];
+    const setProjectHidden = vi.fn(async () => {
+      order.push('hidden');
+      return true;
+    });
+    const ensureProjectIncluded = vi.fn(() => order.push('included'));
+    const expandProject = vi.fn(() => order.push('expanded'));
+
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden,
+        ensureProjectIncluded,
+        expandProject,
+        localPlatform: 'linux',
+      }),
+    ).resolves.toBe(true);
+
+    expect(setProjectHidden).toHaveBeenCalledWith(PROJECT_KEY, false);
+    expect(ensureProjectIncluded).toHaveBeenCalledWith(PROJECT_KEY);
+    expect(expandProject).toHaveBeenCalledWith(PROJECT_KEY);
+    expect(order).toEqual(['hidden', 'included', 'expanded']);
+  });
+
+  it('reports an already-visible project yet still makes it reachable', async () => {
+    const setProjectHidden = vi.fn().mockResolvedValue(false);
+    const ensureProjectIncluded = vi.fn();
+    const expandProject = vi.fn();
+
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set(),
+        setProjectHidden,
+        ensureProjectIncluded,
+        expandProject,
+        localPlatform: 'linux',
+      }),
+    ).resolves.toBe(false);
+
+    expect(ensureProjectIncluded).toHaveBeenCalledWith(PROJECT_KEY);
+    expect(expandProject).toHaveBeenCalledWith(PROJECT_KEY);
+  });
+
+  it('surfaces the hidden write failure instead of silently expanding the project', async () => {
+    const ensureProjectIncluded = vi.fn();
+    const expandProject = vi.fn();
+
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden: vi.fn().mockRejectedValue(new Error('ipc failed')),
+        ensureProjectIncluded,
+        expandProject,
+        localPlatform: 'linux',
+      }),
+    ).rejects.toThrow('ipc failed');
+
+    expect(ensureProjectIncluded).not.toHaveBeenCalled();
+    expect(expandProject).not.toHaveBeenCalled();
+  });
+
+  it('resolves Windows path casing when the hidden marker differs from the catalogue key', async () => {
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: 'local:c:/workspace/cindy',
+        hiddenProjectKeys: new Set(['local:C:/Workspace/Cindy']),
+        setProjectHidden: vi.fn().mockResolvedValue(true),
+        ensureProjectIncluded: vi.fn(),
+        expandProject: vi.fn(),
+        localPlatform: 'win32',
+      }),
+    ).resolves.toBe(true);
   });
 });
 

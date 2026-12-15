@@ -20927,6 +20927,13 @@
           "system": "状態"
         }
       },
+      "hiddenProjects": {
+        "title": "非表示のプロジェクト",
+        "restore": "復元",
+        "restoreLabel": "「{{name}}」を復元",
+        "restoreFailed": "プロジェクトを復元できませんでした。しばらくしてから再度お試しください。",
+        "restored": "「{{name}}」を復元しました"
+      },
       "projectAction": {
         "menu": "「{{name}}」のプロジェクトメニュー",
         "previewFailed": "このプロジェクトのタスクを読み込めませんでした。もう一度お試しください。",
@@ -20936,7 +20943,7 @@
         "unpin": "プロジェクトのピン留めを解除",
         "hideProject": "プロジェクトを非表示",
         "hideProjectTitle": "プロジェクト一覧で「{{name}}」を非表示にしますか？",
-        "hideProjectDescription": "{{path}} のファイルとタスク履歴は保持されます。アーカイブ済みのタスクも含め、過去のタスクは検索から開けます。",
+        "hideProjectDescription": "{{path}} のファイルとタスク履歴は保持されます。アーカイブ済みのタスクも含め、過去のタスクは検索から開けます。プロジェクトリスト下部の「非表示のプロジェクト」からいつでも復元できます。",
         "hideProjectFailed": "プロジェクトを非表示にできませんでした。",
         "removeFromSidebar": "Cindy からプロジェクトを削除…",
         "removeFromSidebarConfirmTitle": "Cindy から「{{name}}」を削除しますか？",

@@ -21266,6 +21266,13 @@
           "system": "État"
         }
       },
+      "hiddenProjects": {
+        "title": "Projets masqués",
+        "restore": "Restaurer",
+        "restoreLabel": "Restaurer « {{name}} »",
+        "restoreFailed": "Impossible de restaurer le projet. Réessayez plus tard.",
+        "restored": "« {{name}} » a été restauré"
+      },
       "projectAction": {
         "menu": "Menu du projet {{name}}",
         "previewFailed": "Impossible de charger les tâches de ce projet. Réessayez.",
@@ -21275,7 +21282,7 @@
         "unpin": "Désépingler le projet",
         "hideProject": "Masquer le projet",
         "hideProjectTitle": "Masquer {{name}} de la liste des projets ?",
-        "hideProjectDescription": "Les fichiers dans {{path}} et l’historique des tâches seront conservés. La recherche permet de rouvrir les tâches précédentes, y compris celles archivées.",
+        "hideProjectDescription": "Les fichiers dans {{path}} et l’historique des tâches seront conservés. La recherche permet de rouvrir les tâches précédentes, y compris celles archivées. Restaurable à tout moment depuis « Projets masqués », en bas de la liste des projets.",
         "hideProjectFailed": "Impossible de masquer le projet.",
         "removeFromSidebar": "Retirer le projet de Cindy…",
         "removeFromSidebarConfirmTitle": "Retirer {{name}} de Cindy ?",

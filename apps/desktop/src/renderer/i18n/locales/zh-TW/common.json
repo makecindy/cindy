@@ -20927,6 +20927,13 @@
           "system": "狀態"
         }
       },
+      "hiddenProjects": {
+        "title": "已隱藏的專案",
+        "restore": "還原",
+        "restoreLabel": "還原「{{name}}」",
+        "restoreFailed": "無法還原專案，請稍後再試。",
+        "restored": "已還原專案「{{name}}」"
+      },
       "projectAction": {
         "menu": "「{{name}}」專案選單",
         "previewFailed": "無法讀取這個專案的任務。請重試。",
@@ -20936,7 +20943,7 @@
         "unpin": "取消置頂專案",
         "hideProject": "隱藏專案",
         "hideProjectTitle": "從專案清單隱藏「{{name}}」？",
-        "hideProjectDescription": "{{path}} 中的檔案和任務紀錄都會保留。你可以在「搜尋」中開啟先前的任務，包括已歸檔的任務。",
+        "hideProjectDescription": "{{path}} 中的檔案和任務紀錄都會保留。你可以在「搜尋」中開啟先前的任務，包括已歸檔的任務。隨時可以在專案列表底部的「已隱藏的專案」中還原。",
         "hideProjectFailed": "無法隱藏專案。",
         "removeFromSidebar": "從 Cindy 移除專案…",
         "removeFromSidebarConfirmTitle": "從 Cindy 移除「{{name}}」？",

@@ -21038,6 +21038,13 @@
           "system": "Status"
         }
       },
+      "hiddenProjects": {
+        "title": "Ausgeblendete Projekte",
+        "restore": "Wiederherstellen",
+        "restoreLabel": "„{{name}}“ wiederherstellen",
+        "restoreFailed": "Das Projekt konnte nicht wiederhergestellt werden. Bitte später erneut versuchen.",
+        "restored": "„{{name}}“ wiederhergestellt"
+      },
       "projectAction": {
         "menu": "Projektmenü für {{name}}",
         "previewFailed": "Die Aufgaben dieses Projekts konnten nicht geladen werden. Versuche es erneut.",
@@ -21047,7 +21054,7 @@
         "unpin": "Projekt lösen",
         "hideProject": "Projekt ausblenden",
         "hideProjectTitle": "{{name}} in der Projektliste ausblenden?",
-        "hideProjectDescription": "Die Dateien in {{path}} und der Aufgabenverlauf bleiben erhalten. Über die Suche kannst du frühere Aufgaben öffnen, auch archivierte.",
+        "hideProjectDescription": "Die Dateien in {{path}} und der Aufgabenverlauf bleiben erhalten. Über die Suche kannst du frühere Aufgaben öffnen, auch archivierte. Wiederherstellen kannst du es jederzeit über „Ausgeblendete Projekte“ am Ende der Projektliste.",
         "hideProjectFailed": "Das Projekt konnte nicht ausgeblendet werden.",
         "removeFromSidebar": "Projekt aus Cindy entfernen…",
         "removeFromSidebarConfirmTitle": "{{name}} aus Cindy entfernen?",

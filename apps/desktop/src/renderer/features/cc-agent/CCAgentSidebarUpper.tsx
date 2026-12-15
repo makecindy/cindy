@@ -210,6 +210,7 @@ import {
 import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
+  hiddenSidebarProjects,
   isProjectHidden,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
@@ -218,6 +219,7 @@ import {
 } from './lib/sidebarProjectVisibility';
 import {
   registerSidebarProjectRestoreHandler,
+  restoreHiddenProjectFromSidebar,
   restoreSelectedHiddenProject,
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
@@ -1857,6 +1859,30 @@ function ExpandedView({
     () => visibleSidebarProjects(projectUniverse.projects, hiddenProjectKeys, projectKeyScope),
     [projectUniverse.projects, hiddenProjectKeys, projectKeyScope],
   );
+  const hiddenSidebarProjectNodes = useMemo(
+    () => hiddenSidebarProjects(projectUniverse.projects, hiddenProjectKeys, projectKeyScope),
+    [projectUniverse.projects, hiddenProjectKeys, projectKeyScope],
+  );
+  const [restoringHiddenProjectKey, setRestoringHiddenProjectKey] = useState<string | null>(null);
+  const handleRestoreHiddenProject = useStableCallback(async (project: ProjectNode) => {
+    setRestoringHiddenProjectKey(project.projectKey);
+    try {
+      await restoreHiddenProjectFromSidebar({
+        projectKey: project.projectKey,
+        hiddenProjectKeys,
+        setProjectHidden,
+        ensureProjectIncluded: filter.ensureProjectIncluded,
+        expandProject: collapse.expand,
+        localPlatform: projectKeyScope,
+      });
+      toast.success(t('ccAgent.sidebar.hiddenProjects.restored', { name: project.displayName }));
+    } catch (error) {
+      log.warn('restore hidden project failed', error);
+      toast.error(t('ccAgent.sidebar.hiddenProjects.restoreFailed'));
+    } finally {
+      setRestoringHiddenProjectKey(null);
+    }
+  });
 
   const { search, openSignal } = useConversationSearchContext();
   const teammateMatches = useTeammateSearchMatches(search.pinnedOnly ? '' : search.trimmed, search.lockedSessionGroupName);
@@ -4062,6 +4088,9 @@ function ExpandedView({
                   onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}
                   unclassified={visibleUnclassified}
                   projects={visibleProjectsWithVendor}
+                  hiddenProjects={hiddenSidebarProjectNodes}
+                  restoringHiddenProjectKey={restoringHiddenProjectKey}
+                  onRestoreHiddenProject={handleRestoreHiddenProject}
                   dialogues={visibleDialogues}
                   dialogueActionSessions={dialogueActionSessions}
                   allKnownProjects={visibleProjectUniverse}
