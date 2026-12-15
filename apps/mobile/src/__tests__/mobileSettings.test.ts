@@ -50,7 +50,11 @@ describe('mobile settings overview', () => {
     for (const category of ['notifications', 'appearance', 'voice', 'connection', 'about']) {
       expect(source).toContain(`{...categoryRow('${category}')}`);
     }
-    expect(source).toContain("if (split) setSelectedCategory(category);\n    else push(`/settings/${category}`);");
+    const openCategory = source.slice(source.indexOf('const openCategory ='), source.indexOf('const categoryRow ='));
+    expect(openCategory.replace(/\s+/g, ' ')).toContain(
+      "if (split) { setSelectedCategory(category); if (Platform.OS === 'android') setRetainCompactDetail(true); } " +
+      'else { push(`/settings/${category}`); }',
+    );
     const voice = readTextLf(resolve(process.cwd(), 'app/settings/voice.tsx'), 'utf8');
     expect(voice).toContain('<SettingsSubpage');
     expect(voice).not.toContain('<SafeAreaView');
@@ -275,7 +279,7 @@ describe('mobile settings overview', () => {
       dictionaryEffectIndex,
     );
 
-    expect(settings).toContain("push('/settings/voice')");
+    expect(settings).toContain("onPress={() => openCategory('voice')}");
     expect(voiceHub).toContain("router.push('/settings/voice-dictionary')");
     expect(settings).not.toContain('function VoiceDictionaryScreen');
     expect(source).toContain('testID="settings.voiceDictionary.screen"');
