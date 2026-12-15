@@ -125,6 +125,11 @@ export type RemoteInvoke = <T = unknown>(
   args?: unknown[],
 ) => Promise<T>;
 
+export interface MobileCapabilityReadOptions {
+  openLink(deviceId: string): Promise<unknown>;
+  retryTransient?: boolean;
+}
+
 export interface MobileMakerTransportDeps {
   deviceId: string;
   invoke: RemoteInvoke;
@@ -467,7 +472,7 @@ export interface MobileMakerTransport {
   }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   createSessionAndEnqueue?(request: CreateSessionAndEnqueueRequest): Promise<CreateSessionAndEnqueueResult>;
-  getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
+  getCapabilities(agentKind: MobileAgentKind, options?: MobileCapabilityReadOptions): Promise<unknown>;
   listAvailableAgents(): Promise<MobileAgentKind[]>;
   listPluginEngines(): Promise<MobilePluginEngine[]>;
   getPluginEngineUsage(key: string, sessionId?: string): Promise<GhostHarnessUsage | null>;
@@ -1238,9 +1243,14 @@ export function createMobileMakerTransport({
         firstMessage: expanded as unknown as Record<string, unknown>,
       }]);
     },
-    getCapabilities: (agentKind) => fetchAgentCapabilities(deviceId, agentKind, () => {
-      if (!isCurrent()) throw new Error("Capabilities read superseded");
-      return call("maker:get-capabilities", [agentKind]);
+    getCapabilities: (agentKind, options) => fetchAgentCapabilities(deviceId, agentKind, () => {
+      const read = async () => {
+        if (!isCurrent()) throw new Error("Capabilities read superseded");
+        if (options) await options.openLink(deviceId);
+        if (!isCurrent()) throw new Error("Capabilities read superseded");
+        return call("maker:get-capabilities", [agentKind]);
+      };
+      return options?.retryTransient ? withTransientRemoteRetry(read) : read();
     }),
     listAvailableAgents: () => call('maker:list-available-agents', []),
     listPluginEngines: () =>

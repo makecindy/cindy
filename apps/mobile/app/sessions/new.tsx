@@ -256,7 +256,6 @@ import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
   evictAgentCapabilitiesForDevice,
-  fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
@@ -1499,16 +1498,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
   const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
-    const targetDeviceId = selectedDeviceIdRef.current;
+    const targetDeviceId = selectedDeviceId;
     if (targetDeviceId) {
       const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
       const cached = getCachedAgentCapabilities(cacheKey);
       if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
       const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-      const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
-        await openLink(targetDeviceId);
-        return maker.getCapabilities(agent);
-      });
+      const raw = await maker.getCapabilities(agent, { openLink });
       const result = normalizeMobileAgentCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
       commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
@@ -1517,17 +1513,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
     if (!result) throw new Error('Capabilities unavailable');
     return result;
-  }, [maker, openLink]);
+  }, [maker, openLink, selectedDeviceId]);
   const loadCollabCapabilities = useCallback(async (agent: AgentKind) => {
     if (collabWorkerDeviceId) {
       const cacheKey = buildAgentCapabilitiesCacheKey(collabWorkerDeviceId, agent);
       const cached = getCachedAgentCapabilities(cacheKey);
       if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
       const generation = getAgentCapabilitiesGeneration(collabWorkerDeviceId);
-      const raw = await fetchAgentCapabilities(collabWorkerDeviceId, agent, async () => {
-        await openLink(collabWorkerDeviceId);
-        return collabForm.maker.getCapabilities(agent);
-      });
+      const raw = await collabForm.maker.getCapabilities(agent, { openLink });
       const result = normalizeMobileAgentCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
       commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw);
@@ -2545,10 +2538,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void fetchAgentCapabilities(selectedDeviceId, agentKind, () => withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      return maker.getCapabilities(agentKind);
-    }))
+    void maker.getCapabilities(agentKind, { openLink, retryTransient: true })
       .then((result) => {
         if (capabilitiesSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
