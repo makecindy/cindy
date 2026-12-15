@@ -94,7 +94,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
     setError(false);
     setActivityWindow(value);
     try {
-      localStorage.setItem(storageKey, value);
+      localStorage.setItem(storageKey, activityWindows.find(window => window === value) ?? '1');
     } catch {
     }
   };
