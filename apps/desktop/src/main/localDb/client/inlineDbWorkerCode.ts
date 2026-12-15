@@ -19,7 +19,7 @@ import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
-import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
@@ -119,6 +119,7 @@ const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
 const assertSessionDeleteTarget = ${assertSessionDeleteTarget.toString()};
 const SIDE_CHAT_CLOSE_TARGET_SQL = ${JSON.stringify(SIDE_CHAT_CLOSE_TARGET_SQL)};
 const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PROXY_SQL)};
+const ATTACHED_OWNED_REMOTE_WORKER_SQL = ${JSON.stringify(ATTACHED_OWNED_REMOTE_WORKER_SQL)};
 const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
@@ -207,6 +208,7 @@ function applyPragmas(nextDb) {
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
+  nextDb.pragma('analysis_limit = 1000');
 }
 
 function registerCjkSeg(nextDb) {
@@ -1395,7 +1397,8 @@ function sessionsSetStatus(readyDb, args) {
           code: 'PRECONDITION_FAILED',
         });
       }
-      if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) {
+      if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) {
         throw activeRemoteWorkerArchiveError(sessionId);
       }
       // Restoring history never makes it the live receiver again. Detach in
@@ -1472,7 +1475,8 @@ function sessionsSetTerminalStatus(readyDb, args) {
     }
     // Routine/channel lanes are listed with ordinary tasks and follow their lifecycle.
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
-    if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
+    if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);

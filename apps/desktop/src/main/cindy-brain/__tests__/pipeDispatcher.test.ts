@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { GhostPipeDispatcher, toolNotFoundMessage, type PipeDispatcherDeps } from '../pipeDispatcher';
+import { PluginHostToolPollGuard } from '../hostToolPollGuard.js';
 import { ghostInstallApprovalToken, type GhostPipeToolCall, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { findFeatureRetirement } from '../../../shared/featureRetirements';
@@ -1093,6 +1094,50 @@ describe('asynchronous sandbox delivery', () => {
     expect(accepted).toHaveBeenCalledTimes(1);
     expect(settled).toHaveBeenCalledExactlyOnceWith('succeeded');
     expect(h.dispatcher.pendingCount()).toBe(0);
+  });
+
+  it('paces idle history polls during page calls but exempts gestures and live agent calls', async () => {
+    let gesture = false;
+    let current = true;
+    const onInvalidated = vi.fn();
+    const { dispatcher } = makeHarness({
+      ownerScope: { capture: () => 'owner', isCurrent: () => current, isStable: () => current, onInvalidated },
+    });
+    const { isPluginPollForegroundActive } = createGhostProductionCallbacks<{ isPluginPollForegroundActive(id: string): boolean }>({
+      functions: ['isPluginPollForegroundActive'],
+    })({
+      getGhostPipeDispatcher: () => dispatcher,
+      errandSlotSingleton: { hasActiveUserGesture: () => gesture },
+    });
+    const guard = new PluginHostToolPollGuard({ isForegroundActive: isPluginPollForegroundActive });
+    const poll = () => guard.pace({
+      pluginId: 'art', server: 'cindy_helper', tool: 'list_sessions', argsJson: '{}', current: () => true,
+    });
+    const page = dispatcher.callGhostTool({ ...CALL, sessionId: 'page-session', agentCall: false });
+    const background = dispatcher.callGhostTool(CALL);
+    expect(dispatcher.hasPendingCallsFor('art')).toBe(true);
+    for (let i = 0; i < 5; i++) expect((await poll()).paced).toBe(false);
+    const sixth = poll();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(await sixth).toMatchObject({ paced: true, isIdlePoll: true });
+    gesture = true;
+    expect((await poll()).isIdlePoll).toBe(false);
+    gesture = false;
+    const controller = new AbortController();
+    const agent = dispatcher.callGhostTool({ ...CALL, agentCall: true, signal: controller.signal });
+    expect(dispatcher.hasPendingAgentCallsFor('art')).toBe(true);
+    expect((await poll()).isIdlePoll).toBe(false);
+    expect(dispatcher.hasPendingAgentCallsFor('other')).toBe(false);
+    current = false;
+    expect(dispatcher.hasPendingAgentCallsFor('art')).toBe(false);
+    expect(onInvalidated).not.toHaveBeenCalled();
+    current = true;
+    controller.abort();
+    expect(dispatcher.hasPendingAgentCallsFor('art')).toBe(false);
+    expect(dispatcher.hasPendingCallsFor('art')).toBe(true);
+    dispatcher.onRuntimeState('art', 'off');
+    await Promise.all([page, background, agent]);
+    expect(dispatcher.hasPendingCallsFor('art')).toBe(false);
   });
 
   it('lists only active non-aborted pending call sessionIds under the current owner scope', async () => {

@@ -41,17 +41,20 @@ export async function promoteProjectQuery(
     && /^\d{4}-\d{2}-\d{2}$/.test(path.basename(path.dirname(dir)));
   if (!live?.imProjectQuery && requestedDir && !scratch(requestedDir) && !scratch(live?.workDir)) return;
   const owner = getCurrentDbClientSnapshot();
-  if (!owner && !live?.imProjectQuery) return;
+  if (!owner) {
+    if (live?.imProjectQuery) throw new Error('Project account changed');
+    return;
+  }
   const checkOwner = () => {
     ports.assertCurrent?.();
-    if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
+    if (owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
   };
   const check = () => {
     signal?.throwIfAborted();
     checkOwner();
   };
   check();
-  const read = async () => owner!.client.drizzle.select({
+  const read = () => owner.client.drizzle.select({
     id: sessions.id, ...routeColumns,
     workingDir: sessions.workingDir, projectDir: sessions.projectDir, status: sessions.status,
     worktreePath: sessions.worktreePath, remoteHostId: sessions.remoteHostId,
@@ -134,13 +137,12 @@ export async function promoteProjectQuery(
         || path.resolve(destination) === path.resolve(root)) {
         throw new Error('Unable to isolate the project checkout');
       }
-      await authorized();
       const assertReady = () => {
         assertAuthorized();
         if (ports.maker.getSession(id)) throw new Error('The project query restarted during checkout');
       };
       const sameRoute = and(...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`));
-      await bindHookWorktree(id, row.workingDir, root, destination, assertReady, sameRoute);
+      await bindHookWorktree(id, row.workingDir, root, destination, assertReady, { authorize: authorized, sameRoute });
     } catch (error) {
       const canRemove = async () => {
         checkOwner();

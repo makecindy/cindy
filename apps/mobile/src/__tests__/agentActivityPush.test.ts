@@ -568,3 +568,39 @@ it.each([false, true])("orders cloud writes across a filter change (initial paus
     current?.dispose();
   }
 });
+
+it("suppresses retries after 403, retries once on 401 with refreshed token, and skips expired JWT on unregister", async () => {
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(),
+    activityId: "act-1",
+    updateToken: "upd-1",
+  });
+  const refreshAccessToken = vi.fn(async () => "fresh-credential");
+  const opts = { ...options(), refreshAccessToken };
+  fetchMock
+    .mockResolvedValueOnce({ ok: false, status: 401 } as Response)
+    .mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+  const sync1 = startActivityPushSync(opts);
+  try {
+    await sync1.sync();
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+  } finally { sync1.dispose(); }
+
+  fetchMock.mockClear();
+  fetchMock.mockResolvedValue({ ok: false, status: 403 } as Response);
+  const opts2 = options();
+  const sync2 = startActivityPushSync(opts2);
+  try {
+    await sync2.sync();
+    await sync2.sync(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally { sync2.dispose(); }
+
+  fetchMock.mockClear();
+  const expiredPayload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) - 60 })).toString("base64url");
+  const expiredJwt = `eyJhbGciOiJSUzI1NiJ9.${expiredPayload}.sig`;
+  await unregisterActivityPush(expiredJwt, "global");
+  expect(fetchMock).not.toHaveBeenCalled();
+});

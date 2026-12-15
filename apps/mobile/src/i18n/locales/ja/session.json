@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} はオフになっています。送信する前に、有効なモデルを選んでください。",
+    "boundByokReselect": "選択したモデルまたは思考レベルは利用できなくなりました。モデルを選び直してください。",
+    "boundByokPluginSignIn": "このタスクを実行するパソコンで {{plugin}} の設定からログインし、もう一度お試しください。",
     "modelUnavailableReselect": "{{model}} はこのコンピューターでは利用できなくなりました。送信する前に、別のモデルを選んでください。",
     "cancel": "キャンセル",
     "stopRun": "停止",
@@ -818,6 +820,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
     "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
+    "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
     "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。リクエストを短くするか、予算に余裕のあるモデルを選んでから、もう一度お試しください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",

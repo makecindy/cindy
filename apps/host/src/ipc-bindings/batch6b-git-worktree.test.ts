@@ -443,7 +443,18 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
     [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);
   assert.equal((await read('detect-cwd', { cwd: linked })).isInsideWorktree, true);
   assert.equal((await read('detect-cwd', { cwd: repo })).supportsCheckout, false);
-  assert.equal(findHostIpcEntry('worktree:get-auto-cleanup-policy'), undefined, 'keep GET with its desktop writer');
+  const policyRead = findHostIpcEntry('worktree:get-auto-cleanup-policy');
+  const policyWrite = findHostIpcEntry('worktree:set-auto-cleanup-policy');
+  assert.ok(policyRead && policyWrite, 'auto-cleanup policy GET and SET move together');
+  for (const entry of [policyRead, policyWrite]) {
+    assert.deepEqual([entry.audience, entry.sender, entry.nativeOnly, entry.documentScope],
+      [['local'], 'trusted-app-renderer', true, 'connection'], entry.channel);
+  }
+  assert.deepEqual([policyRead.access, policyRead.awaitsAcceptedWork, policyRead.params],
+    ['read', undefined, []]);
+  assert.deepEqual([policyWrite.access, policyWrite.awaitsAcceptedWork, policyWrite.params.length],
+    ['write', true, 1]);
+  assert.deepEqual(policyWrite.result, policyRead.result);
   const provisioning = await read('provisioning:list');
   assert.deepEqual(provisioning.map((item: { sessionId: string; interruptedOnRestart?: boolean }) =>
     [item.sessionId, item.interruptedOnRestart]), [['session-a', true]]);
