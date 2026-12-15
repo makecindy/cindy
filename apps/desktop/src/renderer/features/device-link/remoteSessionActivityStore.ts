@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { firstRunningActivityTimes } from '@/state/runningActivityTimes';
 import {
   isSessionRightStatusWaitingOrError,
   reconcileLegacySessionErrorDeadline,
@@ -48,6 +49,7 @@ let actionableRemoteActivities: ReadonlyMap<string, RemoteSessionActivity> = EMP
 const EMPTY_REMOTE_RUNNING_ACTIVITY_AT: ReadonlyMap<string, number> = new Map();
 const runningActivityByRow = new Map<string, number>();
 let remoteRunningActivityAt: ReadonlyMap<string, number> = EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
+let remoteFirstRunningActivityAt = EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
 type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
 const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
 const remoteErrorExpiresAt = new Map<string, { deviceId: string; sessionId: string; expiresAt: number }>();
@@ -157,6 +159,7 @@ function syncRemoteRunningActivityAtSnapshot(): void {
   remoteRunningActivityAt = runningActivityByRow.size === 0
     ? EMPTY_REMOTE_RUNNING_ACTIVITY_AT
     : new Map(runningActivityByRow);
+  remoteFirstRunningActivityAt = firstRunningActivityTimes(remoteFirstRunningActivityAt, remoteRunningActivityAt);
   for (const l of runningActivityListeners) l();
 }
 
@@ -413,11 +416,16 @@ export function getRemoteRunningActivityAtByRow(): ReadonlyMap<string, number> {
   return remoteRunningActivityAt;
 }
 
-export function useRemoteRunningActivityAtByRow(enabled = true): ReadonlyMap<string, number> {
+function getRemoteFirstRunningActivityAt(): ReadonlyMap<string, number> {
+  return remoteFirstRunningActivityAt;
+}
+
+export function useRemoteRunningActivityAtByRow(enabled = true, basis: 'latest' | 'first' = 'latest'): ReadonlyMap<string, number> {
+  const snapshot = basis === 'first' ? getRemoteFirstRunningActivityAt : getRemoteRunningActivityAtByRow;
   return useSyncExternalStore(
     enabled ? subscribeRemoteRunningActivityAt : subscribeNever,
-    enabled ? getRemoteRunningActivityAtByRow : getEmptyRemoteRunningActivityAt,
-    enabled ? getRemoteRunningActivityAtByRow : getEmptyRemoteRunningActivityAt,
+    enabled ? snapshot : getEmptyRemoteRunningActivityAt,
+    enabled ? snapshot : getEmptyRemoteRunningActivityAt,
   );
 }
 
