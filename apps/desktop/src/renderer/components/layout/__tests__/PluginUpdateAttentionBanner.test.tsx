@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { PluginUpdateAttentionHold } from '../../../../shared/pluginUpdateAttention';
+
 const navigate = vi.hoisted(() => vi.fn());
-const listUpdateAttention = vi.hoisted(() => vi.fn(async () => [{
-  source: 'server' as const,
-  pluginId: 'plugin-a',
-  releaseKey: 'release-2',
-  contentKey: 'release-2',
-}]));
+const listUpdateAttention = vi.hoisted(() => vi.fn<() => Promise<PluginUpdateAttentionHold[]>>());
+const authState = vi.hoisted(() => ({ dataOwnerId: 'owner-1', dataOwnerGeneration: 1 }));
+const secondaryWindow = vi.hoisted(() => ({ value: false }));
+const sidebarWindow = vi.hoisted(() => ({ value: false }));
+const consentListeners = vi.hoisted(() => new Set<() => void>());
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -20,21 +21,47 @@ vi.mock('react-router-dom', () => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ dataOwnerId: 'owner', dataOwnerGeneration: 1 }),
+  useAuth: () => authState,
 }));
 
-vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: () => false }));
-vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
+vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: () => secondaryWindow.value }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => sidebarWindow.value }));
 
 import { PluginUpdateAttentionBanner } from '../PluginUpdateAttentionBanner';
 import { setPluginInstalledTabVisible } from '@/features/plugin/lib/pluginInstalledTab';
 
+const firstHold: PluginUpdateAttentionHold = {
+  source: 'server',
+  pluginId: 'plugin-a',
+  releaseKey: 'release-2',
+  contentKey: 'release-2',
+};
+
+const secondHold: PluginUpdateAttentionHold = {
+  source: 'server',
+  pluginId: 'plugin-a',
+  releaseKey: 'release-3',
+  contentKey: 'release-3',
+};
+
 describe('PluginUpdateAttentionBanner', () => {
   beforeEach(() => {
+    authState.dataOwnerId = 'owner-1';
+    authState.dataOwnerGeneration = 1;
+    secondaryWindow.value = false;
+    sidebarWindow.value = false;
+    consentListeners.clear();
+    listUpdateAttention.mockReset();
+    listUpdateAttention.mockResolvedValue([firstHold]);
     window.electronAPI = {
       pluginMarket: {
         listUpdateAttention,
-        onUpdateConsentHoldsChanged: () => () => undefined,
+        onUpdateConsentHoldsChanged: (listener: () => void) => {
+          consentListeners.add(listener);
+          return () => {
+            consentListeners.delete(listener);
+          };
+        },
       },
     } as unknown as typeof window.electronAPI;
   });
@@ -58,5 +85,69 @@ describe('PluginUpdateAttentionBanner', () => {
     expect(message.className).toContain('truncate');
     expect(screen.getByRole('button', { name: 'settings.ghosts.page.updateAttentionView' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'settings.ghosts.page.updateAttentionDismiss' })).toBeTruthy();
+  });
+
+  it('stays hidden for the same batch after dismiss and reappears when the batch changes', async () => {
+    render(<PluginUpdateAttentionBanner />);
+    const dismiss = await screen.findByRole('button', { name: 'settings.ghosts.page.updateAttentionDismiss' });
+    fireEvent.click(dismiss);
+    expect(screen.queryByRole('status')).toBeNull();
+
+    await act(async () => {
+      consentListeners.forEach((listener) => listener());
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+
+    listUpdateAttention.mockResolvedValue([secondHold]);
+    await act(async () => {
+      consentListeners.forEach((listener) => listener());
+    });
+    expect(await screen.findByRole('status')).toBeTruthy();
+  });
+
+  it('hides immediately on owner generation change and ignores stale in-flight responses', async () => {
+    let resolveStale!: (value: PluginUpdateAttentionHold[]) => void;
+    const stalePromise = new Promise<PluginUpdateAttentionHold[]>((resolve) => {
+      resolveStale = resolve;
+    });
+    listUpdateAttention
+      .mockResolvedValueOnce([firstHold])
+      .mockReturnValueOnce(stalePromise)
+      .mockResolvedValueOnce([]);
+
+    const { rerender } = render(<PluginUpdateAttentionBanner />);
+    expect(await screen.findByRole('status')).toBeTruthy();
+
+    await act(async () => {
+      consentListeners.forEach((listener) => listener());
+    });
+
+    authState.dataOwnerGeneration = 2;
+    rerender(<PluginUpdateAttentionBanner />);
+    expect(screen.queryByRole('status')).toBeNull();
+
+    await act(async () => {
+      resolveStale([firstHold]);
+      await stalePromise;
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('hides on the installed tab and in secondary windows', async () => {
+    setPluginInstalledTabVisible(true);
+    const { rerender } = render(<PluginUpdateAttentionBanner />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+
+    act(() => {
+      setPluginInstalledTabVisible(false);
+    });
+    expect(await screen.findByRole('status')).toBeTruthy();
+
+    secondaryWindow.value = true;
+    rerender(<PluginUpdateAttentionBanner />);
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

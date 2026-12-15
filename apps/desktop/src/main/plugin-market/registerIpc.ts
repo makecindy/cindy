@@ -102,6 +102,7 @@ export async function syncDefaultMarketPlugins(
     const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
+      onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
       },
@@ -118,6 +119,7 @@ export async function syncDefaultMarketPlugins(
     if (!isPassiveSharedUserDataInstance()) {
       void service().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
       void service().refreshCustomGitSourcesForBackground({
+        onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
         onDefaultReconciliationOutcome: (outcome) => {
           if (outcome === 'failed') log.warn('custom marketplace background reconciliation incomplete');
         },
@@ -252,6 +254,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   setGhostUninstallLedgerPreparer((ghostId) =>
     service().prepareLocalUninstallTracking(ghostId),
   );
+  service().setConsentHoldsChangedListener(signalUpdateConsentHoldsChanged);
   ipcMain.handle('plugin-market:list-update-attention', scoped(() => {
     return invokePluginMarket(() => Promise.resolve(service().listAutomaticUpdateAttention()));
   }));

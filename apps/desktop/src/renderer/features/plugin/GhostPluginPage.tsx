@@ -379,6 +379,7 @@ function readIgnoredRound(storageKey: string): string {
 }
 
 export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void } = {}) {
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const snapshotId = searchParams.get('share');
   const closeShare = (ghost?: InstalledGhost) => {
@@ -387,7 +388,8 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     setSearchParams(next, { replace: true });
   };
   const openLocalSettings = searchParams.has('ghost') && searchParams.get('section') === 'settings' && searchParams.get('device') === 'local';
-  return <CatalogDeviceScope selectLocal={openLocalSettings}>{(device, online, generation, deviceControl) => snapshotId !== null
+  const requestedInstalled = (location.state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab === 'installed';
+  return <CatalogDeviceScope selectLocal={openLocalSettings || requestedInstalled}>{(device, online, generation, deviceControl) => snapshotId !== null
     ? <LocalPluginShareView key={`${generation}:${snapshotId}:${device?.deviceId ?? 'local'}`} snapshotId={snapshotId}
         deviceControl={deviceControl} onBack={() => closeShare()} onInstalled={closeShare} />
     : device
@@ -567,14 +569,6 @@ function LocalPluginCatalogSource({
   catalogMemoryRef.current = catalogMemory;
   const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
   const [catalogTab, setCatalogTab] = usePluginCatalogState(catalogMemory, 'catalogTab');
-  useEffect(() => {
-    const requested = (location.state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab;
-    if (requested === 'installed') setCatalogTab('installed');
-  }, [location.state, setCatalogTab]);
-  useLayoutEffect(() => {
-    setPluginInstalledTabVisible(catalogTab === 'installed');
-    return () => setPluginInstalledTabVisible(false);
-  }, [catalogTab]);
   const [installedLimit, setInstalledLimit] = usePluginCatalogState(catalogMemory, 'installedLimit');
   const [marketTotal, setMarketTotal] = usePluginCatalogState(catalogMemory, 'marketTotal');
   const [catalogRevision, setCatalogRevision] = usePluginCatalogState(catalogMemory, 'catalogRevision');
@@ -651,6 +645,18 @@ function LocalPluginCatalogSource({
   if (contributionView.current.key !== contributionViewKey)
     contributionView.current = { key: contributionViewKey, token: {} };
   const pluginCatalogVisible = marketDetail === null && selectedId === null && !searchParams.has('myPlugins') && !searchParams.has('share');
+  useEffect(() => {
+    const requested = (location.state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab;
+    if (requested !== 'installed') return;
+    setCatalogTab('installed');
+    setSelection(null);
+    setMarketDetail(null);
+    setMarketDetailError(null);
+  }, [location.state, setCatalogTab]);
+  useLayoutEffect(() => {
+    setPluginInstalledTabVisible(catalogTab === 'installed' && pluginCatalogVisible);
+    return () => setPluginInstalledTabVisible(false);
+  }, [catalogTab, pluginCatalogVisible]);
   const {
     listRef: pluginCatalogListRef,
     onListScroll: onPluginCatalogScroll,

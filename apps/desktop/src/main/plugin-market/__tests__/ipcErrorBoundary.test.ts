@@ -45,7 +45,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(pluginMarketIpcError(Object.assign(new Error('secret'), { code: 'PLUGIN_MARKET_ENDPOINT_UNSUPPORTED', statusCode: 404 }))).toBeNull();
     expect(pluginMarketIpcError(new Error('secret'))).toBeNull();
 
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(23);
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
     const invokeStart = registerSource.indexOf('async function invokePluginMarket');
     const invokeEnd = registerSource.indexOf('\n}\n\n/** 注册 renderer', invokeStart);
     expect(registerSource.slice(invokeStart, invokeEnd)).toContain('pluginMarketIpcError(error)');

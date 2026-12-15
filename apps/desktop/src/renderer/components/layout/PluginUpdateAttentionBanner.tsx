@@ -9,7 +9,6 @@ import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import {
   isPluginInstalledTabVisible,
-  setPluginInstalledTabVisible,
   subscribePluginInstalledTab,
 } from '@/features/plugin/lib/pluginInstalledTab';
 import {
@@ -36,30 +35,37 @@ export function PluginUpdateAttentionBanner() {
 
   useEffect(() => {
     let alive = true;
+    let requestId = 0;
     const load = () => {
+      const current = ++requestId;
       void window.electronAPI.pluginMarket.listUpdateAttention().then((next) => {
-        if (alive) setHolds(next);
+        if (alive && current === requestId) setHolds(next);
       }).catch(() => {
-        if (alive) setHolds([]);
+        if (alive && current === requestId) setHolds([]);
       });
     };
     load();
-    return window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged(() => {
+    const unsubscribe = window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged(() => {
       if (alive) load();
     });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
   }, [dataOwnerId, dataOwnerGeneration]);
 
+  const sameOwner = owner.id === dataOwnerId && owner.generation === dataOwnerGeneration;
   const batchKey = pluginUpdateAttentionBatchKey(holds);
   if (!shouldShowPluginUpdateAttention({
     holds,
     dismissedBatchKey,
-    sameOwner: true,
+    sameOwner,
     installedTab,
     secondaryOrSidebarWindow: isSecondaryWindow() || isSidebarWindow(),
   })) return null;
 
   return (
-    <div className="flex justify-center">
+    <div className="flex shrink-0 justify-center">
       <div
         role="status"
         className="flex max-w-full min-w-0 shrink-0 select-none items-center gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-4 py-2"
@@ -71,7 +77,6 @@ export function PluginUpdateAttentionBanner() {
         <button
           type="button"
           onClick={() => {
-            setPluginInstalledTabVisible(true);
             navigate('/plugins', { state: { pluginCatalogTab: 'installed' } });
           }}
           className="shrink-0 text-xs underline underline-offset-2 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"

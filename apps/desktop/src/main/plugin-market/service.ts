@@ -1134,9 +1134,10 @@ export class PluginMarketService {
   >();
   private readonly automaticUpgradeConsentHolds = new Map<
     string,
-    { releaseKey: string; contentKey: string }
+    { releaseKey: string; contentKey: string; ownerGeneration: number }
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
+  private attentionAvailabilityOwnerKey: string | null = null;
   private unavailableCustomSourceNames = new Set<string>();
   private serverCatalogUnavailable = false;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
@@ -1227,9 +1228,29 @@ export class PluginMarketService {
     }
   }
 
+  setConsentHoldsChangedListener(listener: (() => void) | null): void {
+    this.consentHoldsChangedListener = listener;
+  }
+
   notifyIdleOwnerChanged(): void {
     this.idleUpgradeCoordinator?.notifyOwnerChanged();
     this.clearAllDeferredManualUpgrades();
+    const active = canCaptureMarketOwner() ? getActiveAppSession() : null;
+    let removed = false;
+    for (const [key, held] of this.automaticUpgradeConsentHolds) {
+      if (
+        !active
+        || !key.startsWith([active.mode, active.dataOwnerId].join('\u0000') + '\u0000')
+        || held.ownerGeneration !== active.generation
+      ) {
+        this.automaticUpgradeConsentHolds.delete(key);
+        removed = true;
+      }
+    }
+    this.attentionAvailabilityOwnerKey = null;
+    this.unavailableCustomSourceNames.clear();
+    this.serverCatalogUnavailable = false;
+    if (removed) this.consentHoldsChangedListener?.();
   }
 
   pendingIdleUpgradeCount(): number {
@@ -1507,10 +1528,15 @@ export class PluginMarketService {
     retryKey: string,
     releaseKey: string,
     contentKey: string,
+    ownerGeneration: number,
   ): boolean {
     const held = this.automaticUpgradeConsentHolds.get(retryKey);
     if (held === undefined) return false;
-    if (held.releaseKey === releaseKey && held.contentKey === contentKey) return true;
+    if (
+      held.releaseKey === releaseKey
+      && held.contentKey === contentKey
+      && held.ownerGeneration === ownerGeneration
+    ) return true;
     this.automaticUpgradeConsentHolds.delete(retryKey);
     this.consentHoldsChangedListener?.();
     return false;
@@ -1520,11 +1546,67 @@ export class PluginMarketService {
     retryKey: string,
     releaseKey: string,
     contentKey: string,
+    ownerGeneration: number,
   ): void {
     const held = this.automaticUpgradeConsentHolds.get(retryKey);
-    if (held?.releaseKey === releaseKey && held.contentKey === contentKey) return;
-    this.automaticUpgradeConsentHolds.set(retryKey, { releaseKey, contentKey });
+    if (
+      held?.releaseKey === releaseKey
+      && held.contentKey === contentKey
+      && held.ownerGeneration === ownerGeneration
+    ) return;
+    this.automaticUpgradeConsentHolds.set(retryKey, { releaseKey, contentKey, ownerGeneration });
     this.consentHoldsChangedListener?.();
+  }
+
+  private clearAutomaticUpgradeConsentHold(retryKey: string): void {
+    if (this.automaticUpgradeConsentHolds.delete(retryKey)) {
+      this.consentHoldsChangedListener?.();
+    }
+  }
+
+  private clearAutomaticUpgradeConsentHoldsForPlugin(pluginId: string, owner?: ActiveAppSession): void {
+    let removed = false;
+    if (owner) {
+      for (const source of ['server', 'custom'] as const) {
+        const key = this.automaticUpgradeRetryKey(owner, source, pluginId);
+        if (this.automaticUpgradeConsentHolds.delete(key)) removed = true;
+      }
+    } else {
+      for (const key of this.automaticUpgradeConsentHolds.keys()) {
+        const parts = key.split('\u0000');
+        const source = parts[2];
+        const heldPluginId = parts.slice(3).join('\u0000');
+        if ((source === 'server' || source === 'custom') && heldPluginId === pluginId) {
+          this.automaticUpgradeConsentHolds.delete(key);
+          removed = true;
+        }
+      }
+    }
+    if (removed) this.consentHoldsChangedListener?.();
+  }
+
+  private clearAutomaticUpgradeConsentHoldsForCustomSource(owner: ActiveAppSession, marketName: string): void {
+    const prefix = [owner.mode, owner.dataOwnerId, 'custom'].join('\u0000') + '\u0000';
+    let changed = false;
+    for (const key of this.automaticUpgradeConsentHolds.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const pluginId = key.slice(prefix.length);
+      if (parseCustomMarketPluginId(pluginId)?.marketName === marketName) {
+        this.automaticUpgradeConsentHolds.delete(key);
+        changed = true;
+      }
+    }
+    if (
+      this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner)
+      && this.unavailableCustomSourceNames.delete(marketName)
+    ) {
+      changed = true;
+    }
+    if (changed) this.consentHoldsChangedListener?.();
+  }
+
+  private attentionOwnerKey(owner: ActiveAppSession): string {
+    return [owner.mode, owner.dataOwnerId, String(owner.generation)].join('\u0000');
   }
 
   private serverDefaultInstallUpdateConsent(
@@ -1577,7 +1659,8 @@ export class PluginMarketService {
         item.sourceType === 'server' ? 'server' : 'custom',
         item.pluginId,
       );
-      const held = this.automaticUpgradeConsentHolds.get(retryKey);
+      const rawHeld = this.automaticUpgradeConsentHolds.get(retryKey);
+      const held = rawHeld?.ownerGeneration === owner.generation ? rawHeld : undefined;
       const scheduled = this.deferredManualUpgrades.get(
         this.deferredManualUpgradeKey(owner, item.pluginId),
       );
@@ -1606,7 +1689,7 @@ export class PluginMarketService {
     const prefix = [owner.mode, owner.dataOwnerId].join('\u0000') + '\u0000';
     const holds: import('../../shared/pluginUpdateAttention').PluginUpdateAttentionHold[] = [];
     for (const [key, held] of this.automaticUpgradeConsentHolds) {
-      if (!key.startsWith(prefix)) continue;
+      if (!key.startsWith(prefix) || held.ownerGeneration !== owner.generation) continue;
       const rest = key.slice(prefix.length).split('\u0000');
       const source = rest[0];
       const pluginId = rest.slice(1).join('\u0000');
@@ -1615,23 +1698,39 @@ export class PluginMarketService {
       if (scheduled?.releaseId === held.releaseKey) continue;
       holds.push({ source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey });
     }
+    const sameAvailabilityOwner = this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner);
     return visibleAttentionHolds(holds, {
-      server: this.serverCatalogUnavailable,
-      customSourceNames: [...this.unavailableCustomSourceNames],
+      server: sameAvailabilityOwner && this.serverCatalogUnavailable,
+      customSourceNames: sameAvailabilityOwner ? [...this.unavailableCustomSourceNames] : [],
     });
   }
 
-  private noteAttentionAvailability(input: {
-    unavailableCustomSourceNames?: readonly string[];
-    serverUnavailable?: boolean;
-  }): void {
-    const nextCustom = new Set(input.unavailableCustomSourceNames ?? []);
-    const nextServer = input.serverUnavailable === true;
-    const sameCustom = nextCustom.size === this.unavailableCustomSourceNames.size
-      && [...nextCustom].every((name) => this.unavailableCustomSourceNames.has(name));
-    if (sameCustom && nextServer === this.serverCatalogUnavailable) return;
+  private noteAttentionAvailability(
+    owner: ActiveAppSession | null,
+    input: {
+      unavailableCustomSourceNames?: readonly string[];
+      serverUnavailable?: boolean;
+    },
+  ): void {
+    if (!owner) return;
+    if (input.unavailableCustomSourceNames === undefined && input.serverUnavailable === undefined) return;
+    const ownerKey = this.attentionOwnerKey(owner);
+    const ownerChanged = this.attentionAvailabilityOwnerKey !== ownerKey;
+    const prevCustom = ownerChanged ? new Set<string>() : this.unavailableCustomSourceNames;
+    const prevServer = ownerChanged ? false : this.serverCatalogUnavailable;
+    const nextCustom = input.unavailableCustomSourceNames !== undefined
+      ? new Set(input.unavailableCustomSourceNames)
+      : new Set(prevCustom);
+    const nextServer = input.serverUnavailable !== undefined
+      ? input.serverUnavailable
+      : prevServer;
+    const sameCustom = nextCustom.size === prevCustom.size
+      && [...nextCustom].every((name) => prevCustom.has(name));
+    const sameServer = nextServer === prevServer;
+    this.attentionAvailabilityOwnerKey = ownerKey;
     this.unavailableCustomSourceNames = nextCustom;
     this.serverCatalogUnavailable = nextServer;
+    if (sameCustom && sameServer) return;
     this.consentHoldsChangedListener?.();
   }
 
@@ -1938,9 +2037,9 @@ export class PluginMarketService {
     const moreCustom = (scope === 'all' || scope === 'custom') && state.customOffset < custom.length;
     const customCounts = new Map<string, number>();
     for (const item of custom) if (item.sourceMarketName) customCounts.set(item.sourceMarketName, (customCounts.get(item.sourceMarketName) ?? 0) + 1);
-    this.noteAttentionAvailability({
-      unavailableCustomSourceNames: discovery.unavailableSourceNames,
-      serverUnavailable: unavailableReason != null,
+    this.noteAttentionAvailability(owner, {
+      ...(discovered ? { unavailableCustomSourceNames: discovery.unavailableSourceNames } : {}),
+      ...(serverPage !== null ? { serverUnavailable: unavailableReason != null } : {}),
     });
     return { items: this.withUpdateConsentHolds(items, owner ?? getActiveAppSession()),
       ...(!unavailableReason ? sortFields : {}),
@@ -2044,9 +2143,9 @@ export class PluginMarketService {
       : { entries: [], unavailableSourceNames: [] };
     check();
     items.push(...this.projectCustomItems(custom.entries, local).filter(item => ghostIds.includes(item.ghostId)));
-    this.noteAttentionAvailability({
-      unavailableCustomSourceNames: custom.unavailableSourceNames,
-      serverUnavailable: unavailableReason != null,
+    this.noteAttentionAvailability(owner, {
+      ...(owner ? { unavailableCustomSourceNames: custom.unavailableSourceNames } : {}),
+      ...(this.ports.endpoint() ? { serverUnavailable: unavailableReason != null } : {}),
     });
     return { items, unavailableReason, organizationAccessError, customSourceNames, unavailableCustomSourceNames: custom.unavailableSourceNames };
   }
@@ -2218,9 +2317,9 @@ export class PluginMarketService {
         customSourceNames,
         unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       };
-      this.noteAttentionAvailability({
+      this.noteAttentionAvailability(owner, {
         unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
-        serverUnavailable: unavailableReason != null,
+        ...(!options.customSourcesOnly ? { serverUnavailable: unavailableReason != null } : {}),
       });
       if (!options.discoveryOnly && options.deferReconciliation) {
         onDeferredStarted?.();
@@ -2430,7 +2529,7 @@ export class PluginMarketService {
       unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       organizationAccessError,
     };
-    this.noteAttentionAvailability({
+    this.noteAttentionAvailability(owner, {
       unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       serverUnavailable: false,
     });
@@ -2872,7 +2971,10 @@ export class PluginMarketService {
     requireDesktopEffects(this.ports);
     if (!context.onProgress) {
       const result = await this.installReviewed(pluginId, options, context);
-      if (!result.deferred) this.clearDeferredManualUpgradeForPlugin(pluginId);
+      if (!result.deferred) {
+        this.clearDeferredManualUpgradeForPlugin(pluginId);
+        this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
+      }
       this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
       return result;
     }
@@ -2884,7 +2986,10 @@ export class PluginMarketService {
         { ...context, consent: { ...context.consent, prompt: progress.consentPrompt(context.consent.prompt) } },
         progress,
       );
-      if (!result.deferred) this.clearDeferredManualUpgradeForPlugin(pluginId);
+      if (!result.deferred) {
+        this.clearDeferredManualUpgradeForPlugin(pluginId);
+        this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
+      }
       this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
       progress.settle('completed');
       return result;
@@ -3319,14 +3424,15 @@ export class PluginMarketService {
         }, this.trackMarketRemoval(ledger, record, installSubject, owner));
       } else {
         await ledger.removeWithInstallation(record, installSubject, () => requireSameMarketOwner(owner), async publish => publish());
-        this.clearRemovedPluginUpgrades(pluginId, marketOwnerKey(this.ports, owner));
+        this.clearRemovedPluginUpgrades(pluginId, marketOwnerKey(this.ports, owner), owner);
       }
       return { ok: true };
     });
   }
 
-  private clearRemovedPluginUpgrades(pluginId: string, ownerKey: string): void {
+  private clearRemovedPluginUpgrades(pluginId: string, ownerKey: string, owner?: ActiveAppSession): void {
     this.clearDeferredManualUpgradeForPlugin(pluginId, ownerKey);
+    this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId, owner);
     this.idleUpgradeCoordinator?.resolveWhere(entry => entry.pluginId === pluginId && entry.ownerKey === ownerKey);
   }
 
@@ -3349,7 +3455,7 @@ export class PluginMarketService {
         if (removalTargetValidated) {
           try {
             onRemoved?.();
-            this.clearRemovedPluginUpgrades(record.pluginId, ownerKey);
+            this.clearRemovedPluginUpgrades(record.pluginId, ownerKey, owner);
           } catch (error) {
             if (!removalFailed) throw error;
             log.warn('market plugin post-removal cleanup failed', { pluginId: record.pluginId });
@@ -3430,6 +3536,7 @@ export class PluginMarketService {
         const config = store.get(name);
         const result = await this.sourceManagerForOwner(owner).removeSource(name);
         if (config) this.customGitRefreshRetries.delete(this.customGitRefreshRetryKey(owner, config));
+        this.clearAutomaticUpgradeConsentHoldsForCustomSource(owner, name);
         return result;
       }),
     );
@@ -5744,15 +5851,21 @@ export class PluginMarketService {
     const retryKey = this.automaticUpgradeRetryKey(owner, 'server', summary.id);
     const releaseKey = summary.currentRelease.id;
     if (this.serverDefaultInstallUpdateConsent(owner, ledger, summary).mode === 'exempt') {
-      this.automaticUpgradeConsentHolds.delete(retryKey);
+      this.clearAutomaticUpgradeConsentHold(retryKey);
+    }
+    if (
+      (record?.source !== 'market' && record?.source !== 'legacy-adopted') ||
+      (installState !== 'update-available' && !recoverUi) ||
+      isPluginDowngrade(summary.currentRelease.version, binding.ghost)
+    ) {
+      this.clearAutomaticUpgradeConsentHold(retryKey);
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      return 'skipped';
     }
     if (
       (record?.byokManaged === true && !acceptsByokBinding(this.ports, owner, summary, record.byokBindingId)) ||
-      (record?.source !== 'market' && record?.source !== 'legacy-adopted') ||
-      (installState !== 'update-available' && !recoverUi) ||
-      isPluginDowngrade(summary.currentRelease.version, binding.ghost) ||
       this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
-      this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, releaseKey)
+      this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, releaseKey, owner.generation)
     ) {
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'skipped';
@@ -5860,6 +5973,7 @@ export class PluginMarketService {
         );
       });
       this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
+      this.clearAutomaticUpgradeConsentHold(retryKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
@@ -5875,7 +5989,7 @@ export class PluginMarketService {
         return 'rate-limited';
       }
       if (isGhostInstallConsentRequiredError(error)) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey);
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey, owner.generation);
         const record = serverInstallation(ledger, summary);
         if (record?.byokManaged && acceptsByokBinding(this.ports, owner, summary, record.byokBindingId)) {
           const directory = readByokPluginDirectory();
@@ -5935,11 +6049,17 @@ export class PluginMarketService {
     const installed = snapshotGhost(local, projected);
     if (
       projected.installState !== 'update-available' ||
+      isPluginDowngrade(entry.plugin.version, installed)
+    ) {
+      this.clearAutomaticUpgradeConsentHold(retryKey);
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      return 'skipped';
+    }
+    if (
       projected.updateRequiresConsent === true ||
-      isPluginDowngrade(entry.plugin.version, installed) ||
       installed?.approval.state !== 'approved' ||
       this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
-      this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, contentKey)
+      this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, contentKey, owner.generation)
     ) {
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'skipped';
@@ -5992,11 +6112,12 @@ export class PluginMarketService {
         owner,
       );
       this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
+      this.clearAutomaticUpgradeConsentHold(retryKey);
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
       if (error instanceof CustomSourceSwitchConsentRequiredError) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey, owner.generation);
         this.idleUpgradeCoordinator?.resolve(retryKey);
         log.info('automatic custom Plugin update awaits user confirmation of a source change', {
           pluginId: projected.pluginId,
@@ -6006,7 +6127,7 @@ export class PluginMarketService {
         return 'skipped';
       }
       if (isGhostInstallConsentRequiredError(error)) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey, owner.generation);
         this.idleUpgradeCoordinator?.resolve(retryKey);
         log.info('automatic custom Plugin update awaits user confirmation of new permissions', {
           pluginId: projected.pluginId,

@@ -9821,7 +9821,7 @@
         "updatesAvailable": "{{count}} 個插件有可用更新",
         "updateAll": "全部更新",
         "ignoreRound": "忽略本輪",
-        "updateAttention": "外掛程式更新需確認",
+        "updateAttention": "插件更新需確認",
         "updateAttentionView": "查看",
         "updateAttentionDismiss": "關閉提示",
         "updateTo": "更新到 v{{version}}",

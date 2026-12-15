@@ -1,6 +1,6 @@
 # 插件更新需要确认时的可找回提醒
 
-> **状态**：设计已收口，可以按本文实现。尚未写功能代码。事实基线是本地 `HEAD@9ca59eb8`（2026-12-14，官方 `main`）。
+> **状态**：桌面端已按本文实现，等待本机实测。事实基线是本地 `HEAD@9ca59eb8`（2026-12-14，官方 `main`）。
 > **读取时机**：修改桌面端插件自动更新的确认阻塞、更新确认框，或新增插件更新提醒之前
 > **适用路径**：`apps/desktop/src/main/plugin-market/**`、`apps/desktop/src/renderer/cindy-brain/GhostInstallConsentHost.tsx`、`apps/desktop/src/renderer/components/layout/MainLayout.tsx`、`apps/desktop/src/renderer/features/plugin/**`
 
