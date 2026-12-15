@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   params: {} as { botId?: string; groupId?: string },
   pathname: '/bots',
   islandActivity: new Map<string, { sessionId: string; phase: string; workingPhase?: string }>(),
+  islandListeners: new Set<() => void>(),
   confirm: vi.fn(),
   manage: vi.fn(),
   refreshGroups: vi.fn(),
@@ -57,10 +58,19 @@ vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [], useRemoteCindyIds:
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
 }));
-vi.mock('@/state/agentIslandActivity', () => ({
-  useAgentIslandActivityMap: () => mocks.islandActivity,
-  useLocalTurnInboxPolicies: () => new Map(),
-}));
+vi.mock('@/state/agentIslandActivity', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    mocks.islandListeners.add(listener);
+    return () => { mocks.islandListeners.delete(listener); };
+  };
+  const read = () => mocks.islandActivity;
+  return {
+    useAgentIslandActivityMap: () => mocks.islandActivity,
+    useAgentIslandActivitiesFor: () => useSyncExternalStore(subscribe, read, read),
+    useLocalTurnInboxPolicies: () => new Map(),
+  };
+});
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({
   ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
   useCCSessions: () => ({ sessions: mocks.sessions }),
@@ -963,11 +973,11 @@ describe('group row line', () => {
 
   it('keeps the line while a teammate works and gives way only to a confirmation hint', async () => {
     mocks.groups = [group({ speakingBotIds: ['mimi'] })];
-    const view = await renderSidebar();
+    await renderSidebar();
     expect(screen.queryByTestId('bot-group-running')).toBeNull();
     expect(screen.getByText(preview('阿布', '下午 有小概率阵雨'))).toBeTruthy();
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'needs-interaction' }]]);
-    view.rerender(<TeammatesSection />);
+    act(() => mocks.islandListeners.forEach((listener) => listener()));
     expect(screen.getByTestId('bot-group-running')).toBeTruthy();
     expect(screen.queryByText(preview('阿布', '下午 有小概率阵雨'))).toBeNull();
   });

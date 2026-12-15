@@ -19,7 +19,13 @@ export default {
       export const hasLoadedBotProfiles = () => true;
       export const useBotProfilesLoadState = () => 'ready';` },
     'src/renderer/state/agentIslandActivity': { partial: `const active = new Map(['task-A', 'task-B'].map(sessionId => [sessionId, {sessionId, phase: 'needs-interaction'}]));
-      export const useAgentIslandActivityMap = () => active;` },
+      export const useAgentIslandActivityMap = () => active;
+      const picked = new Map();
+      export const useAgentIslandActivitiesFor = (ids) => {
+        const key = ids.join('|');
+        if (!picked.has(key)) picked.set(key, new Map(ids.filter((id) => active.has(id)).map((id) => [id, active.get(id)])));
+        return picked.get(key);
+      };` },
   },
   cases: {
     default: { about: '#17597: right-click inside the sidebar and choose a menu item over the workspace in both teammate views' },

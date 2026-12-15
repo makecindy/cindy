@@ -326,7 +326,9 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(candidates.items[0].category).toBe('protected');
   });
 
-  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async () => {
+  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async ({ onTestFinished }) => {
+    const load = vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+    onTestFinished(() => { load.mockRestore(); });
     const oldDate = new Date(state.oldEpochSec * 1000);
     const r1 = createRepoWithWorktrees('symlink-repo-1', ['w1', 'w2', 'w3', 'w4'], {
       symlinkDotGit: true,
@@ -345,7 +347,7 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(cold.repos).toHaveLength(2);
     expect(cold.repos.reduce((sum, r) => sum + r.safeCount, 0)).toBeLessThan(8);
     expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
-    await worktreeProbeQueue.enqueue(async () => {});
+    await worktreeProbeQueue.whenIdle();
     const overview = await track(listWorktreeStorageOverview());
     expect(overview.repos.reduce((sum, r) => sum + r.safeCount, 0)).toBe(8);
     expect(state.gitDirFallbackCalls).toHaveLength(8);

@@ -55,6 +55,7 @@ import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { startNewTaskTeam } from './startNewTaskTeam';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
+import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
@@ -359,6 +360,7 @@ import {
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { classifyUnclassifiedDroppedItems, getDroppedFileItems } from '@/lib/fileDrop';
 import { createLogger } from '@/lib/logger';
+import { isDraftRemoteAccessDenied } from './draftRemoteAccessDenied';
 import { getRemoteWorkingDirErrorMessage } from './remoteWorkingDirErrors';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import {
@@ -383,6 +385,7 @@ import {
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
@@ -945,7 +948,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ? 'logic.errors.remoteError.REMOTE_LOCAL_ONLY_PROVIDER'
                 : code === 'LOCAL_OLLAMA_NOT_READY'
                   ? 'logic.errors.remoteError.LOCAL_OLLAMA_NOT_READY'
-                  : 'ccAgent.draft.createSessionFailed';
+                  : isDraftRemoteAccessDenied(err ?? createSessionErrorRef.current)
+                    ? 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED'
+                    : 'ccAgent.draft.createSessionFailed';
     toast.error(t(key));
   };
 
@@ -1916,16 +1921,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const teamDraftAvailable = isOrcaTeamModeEnabled() && !effectiveRemoteHostId
     && !window.electronAPI?.hostClientMode && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '');
   const teamHostDeviceId = effectiveDeviceLinkDeviceId ?? null;
+  const teamDraftOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
+  const teamDraftScope = teamDraftAvailable && collab.team
+    ? newTaskWorkerTeamDraftScope(teamDraftOwner, NEW_MAKER_DRAFT_KEY, teamHostDeviceId) : null;
+  const [teamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
+  const hasTeamDraftEdits = !!collab.team && teamMemory.confirmedDraft === collab.team.draft
+    && teamMemory.draft !== teamMemory.confirmedDraft;
   const teamMembersToRecheck = useMemo(() => new Set(
     collab.team ? getNewTaskTeamMembersToRecheck(collab.team, teamHostDeviceId) : [],
   ), [collab.team, teamHostDeviceId]);
-  const teamNeedsReview = teamDraftAvailable && collab.enabled && teamMembersToRecheck.size > 0;
+  const teamNeedsHostReview = teamDraftAvailable && collab.enabled && teamMembersToRecheck.size > 0;
+  const teamReviewNotice = hasTeamDraftEdits ? t('orca.newTaskTeam.reviewChanges')
+    : teamNeedsHostReview ? t('orca.newTaskTeam.recheckTeam') : undefined;
   const effectiveCollab = useMemo(() => {
     if (!collab.team) return collab;
     if (!teamDraftAvailable) return { ...collab, enabled: false };
-    const team = teamNeedsReview ? collab.team : followNewTaskTeamHost(collab.team, teamHostDeviceId);
+    const team = teamNeedsHostReview ? collab.team : followNewTaskTeamHost(collab.team, teamHostDeviceId);
     return team === collab.team ? collab : { ...collab, team };
-  }, [collab, teamDraftAvailable, teamHostDeviceId, teamNeedsReview]);
+  }, [collab, teamDraftAvailable, teamHostDeviceId, teamNeedsHostReview]);
   const collabWorkspaceKind = effectiveWorkingDir ? 'project' : 'dialogue';
   const collabEntry = resolveCollabEntryPolicy({
     workspaceKind: collabWorkspaceKind,
@@ -5684,7 +5697,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let remoteOptimisticTitleSessionId: string | null = null;
       let markedStartingSessionId: string | null = null;
       let pendingWorkspaceToken: PendingCreatedTaskWorkspaceToken | null = null;
-      let failedPreview: (() => void) | undefined;
+      let failedPreview: ((failureMessage?: string) => void) | undefined;
       void (async () => {
         try {
           if (remoteDeviceId && !isCurrentDataOwner()) return;
@@ -5824,7 +5837,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
               };
             };
-            failedPreview = () => {
+            failedPreview = (failureMessage) => {
               if (!isCurrentDataOwner()) return;
               const preview = previewStore.getCreationPreview(presetSessionId);
               if (!preview) return;
@@ -5888,7 +5901,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 });
               };
-              previewStore.setCreationPreview({ ...preview, editAfterFailure });
+              previewStore.setCreationPreview({
+                ...preview, editAfterFailure, ...(failureMessage !== undefined && { failureMessage }),
+              });
             };
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
@@ -6460,9 +6475,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             remoteProjectsStore.clearPendingFirstSend(markedStartingSessionId);
           }
           if (isRemotePrecreatedWorktreeOwnerChangedError(err)) return;
-          failedPreview?.();
+          const cleanupPending = isRemotePrecreatedWorktreeCleanupPendingError(err);
+          const existingMessage = cleanupPending ? null
+            : getRemoteCreateEngineErrorMessage(err, t, remoteDeviceId, effectiveDeviceLinkDeviceName)
+              ?? getRemoteWorkingDirErrorMessage(err, t);
+          const accessMessage = remoteDeviceId && !cleanupPending && existingMessage == null && isDraftRemoteAccessDenied(err)
+            ? t('chat.remoteError.REMOTE_AGENT_ACCESS_DENIED')
+            : undefined;
+          failedPreview?.(accessMessage);
           log.error('[draft send] plugin engine', err);
-          if (isRemotePrecreatedWorktreeCleanupPendingError(err)) {
+          if (cleanupPending) {
             toast.error(getRemoteWorktreeCleanupPendingMessage(err, t), {
               action: {
                 label: t('ccAgent.draft.remoteWorktreeCleanupOpenSettings'),
@@ -6470,10 +6492,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
           } else {
-            toast.error(
-              getRemoteCreateEngineErrorMessage(err, t, remoteDeviceId, effectiveDeviceLinkDeviceName)
-                ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
-            );
+            toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
@@ -6587,8 +6606,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           : null,
       });
-      if (effectiveCollab.team && teamNeedsReview) {
-        toast.warning(t('orca.newTaskTeam.recheckTeam'));
+      if (effectiveCollab.enabled && effectiveCollab.team && teamReviewNotice) {
+        toast.warning(teamReviewNotice);
         setCreateWorkerOpen(true);
         return false;
       }
@@ -6776,7 +6795,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let remoteOptimisticTitleSessionId: string | null = null;
       let markedStartingSessionId: string | null = null;
       let pendingWorkspaceToken: PendingCreatedTaskWorkspaceToken | null = null;
-      let failedPreview: (() => void) | undefined;
+      let failedPreview: ((failureMessage?: string) => void) | undefined;
       const autoTitleLabels = {
         image: t('ccAgent.autoTitle.image'),
         file: t('ccAgent.autoTitle.file'),
@@ -7139,7 +7158,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 attachments: excludeCommentScreenshots(recoveredFiles, browserComments), browserComments,
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}) };
             };
-            failedPreview = () => {
+            failedPreview = (failureMessage) => {
               if (!isCurrentDataOwner()) return;
               const preview = remoteProjectsStore.getCreationPreview(presetSessionId);
               if (!preview) return;
@@ -7177,7 +7196,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 });
               };
-              remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
+              remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure, failureMessage });
             };
             const stillOnSubmittingPage = submittingPage !== null && activeDraftPage.current === submittingPage;
             if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
@@ -8312,9 +8331,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             remoteProjectsStore.clearPendingFirstSend(markedStartingSessionId);
           }
           if (isRemotePrecreatedWorktreeOwnerChangedError(err)) return;
-          failedPreview?.();
+          const cleanupPending = isRemotePrecreatedWorktreeCleanupPendingError(err);
+          const existingMessage = cleanupPending ? null
+            : extractIpcError(err)?.code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
+              ? t('settings.remote.startSession.unsupportedCodexSource')
+              : getRemoteCreateEngineErrorMessage(err, t, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName)
+                ?? getRemoteWorkingDirErrorMessage(err, t);
+          const accessMessage = !cleanupPending && existingMessage == null && isDraftRemoteAccessDenied(err)
+            ? t('chat.remoteError.REMOTE_AGENT_ACCESS_DENIED')
+            : undefined;
+          failedPreview?.(accessMessage);
           log.error('[draft send]', err);
-          if (isRemotePrecreatedWorktreeCleanupPendingError(err)) {
+          if (cleanupPending) {
             toast.error(getRemoteWorktreeCleanupPendingMessage(err, t), {
               action: {
                 label: t('ccAgent.draft.remoteWorktreeCleanupOpenSettings'),
@@ -8322,12 +8350,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
           } else {
-            toast.error(
-              extractIpcError(err)?.code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
-                ? t('settings.remote.startSession.unsupportedCodexSource')
-                : getRemoteCreateEngineErrorMessage(err, t, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName)
-                  ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
-            );
+            toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
@@ -8394,7 +8417,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab.worker,
       effectiveCollab.workerConfig,
       effectiveCollab.team,
-      teamNeedsReview,
+      teamReviewNotice,
       localProviders,
       localProvidersLoading,
       vendorAuthGate,
@@ -8414,8 +8437,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) {
         throw new Error(t('goal.newGoalDialog.busy'));
       }
-      if (effectiveCollab.team && teamNeedsReview) {
-        throw new Error(t('orca.newTaskTeam.recheckTeam'));
+      if (effectiveCollab.enabled && effectiveCollab.team && teamReviewNotice) {
+        throw new Error(teamReviewNotice);
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
       if (rememberedPluginEngineDeviceId) {
@@ -9305,7 +9328,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveWritableDirs,
       chatInitialProviderId,
       effectiveCollab,
-      teamNeedsReview,
+      teamReviewNotice,
       collabPolicyEligible,
       collabPolicy.loading,
       collabPolicy.refresh,
@@ -9987,14 +10010,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     selectedFavoriteUid={selectedFavoriteUid}
                     focusRequest={teamComposerFocus || undefined}
                     draftTeam={effectiveCollab.enabled && effectiveCollab.team && collabPolicyEligible ? {
-                      label: t('orca.newTaskTeam.teamCount', { count: effectiveCollab.team.members.length }),
-                      membersLabel: t('orca.newTaskTeam.members', {
+                      label: t('orca.newTaskTeam.teamCount', {
+                        count: hasTeamDraftEdits ? teamMemory.draft?.members.length ?? 0 : effectiveCollab.team.members.length,
+                      }),
+                      membersLabel: hasTeamDraftEdits ? undefined : t('orca.newTaskTeam.members', {
                         names: new Intl.ListFormat(i18n.language, { style: 'short', type: 'conjunction' })
                           .format(effectiveCollab.team.members.map(({ form }) => BUILTIN_WORKER_ROLES.includes(form.role)
                             ? t(`orca.createWorker.templates.${form.role}.name`) : form.role)),
                       }),
                       sendLabel: t('orca.newTaskTeam.sendAndEnable'),
-                      notice: teamNeedsReview ? t('orca.newTaskTeam.recheckTeam') : undefined,
+                      notice: teamReviewNotice,
                       onEdit: () => setCreateWorkerOpen(true),
                     } : undefined}
                     collaboration={
@@ -10222,6 +10247,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               recheckMembers: teamMembersToRecheck,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>
                 teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
+              onCancel: () => {
+                patchCollab({ enabled: false, team: undefined, workerConfig: undefined });
+                setTeamComposerFocus(previous => previous + 1);
+              },
             },
             editDraft: collab.team?.draft,
             onSubmit: (members, teamDraft, canvas) => {

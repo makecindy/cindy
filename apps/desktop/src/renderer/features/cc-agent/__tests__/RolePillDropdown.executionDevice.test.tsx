@@ -136,7 +136,7 @@ describe('RolePillDropdown worker on another computer', () => {
     const frontendTrigger = screen.getByRole('button', { name: '开发 #frontend' });
     if (layout === 'dropdown') fireEvent.click(frontendTrigger);
     const frontendRow = layout === 'dropdown'
-      ? screen.getByRole('button', { name: /^开发\s*#frontend.*claude-opus/ })
+      ? screen.getByRole('button', { name: /^开发\s*#frontend.*Opus 5\.5/ })
       : frontendTrigger;
     expect(screen.getByRole('button', { name: /^开发\s*#backend/ })).toBeTruthy();
     fireEvent.click(within(frontendRow.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
@@ -164,8 +164,8 @@ describe('RolePillDropdown worker on another computer', () => {
       onArchiveWorker={vi.fn()}
     />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: `${bot.name} #developer` })); });
-    const firstRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer\s*Mac Studio\s*claude-opus-5-5/ });
-    const secondRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer-2\s*Mac Studio\s*claude-opus-5-5/ });
+    const firstRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer\s*Mac Studio\s*Opus 5\.5/ });
+    const secondRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer-2\s*Mac Studio\s*Opus 5\.5/ });
     expect(within(firstRow).getByText('#developer', { selector: '[aria-hidden="true"]' })).toBeTruthy();
     expect(within(secondRow).getByText('-2', { selector: '[aria-hidden="true"]' })).toBeTruthy();
   });
@@ -219,7 +219,7 @@ describe('RolePillDropdown worker on another computer', () => {
     const triggerName = layout === 'tabs' ? 'orca.rolePill.layoutMenuLabel' : expectedNames[0];
     for (const name of names) {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: triggerName })); });
-      const row = screen.getByRole('button', { name: new RegExp(`^${displayName}\\s*${name}\\s*Mac Studio\\s*claude-opus-5-5`) });
+      const row = screen.getByRole('button', { name: new RegExp(`^${displayName}\\s*${name}\\s*Mac Studio\\s*Opus 5\\.5`) });
       fireEvent.click(within(row.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
     }
     expect(confirm.mock.calls.map(([options]) => options.title)).toEqual(expectedNames.map((name) => `归档 Worker ${name}？`));
@@ -294,7 +294,7 @@ describe('RolePillDropdown worker on another computer', () => {
     const row = project.closest('button')!;
     const metadata = row.querySelector('[data-worker-metadata]')!;
     expect([...metadata.children].map((line) => line.textContent?.trim())).toEqual([
-      'transcription', 'Mac mini', expect.stringContaining('claude-opus-5-5'),
+      'transcription', 'Mac mini', expect.stringContaining('Opus 5.5'),
     ]);
     expect(within(row).getByText('#transcriber-2')).toBeTruthy();
     expect(within(row).getByRole('img', { name: 'Claude' })).toBeTruthy();
@@ -318,7 +318,7 @@ describe('RolePillDropdown worker on another computer', () => {
     const unavailable = screen.getByText('orca.rolePill.deviceUnreachable');
     expect(unavailable.textContent).toBe('orca.rolePill.deviceUnreachable');
     expect(unavailable.previousElementSibling?.textContent).toBe('orca.rolePill.unknownDevice');
-    expect(screen.queryByText('claude-opus-5-5')).toBeNull();
+    expect(screen.queryByText('Opus 5.5')).toBeNull();
     expect(screen.queryByText(/effortLevels\.high/)).toBeNull();
     expect(screen.queryByText('former-project')).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
@@ -326,9 +326,13 @@ describe('RolePillDropdown worker on another computer', () => {
 
   it('removes the remote project label on reopen when the task keeps its directory but leaves the project', async () => {
     const workingDir = '/workspaces/former-project';
-    const invoke = vi.fn()
+    const getSession = vi.fn()
       .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'project', workingDir })
       .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'dialogue', workingDir });
+    const invoke = vi.fn(async (deviceId: string, channel: string, args: unknown) => {
+      if (channel === 'local-db:sessions:get') return getSession(deviceId, channel, args);
+      return { providers: [] };
+    });
     (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
     openMenu(worker({
       modelGroupRouteName: 'Transcription route',
@@ -341,7 +345,7 @@ describe('RolePillDropdown worker on another computer', () => {
     fireEvent.click(trigger);
     fireEvent.click(trigger);
     await act(async () => {});
-    expect(invoke.mock.calls).toEqual([
+    expect(getSession.mock.calls).toEqual([
       ['mac-mini', 'local-db:sessions:get', ['remote-a']],
       ['mac-mini', 'local-db:sessions:get', ['remote-a']],
     ]);
@@ -371,7 +375,7 @@ describe('RolePillDropdown worker on another computer', () => {
   it('leaves local workers unchanged', () => {
     openMenu(worker());
     expect(screen.queryByText('orca.rolePill.unknownDevice')).toBeNull();
-    expect(screen.getAllByText('claude-opus-5-5').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Opus 5.5').length).toBeGreaterThan(0);
   });
 });
 
@@ -432,7 +436,7 @@ describe('Worker project badge device boundary', () => {
       } else {
         expect(projectLabel).not.toHaveBeenCalled();
         expect(screen.queryByText('other-project')).toBeNull();
-        expect(screen.getAllByText('claude-opus-5-5').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Opus 5.5').length).toBeGreaterThan(0);
         if (location === 'controlled-lead') {
           expect(invoke).toHaveBeenCalledExactlyOnceWith('controlled-pc', 'local-db:sessions:get', [current.sessionId]);
           expect(screen.getByText('lead-project')).toBeTruthy();

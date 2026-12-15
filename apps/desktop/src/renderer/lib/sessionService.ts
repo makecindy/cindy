@@ -25,16 +25,25 @@ export type SessionStatusWriteTarget =
   | { kind: 'local' }
   | { kind: 'device-link'; deviceId: string };
 
-function wrap<T>(p: Promise<T>): Promise<T> {
-  return p.catch((err: unknown) => {
-    const ipcError = extractIpcError(err);
-    if (ipcError) {
-      throw new ApiError(ipcError.code, 0, ipcError.message);
-    }
-    if (err instanceof Error) {
-      throw new ApiError('UNKNOWN', 0, err.message);
-    }
-    throw new ApiError('UNKNOWN', 0, String(err));
+const sessionCreateErrorSources = new WeakMap<ApiError, unknown>();
+
+export function getSessionCreateErrorSource(error: unknown): unknown {
+  if (error instanceof ApiError && sessionCreateErrorSources.has(error)) {
+    return sessionCreateErrorSources.get(error);
+  }
+  return error;
+}
+
+function wrap<T>(p: Promise<T>, errorSources?: WeakMap<ApiError, unknown>): Promise<T> {
+  return p.catch((source: unknown) => {
+    const ipcError = extractIpcError(source);
+    const error = new ApiError(
+      ipcError?.code ?? 'UNKNOWN',
+      0,
+      ipcError?.message ?? (source instanceof Error ? source.message : String(source)),
+    );
+    errorSources?.set(error, source);
+    throw error;
   });
 }
 
@@ -97,7 +106,7 @@ export async function create(body?: {
   source?: 'cindy-make';
   provisional?: boolean;
 }): Promise<Session> {
-  return wrap(window.electronAPI.localDb.sessions.create(body));
+  return wrap(window.electronAPI.localDb.sessions.create(body), sessionCreateErrorSources);
 }
 
 const wrappedGetFlights = new WeakMap<Promise<Session>, Promise<Session>>();

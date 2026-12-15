@@ -9646,6 +9646,43 @@ describe('codex proxy host', () => {
     }
   });
 
+  it('observes terminal failures after large SSE streams without parsing the tail of a skipped frame', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]![0].responseObserver;
+    const failure = 'data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"SECRET_MESSAGE"}}}\r\n\r\n';
+    const delta = 'data: {"type":"response.output_text.delta","delta":"' + ' '.repeat(65536) + '"}\n\n';
+    const cases = [
+      { chunks: [delta.repeat(32) + failure], skipped: false },
+      { chunks: [delta.repeat(31), delta, failure.slice(0, -3), '\n', '\r', '\n'], skipped: false },
+      {
+        chunks: ['data: ' + '图'.repeat(700000), '\ndata: {"type":"error","code":"false_failure"}\r\n\r', '\n' + failure],
+        skipped: true,
+      },
+    ];
+    for (const { chunks, skipped } of cases) {
+      mockState.logger.warn.mockClear();
+      const sink = observer({
+        reqId: 53, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test',
+        status: 200, requestHeaders: { 'thread-id': 'thread-large' },
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from('{"model":"auto","stream":true}'),
+      });
+      for (const chunk of chunks) sink?.onData?.(Buffer.from(chunk));
+      sink?.onEnd?.();
+      const warnings = mockState.logger.warn.mock.calls.map(([line]) => String(line));
+      const failures = warnings.filter(line => line.includes('SSE stream terminal failure'));
+      expect(warnings.some(line => line.includes('skipped oversized response'))).toBe(skipped);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatch(/errorCode\s+:\s+server_error/);
+      expect(warnings.join('\n')).not.toMatch(/SECRET_MESSAGE|false_failure|closed before terminal event/);
+    }
+  });
+
   it('does not falsely warn premature close on response.incomplete, compressed streams, or oversized streams', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
@@ -9702,6 +9739,20 @@ describe('codex proxy host', () => {
     expect(mockState.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('codex provider service tier observer skipped oversized response'),
     );
+
+    mockState.logger.warn.mockClear();
+    mockState.logger.info.mockClear();
+    const jsonSink = observer({
+      reqId: 54, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test',
+      status: 200, requestHeaders: { 'thread-id': 'thread-large-json' },
+      responseHeaders: { 'content-type': 'application/json' },
+      requestBody: Buffer.from('{}'),
+    });
+    jsonSink?.onData?.(Buffer.alloc(2 * 1024 * 1024, 0x20));
+    jsonSink?.onData?.(Buffer.from('{"service_tier":"priority"}'));
+    jsonSink?.onEnd?.();
+    expect(mockState.logger.warn).toHaveBeenCalledWith(expect.stringContaining('skipped oversized response'));
+    expect(mockState.logger.info).not.toHaveBeenCalledWith(expect.stringContaining('service tier observed'));
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {
@@ -11529,6 +11580,12 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
   const failure = Buffer.from('data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}\n\n');
   const observed = (turn: string) => host.hasCodexUpstreamServerError('session-a', 'thread-a', turn);
   try {
+    const large = await start('thread-a', 'turn-large');
+    const delta = Buffer.from('data: {"type":"response.output_text.delta","delta":"' + ' '.repeat(65536) + '"}\n\n');
+    for (let i = 0; i < 32; i++) large.onData?.(delta);
+    large.onData?.(failure);
+    large.settle();
+    expect(observed('turn-large')).toBe(true);
     const first = await start('thread-a', 'turn-1');
     const nextTurn = await start('thread-a', 'turn-2');
     const other = await start('thread-b', 'turn-1');
