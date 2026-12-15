@@ -131,6 +131,16 @@ export interface GetMessagesArgs {
   limit: number;
   cursor: HistoryCursor | null;
   order: HistoryOrder;
+  callerSessionId?: string;
+  callerMemoryScopeKey?: string;
+  requestedSessionIds?: string[] | null;
+  scopeUnrestricted?: boolean;
+}
+
+export interface CompanionCloudHistoryFailure {
+  teammateId: string;
+  teammateName: string;
+  code: string;
 }
 
 export interface SearchChatHistoryArgs {
@@ -224,7 +234,11 @@ export interface XdtHelperHistoryDeps {
   }) => Promise<ControlResult<import('./list_tasks.js').HistoryTaskCallerOwner, string>>;
   getMessages: (
     args: GetMessagesArgs,
-  ) => Promise<ControlResult<{ page: HistoryPage<HistoryMessage> }, HistoryReadErrorCode>>;
+  ) => Promise<ControlResult<{
+    page: HistoryPage<HistoryMessage>;
+    cloudIncomplete?: boolean;
+    cloudFailed?: CompanionCloudHistoryFailure[];
+  }, HistoryReadErrorCode>>;
   searchChatHistory: (
     args: SearchChatHistoryArgs,
   ) => Promise<ControlResult<{ result: SearchChatHistoryResult }>>;
@@ -232,12 +246,16 @@ export interface XdtHelperHistoryDeps {
     query: string;
     teammateId?: string;
     callerSessionId: string;
+    callerMemoryScopeKey?: string;
+    requestedSessionIds?: string[] | null;
+    scopedSessionIds?: string[] | null;
+    scopeUnrestricted?: boolean;
     roles: Array<'user' | 'assistant'>;
     fromMs: number | null;
     toMs: number | null;
   }) => Promise<{
-    hits: Array<{ teammateId: string; teammateName: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number }>;
-    failed: Array<{ teammateId: string; teammateName: string; code: string }>;
+    hits: Array<{ teammateId: string; teammateName: string; sessionId?: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number }>;
+    failed: CompanionCloudHistoryFailure[];
     incomplete: boolean;
   } | null>;
   listDispatchedTasks?: (args: {

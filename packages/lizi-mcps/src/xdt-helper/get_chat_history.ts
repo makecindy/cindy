@@ -74,6 +74,7 @@ const DESCRIPTION = [
   '【分页】游标分页, 默认 200/次, 最大 1000。串联 nextCursor 多次调用拿全量, 信息不丢。',
   '源设备可按完整记录的 64 KiB 软预算提前分页；单条超大记录仍完整返回。limit 是条数上限，继续读 nextCursor，不要按返回条数判断结束。',
   '默认按 createdAt desc + id desc, 同毫秒多消息靠 id 兜底排序稳定。',
+  '【伙伴云端历史】伙伴读取自己的主对话历史（传自己的主对话 session_ids 或按时间范围读取，且未设 workdir / agent_kind 过滤）时，会自动合并本机与自己云端房间中尚未落盘的记录并去重，统一按时间排序和游标分页；云端受限或读取失败时返回 cloud_incomplete / cloud_failed，不影响本机结果。',
 ].join('\n');
 
 export interface GetChatHistoryToolDeps {
@@ -202,6 +203,7 @@ export function registerGetChatHistoryTool(
         ? Date.now() - DEFAULT_WORKDIR_WINDOW_MS
         : fromMs;
 
+      const sessionContext = deps.getSessionContext?.();
       const result = await deps.history.getMessages({
         sessionIds: scope.sessionIds,
         workdir: workdir ?? null,
@@ -214,6 +216,10 @@ export function registerGetChatHistoryTool(
         limit,
         cursor: cursorObj,
         order,
+        ...(sessionContext?.sessionId ? { callerSessionId: sessionContext.sessionId } : {}),
+        ...(sessionContext?.memoryScopeKey ? { callerMemoryScopeKey: sessionContext.memoryScopeKey } : {}),
+        requestedSessionIds: session_ids ?? null,
+        scopeUnrestricted: scope.unrestricted,
       });
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') {
@@ -224,7 +230,7 @@ export function registerGetChatHistoryTool(
         }
         return errorPayload(result.errorCode, result.message);
       }
-      const { page } = result;
+      const { page, cloudIncomplete, cloudFailed } = result;
       const sessionsMap: Record<string, { workingDir: string | null; agentKind: string; title: string; sessionUrl?: string }> = {};
       const messagesOut = page.items.map((m) => {
         if (!sessionsMap[m.sessionId]) {
@@ -252,6 +258,8 @@ export function registerGetChatHistoryTool(
       return okPayload({
         sessions: sessionsMap,
         messages: messagesOut,
+        ...(cloudIncomplete ? { cloud_incomplete: true } : {}),
+        ...(cloudFailed?.length ? { cloud_failed: cloudFailed } : {}),
         ...imageViewHint,
         nextCursor: page.nextCursor ? encodeCursor(page.nextCursor) : null,
         hasMore: page.hasMore,

@@ -305,6 +305,7 @@ export interface GetMessagesParams {
   limit: number;
   cursor: HistoryCursor | null;
   order: HistoryOrder;
+  tieBreaker?: 'rowid' | 'id';
 }
 
 export interface HistoryMessage {
@@ -387,9 +388,13 @@ export async function getMessagesForHistory(
     conds.push(inArray(messages.role, params.roles));
   }
 
+  const useRowidOrder = params.tieBreaker === 'id'
+    ? false
+    : !params.cursor || params.cursor.rowid !== undefined;
+
   if (params.cursor) {
     const { createdAt: c, id, rowid } = params.cursor;
-    const tieBreaker = rowid === undefined
+    const tieBreaker = !useRowidOrder || rowid === undefined
       ? params.order === 'desc'
         ? lt(messages.id, id)
         : sql`${messages.id} > ${id}`
@@ -426,9 +431,7 @@ export async function getMessagesForHistory(
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
     .where(and(...conds))
-    .orderBy(orderFn(messages.createdAt), orderFn(!params.cursor || params.cursor.rowid !== undefined
-      ? messageRowid
-      : messages.id))
+    .orderBy(orderFn(messages.createdAt), orderFn(useRowidOrder ? messageRowid : messages.id))
     .limit(fetchLimit);
 
   const sliced = rows.slice(0, params.limit);
@@ -455,7 +458,7 @@ export async function getMessagesForHistory(
     ? {
       createdAt: last.createdAt,
       id: last.id,
-      ...(typeof sliced[items.length - 1]?.rowid === 'number'
+      ...(useRowidOrder && typeof sliced[items.length - 1]?.rowid === 'number'
         ? { rowid: sliced[items.length - 1].rowid }
         : {}),
     }

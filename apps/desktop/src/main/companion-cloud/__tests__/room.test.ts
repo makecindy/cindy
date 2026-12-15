@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCompanionTranscriptCache, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, searchCompanionRooms, transcriptPageOf } from '../room.js';
+import { createCompanionTranscriptCache, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, searchCompanionRooms, transcriptPageOf } from '../room.js';
 import type { CompanionTranscriptMessage } from '../../../shared/companionCloud.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
@@ -158,5 +158,61 @@ describe('searching companion rooms', () => {
     const stopped = await searchCompanionRooms(endless.api, [companion('a')], 'q', { roles: ['user'] });
     expect(stopped).toMatchObject({ hits: [], failed: [], incomplete: true });
     expect(endless.calls).toHaveLength(10);
+  });
+});
+
+describe('reading companion room history for history tools', () => {
+  const companion = (id: string, room = async () => `room-${id}`) => ({ id: `actor-${id}`, externalId: `bot_${id}`, name: id, room });
+
+  it('reads pages ordered by message time and marks incomplete when hitting maxPages', async () => {
+    const rows = Array.from({ length: 250 }, (_, index) => message(index + 1, 10_000 + index, index % 2 === 0 ? 'human' : 'actor-a'));
+    const { api } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      const older = rows.filter((m) => !before || BigInt(m.seq) < BigInt(before)).reverse();
+      return older.slice(0, 100);
+    });
+
+    const full = await readCompanionRoomHistory(api, companion('a'), { maxPages: 5 });
+    expect(full.failed).toBeNull();
+    expect(full.incomplete).toBe(false);
+    expect(full.messages).toHaveLength(250);
+    expect(full.messages[0]?.createdAt).toBe(10_000);
+    expect(full.messages.at(-1)?.createdAt).toBe(10_249);
+
+    const capped = await readCompanionRoomHistory(api, companion('a'), { maxPages: 2 });
+    expect(capped.failed).toBeNull();
+    expect(capped.incomplete).toBe(true);
+    expect(capped.messages).toHaveLength(200);
+  });
+
+  it('reports timeout and API failures without throwing', async () => {
+    const { api } = fakeApi(() => {
+      throw new Error('FORBIDDEN');
+    });
+    const denied = await readCompanionRoomHistory(api, companion('a'));
+    expect(denied).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_a', teammateName: 'a', code: 'FORBIDDEN' },
+    });
+
+    const slow = companion('b', () => new Promise<string>(() => {}));
+    const timedOut = await readCompanionRoomHistory(api, slow, { timeoutMs: 5 });
+    expect(timedOut).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_b', teammateName: 'b', code: 'TIMEOUT' },
+    });
+  });
+
+  it('fails cleanly when the server repeats the same cursor instead of looping forever', async () => {
+    const stuck = Array.from({ length: 100 }, (_, i) => message(500 - i, 500 - i));
+    const { api } = fakeApi(() => stuck);
+    const result = await readCompanionRoomHistory(api, companion('a'), { maxPages: 5 });
+    expect(result).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_a', teammateName: 'a', code: 'ROOM_HISTORY_STALLED' },
+    });
   });
 });

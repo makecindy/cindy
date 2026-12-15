@@ -168,3 +168,60 @@ export async function searchCompanionRooms(api: CompanionApi, companions: Array<
   result.hits.sort((a, b) => b.createdAt - a.createdAt);
   return result;
 }
+
+export const ROOM_HISTORY_READ_MAX_PAGES = 50;
+const ROOM_HISTORY_READ_TIMEOUT_MS = 8_000;
+
+export interface CompanionRoomHistoryResult {
+  messages: CompanionTranscriptMessage[];
+  incomplete: boolean;
+  failed: { teammateId: string; teammateName: string; code: string } | null;
+}
+
+export async function readCompanionRoomHistory(
+  api: CompanionApi,
+  companion: { id: string; externalId: string; name: string; room: () => Promise<string> },
+  options: { maxPages?: number; timeoutMs?: number } = {},
+): Promise<CompanionRoomHistoryResult> {
+  const maxPages = options.maxPages ?? ROOM_HISTORY_READ_MAX_PAGES;
+  const timeoutMs = options.timeoutMs ?? ROOM_HISTORY_READ_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  const collected: CompanionTranscriptMessage[] = [];
+  let incomplete = false;
+  const read = async () => {
+    const roomId = await companion.room();
+    let before: string | undefined;
+    for (let page = 0; !done; page += 1) {
+      if (page === maxPages) {
+        incomplete = true;
+        return;
+      }
+      const result = await readTranscriptPage(api, roomId, companion.id, before);
+      if (done) return;
+      collected.push(...result.messages);
+      if (!result.nextBefore) return;
+      if (before !== undefined && BigInt(result.nextBefore) >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
+      before = result.nextBefore;
+    }
+  };
+  try {
+    await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('TIMEOUT')), timeoutMs);
+      }),
+    ]);
+    collected.sort(byMessageTime);
+    return { messages: collected, incomplete, failed: null };
+  } catch (error) {
+    return {
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: companion.externalId, teammateName: companion.name, code: errorCode(error) },
+    };
+  } finally {
+    done = true;
+    clearTimeout(timer);
+  }
+}

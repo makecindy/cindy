@@ -46,8 +46,8 @@ const DESCRIPTION = [
   '  - sessions: { [sessionId]: { workingDir, agentKind, title } } 命中涉及的 session 元数据。',
   '  - vector_used / vector_skip_reason / pool_size / pool_capped 诊断字段。',
   '',
-  '【云端伙伴】主力电脑在别的电脑上的伙伴，这台电脑没有完整记录：首页另带 cloud_hits（直接查伙伴的云端对话，那台电脑离线也能查）、cloud_failed（没查到的伙伴）和 cloud_incomplete（还可能有更多，用 teammate_id、from、to 或更具体的关键词缩小范围，不要当成已经全部列出）。有 cloud_continue_to 时，把它作为 to 再查一次可读后面的云端结果。',
-  '云端只做关键词子串匹配，自然语言整句通常搜不到，没结果时换短关键词再试。只支持 teammate_id、from、to、roles 过滤，用了其它过滤条件时不查云端。device=all 且那台电脑在线时，可能与该电脑的结果重复。',
+  '【云端伙伴】伙伴查自己的历史时，首页自动补充自己云端房间里本机尚未收录的记录（自动与本机去重，换机后不丢）；具备全局历史权限的调用方还会附带主力电脑在别处的伙伴的云端对话（那台电脑离线也能查）。首页另带 cloud_hits、cloud_failed（没查到的伙伴）和 cloud_incomplete（还可能有更多，用 teammate_id、from、to 或更具体的关键词缩小范围，不要当成已经全部列出）。有 cloud_continue_to 时，把它作为 to 再查一次可读后面的云端结果。',
+  '云端只做关键词子串匹配，自然语言整句通常搜不到，没结果时换短关键词再试。支持 teammate_id、from、to、roles 过滤（以及伙伴自己主对话 session_ids）；用了 workdir / agent_kind / source 时不查云端。device=all 且那台电脑在线时，可能与该电脑的结果重复。',
   '',
   '【分页】游标分页, 默认 limit=10(最大 50)。hasMore=true 时用 nextCursor 再调拿下一页。',
   '源设备可按完整命中及其上下文的 64 KiB 软预算提前分页；不截断单个命中，单条超大命中仍完整返回。limit 是上限，结束以 hasMore 为准。',
@@ -171,13 +171,24 @@ export function registerSearchChatHistoryTool(
       }
 
       const { result } = res;
-      const callerSessionId = deps.getSessionContext?.()?.sessionId;
+      const sessionContext = deps.getSessionContext?.();
+      const callerSessionId = sessionContext?.sessionId;
+      const canQueryCloud = scope.unrestricted || (scope.sessionIds !== null && scope.sessionIds.length > 0);
       const cloud = callerSessionId && deps.history.searchCompanionRooms && (offset ?? 0) === 0
-        && scope.sessionIds === null && !workdir && !agent_kind && !args.source
+        && canQueryCloud && !workdir && !agent_kind && !args.source
         && effectiveRoles.some((role) => role === 'user' || role === 'assistant')
-        ? await deps.history.searchCompanionRooms({ query: query.trim(), callerSessionId, fromMs, toMs,
+        ? await deps.history.searchCompanionRooms({
+          query: query.trim(),
+          callerSessionId,
+          ...(sessionContext?.memoryScopeKey ? { callerMemoryScopeKey: sessionContext.memoryScopeKey } : {}),
+          requestedSessionIds: session_ids ?? null,
+          scopedSessionIds: scope.sessionIds,
+          scopeUnrestricted: scope.unrestricted,
+          fromMs,
+          toMs,
           roles: effectiveRoles.filter((role): role is 'user' | 'assistant' => role === 'user' || role === 'assistant'),
-          ...(args.teammate_id ? { teammateId: args.teammate_id } : {}) }).catch(() => null)
+          ...(args.teammate_id ? { teammateId: args.teammate_id } : {}),
+        }).catch(() => null)
         : null;
       const cloudPage = cloud ? cloudHitsPage(cloud.hits, limit) : null;
       const outputHits = result.hits.map((h) => {
