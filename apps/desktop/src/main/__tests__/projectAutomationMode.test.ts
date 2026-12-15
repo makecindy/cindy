@@ -58,7 +58,7 @@ it.each(['darwin', 'linux', 'win32'])('default embedded path calls each local op
   }
 });
 
-it.each(['darwin', 'linux', 'win32'])('client preserves the six unsupported replies on %s', async platform => {
+it.each(['darwin', 'linux', 'win32'])('client routes templates and preserves five unsupported replies on %s', async platform => {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const host = vi.fn();
   const ipcMain = { ...ipc, _invokeHandlers: new Map(), removeHandler(c: string) { this._invokeHandlers.delete(c); },
@@ -72,9 +72,16 @@ it.each(['darwin', 'linux', 'win32'])('client preserves the six unsupported repl
     claimProxiedChannels(ipcMain, () => {}, routed, negotiated);
     installUnsupportedMakerFallbacks({ ipcMain });
     for (const [channel, payload] of cases) {
+      if (channel === 'maker:schedule:create-from-template') continue;
       await expect(ipcMain._invokeHandlers.get(channel)({}, payload)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY',
         message: `[UNSUPPORTED_CAPABILITY] Capability ${channel} is not supported in host client mode` });
     }
     expect(host).not.toHaveBeenCalled();
+    const [channel, payload] = cases[0];
+    const sender = { on: vi.fn() };
+    await ipcMain._invokeHandlers.get(channel)({ sender }, payload);
+    expect(host).toHaveBeenCalledTimes(1);
+    expect(host).toHaveBeenCalledWith(expect.objectContaining({ channel, nativeOnly: true }), [payload],
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
   } finally { Object.defineProperty(process, 'platform', original); }
 });
