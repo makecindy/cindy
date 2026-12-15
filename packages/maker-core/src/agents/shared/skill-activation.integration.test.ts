@@ -18,6 +18,7 @@ function fixture() {
   const home = path.join(root, 'home');
   const cwd = path.join(root, 'project');
   fs.mkdirSync(home); fs.mkdirSync(cwd);
+  fs.mkdirSync(path.join(root, '.git'));
   return { root, home, cwd };
 }
 function writeSkill(dir: string, name: string) {

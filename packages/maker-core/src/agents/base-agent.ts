@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
-import { filterDisabledSkillEntries } from './shared/skill-activation.js';
+import { filterDisabledSkillEntries, snapshotDisabledSkillPaths, snapshotDisabledSkillLaunch, type DisabledSkillLaunchSnapshot } from './shared/skill-activation.js';
 
 import type {
   AgentEvent,
@@ -592,6 +592,7 @@ export interface AgentDeps {
   } | undefined;
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
+  getSuppressedSkillPaths?: (discoveredPaths: readonly string[]) => readonly string[] | Promise<readonly string[]>;
   scanLocalCustomizations?: (
     engine: 'claude-code' | 'codex' | 'pi',
     options: ListCustomizationsOptions,
@@ -1804,14 +1805,26 @@ export abstract class BaseAgent {
 
   abstract startSession(opts: StartSessionOptions): Promise<AgentSessionHandle>;
 
+  protected async withSuppressedSkillPaths(snapshot: DisabledSkillLaunchSnapshot, discoveredPaths: readonly string[]): Promise<DisabledSkillLaunchSnapshot> {
+    const suppressed = await this.deps.getSuppressedSkillPaths?.(discoveredPaths) ?? [];
+    if (suppressed.length === 0) return snapshot;
+    const extra = snapshotDisabledSkillLaunch(suppressed);
+    return Object.freeze({
+      identities: Object.freeze([...new Set([...snapshot.identities, ...extra.identities])]),
+      paths: Object.freeze([...snapshot.paths, ...extra.paths]),
+    });
+  }
+
   listAgentCommands(): AgentBuiltinCommand[] {
     return [];
   }
 
   async filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): Promise<ListAgentSkillsResult> {
     const disabled = remoteHostId ? [] : snapshot ?? current ?? await this.deps.getDisabledSkillPaths?.() ?? [];
-    if (disabled.length === 0) return result;
-    return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
+    const suppressed = remoteHostId ? [] : await this.deps.getSuppressedSkillPaths?.(result.skills.flatMap(skill => skill.path ? [skill.path] : [])) ?? [];
+    if (disabled.length === 0 && suppressed.length === 0) return result;
+    return { ...result, skills: await filterDisabledSkillEntries(result.skills, [...disabled, ...suppressed],
+      snapshot ? [...snapshot, ...snapshotDisabledSkillPaths(suppressed)] : undefined) };
   }
 
 

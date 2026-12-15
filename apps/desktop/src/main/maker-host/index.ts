@@ -24,7 +24,8 @@ import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider, rea
 import { resolveCompanionRuntimeEnvironment } from '../bot-import/runtime.js';
 import { registerCodexTextOnlyPolicy } from './codex-text-only-policy.js';
 import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
-import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
+import { readDisabledSkillPaths, readSuppressedFormalSkillPaths } from '../skillhub/activationPreferences';
+import { isIsolatedUserDataDir } from '../userDataPath';
 import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';
 import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
@@ -1368,6 +1369,7 @@ export function getMaker(): Maker {
       listManagedSkills: listCindyManagedSkills,
       scanCustomizations: scanLocalCustomizations,
       readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+      getSuppressedSkillPaths: isIsolatedUserDataDir(app.getPath('userData')) ? readSuppressedFormalSkillPaths : undefined,
     });
     const claudeAgent = new ClaudeCodeAgent({
       resolveLocalMcpDuplicateChoices,
@@ -1375,6 +1377,7 @@ export function getMaker(): Maker {
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
       getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+      getSuppressedSkillPaths: isIsolatedUserDataDir(app.getPath('userData')) ? readSuppressedFormalSkillPaths : undefined,
       getManagedSkills: listCindyManagedSkills,
       scanLocalCustomizations,
       auth: desktopClaudeAuthAdapter,
@@ -1606,6 +1609,7 @@ export function getMaker(): Maker {
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
       getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+      getSuppressedSkillPaths: isIsolatedUserDataDir(app.getPath('userData')) ? readSuppressedFormalSkillPaths : undefined,
       getManagedSkills: listCindyManagedSkills,
       scanLocalCustomizations,
       prepareCodexSkills: prepareCindyCodexSkills,

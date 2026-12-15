@@ -269,7 +269,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     const target = realPathOrResolved(targetPath);
     if (isIsolatedUserDataDir(getUserDataDir())) {
       const storageRoot = realPathOrResolved(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()));
-      const formalRoots = resolveFormalBuiltInSkillRoots(getAppDataDir(), storageRoot, os.homedir());
+      const formalRoots = resolveFormalBuiltInSkillRoots(getAppDataDir(), storageRoot, os.homedir(), [targetPath, path.dirname(targetPath)]);
       if (isProtectedFormalBuiltInSkillPath(target, formalRoots, true)) return true;
     }
     return (options.getBuiltInSkills?.() ?? []).some((skill) => {

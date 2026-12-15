@@ -2656,12 +2656,16 @@ export class ClaudeCodeAgent extends BaseAgent {
     const launchDisabledSkillPaths = opts.remoteHostId || reviewMode || hosted?.guest
       ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
     const managedDisabledSkillLaunch = snapshotDisabledSkillLaunch(launchDisabledSkillPaths);
-    const disabledSkillPaths = isolatedBotProfile(opts.botRuntimeProfile) ? [] : launchDisabledSkillPaths;
-    const disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
+    const runtimeSkills = this.deps.getSuppressedSkillPaths && !opts.remoteHostId && !reviewMode && !hosted?.guest && !isolatedBotProfile(opts.botRuntimeProfile)
+      ? await scanClaudeRuntimeSkills(opts.workingDir, env.CLAUDE_CONFIG_DIR) : undefined;
+    const disabledSkillLaunch = runtimeSkills
+      ? await this.withSuppressedSkillPaths(snapshotDisabledSkillLaunch(launchDisabledSkillPaths), runtimeSkills.items.map(item => item.absolutePath))
+      : snapshotDisabledSkillLaunch(isolatedBotProfile(opts.botRuntimeProfile) ? [] : launchDisabledSkillPaths);
+    const disabledSkillPaths = currentDisabledSkillLaunchPaths(disabledSkillLaunch);
     const disabledSkillSnapshot = disabledSkillLaunch.identities;
     const disabledSkillOverrides = disabledSkillPaths.length > 0
       ? claudeDisabledSkillOverrides(
-        (await scanClaudeRuntimeSkills(opts.workingDir, env.CLAUDE_CONFIG_DIR)).items,
+        (runtimeSkills ?? await scanClaudeRuntimeSkills(opts.workingDir, env.CLAUDE_CONFIG_DIR)).items,
         currentDisabledSkillLaunchPaths(disabledSkillLaunch),
       )
       : {};

@@ -32,10 +32,14 @@ export function skillActivationKey(source: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function isolatedFormalRoots(): FormalBuiltInSkillRoots | undefined {
+function isolatedFormalRoots(discoveredPaths: readonly string[] = []): FormalBuiltInSkillRoots | undefined {
   return isIsolatedUserDataDir(getUserDataDir())
-    ? resolveFormalBuiltInSkillRoots(getAppDataDir(), resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()), os.homedir())
+    ? resolveFormalBuiltInSkillRoots(getAppDataDir(), resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()), os.homedir(), discoveredPaths)
     : undefined;
+}
+
+export function readSuppressedFormalSkillPaths(discoveredPaths: readonly string[]): readonly string[] {
+  return isolatedFormalRoots(discoveredPaths)?.suppressedPaths ?? [];
 }
 
 function currentActivationPreferences(value: SkillActivationPreferences, context = isolatedFormalRoots()): SkillActivationPreferences {
@@ -83,9 +87,9 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
   preserveUnreadableFile: true,
 });
 
-export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[]): readonly string[] {
+export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[], discoveredPaths: readonly string[] = []): readonly string[] {
   store.invalidateIfChanged();
-  const context = isolatedFormalRoots();
+  const context = isolatedFormalRoots(discoveredPaths);
   const value = currentActivationPreferences(store.read(), context);
   const suppressed = context?.suppressedPaths ?? [];
   if (value.disabledPaths.length === 0) return suppressed;

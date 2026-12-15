@@ -5803,9 +5803,18 @@ assertRouteCurrent();
       for (const skill of await this.deps.getManagedSkills?.() ?? []) if (skill.path) disabledSkillPaths.push(skill.path);
       assertCurrentHost('Local Skill configuration');
     }
-    const disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
+    const discoveredStorageSkills = this.deps.getSuppressedSkillPaths && !opts.remoteHostId && !isolatedBotProfile(opts.botRuntimeProfile) && !reviewMode && !hostedGuest
+      ? await this.listSkillsForHost(host, opts.workingDir, false, CRITICAL_THREAD_RPC_TIMEOUT_MS) : undefined;
+    assertCurrentHost('Local Skill configuration');
+    const disabledSkillLaunch = discoveredStorageSkills
+      ? await this.withSuppressedSkillPaths(snapshotDisabledSkillLaunch(disabledSkillPaths), [
+        ...discoveredStorageSkills.skills.map(skill => skill.path),
+        ...discoveredStorageSkills.errors.flatMap(error => error.path ? [error.path] : []),
+        ...hostSkillPaths,
+      ]) : snapshotDisabledSkillLaunch(disabledSkillPaths);
+    assertCurrentHost('Local Skill configuration');
     const disabledSkillSnapshot = disabledSkillLaunch.identities;
-    if (disabledSkillPaths.length > 0) {
+    if (disabledSkillLaunch.paths.length > 0) {
       try {
         const response = await host.request<{ config?: Record<string, unknown> }>(
           Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },

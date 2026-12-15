@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps } from '../../base-agent.js';
 import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
@@ -139,10 +139,14 @@ function createFakeQuery(stream = createControlledStream()) {
 async function makeTempDir(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'maker-core-claude-extradirs-'));
   tempDirs.push(dir);
+  await fs.mkdir(path.join(dir, '.git'));
   return dir;
 }
 
+beforeEach(async () => { vi.spyOn(os, 'homedir').mockReturnValue(await makeTempDir()); });
+
 afterEach(async () => {
+  if (vi.isMockFunction(os.homedir)) vi.mocked(os.homedir).mockRestore();
   sdkMock.forkSession.mockReset();
   sdkMock.query.mockReset();
   if (originalClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
@@ -153,6 +157,29 @@ afterEach(async () => {
 });
 
 describe('Claude extraDirs mid-session rebuild', () => {
+  it.each(['project', 'account'])('applies discovered storage exclusions to the actual Claude launch settings (%s)', async (source) => {
+    const root = await makeTempDir();
+    const workingDir = path.join(root, 'project');
+    vi.spyOn(os, 'homedir').mockReturnValue(root);
+    const configDir = path.join(root, '.claude');
+    const skill = path.join(source === 'project' ? path.join(workingDir, '.claude') : configDir, 'skills', 'learn');
+    await fs.mkdir(path.join(workingDir, '.git'), { recursive: true });
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(path.join(skill, 'SKILL.md'), '---\nname: learn\ndescription: Synthetic fixture\n---\n');
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const deps = createDeps();
+    deps.auth.getAuthEnv = async () => ({ CLAUDE_CONFIG_DIR: configDir });
+    deps.getDisabledSkillPaths = () => [];
+    deps.getSuppressedSkillPaths = vi.fn(sources => sources);
+    const handle = await new ClaudeCodeAgent(deps).startSession({ sessionId: 'storage-excluded', model: 'claude-opus-4-6', workingDir });
+    try {
+      expect(deps.getSuppressedSkillPaths).toHaveBeenCalledWith(expect.arrayContaining([expect.stringContaining('learn')]));
+      expect(handle.disabledSkillPaths?.length).toBeGreaterThan(0);
+      const settings = sdkMock.query.mock.calls[0][0].options.settings;
+      expect(typeof settings === 'string' ? JSON.parse(settings.trim().startsWith('{') ? settings : await fs.readFile(settings, 'utf8')) : settings).toMatchObject({ skillOverrides: { learn: 'off' } });
+    } finally { await handle.close(); }
+  });
   it.each((['setExtraDirs', 'setWritableDirs'] as const).flatMap((setter) =>
     (['virtual', 'mixed', 'missing-root'] as const).map((scope) => ({ setter, scope })),
   ))('hosted $setter rebuild only exposes virtual directories: $scope', async ({ setter, scope }) => {

@@ -109,7 +109,7 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
   const formalRoot = pathKey(realPathOrNormalized(sharedBuiltInSkillsRoot(appDataDir)));
   const storageRoot = pathKey(realPathOrNormalized(input.builtInSkillStorageRoot ?? resolveBuiltInSkillsRoot(userDataDir, appDataDir)));
   const excludeFormalStorage = storageRoot !== formalRoot;
-  const formalRoots = excludeFormalStorage ? resolveFormalBuiltInSkillRoots(appDataDir, storageRoot, os.homedir()) : undefined;
+  const formalRoots = excludeFormalStorage ? resolveFormalBuiltInSkillRoots(appDataDir, storageRoot, os.homedir(), listed.items.map(item => item.absolutePath)) : undefined;
   const projectByWorkingDir = new Map<string, ProjectInput>();
   const projectsByCanonicalWorkingDir = new Map<string, ProjectInput[]>();
   const projectPathKey = (value: string) => workingDirComparisonKey(path.normalize(value))!;

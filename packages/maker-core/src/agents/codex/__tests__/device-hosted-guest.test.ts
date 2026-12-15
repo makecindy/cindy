@@ -127,6 +127,7 @@ interface Fixture {
   mcpProviders?: AgentDeps['mcpProviders'];
   makerMemoryEnabled?: boolean;
   controllerManagedSkills?: boolean;
+  storageExclusions?: boolean;
 }
 
 const FEATURE_PAGES: Record<string, { data: Array<{ name: string; stage: string; enabled: boolean }>; nextCursor: string | null }> = {
@@ -167,10 +168,15 @@ async function startHosted(fixture: Fixture) {
   const systemSkill = path.join(codexHome, 'skills', '.system', 'imagegen', 'SKILL.md');
   const pluginSkill = path.join(codexHome, 'plugins', 'cache', 'personal', 'secret-plugin', '1.0.0', 'skills', 's', 'SKILL.md');
   const guestSkill = path.join(workingDir, '.agents', 'skills', 'guest', 'SKILL.md');
+  if (fixture.storageExclusions) {
+    await fs.mkdir(path.dirname(guestSkill), { recursive: true });
+    await fs.writeFile(guestSkill, '---\nname: guest\ndescription: Synthetic runtime fixture\n---\n');
+  }
   const hostManagedSkill = path.join(codexHome, 'skills', 'cindy-cindy%3Alearn', 'SKILL.md');
 
   const getGhostRosterPrompt = vi.fn(() => GHOST_ROSTER);
-  const getDisabledSkillPaths = vi.fn(() => [hostSkill]);
+  const getDisabledSkillPaths = vi.fn(() => fixture.storageExclusions ? [] : [hostSkill]);
+  const getSuppressedSkillPaths = vi.fn((sources: readonly string[]) => sources.filter(source => source === guestSkill));
   const prepareCodexSkills = vi.fn(async () => {});
   const prepareCodexResumeSession = vi.fn(async () => undefined);
   const resolveCodexThreadStorage = vi.fn(async () => undefined);
@@ -196,6 +202,7 @@ async function startHosted(fixture: Fixture) {
     mcpProviders: fixture.mcpProviders,
     getGhostRosterPrompt,
     getDisabledSkillPaths,
+    ...(fixture.storageExclusions ? { getSuppressedSkillPaths } : {}),
     getManagedSkills: async () => [{
       kind: 'agent-skill', name: 'learn', path: hostManagedSkill, source: 'skill', enabled: true, claudeCommandName: 'cindy:learn',
     }],
@@ -352,7 +359,7 @@ async function startHosted(fixture: Fixture) {
     ...(fixture.resume ? { resumeSessionId: '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000' } : {}),
   });
   return {
-    started, request, getHost, host, getGhostRosterPrompt, getDisabledSkillPaths,
+    started, request, getHost, host, getGhostRosterPrompt, getDisabledSkillPaths, getSuppressedSkillPaths,
     prepareCodexSkills, prepareCodexResumeSession, resolveCodexThreadStorage, recordCodexThreadLocation,
     hostSkill, systemSkill, pluginSkill, guestSkill, hostManagedSkill, guestHome, codexHome, agent, workingDir,
   };
@@ -691,6 +698,20 @@ describe('Codex device-hosted guest sessions', () => {
     expect(config['features.image_generation']).toBeUndefined();
     expect(config['shell_environment_policy.set.CINDY_INPUT_HANDOFF_ROUTE']).toBeUndefined();
     await handle.close();
+  });
+
+  it.each([false, true])('uses actual Codex runtime sources for storage exclusions without consulting host policy for a guest (%s)', async (guest) => {
+    const fixture = await startHosted({ guest, storageExclusions: true });
+    const handle = await fixture.started;
+    try {
+      if (guest) expect(fixture.getSuppressedSkillPaths).not.toHaveBeenCalled();
+      else {
+        expect(fixture.getSuppressedSkillPaths).toHaveBeenCalledWith(expect.arrayContaining([fixture.guestSkill]));
+        const config = threadParams(fixture.request, Method.ThreadStart).config as Record<string, unknown>;
+        expect(config['skills.config']).toContainEqual({ path: fixture.guestSkill, enabled: false });
+        expect(config['skills.config']).not.toContainEqual({ path: fixture.hostSkill, enabled: false });
+      }
+    } finally { await handle.close(); }
   });
 
   it('refuses a shared user when Codex cannot list its features', async () => {

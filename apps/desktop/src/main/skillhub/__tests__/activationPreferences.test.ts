@@ -31,6 +31,39 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
+  it.each(['codex-only', 'project', 'linked-account'])('suppresses formal runtime sources outside fixed global aliases (%s)', async (source) => {
+    const profile = path.join(root, `runtime-source-${source}`);
+    const home = path.join(root, `runtime-home-${source}`);
+    const project = path.join(root, `runtime-project-${source}`);
+    const account = path.join(root, `runtime-account-${source}`);
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const builtIns = await import('../../maker-host/built-in-skills');
+    const prefs = await import('../activationPreferences');
+    configureUserDataDir(profile);
+    const formal = builtIns.builtInSkillDescriptors(profile, root).find(skill => skill.name === 'learn')!;
+    const alias = source === 'codex-only' ? path.join(home, '.codex', 'skills', 'learn')
+      : source === 'project' ? path.join(project, '.claude', 'skills', 'learn') : path.join(account, 'skills', 'learn');
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.symlinkSync(formal.absolutePath, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await prefs.setCindySkillEnabled(formal.absolutePath, false);
+    configureUserDataDir(profile, { isolated: true });
+    try {
+      const prepared = await builtIns.prepareBuiltInSkills({ userDataDir: profile, appDataDir: root,
+        homeDir: home, bundledRoot: path.join(root, 'bundled'), withSharedMutation: async (_names, operation) => operation() });
+      const { scanClaudeRuntimeSkills } = await import('../../../../../../packages/maker-core/src/agents/claude-code/customization-scanner');
+      const { filterDisabledSkillEntries, claudeDisabledSkillOverrides } = await import('../../../../../../packages/maker-core/src/agents/shared/skill-activation');
+      const discovered = source === 'codex-only' ? [path.join(alias, 'SKILL.md')]
+        : (await scanClaudeRuntimeSkills(project, source === 'linked-account' ? account : path.join(home, '.claude'))).items.map(item => item.absolutePath);
+      expect(discovered.length).toBeGreaterThan(0);
+      const disabled = prefs.readDisabledSkillPaths(prepared.descriptors, discovered);
+      expect(await filterDisabledSkillEntries(discovered.map(path => ({ path })), disabled)).toEqual([]);
+      expect(claudeDisabledSkillOverrides([{ engine: 'claude-code', kind: 'skill', scope: source === 'project' ? 'project' : 'global',
+        name: 'learn', absolutePath: alias }], disabled)).toEqual({ learn: 'off' });
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(false);
+      expect(fs.realpathSync.native(alias)).toBe(fs.realpathSync.native(formal.absolutePath));
+    } finally { configureUserDataDir(root); }
+  });
   it.each(['directory', 'linked-directory', 'linked-app-data', 'linked-shared-root'])('preserves old isolated built-in disabled intent through private bundle upgrade and explicit reenable (%s)', async (layout) => {
     const profile = path.join(root, `old-isolated-profile-${layout}`);
     if (layout === 'linked-directory') {

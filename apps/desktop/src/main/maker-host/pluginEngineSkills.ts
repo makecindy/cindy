@@ -6,6 +6,7 @@ export interface PluginEngineSkillPorts {
   listManagedSkills(): Promise<ReadonlyArray<{ name: string; description?: string; path?: string }>>;
   scanCustomizations(engine: 'pi', options: ListCustomizationsOptions): Promise<ListCustomizationsResult>;
   readDisabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
+  getSuppressedSkillPaths?(discoveredPaths: readonly string[]): readonly string[] | Promise<readonly string[]>;
 }
 
 export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
@@ -24,10 +25,11 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
         scope: item.scope === 'repo' ? 'repo' as const : 'user' as const,
         managed: false,
       }));
-    const skills = await filterDisabledSkillEntries(
-      [...managed.map((skill) => ({ ...skill, scope: 'user' as const, managed: true })), ...discovered],
-      await ports.readDisabledSkillPaths(),
-    );
+    const candidates = [...managed.map((skill) => ({ ...skill, scope: 'user' as const, managed: true })), ...discovered];
+    const skills = await filterDisabledSkillEntries(candidates, [
+      ...await ports.readDisabledSkillPaths(),
+      ...await ports.getSuppressedSkillPaths?.(candidates.flatMap(skill => skill.path ? [skill.path] : [])) ?? [],
+    ]);
     return skills.map((skill) => ({
       name: skill.name,
       ...(skill.description ? { description: skill.description } : {}),

@@ -239,6 +239,19 @@ function createAgent(
 }
 
 describe('Maker Pi managed-package skill boundary', () => {
+  it('filters discovered storage exclusions without replacing frozen activation preferences or querying local paths for SSH', async () => {
+    const suppressed = vi.fn((sources: readonly string[]) => sources.filter(source => source === '/fixture/formal/learn'));
+    const result = { skills: ['/fixture/formal/learn', '/fixture/private/learn', '/fixture/user/learn'].map(source => ({
+      kind: 'agent-skill' as const, name: source, source: 'skill' as const, path: source,
+    })) };
+    const receiver = { deps: { getDisabledSkillPaths: () => ['/fixture/user/learn'], getSuppressedSkillPaths: suppressed } } as unknown as BaseAgent;
+    const filtered = await BaseAgent.prototype.filterActiveSkillCommands.call(receiver, result, undefined, []);
+    expect(filtered.skills.map(skill => skill.path)).toEqual(['/fixture/private/learn', '/fixture/user/learn']);
+    expect(suppressed).toHaveBeenCalledExactlyOnceWith(result.skills.map(skill => skill.path));
+    suppressed.mockClear();
+    expect(await BaseAgent.prototype.filterActiveSkillCommands.call(receiver, result, 'ssh', [])).toEqual(result);
+    expect(suppressed).not.toHaveBeenCalled();
+  });
   it('uses async activation facts for previews, but preserves live and SSH filtering', async () => {
     const source = '/fixture/disabled-skill';
     const fallback = vi.fn(() => { throw new Error('blocking fallback'); });

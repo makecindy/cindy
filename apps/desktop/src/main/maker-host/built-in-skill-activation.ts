@@ -92,7 +92,7 @@ export function isProtectedFormalBuiltInSkillPath(source: string, context: Forma
     isProtectedFormalSkillPath(target, root, context.storageRoot, includeAncestors));
 }
 
-export function resolveFormalBuiltInSkillRoots(appDataDir: string, storageRoot: string, homeDir: string): FormalBuiltInSkillRoots {
+export function resolveFormalBuiltInSkillRoots(appDataDir: string, storageRoot: string, homeDir: string, discoveredPaths: readonly string[] = []): FormalBuiltInSkillRoots {
   const selected = realPathOrNormalized(storageRoot);
   const appDataRoots = [...new Set([normalizeForCompare(appDataDir), realPathOrNormalized(appDataDir)])];
   const roots = new Set<string>();
@@ -109,20 +109,29 @@ export function resolveFormalBuiltInSkillRoots(appDataDir: string, storageRoot: 
   for (const profile of OFFICIAL_USER_DATA_DIR_NAMES) addRoot(builtInSkillsRoot(path.join(appDataDir, profile)));
   const context: FormalBuiltInSkillRoots = { roots: [], appDataRoots, storageRoot: selected, suppressedPaths: [] };
   const suppressedPaths: string[] = [];
-  for (const config of ['.claude', '.agents']) {
-    for (const name of CINDY_BUILT_IN_SKILL_NAMES) {
-      const alias = path.join(homeDir, config, 'skills', name);
-      let target: string;
-      try { target = normalizeForCompare(fs.realpathSync.native(alias)); } catch { continue; }
-      try {
-        const raw = fs.readlinkSync(alias);
-        const lexicalTarget = path.resolve(path.dirname(alias), raw);
-        const root = legacyProfileSkillRoot(lexicalTarget, appDataRoots);
-        if (root) addRoot(root);
-      } catch { }
-      context.roots = [...roots];
-      if (formalBuiltInSkillName(target, context) === name) suppressedPaths.push(alias, target);
-    }
+  const candidates = new Set([
+    ...['.claude', '.agents'].flatMap(config => CINDY_BUILT_IN_SKILL_NAMES.map(name => path.join(homeDir, config, 'skills', name))),
+    ...discoveredPaths.filter(source => path.isAbsolute(source)),
+  ]);
+  const resolved: Array<{ source: string; target: string }> = [];
+  for (const source of candidates) {
+    const alias = path.basename(source).toLowerCase() === 'skill.md' ? path.dirname(source) : source;
+    let target: string;
+    try { target = normalizeForCompare(fs.realpathSync.native(alias)); } catch { continue; }
+    if (path.basename(target).toLowerCase() === 'skill.md') target = path.dirname(target);
+    const lexicalRoot = legacyProfileSkillRoot(alias, appDataRoots);
+    if (lexicalRoot) addRoot(lexicalRoot);
+    try {
+      const raw = fs.readlinkSync(alias);
+      const lexicalTarget = path.resolve(path.dirname(alias), raw);
+      const root = legacyProfileSkillRoot(lexicalTarget, appDataRoots);
+      if (root) addRoot(root);
+    } catch { }
+    resolved.push({ source, target });
+  }
+  context.roots = [...roots];
+  for (const { source, target } of resolved) {
+    if (formalBuiltInSkillName(target, context)) suppressedPaths.push(source, target);
   }
   return { ...context, roots: [...roots], suppressedPaths };
 }

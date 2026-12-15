@@ -1,5 +1,6 @@
 import fsSync, { promises as fs, existsSync, mkdtempSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import os from 'node:os';
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertPiSpawnArgvFitsPlatform } from '../project-resource-cli.js';
@@ -224,12 +225,37 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.onEvent = null;
     agentHome = mkdtempSync(path.join(tmpdir(), "pi-native-ac-home-"));
     cwd = mkdtempSync(path.join(tmpdir(), "pi-native-ac-cwd-"));
+    mkdirSync(path.join(cwd, '.git'));
+    vi.spyOn(os, 'homedir').mockReturnValue(agentHome);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('excludes discovered project storage paths from actual Pi launch and preserves exclusions through settings rewrite', async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(agentHome);
+    const source = path.join(cwd, '.pi', 'skills', 'learn');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(path.join(source, 'SKILL.md'), '---\nname: learn\ndescription: Synthetic fixture\n---\n');
+    const deps = buildDeps();
+    deps.getDisabledSkillPaths = () => [];
+    deps.getSuppressedSkillPaths = vi.fn(sources => sources.filter(candidate => candidate.includes(`${path.sep}skills${path.sep}learn`)));
+    const user = path.join(agentHome, 'user-copy');
+    mkdirSync(user); writeFileSync(path.join(user, 'SKILL.md'), 'Synthetic user fixture');
+    const handle = await new PiAgent(deps).startSession({ sessionId: 'storage-source', workingDir: cwd, model: 'm',
+      hostSkills: [source, user].map(source => ({ name: path.basename(source), description: '', path: source, filePath: path.join(source, 'SKILL.md'), pluginRoot: source })) });
+    try {
+      expect(deps.getSuppressedSkillPaths).toHaveBeenCalledWith(expect.arrayContaining([expect.stringContaining('learn')]));
+      const skills = knobs.spawnArgs.flatMap((arg, index) => arg === '--skill' ? [knobs.spawnArgs[index + 1]] : []);
+      expect(skills.some(candidate => candidate?.includes('learn'))).toBe(false);
+      expect(skills.some(candidate => candidate?.includes('user-copy'))).toBe(true);
+      expect(readLatestPiSettings().skills?.some((entry: string) => entry.startsWith('-') && entry.includes('learn'))).toBe(true);
+      await handle.setModel!('n');
+      expect(readLatestPiSettings().skills?.some((entry: string) => entry.startsWith('-') && entry.includes('learn'))).toBe(true);
+    } finally { await handle.close(); }
   });
 
   it('keeps the applied small budget until native settings are reloaded', async () => {

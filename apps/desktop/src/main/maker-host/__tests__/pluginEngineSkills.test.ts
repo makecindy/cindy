@@ -6,6 +6,17 @@ import { withHostSuppressedSkillPaths } from '../capability-routing';
 import { createPluginEngineSkillLister } from '../pluginEngineSkills';
 
 describe('plugin-engine Skill list', () => {
+  it('applies storage exclusions to actual discovered sources without hiding the private managed copy', async () => {
+    const formal = path.join('/formal/learn', 'SKILL.md');
+    const suppressed = vi.fn((sources: readonly string[]) => sources.filter(source => source === formal));
+    const list = createPluginEngineSkillLister({
+      listManagedSkills: async () => [{ name: 'learn', path: '/private/learn/SKILL.md' }],
+      scanCustomizations: async () => ({ errors: [], items: [{ engine: 'pi', kind: 'skill', scope: 'repo', name: 'learn', absolutePath: '/formal/learn' }] }),
+      readDisabledSkillPaths: () => [], getSuppressedSkillPaths: suppressed,
+    });
+    expect((await list({ workingDir: '/repo' })).map(skill => skill.path)).toEqual(['/private/learn/SKILL.md']);
+    expect(suppressed).toHaveBeenCalledExactlyOnceWith(['/private/learn/SKILL.md', formal]);
+  });
   it('discovers folders through the isolated scan and keeps managed Skills and enable switches', async () => {
     const scanCustomizations = vi.fn(async () => ({
       errors: [],

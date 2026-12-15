@@ -3616,6 +3616,10 @@ export class PiAgent extends BaseAgent {
             ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
           });
           projectResourceAssembly = await assembleApprovedPiProjectResources(trustInput, opts.workingDir);
+          if (this.deps.getSuppressedSkillPaths && !opts.remoteHostId && !isolatedBotProfile(opts.botRuntimeProfile) && !reviewMode && !hostedGuest) {
+            disabledSkillLaunch = await this.withSuppressedSkillPaths(disabledSkillLaunch, projectResourceAssembly.skillPaths);
+            disabledSkillSnapshot = disabledSkillLaunch.identities;
+          }
           projectResourceAssembly = filterPiDisabledProjectSkills(projectResourceAssembly, currentDisabledSkillLaunchPaths(disabledSkillLaunch));
           if (!loadProjectResourcesInPlace) {
             projectResourceAssembly = await stageApprovedPiProjectResources(projectResourceAssembly, configHome);
@@ -3672,7 +3676,17 @@ export class PiAgent extends BaseAgent {
         }
       }
 
-      if (disabledSkillPaths.length > 0) {
+      const collectedProjectResources = loadProjectResourcesInPlace ? collectPiProjectResourceCliPaths(opts.workingDir) : emptyPiProjectResourceCliPaths();
+      if (this.deps.getSuppressedSkillPaths && !opts.remoteHostId && !isolatedBotProfile(opts.botRuntimeProfile) && !reviewMode && !hostedGuest) {
+        const discovered = await scanPiCustomizations({ workingDirs: [opts.workingDir], kinds: ['skill'] }, { includeFiles: false });
+        disabledSkillLaunch = await this.withSuppressedSkillPaths(disabledSkillLaunch, [
+          ...discovered.items.map(item => item.absolutePath), ...collectedProjectResources.skills,
+          ...managedPackageResources.skills.map(skill => skill.path),
+          ...(opts.hostSkills ?? []).map(skill => skill.path), ...botSkillSelection.ownSkillPaths, ...botSkillSelection.explicitSkillPaths,
+        ]);
+        disabledSkillSnapshot = disabledSkillLaunch.identities;
+      }
+      if (disabledSkillLaunch.paths.length > 0) {
         const settingsPath = path.join(configHome, 'settings.json');
         const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
         disabledSkillLaunch = extendDisabledSkillLaunchPaths(disabledSkillLaunch,
@@ -3697,7 +3711,7 @@ export class PiAgent extends BaseAgent {
         };
       };
       projectResourceCli = loadProjectResourcesInPlace
-        ? projectResourceToCliPaths(collectPiProjectResourceCliPaths(opts.workingDir))
+        ? projectResourceToCliPaths(collectedProjectResources)
         : emptyPiProjectResourceCliPaths();
       projectResourceLaunchSnapshot = loadProjectResourcesInPlace
         ? snapshotPiProjectResourceLaunch(opts.workingDir, projectResourceCli, projectResourceToCliPaths)
@@ -3711,11 +3725,11 @@ export class PiAgent extends BaseAgent {
       const managedSourcePaths = new Set(managedSkills.flatMap((skill) => skill.path ? [path.resolve(skill.path)] : []));
       managedSkillPaths = resolveAllowedManagedSkills(managedSkills, managedSkillGrants,
         currentDisabledSkillLaunchPaths(managedDisabledPaths)).map((skill) => skill.path);
-      const additionalSkillPaths = [...new Map([
+      const additionalSkillPaths = filterPiProjectCliSkills([...new Map([
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : (loadProjectResourcesInPlace ? botSkillSelection.ownSkillPaths : botSkillSelection.explicitSkillPaths).filter((skillPath) =>
           !managedSourcePaths.has(path.resolve(skillPath)) && !managedSourceIdentities.has(canonicalSkillPath(skillPath)))),
         ...(opts.remoteHostId || reviewMode || hostedGuest || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : (opts.hostSkills ?? []).map((skill) => skill.path)),
-      ].map((skillPath) => [canonicalSkillPath(skillPath), skillPath])).values()];
+      ].map((skillPath) => [canonicalSkillPath(skillPath), skillPath])).values()], this.deps.getSuppressedSkillPaths ? currentDisabledSkillLaunchPaths(disabledSkillLaunch) : []);
 
       const managedLaunchSkills = managedSkillPaths.filter((skillPath) => !projectResourceCli.skills
         .some((existing) => canonicalSkillPath(existing) === canonicalSkillPath(skillPath)));
