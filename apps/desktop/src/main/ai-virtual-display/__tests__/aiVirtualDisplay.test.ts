@@ -5761,7 +5761,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     expect(foreignEvents).toEqual([
       'arm-guardian',
       'kill-child',
-      'rm:/tmp/cindy-xvfb-foreign-unit',
+      `rm:${authDirForeign}`,
       'disarm-guardian',
     ]);
   });
