@@ -534,16 +534,17 @@ describe('busy ACP session runtime deferral and settlement', () => {
     const lines = new Set<(line: string) => void>();
     const setConfigCalls: Array<{ configId: string; value: string }> = [];
     let currentValue = 'gemini-4-carbon';
+    let offeredModels = [
+      { value: 'gemini-4-carbon', name: 'Carbon' },
+      { value: 'gemini-4-neon', name: 'Neon' },
+    ];
     const makeConfigOptions = () => [{
       id: 'model',
       name: 'Model',
       category: 'model',
       type: 'select',
       currentValue,
-      options: [
-        { value: 'gemini-4-carbon', name: 'Carbon' },
-        { value: 'gemini-4-neon', name: 'Neon' },
-      ],
+      options: offeredModels,
     }];
     const toClient = (message: Record<string, unknown>) => {
       for (const listener of [...lines]) listener(JSON.stringify({ jsonrpc: '2.0', ...message }));
@@ -608,6 +609,41 @@ describe('busy ACP session runtime deferral and settlement', () => {
       expect(acp.model).toBe('gemini-4-carbon');
       expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
       expect(f.row.model).toBe('default');
+      expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+
+      currentValue = 'gemini-4-pro';
+      offeredModels = [
+        { value: 'gemini-4-pro', name: 'Pro' },
+        { value: 'gemini-4-next', name: 'Next' },
+      ];
+      toClient({
+        method: 'session/update',
+        params: {
+          sessionId: 'acp-concrete-1',
+          update: { sessionUpdate: 'config_option_update', configOptions: makeConfigOptions() },
+        },
+      });
+      expect(acp.model).toBe('gemini-4-pro');
+
+      const secondDeferred = await server.hostTools.call('set_session_runtime', {
+        harness: 'acp',
+        provider_id: providerId,
+        expected_generation: 1,
+      });
+      const secondPart = secondDeferred.content[0];
+      expect(JSON.parse(secondPart?.type === 'text' ? secondPart.text : '{}')).toMatchObject({
+        ok: true,
+        status: 'deferred',
+        effective_boundary: 'next_send',
+        pending: { profile: { harness: 'acp', provider_id: providerId, model: 'default' } },
+      });
+
+      await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+      await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+
+      expect(setConfigCalls).toEqual([{ configId: 'model', value: 'gemini-4-carbon' }]);
+      expect(acp.model).toBe('gemini-4-pro');
+      expect(f.persistSessionFields).toHaveBeenCalledTimes(2);
       expect(f.pendingSwitches.get(f.id)).toBeUndefined();
     } finally {
       await server.close();

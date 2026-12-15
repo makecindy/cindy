@@ -2461,6 +2461,32 @@ describe('AcpSession model and effort', () => {
     await session.setModel('default');
     expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-flash' } });
     expect(session.model).toBe('v4-flash');
+    const updatedModels = [
+      { value: 'v4-pro', name: 'V4 Pro' },
+      { value: 'v4-next', name: 'V4 Next' },
+    ];
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-pro', options: updatedModels } : option),
+    });
+    const sentBeforeUpdatedDefault = agent.sent.length;
+    await session.setModel('default');
+    expect(session.model).toBe('v4-pro');
+    expect(agent.sent).toHaveLength(sentBeforeUpdatedDefault);
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-removed', options: updatedModels } : option),
+    });
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: '', options: [] } : option),
+    });
+    await session.setModel('default');
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
   });
 
