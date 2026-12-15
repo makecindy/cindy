@@ -14198,7 +14198,11 @@
         "removeTopicTitle": "移除话题标题",
         "topicPostManagersOnly": "仅群主和管理员可发布新话题，点进已有话题即可参与讨论。",
         "newTopic": "新建话题",
-        "closeNewTopic": "收起发帖框"
+        "closeNewTopic": "收起发帖框",
+        "slowmodeActive": "慢速模式：每 {{duration}} 1 条",
+        "slowmodeTopicActive": "慢速模式：每 {{duration}} 可发 1 个新话题",
+        "slowmodeCooldown": "慢速模式 · 还需 {{duration}} 可发言",
+        "slowmodeTopicCooldown": "慢速模式 · 还需 {{duration}} 可发新话题"
       },
       "outbox": {
         "sending": "发送中…",
@@ -14240,7 +14244,14 @@
         "deleteMessage": "删除",
         "deleteMessageTitle": "删除这条消息？",
         "deleteMessageHint": "删除后群内所有成员都将不再看到这条消息的内容。",
-        "deleteMessageFailed": "删除消息失败。"
+        "deleteMessageFailed": "删除消息失败。",
+        "lockTopic": "锁定话题",
+        "unlockTopic": "解锁话题",
+        "lockTopicFailed": "更新话题锁定状态失败。",
+        "chatModeSwitchedToTopic": "从这里开始使用话题模式",
+        "chatModeSwitchedToStandard": "从这里恢复普通对话",
+        "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
+        "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14374,7 +14385,10 @@
         "topicPostForbidden": "仅群主和管理员可以发布新话题。",
         "threadShareForbidden": "话题模式下不支持将话题回复贴回主群。",
         "topicRootDeleted": "原话题已删除，无法继续回复。",
-        "messageDeleteForbidden": "无权删除这条消息。"
+        "messageDeleteForbidden": "无权删除这条消息。",
+        "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
+        "topicLocked": "该话题已锁定，无法继续回复。",
+        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
       },
       "organizer": "负责人",
       "plan": {
@@ -14868,7 +14882,17 @@
           "transferLeaveLabel": "将群主转交给",
           "transferLeaveConfirm": "转让并退出",
           "transferLeaveRowHint": "选择新群主并一步完成转让退出",
-          "hideQuiet": "仅从我的列表隐藏"
+          "hideQuiet": "仅从我的列表隐藏",
+          "slowmodeOff": "关闭",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分钟",
+          "slowmodeHours": "{{count}} 小时",
+          "messageSlowmode": "发言间隔（慢速模式）",
+          "messageSlowmodeHint": "限制普通成员连续发言的最小间隔；群主、管理员与伙伴不受限制。",
+          "topicPostSlowmode": "发新话题间隔",
+          "topicPostSlowmodeHint": "限制普通成员发布新话题的最小间隔；群主、管理员与伙伴不受限制。",
+          "topicReplySlowmode": "话题内回复间隔",
+          "topicReplySlowmodeHint": "限制普通成员在话题内连续回复的最小间隔；群主、管理员与伙伴不受限制。"
         },
         "edit": {
           "bannerTitle": "编辑消息",
@@ -14930,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "回复话题",
         "expand": "展开",
-        "collapse": "收起"
+        "collapse": "收起",
+        "lockedBadge": "已锁定",
+        "viewTopic": "查看话题"
       }
     },
     "joined": {

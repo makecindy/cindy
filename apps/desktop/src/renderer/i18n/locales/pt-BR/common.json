@@ -14390,7 +14390,11 @@
         "removeTopicTitle": "Remover título do tópico",
         "topicPostManagersOnly": "Somente o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
         "newTopic": "Novo tópico",
-        "closeNewTopic": "Fechar editor de tópico"
+        "closeNewTopic": "Fechar editor de tópico",
+        "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
+        "slowmodeTopicActive": "Modo lento: 1 novo tópico a cada {{duration}}",
+        "slowmodeCooldown": "Modo lento · aguarde {{duration}} para enviar",
+        "slowmodeTopicCooldown": "Modo lento · aguarde {{duration}} para criar tópico"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14433,7 +14437,14 @@
         "deleteMessage": "Excluir",
         "deleteMessageTitle": "Excluir esta mensagem?",
         "deleteMessageHint": "Esta mensagem será removida para todos no grupo.",
-        "deleteMessageFailed": "Não foi possível excluir a mensagem."
+        "deleteMessageFailed": "Não foi possível excluir a mensagem.",
+        "lockTopic": "Bloquear tópico",
+        "unlockTopic": "Desbloquear tópico",
+        "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+        "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
+        "chatModeSwitchedToStandard": "O chat padrão recomeça aqui",
+        "chatModeSwitchedToTopicBy": "{{name}} ativou o modo de tópicos · novas mensagens aparecem como tópicos",
+        "chatModeSwitchedToStandardBy": "{{name}} voltou para o chat padrão"
       },
       "notice": {
         "memberJoined": "{{name}} entrou no grupo",
@@ -14567,7 +14578,10 @@
         "topicPostForbidden": "Somente o proprietário e os administradores podem criar novos tópicos.",
         "threadShareForbidden": "No modo de tópicos, respostas não podem ser compartilhadas no feed principal.",
         "topicRootDeleted": "Este tópico foi excluído. Novas respostas estão desativadas.",
-        "messageDeleteForbidden": "Você não pode excluir esta mensagem."
+        "messageDeleteForbidden": "Você não pode excluir esta mensagem.",
+        "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo para enviar novamente.",
+        "topicLocked": "Este tópico está bloqueado e não aceita novas respostas.",
+        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15067,7 +15081,17 @@
           "transferLeaveLabel": "Novo responsável do grupo",
           "transferLeaveConfirm": "Transferir e sair",
           "transferLeaveRowHint": "Escolha um novo responsável e saia em um passo",
-          "hideQuiet": "Apenas ocultar da minha lista"
+          "hideQuiet": "Apenas ocultar da minha lista",
+          "slowmodeOff": "Desativado",
+          "slowmodeSeconds": "{{count}} s",
+          "slowmodeMinutes": "{{count}} min",
+          "slowmodeHours": "{{count}} h",
+          "messageSlowmode": "Modo lento de mensagens",
+          "messageSlowmodeHint": "Espera mínima entre mensagens para membros. Dono do grupo, admins e amigos estão isentos.",
+          "topicPostSlowmode": "Intervalo de novos tópicos",
+          "topicPostSlowmodeHint": "Espera mínima entre novos tópicos para membros. Dono do grupo, admins e amigos estão isentos.",
+          "topicReplySlowmode": "Intervalo de respostas em tópicos",
+          "topicReplySlowmodeHint": "Espera mínima entre respostas em tópicos para membros. Dono do grupo, admins e amigos estão isentos."
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -15133,7 +15157,9 @@
       "topicCard": {
         "replyTopic": "Responder ao tópico",
         "expand": "Expandir",
-        "collapse": "Recolher"
+        "collapse": "Recolher",
+        "lockedBadge": "Bloqueado",
+        "viewTopic": "Ver tópico"
       }
     },
     "joined": {
