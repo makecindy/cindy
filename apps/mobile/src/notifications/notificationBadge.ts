@@ -42,7 +42,6 @@ export function createTaskBadgeSync(read: () => number | undefined, current: () 
             if (!disposed && !dirty) last = count;
           });
         } catch (reason) {
-          // A newer count queued during this write must still be applied.
           failure ??= { reason };
         }
       }
