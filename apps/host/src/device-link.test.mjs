@@ -26,7 +26,7 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   DL_HISTORY_MESSAGES_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
-  RECENT_WORKDIRS_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, RECENT_WORKDIRS_CHANGED_CHANNEL,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
@@ -165,28 +165,12 @@ const discordListOp = 'channels.im.personalDiscord.listChannels';
 const discordEditOp = 'channels.im.personalDiscord.setChannelAccess';
 const discordConnection = 'fixture-discord-connection';
 
-test('forwards cloud project creation and stamped removal to the desktop project list', async t => {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-catalog-'));
-  configureAppDataDir(profile);
-  configureHostOwner({ userDataDir: profile, ownerId: 'test-project-catalog-owner' });
+async function connectSessionSubscriber(t, profile, hub, invoke) {
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
-  const hub = createEventHub();
-  const listing = [{ path: '/fixture/project', lastUsedAt: '2026-12-01T00:00:00.000Z' }];
-  let projects = listing;
-  const settingsPath = ownerScopedUserDataPath('sidebar-settings.json');
-  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-  fs.writeFileSync(settingsPath, '{}\n');
-  const invoke = createHostService({
-    settings: { setSidebar: value => applySidebarSettingsChange(value, hub.publish) },
-    listRecentWorkdirs: async () => {
-      const { hiddenProjectKeys } = loadSidebarSettingsSnapshot();
-      return projects.map(row => hiddenProjectKeys.includes(`local:${row.path}`) ? { ...row, hidden: true } : row);
-    },
-  });
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
-    invoke, subscribe: hub.subscribe,
+    invoke, subscribe: hub.subscribe, publish: hub.publish,
     createWebSocket: (address, headers) => new WebSocket(address, { headers }),
   });
   const desktop = new DeviceLinkClient({
@@ -206,6 +190,47 @@ test('forwards cloud project creation and stamped removal to the desktop project
   await waitFor(() => host.state().status === 'online' && desktop.getStatus() === 'online');
   await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
   assert.equal((await desktop.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok, true);
+  return desktop;
+}
+
+test('a device receives one draft change without exposing draft text through general Host events', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-draft-push-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-draft-owner' });
+  const hub = createEventHub();
+  const desktop = await connectSessionSubscriber(t, profile, hub, createHostService({}));
+  const pushes = [];
+  t.after(desktop.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === COMPOSER_DRAFT_CHANGED_CHANNEL) pushes.push(frame.payload.payload);
+  }));
+  const mutation = { op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'device draft' };
+  const saved = await desktop.invoke('host', { channel: COMPOSER_DRAFT_MUTATE_CHANNEL, args: [mutation] });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  await waitFor(() => pushes.length > 0);
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(pushes[0].draft, saved.result.draft);
+  assert.equal(pushes[0].sourceDeviceId, 'desktop');
+  assert.doesNotMatch(JSON.stringify(hub.getEventsSince(0)), /device draft/);
+});
+
+test('forwards cloud project creation and stamped removal to the desktop project list', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-catalog-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-project-catalog-owner' });
+  const hub = createEventHub();
+  const listing = [{ path: '/fixture/project', lastUsedAt: '2026-12-01T00:00:00.000Z' }];
+  let projects = listing;
+  const settingsPath = ownerScopedUserDataPath('sidebar-settings.json');
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, '{}\n');
+  const invoke = createHostService({
+    settings: { setSidebar: value => applySidebarSettingsChange(value, hub.publish) },
+    listRecentWorkdirs: async () => {
+      const { hiddenProjectKeys } = loadSidebarSettingsSnapshot();
+      return projects.map(row => hiddenProjectKeys.includes(`local:${row.path}`) ? { ...row, hidden: true } : row);
+    },
+  });
+  const desktop = await connectSessionSubscriber(t, profile, hub, invoke);
   const seen = [];
   t.after(desktop.onFrame(frame => {
     if (frame.kind === 'push' && frame.payload?.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) seen.push(frame.payload.payload);

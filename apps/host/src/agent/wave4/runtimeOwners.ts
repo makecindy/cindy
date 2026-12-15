@@ -1,6 +1,8 @@
 import { createPluginReviewSource } from './plugin43/reviews.js';
 import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { z } from 'zod';
+import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
+import { subscribeHostComposerDraftChanges } from '../composer-drafts.js';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
@@ -1540,7 +1542,13 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         },
       };
     }
+    const records = sources?.second;
+    const stopDrafts = records && subscribeHostComposerDraftChanges(payload => {
+      verify();
+      records.publish({ type: 'plugin_push', channel: COMPOSER_DRAFT_CHANGED_CHANNEL, payload });
+    });
     return { capture, registerOwnerPorts, async close() {
+      stopDrafts?.();
       life.abort();
       await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
         try { batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }

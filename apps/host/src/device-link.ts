@@ -2678,9 +2678,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
-      case 'composer_draft_changed':
-        emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.event);
-        break;
       case 'new_maker_worktree_branch_changed':
         emit('maker:new-maker-worktree-branch:changed', event.snapshot);
         break;
@@ -2806,9 +2803,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  const offComposerDrafts = subscribeHostComposerDraftChanges((event) => {
-    deps.publish?.({ type: 'composer_draft_changed', event });
-  });
+  const offComposerDrafts = subscribeHostComposerDraftChanges(event => emitScoped(COMPOSER_DRAFT_CHANGED_CHANNEL, event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
   void sshAccess?.activate();

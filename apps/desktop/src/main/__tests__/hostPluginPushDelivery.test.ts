@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
-import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, type HostPluginPushWindow } from '../hostPluginPushDelivery';
+import { deliverHostPluginPush, deliverHostDocumentPush, deliverHostSkillhubRefresh, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
 
@@ -159,16 +160,18 @@ describe('deliverHostSkillhubRefresh', () => {
   });
 });
 
-describe('native preference mirrors', () => {
+describe('owner-scoped document pushes', () => {
   const worker = 'maker:worker-creation-prefs:apply';
   const branch = 'maker:new-maker-worktree-branch:changed';
   const prior = { ...activeOwner, ownerGeneration: 5 };
   const reset = { workerPermissionMode: null, ownerStamp: activeOwner };
-  it.each([worker, branch])('delivers %s once per trusted window only on the producing generation', channel => {
+  it.each([worker, branch, COMPOSER_DRAFT_CHANGED_CHANNEL])('delivers %s once per trusted window only on the producing generation', channel => {
     const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
-    const payload = channel === worker ? reset : { baseRepo: '/repo', sourceBranch: 'main', revision: 7 };
+    const payload = channel === worker ? reset : channel === COMPOSER_DRAFT_CHANGED_CHANNEL
+      ? { op: 'setText', sessionKey: '__new__', revision: 7, draft: { text: 'private draft' } }
+      : { baseRepo: '/repo', sourceBranch: 'main', revision: 7 };
     const push = (stamp: unknown, current: typeof activeOwner | null) =>
-      deliverHostPreferencePush(channel, payload, stamp, windows, w => w.trusted, () => current);
+      deliverHostDocumentPush(channel, payload, stamp, windows, w => w.trusted, () => current);
     push(undefined, activeOwner);
     push(prior, activeOwner);
     push(activeOwner, null);
@@ -182,7 +185,7 @@ describe('native preference mirrors', () => {
     const windows = [windowFixture(true), windowFixture(true)];
     let current = activeOwner;
     const send = (channel: string, payload: unknown) =>
-      deliverHostPreferencePush(channel, payload, activeOwner, windows, w => w.trusted, () => current);
+      deliverHostDocumentPush(channel, payload, activeOwner, windows, w => w.trusted, () => current);
     send(worker + ':other', reset);
     send(worker, {});
     send(worker, { ...reset, ownerStamp: prior });

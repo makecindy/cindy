@@ -5,7 +5,10 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY } from '@cindy/device-link';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
+import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
+import { deliverHostDocumentPush } from '../../../desktop/src/main/hostPluginPushDelivery.js';
 import { recordProjectRoot } from '../../../desktop/src/main/projectDirectoryStore.js';
 import { deepseekAdapter } from '../../../desktop/src/main/session-import/sources/deepseek.js';
 import { geminiAdapter } from '../../../desktop/src/main/session-import/sources/gemini.js';
@@ -163,12 +166,72 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
       post(channel, { args, documentTicket: ticket }, signal),
       retire: () => post(lifetime, { operation: 'retire', ticket }) };
   }
-  return { t, state, window, gate, entered, created, root, raw: db.db, client, release: occupancy.release,
+  async function replay(stamp: typeof owner, native = true) {
+    const seen: unknown[] = [];
+    const ready = Promise.withResolvers<void>();
+    const stream = startHostEventStream({
+      open: (query, signal) => fetch(url + '/events' + query + '&since=0&runtime=' + events.replay({}).runtime, {
+        headers: { authorization: 'Bearer ' + token, ...(native ? { 'x-cindy-host-instance': instanceId } : {}),
+          'x-cindy-host-owner': stamp.dataOwnerId!, 'x-cindy-host-owner-generation': String(stamp.ownerGeneration) }, signal,
+      }),
+      onEvent(event) { seen.push(event); }, onError: ready.reject,
+      onState(s) { if (s.status === 'connected') ready.resolve(); },
+    });
+    try { await ready.promise; return seen; } finally { stream.stop(); }
+  }
+  return { t, state, window, replay, events, connection: { baseUrl: url, token, instanceId, owner: readOwner },
+    gate, entered, created, root, raw: db.db, client, release: occupancy.release,
     grant: async (dir: string) => recordProjectRoot(await captureProjectRoot(dir), authority.assertWritable),
     hold() { state.held = true; state.generation++; }, file: path.join(dir, 'composer-drafts.json') };
 }
 
 const edit = (text: string) => ({ op: 'setText', sessionKey: 'test-session', text, baseRevision: 0, updatedAt: Date.now() });
+
+test('open documents receive a committed new draft once and only its owner generation can replay it', { timeout: 30_000 }, async context => {
+  const f = await fixture(context);
+  const a = await f.window(), b = await f.window();
+  const owner = getActiveDataOwnerPushStamp();
+  const ready = Promise.withResolvers<void>();
+  const received: unknown[][] = [];
+  const windows = [a, b].map(document => ({ webContents: {
+    send(...args: unknown[]) { received.push([document.ticket, ...args]); },
+  } }));
+  let delivered = Promise.withResolvers<void>();
+  const broadcasts: unknown[] = [];
+  f.t.after(startHostEventBridge({
+    ...f.connection, broadcast: event => broadcasts.push(event), onError: ready.reject,
+    onConnectionState(state) { if (state.status === 'connected') ready.resolve(); },
+    onPluginPush(channel, payload, stamp) {
+      deliverHostDocumentPush(channel, payload, stamp, windows, () => true, getActiveDataOwnerPushStamp);
+      delivered.resolve();
+    },
+  }));
+  await ready.promise;
+  const mutation = { ...edit('first'), sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY };
+  const saved = await result(a.call(mutate, [mutation]));
+  assert.equal(saved.applied, true);
+  const changes = f.events.getEventsSince(0);
+  assert.equal(changes.length, 1);
+  assert.partialDeepStrictEqual(changes[0], { type: 'plugin_push', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+    ownerStamp: owner, payload: { op: 'setText', sessionKey: mutation.sessionKey, revision: saved.revision, draft: saved.draft } });
+  await delivered.promise;
+  assert.deepEqual(received, [a, b].map(doc => [doc.ticket, COMPOSER_DRAFT_CHANGED_CHANNEL, changes[0].payload, owner]));
+  assert.deepEqual(await f.replay(owner), changes);
+  assert.deepEqual(await f.replay(owner, false), []);
+  assert.deepEqual(await f.replay({ ...owner, dataOwnerId: 'other' }), []);
+  assert.deepEqual(await f.replay({ ...owner, ownerGeneration: owner.ownerGeneration + 1 }), []);
+  delivered = Promise.withResolvers<void>();
+  const second = await result(b.call(mutate, [{ ...mutation, baseRevision: saved.revision, text: saved.draft.text + ' second' }]));
+  await delivered.promise;
+  assert.equal(received.length, 4);
+  assert.partialDeepStrictEqual(received[2], [a.ticket, COMPOSER_DRAFT_CHANGED_CHANNEL, { draft: second.draft }, owner]);
+  assert.deepEqual(broadcasts, []);
+  const c = await f.window();
+  assert.equal(second.draft.text, 'first second');
+  assert.deepEqual((await result(c.call(list, []))).drafts, [second.draft]);
+  commitVolatileAppSession('cloud', 'successor', true);
+  assert.deepEqual(await f.replay(owner), []);
+});
 
 test('two authenticated windows share committed drafts across hold and reject retired writers', async context => {
   const f = await fixture(context);

@@ -1,3 +1,4 @@
+import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
@@ -65,11 +66,15 @@ export function isHostPreferencePush(channel: string) {
   return channel === 'maker:new-maker-worktree-branch:changed' || channel === 'maker:worker-creation-prefs:apply';
 }
 
-export function deliverHostPreferencePush<W extends HostPluginPushWindow>(
+export function isHostDocumentPush(channel: string) {
+  return channel === COMPOSER_DRAFT_CHANGED_CHANNEL || isHostPreferencePush(channel);
+}
+
+export function deliverHostDocumentPush<W extends HostPluginPushWindow>(
   channel: string, payload: unknown, stamp: unknown, windows: readonly W[],
   trusted: (win: W) => boolean, current: () => HostIpcOwnerStamp | null,
 ) {
-  if (!isHostPreferencePush(channel)) return;
+  if (!isHostDocumentPush(channel)) return;
   for (const win of windows) {
     if (!trusted(win)) continue;
     const owner = current();
