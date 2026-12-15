@@ -21,7 +21,6 @@ interface PlanActionCardProps {
 }
 
 export function PlanActionCard(props: PlanActionCardProps) {
-  // An incoming review can replace the current review without unmounting its slot.
   return <PlanActionCardRequest key={props.requestId} {...props} />;
 }
 
