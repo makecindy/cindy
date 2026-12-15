@@ -201,8 +201,8 @@ vi.mock('electron', () => ({
   },
   systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
-    getSources: () => {
-      h.getSources();
+    getSources: (options: unknown) => {
+      h.getSources(options);
       return h.source ?? Promise.resolve([{ id: 'screen:1', display_id: '1' }]);
     },
   },
@@ -3226,7 +3226,7 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   h.source = Promise.resolve([]);
   const expiredOffer = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await vi.waitFor(() => expect(resolveLock).toBeTypeOf('function'));
   h.lease = 'other-lease';
   resolveLock('locked');
   await expect(expiredOffer).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
@@ -3380,6 +3380,24 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
     { id: 'screen:1', display_id: '1', thumbnail: { isEmpty: () => true } },
   ]);
   await expect(h.deps.frame('1', false, 'lease')).resolves.toBeNull();
+
+  h.source = Promise.resolve([]);
+  h.getSources.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+    h.source = Promise.resolve([
+      { id: 'screen:2', display_id: '2' },
+      { id: 'screen:1', display_id: '1' },
+    ]);
+  });
+  const resumedOffer = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const resumedCmd = h.owner.send.mock.lastCall[1];
+  expect(resumedCmd.sourceId).toBe('screen:1');
+  expect(h.getSources).toHaveBeenLastCalledWith(
+    expect.objectContaining({ thumbnailSize: { width: 1, height: 1 } }),
+  );
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), resumedCmd.id, 'answer');
+  await expect(resumedOffer).resolves.toBe('answer');
 
   h.source = Promise.resolve([]);
   const noSourceOffer = offer();

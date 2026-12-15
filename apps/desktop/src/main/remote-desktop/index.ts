@@ -775,7 +775,7 @@ async function diagnoseWindowsCaptureFailure(
   return { windowsSupport: support, lockState };
 }
 
-async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs) {
+async function sources(thumbnail: boolean | 'probe' = false, timeoutMs: number = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs) {
   if (
     process.platform === 'darwin' &&
     systemPreferences.getMediaAccessStatus('screen') !== 'granted'
@@ -785,7 +785,9 @@ async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGE
     () =>
       desktopCapturer.getSources({
         types: ['screen'],
-        thumbnailSize: thumbnail ? { width: 1280, height: 1280 } : { width: 0, height: 0 },
+        thumbnailSize: thumbnail === 'probe'
+            ? { width: 1, height: 1 }
+            : thumbnail ? { width: 1280, height: 1280 } : { width: 0, height: 0 },
         fetchWindowIcons: false,
       }),
     timeoutMs,
@@ -916,11 +918,12 @@ async function offer(
     host = captureWindow.contents;
     const currentHost = host;
     let iceDiagnostic: DesktopIceConfigDiagnostic | undefined;
-    const [, iceConfig] = await Promise.all([
+    const [, iceConfig, windowsSupport] = await Promise.all([
       ready,
       loadOfferIce(ice, (result) => {
         iceDiagnostic = result;
       }),
+      process.platform === 'win32' ? readWindowsDesktopSupport() : undefined,
       ...(settings?.audio && usesLinuxNativeAudio() ? [probeRawOutputArgs()] : []),
     ]);
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
@@ -935,10 +938,8 @@ async function offer(
     const x11Local = x11Native && (await readLinuxX11LocalOnlySupport());
     const offerCurrent = () => current() && host === currentHost && !currentHost.isDestroyed();
     let nativeAvailable = process.platform === 'darwin' || hyprland || gnome || x11Native;
-    let windowsSupport: WindowsDesktopSupport | undefined;
     if (!hyprland && !gnome && !handoff) {
       if (process.platform === 'win32') {
-        windowsSupport = await readWindowsDesktopSupport();
         nativeAvailable ||= windowsSupport === 'ready';
       }
       const windowsLocked =
@@ -953,11 +954,25 @@ async function offer(
         })();
       if (!windowsLocked) {
         try {
+          const started = performance.now();
           const available = await sources(
             false,
             nativeAvailable ? 2000 : REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs,
           );
           source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
+          if (!source && process.platform === 'win32' && !nativeAvailable && offerCurrent()) {
+            const remaining = REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs - (performance.now() - started);
+            if (remaining > 0) {
+              const refreshed = await sources('probe', Math.min(remaining, 750));
+              if (!offerCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+              source = desktopCaptureSource(refreshed, lease.display.id, screen.getAllDisplays());
+              log.info('remote-desktop Windows capture source retry', {
+                initialCount: available.length,
+                retryCount: refreshed.length,
+                matched: Boolean(source),
+              });
+            }
+          }
         } catch (error) {
           if (
             !nativeAvailable ||
