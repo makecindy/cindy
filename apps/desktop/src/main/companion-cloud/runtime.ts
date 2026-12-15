@@ -1277,9 +1277,12 @@ export function startCompanionCloud(input: {
         }
         let clearError: unknown;
         let hasClearError = false;
+        let readingFullPreferences = false;
+        let invalidPreferencesResponse = false;
         try {
           assertClearCurrent();
           await mirror.ensureRoom(botId, actor.id, actor.name, assertClearCurrent, api);
+          readingFullPreferences = true;
           await clearCompanionValues({
             api,
             state,
@@ -1288,7 +1291,10 @@ export function startCompanionCloud(input: {
             actorId: actor.id,
             keep: new Set([COMPANION_INSTALL_KEY]),
             assertCurrent: assertClearCurrent,
-            onPreferencesRead: rows => verifyPreferencesInstallRow(actor, rows),
+            onPreferencesRead: rows => {
+              readingFullPreferences = false;
+              verifyPreferencesInstallRow(actor, rows);
+            },
           });
           assertClearCurrent();
           state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room', disablePending: true }; });
@@ -1296,7 +1302,13 @@ export function startCompanionCloud(input: {
           clearError = error;
           hasClearError = true;
           verifiedEpoch = null;
-          if (error instanceof Error && error.message === 'PREFERENCES_RESPONSE_INVALID') {
+          const status = (error as { status?: unknown })?.status;
+          invalidPreferencesResponse = error instanceof Error
+            && (error.message === 'PREFERENCES_RESPONSE_INVALID'
+              || (readingFullPreferences
+                && (error.message === 'INVALID_CHAT_RESPONSE' || error.message === 'CHAT_RESPONSE_INVALID')
+                && status !== 401 && status !== 409 && status !== 429));
+          if (invalidPreferencesResponse) {
             if (installId) {
               const invalidatedEpoch = nextInstallEpoch(botId);
               dropStaleMineInstall(botId, invalidatedEpoch);
@@ -1304,9 +1316,6 @@ export function startCompanionCloud(input: {
             noteDisableRetry(error);
           }
         }
-        const invalidPreferencesResponse = hasClearError
-          && clearError instanceof Error
-          && clearError.message === 'PREFERENCES_RESPONSE_INVALID';
         const conflict = hasClearError && Boolean(chatRejection(clearError, 409, 'HOME_DEVICE_CONFLICT'));
         if (!conflict && !invalidPreferencesResponse && live()) {
           let disableError: unknown;

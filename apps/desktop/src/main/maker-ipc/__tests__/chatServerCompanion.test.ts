@@ -44,7 +44,7 @@ vi.mock('node:http', async () => {
           .then(result => {
             const response = Object.assign(new EventEmitter(), { statusCode: result?.status ?? 200, headers: {} });
             callback(response);
-            response.emit('data', Buffer.from(JSON.stringify(result?.body ?? {})));
+            response.emit('data', Buffer.from(typeof result?.rawBody === 'string' ? result.rawBody : JSON.stringify(result?.body ?? {})));
             response.emit('end');
           }, error => req.emit('error', error));
       },
@@ -808,5 +808,51 @@ describe('Chat Server cloud companions', () => {
     expect(patches).not.toContain(true);
     expect(state.bot('local-bot')?.cloudClear).toBeUndefined();
     expect(host.homes.isShadowed('local-bot')).toBe(true);
+  });
+
+  it('skips disable PATCH and backs off for 60s when full GET /preferences returns non-JSON 200 during values clear', async () => {
+    service.dispose();
+    let preferenceReads = 0;
+    const state = createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write: () => undefined } });
+    host = {
+      ...host,
+      homes: createCompanionHomeRegistry(),
+      openState: () => state,
+      installationId: () => 'install-a',
+      writeCloudSync: vi.fn(async () => undefined),
+    } as typeof host;
+    deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
+    home = 'desk-1';
+    claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') {
+        preferenceReads += 1;
+        if (preferenceReads === 3) {
+          return { status: 200, rawBody: '<html>invalid-json</html>' };
+        }
+        return {
+          body: [
+            { key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk-1' }, revision: 1 },
+          ],
+        };
+      }
+      if (route === '/conversations') return { body: { id: roomId } };
+      return respond(route, method, body);
+    });
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(preferenceReads).toBe(1);
+    expect(activeCompanionCloud()!.installConfirmed('local-bot', botActor)).toBe(true);
+
+    expect(await activeCompanionCloud()!.setCloudSync('local-bot', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(preferenceReads).toBe(3);
+    expect(activeCompanionCloud()!.installConfirmed('local-bot', botActor)).toBe(false);
+    const patches = calls(`/actors/${botActor}`, 'PATCH').map(([, , body]) => (body as { disabled?: boolean }).disabled);
+    expect(patches).toEqual([false]);
+    expect(state.bot('local-bot')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await activeCompanionCloud()!.reconcile([{ id: 'local-bot', status: 'active' }]);
+    expect(preferenceReads).toBe(3);
   });
 });

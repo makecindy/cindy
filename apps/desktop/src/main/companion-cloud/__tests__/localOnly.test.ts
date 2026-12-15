@@ -1044,47 +1044,53 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(reads).toBe(1);
   });
 
-  it('skips disable PATCH and invalidates the initial epoch when full GET /preferences is malformed during values clear', async () => {
-    vi.useFakeTimers();
-    let reads = 0;
-    let owner = 'install-a';
-    let malformedFullRead = true;
-    const t = setup({
-      sync: { off: false, since: 5 },
-      installationId: 'install-a',
-      handler: (route, method) => {
-        if (route === '/preferences' && method === 'GET') {
-          reads += 1;
-          if (reads === 2 && malformedFullRead) {
-            return [{ key: 'companion.profile.v1', value: { name: 'Mia' } }];
+  it.each(['malformed-row', 'invalid-json'] as const)(
+    'skips disable PATCH and invalidates the initial epoch when full GET /preferences fails decoding (%s)',
+    async failureKind => {
+      vi.useFakeTimers();
+      let reads = 0;
+      let owner = 'install-a';
+      let failFullRead = true;
+      const t = setup({
+        sync: { off: false, since: 5 },
+        installationId: 'install-a',
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            reads += 1;
+            if (reads === 2 && failFullRead) {
+              if (failureKind === 'invalid-json') {
+                throw Object.assign(new Error('INVALID_CHAT_RESPONSE'), { status: 502 });
+              }
+              return [{ key: 'companion.profile.v1', value: { name: 'Mia' } }];
+            }
+            return [{ key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 }];
           }
-          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: owner, deviceId: 'desk' }, revision: owner === 'install-a' ? 1 : 2 }];
-        }
-        if (route === '/conversations') return { id: ROOM };
-        throw new Error(`unexpected ${method} ${route}`);
-      },
-    });
+          if (route === '/conversations') return { id: ROOM };
+          throw new Error(`unexpected ${method} ${route}`);
+        },
+      });
 
-    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
-    expect(reads).toBe(2);
-    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
-    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
-      .toEqual([false]);
-    expect(t.actors[0]?.disabled).toBe(false);
-    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+      expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+      expect(reads).toBe(2);
+      expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.actors[0]?.disabled).toBe(false);
+      expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
 
-    await vi.advanceTimersByTimeAsync(30_000);
-    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
-    expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+      expect(reads).toBe(2);
 
-    malformedFullRead = false;
-    owner = 'install-b';
-    await vi.advanceTimersByTimeAsync(30_000);
-    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
-    expect(reads).toBe(3);
-    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
-      .toEqual([false]);
-    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
-    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
-  });
+      failFullRead = false;
+      owner = 'install-b';
+      await vi.advanceTimersByTimeAsync(30_000);
+      await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+      expect(reads).toBe(3);
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+      expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    },
+  );
 });
