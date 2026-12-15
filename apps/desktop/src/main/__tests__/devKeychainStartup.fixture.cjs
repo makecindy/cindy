@@ -23,6 +23,15 @@ const app = {
 const boundaries = {
   electron: { app, protocol: { registerSchemesAsPrivileged: noop } },
   'fix-path': noop,
+  './gpuCompositingBroadcast.js': { registerGpuCompositingBroadcast: noop },
+  './releaseHandoverCore.js': {
+    coldStartVerifier(_io, pin, launch) {
+      assert.strictEqual(launch.packaged, false);
+      assert.strictEqual(pin, null);
+      return undefined;
+    },
+  },
+  './device-link/deviceName.js': { configureIsolatedDevDeviceName: noop },
   './instance-runtime/config.js': { initializeInstanceConfig: () => null },
   './packagedNativeAbiSmoke.js': { isPackagedNativeAbiSmoke: () => false },
   './regionUserData.js': { resolveRegionUserDataDirName: () => null },
