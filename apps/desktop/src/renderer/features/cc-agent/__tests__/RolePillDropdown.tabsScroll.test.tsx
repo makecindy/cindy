@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Sortable, { type SortableEvent } from 'sortablejs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -201,7 +201,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it('shares a dropdown drop with the tabs without selecting or archiving a Worker', () => {
+  it('shares a dropdown drop with the tabs without selecting or archiving a Worker', async () => {
     const workers = manyWorkers(4);
     const props = {
       leadSessionId: 'lead-dropdown',
@@ -224,7 +224,7 @@ describe('WorkerTabsList overflow scrolling', () => {
       [...container.querySelectorAll<HTMLElement>('[data-sortable-id]')].map((row) => row.dataset.sortableId);
     const options = createSortable.mock.calls.find(([container]) => container === list)?.[1];
     const handle = list.querySelector<HTMLButtonElement>(options!.handle!)!;
-    expect(handle.getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp Alt+ArrowDown');
+    expect(handle.getAttribute('aria-keyshortcuts')).toBe('ArrowUp ArrowDown');
     expect(handle.closest('button[aria-current]')).toBeNull();
     act(() => options!.onEnd!.call(Sortable.get(list)!, {
       from: list,
@@ -240,7 +240,30 @@ describe('WorkerTabsList overflow scrolling', () => {
     view.rerender(<WorkerListToolbar {...props} workers={[workers[3], workers[2], workers[0]]} />);
     expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
 
-    fireEvent.keyDown(list.querySelectorAll('[data-worker-order-handle]')[2], { key: 'ArrowUp', altKey: true });
+    const movingHandle = list.querySelectorAll<HTMLButtonElement>('[data-worker-order-handle]')[2];
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    fireEvent.keyDown(movingHandle, { key: 'ArrowUp', altKey: true });
+    expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
+    expect(write).not.toHaveBeenCalled();
+
+    const onPreviousTask = vi.fn((event: KeyboardEvent) => {
+      if (event.altKey && event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    });
+    window.addEventListener('keydown', onPreviousTask, true);
+    try {
+      movingHandle.focus();
+      fireEvent.keyDown(movingHandle, { key: 'ArrowUp', altKey: true });
+      expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
+      expect(write).not.toHaveBeenCalled();
+      fireEvent.keyDown(movingHandle, { key: 'ArrowUp' });
+      expect(movingHandle).toBe(list.querySelectorAll('[data-worker-order-handle]')[1]);
+      await waitFor(() => expect(document.activeElement).toBe(movingHandle));
+    } finally {
+      window.removeEventListener('keydown', onPreviousTask, true);
+    }
     expect(ids(tabStrip)).toEqual(['worker-3', 'worker-0', 'worker-2']);
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
     fireEvent.click(screen.getByRole('button', { name: /#w0$/ }));

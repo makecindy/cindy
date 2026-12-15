@@ -24648,7 +24648,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "Ubah urutan {{name}}",
-      "reorderListHint": "Seret atau gunakan Alt + ↑ / ↓ untuk mengurutkan.",
+      "reorderListHint": "Seret atau gunakan ↑ / ↓ untuk mengurutkan.",
       "reorderHint": "Seret untuk mengurutkan, atau gunakan Alt + ← / →. Urutan disimpan di komputer ini.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} berjalan",

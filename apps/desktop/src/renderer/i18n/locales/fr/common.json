@@ -24972,7 +24972,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "Changer la position de {{name}}",
-      "reorderListHint": "Faites glisser ou utilisez Alt + ↑ / ↓ pour réorganiser.",
+      "reorderListHint": "Faites glisser ou utilisez ↑ / ↓ pour réorganiser.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution",

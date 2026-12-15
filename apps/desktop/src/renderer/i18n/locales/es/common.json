@@ -24972,7 +24972,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "Cambiar el orden de {{name}}",
-      "reorderListHint": "Arrastra para reordenar o usa Alt + ↑ / ↓.",
+      "reorderListHint": "Arrastra para reordenar o usa ↑ / ↓.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en ejecución",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} en ejecución",

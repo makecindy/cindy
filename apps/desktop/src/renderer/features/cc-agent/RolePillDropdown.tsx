@@ -565,15 +565,23 @@ function WorkerMenuRows({
             <ChromeIconButton
               data-worker-order-handle=""
               aria-label={t('orca.rolePill.reorderWorker', { name: getWorkerArchiveDisplayName(worker, workers, t) })}
-              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              aria-keyshortcuts="ArrowUp ArrowDown"
               aria-description={t('orca.rolePill.reorderListHint')}
               tooltip={t('orca.rolePill.reorderListHint')}
               className="shrink-0 cursor-grab text-[var(--text-secondary)] active:cursor-grabbing"
               onKeyDown={(event) => {
-                if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
                 event.preventDefault();
                 const next = moveWorker(workers, index, event.key === 'ArrowUp' ? -1 : 1);
-                if (next) onReorder(next);
+                if (!next) return;
+                const handle = event.currentTarget;
+                onReorder(next);
+                requestAnimationFrame(() => {
+                  if (handle.isConnected && handle.ownerDocument.activeElement === handle.ownerDocument.body) {
+                    handle.focus();
+                  }
+                });
               }}
             >
               <Menu size={14} aria-hidden="true" />

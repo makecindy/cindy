@@ -24551,7 +24551,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "调整 {{name}} 的顺序",
-      "reorderListHint": "拖动排序，或按 Alt + ↑ / ↓。",
+      "reorderListHint": "拖动排序，或按 ↑ / ↓。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 运行中",
       "statusAria": "状态 {{status}}",

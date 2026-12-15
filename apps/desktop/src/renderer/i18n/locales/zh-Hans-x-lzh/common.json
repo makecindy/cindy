@@ -24548,7 +24548,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "更 {{name}} 之序",
-      "reorderListHint": "曳之以迁，亦可按 Alt + ↑ / ↓。",
+      "reorderListHint": "曳之以迁，亦可按 ↑ / ↓。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 方行",
       "statusAria": "状 {{status}}",

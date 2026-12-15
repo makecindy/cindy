@@ -24690,7 +24690,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "Reihenfolge von {{name}} ändern",
-      "reorderListHint": "Zum Sortieren ziehen oder Alt + ↑ / ↓ drücken.",
+      "reorderListHint": "Zum Sortieren ziehen oder ↑ / ↓ drücken.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} aktiv",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} aktiv",

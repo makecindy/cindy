@@ -24688,7 +24688,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "Reorder {{name}}",
-      "reorderListHint": "Drag to reorder, or use Alt + ↑ / ↓.",
+      "reorderListHint": "Drag to reorder, or use ↑ / ↓.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",

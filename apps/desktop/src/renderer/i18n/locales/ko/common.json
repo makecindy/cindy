@@ -24548,7 +24548,7 @@
       },
       "worker": "Worker",
       "reorderWorker": "{{name}} 순서 변경",
-      "reorderListHint": "드래그하거나 Alt + ↑ / ↓로 순서를 바꿉니다.",
+      "reorderListHint": "드래그하거나 ↑ / ↓로 순서를 바꿉니다.",
       "workersHeader": "Workers",
       "workerCountSummary_other": "전체 Worker {{totalCount}} · 실행 중 {{activeCount}}",
       "statusAria": "상태 {{status}}",
