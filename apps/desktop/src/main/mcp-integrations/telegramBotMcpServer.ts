@@ -173,6 +173,60 @@ async function describeChat(scope: TelegramToolScope) {
   return payload;
 }
 
+const TELEGRAM_SEND_TEXT_SCHEMA = z.object({
+  text: z.string().min(1).max(MESSAGE_TEXT_MAX_CHARS).describe('消息正文; 默认纯文本'),
+  parse_mode: z
+    .enum(['HTML', 'MarkdownV2'])
+    .optional()
+    .describe('格式化模式; 不传为纯文本。HTML 支持 <b> <i> <code> <pre> <a href>; 格式错误 Telegram 会拒收'),
+  reply_to_message_id: z
+    .string()
+    .optional()
+    .describe('回复哪条消息(message_id); 不传则不作为回复'),
+  disable_notification: z.boolean().optional(),
+});
+const TELEGRAM_SEND_MEDIA_SCHEMA = z.object({
+  kind: z.enum(Object.keys(TELEGRAM_OUTBOUND_MEDIA) as [string, ...string[]]).describe(
+    'photo | document | video | audio | voice | animation | sticker | video_note',
+  ),
+  path: z.string().optional().describe('本地文件绝对路径'),
+  url: z.string().url().optional().describe('公网 URL(Telegram 服务器直接拉取)'),
+  file_id: z.string().optional().describe('Telegram file_id(对方发过的文件可直接转发)'),
+  caption: z.string().max(CAPTION_MAX_CHARS).optional().describe('说明文字(贴纸 / 圆形视频不支持)'),
+  reply_to_message_id: z.string().optional(),
+});
+const TELEGRAM_SEND_POLL_SCHEMA = z.object({
+  question: z.string().min(1).max(POLL_QUESTION_MAX_CHARS),
+  options: z.array(z.string().min(1).max(POLL_OPTION_MAX_CHARS)).min(2).max(10),
+  is_anonymous: z.boolean().optional().describe('默认 true(匿名)'),
+  allows_multiple_answers: z.boolean().optional(),
+  type: z.enum(['regular', 'quiz']).optional(),
+  correct_option_id: z.number().int().min(0).max(9).optional().describe('quiz 的正确选项下标'),
+  reply_to_message_id: z.string().optional(),
+});
+const TELEGRAM_SET_REACTION_SCHEMA = z.object({
+  emoji: z.string().max(16).optional().describe('单个 emoji, 如 👍 ❤️ 🔥; 空或不传 = 撤掉反应'),
+  message_id: z.string().optional().describe('默认 = 触发本轮的消息'),
+  is_big: z.boolean().optional(),
+});
+const TELEGRAM_DOWNLOAD_FILE_SCHEMA = z.object({
+  file_id: z.string().min(1),
+  file_name: z.string().max(180).optional().describe('落盘文件名(默认取 Telegram 的文件名)'),
+});
+const TELEGRAM_GET_CHAT_SCHEMA = z.object({});
+const TELEGRAM_PIN_MESSAGE_SCHEMA = z.object({
+  message_id: z.string().optional().describe('默认 = 触发本轮的消息'),
+  unpin: z.boolean().optional().describe('true = 取消置顶'),
+  disable_notification: z.boolean().optional(),
+});
+const TELEGRAM_DELETE_MESSAGE_SCHEMA = z.object({
+  message_id: z.string().min(1),
+});
+const TELEGRAM_CALL_API_SCHEMA = z.object({
+  method: z.string().regex(/^[a-zA-Z]{2,64}$/).describe('Bot API 方法名, 如 sendLocation'),
+  params: z.record(z.string(), z.unknown()).optional().describe('方法参数(JSON 对象), 与 Bot API 文档同名'),
+});
+
 export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_telegram_bot', version: '1.0.0' });
 
@@ -191,20 +245,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     return api;
   };
 
-  server.tool(
+  server.registerTool(
     'send_text',
-    '立刻往当前 Telegram 对话发一条文字消息(正常回答直接输出即可, 会自动回到对话; 这个工具用于回答之外的即时消息、或要带 HTML 格式 / 指定回复对象时)。',
     {
-      text: z.string().min(1).max(MESSAGE_TEXT_MAX_CHARS).describe('消息正文; 默认纯文本'),
-      parse_mode: z
-        .enum(['HTML', 'MarkdownV2'])
-        .optional()
-        .describe('格式化模式; 不传为纯文本。HTML 支持 <b> <i> <code> <pre> <a href>; 格式错误 Telegram 会拒收'),
-      reply_to_message_id: z
-        .string()
-        .optional()
-        .describe('回复哪条消息(message_id); 不传则不作为回复'),
-      disable_notification: z.boolean().optional(),
+      description: '立刻往当前 Telegram 对话发一条文字消息(正常回答直接输出即可, 会自动回到对话; 这个工具用于回答之外的即时消息、或要带 HTML 格式 / 指定回复对象时)。',
+      inputSchema: TELEGRAM_SEND_TEXT_SCHEMA,
     },
     async ({ text, parse_mode, reply_to_message_id, disable_notification }) => {
       const scope = scopeOf();
@@ -227,18 +272,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'send_media',
-    '往当前 Telegram 对话发一条媒体消息: 图片 / 文件 / 视频 / 音频 / 语音 / 动图 / 贴纸 / 圆形视频。来源三选一: 本地绝对路径(上传, 50 MB 内)、公网 URL、或 Telegram file_id(转发已有文件)。后台任务回报也支持上述类型与来源，始终发回原对话。',
     {
-      kind: z.enum(Object.keys(TELEGRAM_OUTBOUND_MEDIA) as [string, ...string[]]).describe(
-        'photo | document | video | audio | voice | animation | sticker | video_note',
-      ),
-      path: z.string().optional().describe('本地文件绝对路径'),
-      url: z.string().url().optional().describe('公网 URL(Telegram 服务器直接拉取)'),
-      file_id: z.string().optional().describe('Telegram file_id(对方发过的文件可直接转发)'),
-      caption: z.string().max(CAPTION_MAX_CHARS).optional().describe('说明文字(贴纸 / 圆形视频不支持)'),
-      reply_to_message_id: z.string().optional(),
+      description: '往当前 Telegram 对话发一条媒体消息: 图片 / 文件 / 视频 / 音频 / 语音 / 动图 / 贴纸 / 圆形视频。来源三选一: 本地绝对路径(上传, 50 MB 内)、公网 URL、或 Telegram file_id(转发已有文件)。后台任务回报也支持上述类型与来源，始终发回原对话。',
+      inputSchema: TELEGRAM_SEND_MEDIA_SCHEMA,
     },
     async ({ kind, path: absPath, url, file_id, caption, reply_to_message_id }) => {
       const scope = scopeOf();
@@ -276,17 +314,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'send_poll',
-    '在当前 Telegram 对话发起投票(2–10 个选项); type=quiz 时需给 correct_option_id。',
     {
-      question: z.string().min(1).max(POLL_QUESTION_MAX_CHARS),
-      options: z.array(z.string().min(1).max(POLL_OPTION_MAX_CHARS)).min(2).max(10),
-      is_anonymous: z.boolean().optional().describe('默认 true(匿名)'),
-      allows_multiple_answers: z.boolean().optional(),
-      type: z.enum(['regular', 'quiz']).optional(),
-      correct_option_id: z.number().int().min(0).max(9).optional().describe('quiz 的正确选项下标'),
-      reply_to_message_id: z.string().optional(),
+      description: '在当前 Telegram 对话发起投票(2–10 个选项); type=quiz 时需给 correct_option_id。',
+      inputSchema: TELEGRAM_SEND_POLL_SCHEMA,
     },
     async ({ question, options, is_anonymous, allows_multiple_answers, type, correct_option_id, reply_to_message_id }) => {
       const scope = scopeOf();
@@ -315,13 +347,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'set_reaction',
-    '给当前对话里的某条消息加 / 换 / 撤表情反应(emoji 为空即撤掉)。默认目标是触发本轮的那条消息。',
     {
-      emoji: z.string().max(16).optional().describe('单个 emoji, 如 👍 ❤️ 🔥; 空或不传 = 撤掉反应'),
-      message_id: z.string().optional().describe('默认 = 触发本轮的消息'),
-      is_big: z.boolean().optional(),
+      description: '给当前对话里的某条消息加 / 换 / 撤表情反应(emoji 为空即撤掉)。默认目标是触发本轮的那条消息。',
+      inputSchema: TELEGRAM_SET_REACTION_SCHEMA,
     },
     async ({ emoji, message_id, is_big }) => {
       const scope = scopeOf();
@@ -343,12 +373,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'download_file',
-    '按 file_id 把对方发来的文件(图片 / 文档 / 语音 / 视频…)下载到当前任务目录的 telegram-downloads/ 下, 返回本地绝对路径。Bot API 限 20 MB。',
     {
-      file_id: z.string().min(1),
-      file_name: z.string().max(180).optional().describe('落盘文件名(默认取 Telegram 的文件名)'),
+      description: '按 file_id 把对方发来的文件(图片 / 文档 / 语音 / 视频…)下载到当前任务目录的 telegram-downloads/ 下, 返回本地绝对路径。Bot API 限 20 MB。',
+      inputSchema: TELEGRAM_DOWNLOAD_FILE_SCHEMA,
     },
     async ({ file_id, file_name }) => {
       const scope = scopeOf();
@@ -364,11 +393,13 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'get_chat',
-    '读取当前 Telegram 对话的信息: 群名 / 类型 / 简介 / 成员数 / 管理员(群), 以及本 bot 的 id 与用户名。',
-    {},
-    { readOnlyHint: true, destructiveHint: false },
+    {
+      description: '读取当前 Telegram 对话的信息: 群名 / 类型 / 简介 / 成员数 / 管理员(群), 以及本 bot 的 id 与用户名。',
+      inputSchema: TELEGRAM_GET_CHAT_SCHEMA,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
     async () => {
       const scope = scopeOf();
       if (!scope) return noScope();
@@ -380,13 +411,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'pin_message',
-    '在当前群置顶 / 取消置顶一条消息(需要 bot 有置顶权限; 只有绑定用户本人触发的轮次可用)。',
     {
-      message_id: z.string().optional().describe('默认 = 触发本轮的消息'),
-      unpin: z.boolean().optional().describe('true = 取消置顶'),
-      disable_notification: z.boolean().optional(),
+      description: '在当前群置顶 / 取消置顶一条消息(需要 bot 有置顶权限; 只有绑定用户本人触发的轮次可用)。',
+      inputSchema: TELEGRAM_PIN_MESSAGE_SCHEMA,
     },
     async ({ message_id, unpin, disable_notification }) => {
       const scope = scopeOf();
@@ -408,11 +437,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'delete_message',
-    '删除当前对话里的一条消息(bot 自己发的, 或群里有删消息权限时别人发的; 只有绑定用户本人触发的轮次可用)。',
     {
-      message_id: z.string().min(1),
+      description: '删除当前对话里的一条消息(bot 自己发的, 或群里有删消息权限时别人发的; 只有绑定用户本人触发的轮次可用)。',
+      inputSchema: TELEGRAM_DELETE_MESSAGE_SCHEMA,
     },
     async ({ message_id }) => {
       const scope = scopeOf();
@@ -429,12 +458,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     },
   );
 
-  server.tool(
+  server.registerTool(
     'call_api',
-    '直接调用任意 Telegram Bot API 方法(https://core.telegram.org/bots/api), 具名工具没覆盖的都走这里: sendLocation / sendContact / sendDice / sendChatAction / editMessageText / forwardMessage / getChatMember / createForumTopic / banChatMember / setChatTitle …。params 里不传 chat_id 时默认当前对话; 群轮次只能操作当前群; 非绑定用户触发只允许读取与发送类方法。',
     {
-      method: z.string().regex(/^[a-zA-Z]{2,64}$/).describe('Bot API 方法名, 如 sendLocation'),
-      params: z.record(z.string(), z.unknown()).optional().describe('方法参数(JSON 对象), 与 Bot API 文档同名'),
+      description: '直接调用任意 Telegram Bot API 方法(https://core.telegram.org/bots/api), 具名工具没覆盖的都走这里: sendLocation / sendContact / sendDice / sendChatAction / editMessageText / forwardMessage / getChatMember / createForumTopic / banChatMember / setChatTitle …。params 里不传 chat_id 时默认当前对话; 群轮次只能操作当前群; 非绑定用户触发只允许读取与发送类方法。',
+      inputSchema: TELEGRAM_CALL_API_SCHEMA,
     },
     async ({ method, params }) => {
       const scope = scopeOf();

@@ -11,7 +11,9 @@ export interface OrcaActiveTeamRoster<Worker extends OrcaCreationRosterWorker = 
   workers: readonly Worker[];
 }
 
-export interface OrcaActiveTeamCreationState extends OrcaActiveTeamRoster {
+type OrcaCreationStateWorker = OrcaCreationRosterWorker & Partial<Pick<WorkerInfo, 'role' | 'bot'>>;
+
+export interface OrcaActiveTeamCreationState extends OrcaActiveTeamRoster<OrcaCreationStateWorker> {
   hardLimit: number;
 }
 

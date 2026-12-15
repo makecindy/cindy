@@ -16,6 +16,7 @@ import { ContributionApiCore } from '../../../../desktop/src/main/plugin-contrib
 import type { ContributionRuntimeScope } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { createHostPluginContribRuntime } from './pluginContribRuntime.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -139,7 +140,7 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
   const instanceId = installedGhostStoragePart(ghost);
   const state = {
     user: member('member-1', kind),
-    realm: 'cn', generation: 0,
+    realm: 'cn', generation: 0, ownerGeneration: 1,
     held: false,
     revoked: false,
     document: 1,
@@ -166,9 +167,9 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
       invalidateSession: async () => undefined,
       onChange: listener => { listeners.push(listener); },
     },
-    session: () => ({ mode: 'cloud', dataOwnerId: state.user.id, generation: 1 }),
+    session: () => ({ mode: 'cloud', dataOwnerId: state.user.id, generation: state.ownerGeneration }),
     boundaryPending: () => false,
-    ownerScopeKey: () => `cloud:${state.user.id}`,
+    ownerScopeKey: () => `cloud:${state.user.id}:${state.ownerGeneration}`,
     passive: () => false,
     manager: () => ({
       list() { state.onList?.(); return [ghost]; },
@@ -247,6 +248,57 @@ async function prepareAndSubmit(f: Awaited<ReturnType<typeof fixture>>, scope: C
   const started = await f.runtime.contributions.submitContribution(prepared.preparedId, undefined, scope);
   return { prepared, started };
 }
+
+test('normal request cleanup preserves only the document and original transfer admission', async t => {
+  const f = await fixture(t);
+  const lifetime = new AbortController();
+  const document = { assertCurrent: f.scope.assertDeliveryCurrent! };
+  const ports = { profileHoldGeneration: () => f.state.generation, assertWritable: f.scope.assertCurrent };
+  function request() {
+    const transport = new AbortController();
+    const active = new AbortController();
+    let finish!: () => void;
+    const grant = { document,
+      assertCurrent() { transport.signal.throwIfAborted(); active.signal.throwIfAborted(); document.assertCurrent(); },
+      assertBeforeCommit() { grant.assertCurrent(); ports.assertWritable(); },
+    };
+    const scope = captureContributionScope({
+      signal: transport.signal, onReplyFinished: fn => { finish = fn; },
+    }, grant, lifetime.signal, ports, f.strictScope);
+    return { scope, end(cancel = false) {
+      if (cancel) transport.abort();
+      active.abort();
+      finish();
+      assert.throws(grant.assertCurrent);
+    } };
+  }
+  const service = f.runtime.contributions;
+  const first = request();
+  const { preparedId } = await service.prepareContribution(f.instanceId, 'manual', undefined, first.scope);
+  first.end();
+  const aborted = request();
+  aborted.end(true);
+  await assert.rejects(service.submitContribution(preparedId, undefined, aborted.scope), /cancelled/);
+  assert.equal(f.server.uploads.length, 0);
+  const next = request();
+  const view = await service.submitContribution(preparedId, undefined, next.scope);
+  next.end();
+  await settle(f.untilRemoved(1), () => service.contributionTransferStatus(view.localId));
+  await assert.rejects(service.submitContribution(preparedId, undefined, request().scope));
+  assert.equal(f.server.uploads.length, 1);
+  assert.equal(f.server.hits.filter(hit => hit.path.endsWith('/commit')).length, 1);
+  f.state.held = true;
+  assert.throws(next.scope.assertCurrent, /held/);
+  next.scope.assertDeliveryCurrent();
+  f.state.held = false;
+  f.state.generation++;
+  assert.throws(first.scope.assertCurrent, /admission changed/);
+  f.state.revoked = true;
+  assert.throws(first.scope.assertDeliveryCurrent, /revoked/);
+  f.state.revoked = false;
+  lifetime.abort();
+  assert.throws(next.scope.assertDeliveryCurrent, { name: 'AbortError' });
+});
 
 test('constructs real contribution, prepared, review and publisher runtimes in pure Node', async t => {
   const f = await fixture(t);
@@ -803,3 +855,234 @@ test('a held final read still delivers to a surviving waiter when the initiating
   assert.equal(fs.existsSync(f.directory), false);
   assert.equal(f.routes().filter(r => r === changePath).length, 1);
 });
+
+const contributionBase = '/api/plugin-contributions';
+const releaseRevision = { releaseId: 'release-1', sha256: 'a'.repeat(64), displayUpdatedAt: T0 };
+const readKey = JSON.stringify(['event', 'disabled', T0]);
+const committedKeys = ['cancel-review', 'review-updates', 'mark-review-read'] as const;
+type CommittedKey = typeof committedKeys[number];
+
+async function contributions(t: test.TestContext) {
+  const f = await fixture(t);
+  const envelope = { subject: { authority: f.server.origin, membershipId: f.state.user.id }, queriedAt: T0 };
+  const submission = (reviewStatus: string) => ({ submissionId: 'submission-1', releaseId: 'release-1', version: '1.0.0',
+    submittedAt: T0, publishSource: 'member_upload', source: 'manual', revision: releaseRevision, revisionState: 'current',
+    reviewStatus, decidedAt: reviewStatus === 'pending' ? null : T0, reason: null, actions: { canCancelReview: reviewStatus === 'pending' } });
+  const plugin = { pluginId: PLUGIN, ghostId: 'hello', scope: 'public', namespace: null, name: 'Hello', description: null, icon: null,
+    latestSubmission: null, updatedAt: T0, actions: { canSubmit: true, canViewMarket: false },
+    market: { pluginStatus: 'active', currentRelease: null, available: false, unavailableReason: 'not_listed' } };
+  const event = { eventId: 'event', type: 'disabled', at: T0, releaseId: null, version: null, submissionId: null, revision: null, reason: null };
+  const cancelRoute = 'POST ' + contributionBase + '/plugins/' + PLUGIN + '/releases/release-1/cancel-review';
+  const reads = (read: boolean) => ({ ...envelope, readUpdatedAt: T0, reads: read ? { [PLUGIN]: readKey } : {} });
+  const releases = (status: string) =>
+    f.server.replies.set('GET ' + contributionBase + '/plugins/' + PLUGIN + '/releases', { ...envelope, releases: [submission(status)], nextCursor: null });
+  const serverReads = (read: boolean) => f.server.replies.set('GET ' + contributionBase + '/review-reads', reads(read));
+  releases('pending');
+  serverReads(false);
+  f.server.replies.set(cancelRoute, { ...envelope, pluginId: PLUGIN, submission: { ...submission('cancelled'), cancelledAt: T0 } });
+  f.server.replies.set('GET ' + contributionBase + '/changes', { ...envelope, changedAt: T0, eventCount: 1, readUpdatedAt: T0 });
+  f.server.replies.set('GET ' + contributionBase + '/plugins', { ...envelope, plugins: [plugin], nextCursor: null });
+  f.server.replies.set('GET ' + contributionBase + '/plugins/' + PLUGIN,
+    { ...envelope, plugin, latestSubmissionContent: null, history: { events: [event], nextCursor: null } });
+  f.server.replies.set('PUT ' + contributionBase + '/review-reads', reads(true));
+  const directory = path.join(f.ownerData, 'plugin-contributions');
+  const markers = path.join(directory, 'review-read-' +
+    crypto.createHash('sha256').update(f.runtime.prepared.contributionAccountKey()).digest('hex') + '.v1.json');
+  const intents = path.join(directory, 'cancel-review');
+  const hooks = { rename: undefined as undefined | (() => void), write: undefined as undefined | (() => void) };
+  const rename = fs.renameSync, write = fs.writeFileSync;
+  t.mock.method(fs, 'renameSync', (...args: Parameters<typeof rename>) => {
+    rename(...args);
+    if (args[1] === markers) hooks.rename?.();
+  });
+  t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    write(...args);
+    if (String(args[0]).startsWith(markers + '.')) hooks.write?.();
+  });
+  const routes = () => f.server.hits.map(hit => hit.method + ' ' + hit.path);
+  const count = (route: string) => routes().filter(hit => hit === route).length;
+  const cancel = (scope = f.scope) => f.runtime.contributions.cancelPluginReview(PLUGIN,
+    { releaseId: 'release-1', sha256: releaseRevision.sha256, revision: T0 }, undefined, scope);
+  const updates = (scope = f.scope) => f.runtime.reviews.reviewUpdates(scope);
+  const mark = (scope = f.scope) => f.runtime.reviews.markReviewRead(PLUGIN, readKey, scope);
+  const call = (key: CommittedKey, scope = f.scope): Promise<unknown> =>
+    key === 'cancel-review' ? cancel(scope) : key === 'review-updates' ? updates(scope) : mark(scope);
+  const marked = () => fs.existsSync(markers) && JSON.parse(fs.readFileSync(markers, 'utf8')).read[PLUGIN] === readKey;
+  const hold = () => { f.state.held = true; f.state.generation++; };
+  async function commit(key: CommittedKey, scope: ContributionRuntimeScope, after: () => void) {
+    if (key === 'cancel-review') f.server.hooks.set(cancelRoute, after);
+    else {
+      if (key === 'mark-review-read') await updates();
+      else serverReads(true);
+      hooks.rename = after;
+    }
+    return call(key, scope);
+  }
+  function lose() {
+    const controller = new AbortController();
+    let retired = false;
+    const check = () => {
+      controller.signal.throwIfAborted();
+      if (retired) throwIpcError('OWNER_CHANGED', 'Original document retired');
+    };
+    return {
+      scope: { assertCurrent() { check(); f.scope.assertCurrent(); }, assertDeliveryCurrent() { check(); f.scope.assertDeliveryCurrent!(); } },
+      apply(edge: string) {
+        if (edge === 'account switch') f.state.user = member('member-2', 'personal');
+        else if (edge === 'owner generation') f.state.ownerGeneration++;
+        else if (edge === 'lost lease') f.state.revoked = true;
+        else if (edge === 'abort') controller.abort();
+        else retired = true;
+      },
+    };
+  }
+  return { ...f, cancelRoute, releases, serverReads, directory, markers, intents, hooks, routes, count, cancel, updates, mark,
+    call, marked, hold, commit, lose };
+}
+
+for (const key of committedKeys) {
+  test(key + ' refuses a held caller before any request or write and delivers once when a same-account hold follows its commit', async t => {
+    const f = await contributions(t);
+    if (key === 'mark-review-read') await f.updates();
+    const seen = f.routes();
+    const files = fs.existsSync(f.directory) ? fs.readdirSync(f.directory) : [];
+    f.hold();
+    await assert.rejects(f.call(key), /held/);
+    assert.deepEqual(f.routes(), seen);
+    assert.deepEqual(fs.existsSync(f.directory) ? fs.readdirSync(f.directory) : [], files);
+    f.state.held = false;
+    const value = await f.commit(key, f.scope, f.hold);
+    assert.ok(f.state.held);
+    const committed = f.routes();
+    const contribution = (routes: string[]) => routes.filter(route => route.includes(contributionBase));
+    if (key === 'cancel-review') {
+      assert.equal((value as { reviewStatus: string }).reviewStatus, 'cancelled');
+      assert.equal(f.count(f.cancelRoute), 1);
+      assert.equal(fs.readdirSync(f.intents).length, 1);
+    } else if (key === 'review-updates') {
+      assert.equal((value as Array<{ unread: boolean }>)[0].unread, false);
+      assert.deepEqual(contribution(committed.slice(seen.length)), ['changes', 'plugins', 'plugins/' + PLUGIN, 'review-reads']
+        .map(route => 'GET ' + contributionBase + '/' + route));
+    } else {
+      assert.equal(value, undefined);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.routes(), committed);
+      assert.equal(f.count('PUT ' + contributionBase + '/review-reads'), 0);
+    }
+    if (key !== 'cancel-review') assert.ok(f.marked());
+    await assert.rejects(f.call(key), /held/);
+    assert.deepEqual(f.routes(), committed);
+    f.state.held = false;
+    if (key === 'cancel-review') {
+      f.releases('cancelled');
+      assert.equal(((await f.cancel()) as { reviewStatus: string }).reviewStatus, 'cancelled');
+      assert.equal(f.count(f.cancelRoute), 1);
+      assert.deepEqual(fs.readdirSync(f.intents), []);
+    } else {
+      assert.equal((await f.updates())[0].unread, false);
+      assert.equal(f.count('PUT ' + contributionBase + '/review-reads'), key === 'mark-review-read' ? 1 : 0);
+    }
+  });
+}
+
+test('a hold after the server reads arrive delivers a read-only projection without writing markers', async t => {
+  const f = await contributions(t);
+  f.serverReads(true);
+  f.server.hooks.set('GET ' + contributionBase + '/review-reads', f.hold);
+  assert.equal((await f.updates())[0].unread, false);
+  assert.equal(fs.existsSync(f.markers), false);
+  assert.equal(f.count('PUT ' + contributionBase + '/review-reads'), 0);
+});
+
+test('a hold while review reads are pending stops every later request and is not delivered', async t => {
+  const f = await contributions(t);
+  f.server.hooks.set('GET ' + contributionBase + '/changes', f.hold);
+  await assert.rejects(f.updates());
+  assert.deepEqual(f.routes().filter(route => route.includes(contributionBase)), ['GET ' + contributionBase + '/changes']);
+  assert.equal(fs.existsSync(f.markers), false);
+});
+
+test('a hold before the marker rename leaves the review unread and is not delivered', async t => {
+  const f = await contributions(t);
+  await f.updates();
+  f.hooks.write = f.hold;
+  await assert.rejects(f.mark(), /instance|held/);
+  assert.equal(f.marked(), false);
+  assert.deepEqual(fs.readdirSync(f.directory).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('retiring one review-updates caller while changes are in flight still delivers the other caller', async t => {
+  const f = await contributions(t), retiring = f.lose();
+  f.server.hooks.set('GET ' + contributionBase + '/changes', () => retiring.apply('document retired'));
+  const first = f.updates(retiring.scope), second = f.updates();
+  await assert.rejects(first, /retired/);
+  assert.equal((await second)[0].unread, true);
+  assert.equal(f.count('GET ' + contributionBase + '/changes'), 1);
+  assert.equal(f.count('GET ' + contributionBase + '/review-reads'), 1);
+});
+
+for (const trigger of ['marker rename', 'server reads'] as const) {
+  for (const initiator of ['delivery-aware', 'legacy'] as const) {
+    test('a same-account hold after ' + trigger + ' delivers every joined review-updates caller from one ' + initiator + ' flight', async t => {
+      const f = await contributions(t);
+      const { assertDeliveryCurrent: _, ...legacy } = f.scope;
+      f.serverReads(true);
+      if (trigger === 'marker rename') f.hooks.rename = f.hold;
+      else f.server.hooks.set('GET ' + contributionBase + '/review-reads', f.hold);
+      const first = f.updates(initiator === 'legacy' ? legacy : f.scope), second = f.updates();
+      if (initiator === 'legacy') await assert.rejects(first, /held/);
+      else assert.equal((await first)[0].unread, false);
+      assert.equal((await second)[0].unread, false);
+      assert.equal(f.count('GET ' + contributionBase + '/review-reads'), 1);
+      assert.equal(f.count('PUT ' + contributionBase + '/review-reads'), 0);
+      assert.equal(f.marked(), trigger === 'marker rename');
+    });
+  }
+}
+
+for (const window of ['plugin detail', 'warm changes'] as const) {
+  test('a hold after the ' + window + ' but before review reads are requested is refused instead of reporting unread', async t => {
+    const f = await contributions(t);
+    if (window === 'warm changes') {
+      await f.updates();
+      f.server.replies.set('GET ' + contributionBase + '/changes',
+        { subject: { authority: f.server.origin, membershipId: f.state.user.id }, queriedAt: T0, changedAt: T0, eventCount: 1,
+          readUpdatedAt: new Date(Date.parse(T0) + 1000).toISOString() });
+    }
+    const reads = f.count('GET ' + contributionBase + '/review-reads');
+    f.serverReads(true);
+    f.server.hooks.set('GET ' + contributionBase + (window === 'warm changes' ? '/changes' : '/plugins/' + PLUGIN), f.hold);
+    await assert.rejects(f.updates(), /held|unavailable/);
+    assert.equal(f.count('GET ' + contributionBase + '/review-reads'), reads);
+    assert.equal(f.marked(), false);
+  });
+}
+
+test('re-marking an already read review delivers when a same-account hold follows the marker rename', async t => {
+  const f = await contributions(t);
+  await f.updates();
+  await f.mark();
+  f.hooks.rename = f.hold;
+  assert.equal(await f.mark(), undefined);
+  assert.ok(f.state.held);
+  assert.ok(f.marked());
+});
+
+for (const edge of ['account switch', 'owner generation', 'lost lease', 'document retired', 'abort'] as const) {
+  test('a commit followed by ' + edge + ' is never delivered and never replayed', async t => {
+    const g = await contributions(t), late = g.lose();
+    g.serverReads(true);
+    g.server.hooks.set('GET ' + contributionBase + '/review-reads', () => late.apply(edge));
+    await assert.rejects(g.updates(late.scope));
+    for (const key of committedKeys) {
+      const f = await contributions(t), lost = f.lose();
+      await assert.rejects(f.commit(key, lost.scope, () => lost.apply(edge)));
+      if (key !== 'cancel-review') continue;
+      f.state.user = member('member-1', 'personal');
+      f.state.ownerGeneration = 1;
+      f.state.revoked = false;
+      await assert.rejects(f.cancel(), /RESULT_UNKNOWN|confirmation/);
+      assert.equal(f.count(f.cancelRoute), 1);
+    }
+  });
+}

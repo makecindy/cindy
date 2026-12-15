@@ -100,7 +100,11 @@
     "removeTitle": "去題名",
     "managersOnlyTopicNotice": "今唯群主與管事可開新題，君可入舊題共議。",
     "newTopic": "新啟一題",
-    "closeNewTopic": "斂此撰框"
+    "closeNewTopic": "斂此撰框",
+    "slowmodeActive": "緩言之制：每 {{duration}} 許發一言",
+    "slowmodeTopicActive": "緩言之制：每 {{duration}} 許立一新題",
+    "slowmodeCooldown": "緩言之制 · 尚候 {{duration}} 可發",
+    "slowmodeTopicCooldown": "緩言之制 · 尚候 {{duration}} 可立新題"
   },
   "timeline": {
     "newMessages_one": "新訊 {{count}} 則",
@@ -389,7 +393,18 @@
     "topicPostPermission": "孰可開新題",
     "topicPostPermissionAll": "諸成員皆可",
     "topicPostPermissionManagers": "唯群主與管事",
-    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。"
+    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。",
+    "slowmodeSection": "緩言之制",
+    "slowmodeOff": "關閉",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分",
+    "slowmodeHours": "{{count}} 時",
+    "messageSlowmode": "發言間隔",
+    "messageSlowmodeHint": "限常員連發之最小間隔；群主、執事與同伴不在此限。",
+    "topicPostSlowmode": "立新題間隔",
+    "topicPostSlowmodeHint": "限常員立新題及題內答覆之最小間隔；群主、執事與同伴不在此限。",
+    "topicReplySlowmode": "題內答覆間隔",
+    "topicReplySlowmodeHint": "限常員題內連答之最小間隔；群主、執事與同伴不在此限。"
   },
   "errors": {
     "memberLimit": "一群議須同伴 2–6 位",
@@ -423,7 +438,10 @@
     "topicPostForbidden": "今唯群主與管事可開新題。",
     "threadShareForbidden": "話題之制下不可同步回覆至群首。",
     "topicRootDeleted": "原題已刪，不可續議。",
-    "messageDeleteForbidden": "君無權刪此言。"
+    "messageDeleteForbidden": "君無權刪此言。",
+    "slowmodeLimited": "今行緩言之制，候期滿乃可復發。",
+    "topicLocked": "此題已封，不可復答。",
+    "topicLockForbidden": "唯群主與執事可封啟話題。"
   },
   "followUp": {
     "next": "分職 · 次步",
@@ -554,7 +572,14 @@
     "deleteMessageBody": "既刪不可復，群中諸人皆不復見。",
     "deleteTopicTitle": "欲刪此題乎？",
     "deleteTopicMessage": "原題既刪不可復，舊議唯留唯讀。",
-    "deleteMessageConfirm": "刪除"
+    "deleteMessageConfirm": "刪除",
+    "lockTopic": "封此話題",
+    "unlockTopic": "啟此話題",
+    "lockTopicFailed": "封啟話題未果。",
+    "chatModeSwitchedToTopic": "自此始用話題之式",
+    "chatModeSwitchedToStandard": "自此復歸常談",
+    "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
+    "chatModeSwitchedToStandardBy": "{{name}} 復歸常談"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -820,6 +845,8 @@
   "topicCard": {
     "replyTopic": "續議此題",
     "expand": "展閱",
-    "collapse": "收卷"
+    "collapse": "收卷",
+    "lockedBadge": "已封",
+    "viewTopic": "觀此話題"
   }
 }

@@ -15,6 +15,7 @@ import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
@@ -71,7 +72,7 @@ vi.mock('../../logger', async (importOriginal) => ({
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
-vi.mock('../../remote-desktop', () => ({ remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
+vi.mock('../../remote-desktop', () => ({ cancelPendingRemoteDesktopStart: vi.fn(), remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
 const sharedTask = vi.hoisted(() => ({ refresh: vi.fn(), capture: vi.fn() }));
 vi.mock('../sharedTaskDispatch.js', async (original) => ({
   ...await original<typeof import('../sharedTaskDispatch.js')>(),
@@ -317,6 +318,76 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it('keeps Worker project access across a reverse Agent-Net open but invalidates it on inbound replacement', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const host = makeDispatchTestClient(new DispatchTestRelay(), 'host');
+  const sessions = new Map<string, SessionPeer>();
+  const createLinks = (self: string) => new AgentNetSessionLinks({
+    session: () => sessions.get(self) ?? null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => self,
+    log: diagnosticLog,
+  });
+  const incoming = createLinks('host');
+  const controller = createLinks('desktop');
+  const receivers = new Map<string, (lane: SessionLane, data: Uint8Array) => void>();
+  for (const [self, peer, links] of [['host', 'desktop', incoming], ['desktop', 'host', controller]] as const) {
+    sessions.set(self, new SessionPeer({
+      wire: {
+        write: (lane, data) => {
+          const copy = data.slice();
+          queueMicrotask(() => receivers.get(peer)?.(lane, copy));
+        },
+        get bufferedAmount() { return 0; },
+        onData: cb => { receivers.set(self, cb); },
+      },
+      laneFor: agentNetSessionLane,
+      ...links.handlers(peer),
+    }));
+  }
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.id) controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    await routed.openLink('desktop', open);
+    expect(current()).toBe(true);
+    vi.spyOn(host, 'sendLinkAccept').mockImplementationOnce(() => { throw backpressure(); });
+    expect(() => routed.sendLinkAccept('desktop', 'fallback', { appVersion: '1', allowlistHash: 'test' }))
+      .toThrow('websocket send buffer is full');
+    expect(current()).toBe(true);
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    incoming.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
 });
 
 it('commits embedded member writes only on the admitted controller and worker transaction', async () => {
@@ -819,6 +890,56 @@ describe('[1] link-accept 发送失败的有限重试', () => {
       projectOwner.current = undefined;
     }
   });
+  it('sends a publish confirmation only to capable same-account viewers of the task', async () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    projectOwner.current = stamp;
+    try {
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      sharedTask.capture.mockReturnValue({ author: { displayName: 'Guest' } });
+      sharedTask.refresh.mockResolvedValue(undefined);
+      for (const peer of ['phone', 'legacy', 'elsewhere', guest]) {
+        const capabilities = peer === 'legacy' ? [] : [PLUGIN_PUBLISH_CONFIRM_CAPABILITY];
+        if (peer === guest) capabilities.push(SHARED_TASK_CAPABILITY);
+        __testing.handleLinkOpen(client as never, peer, 'open-' + peer, { ...backgroundOpen, capabilities });
+        await Promise.resolve();
+        subscriptions.subscribe(peer, [peer === 'elsewhere' ? 'session:other' : 'session:task'], peer, capabilities);
+      }
+      client.sendPush.mockClear();
+      const event = { sessionId: 'task', request: { kind: 'plugin_publish_confirm', requestId: 'publish' } };
+      const payload = { ...event, publisherConfirmation: true };
+      expect(tapWindowBroadcast('maker:interaction-request', payload, { ...stamp, ownerGeneration: 3 })).toBe(false);
+      expect(tapWindowBroadcast('maker:interaction-request', { ...payload, sessionId: 'unwatched' }, stamp)).toBe(false);
+      expect(tapWindowBroadcast('maker:interaction-request', payload, stamp)).toBe(true);
+      expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', event, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
+  it.each(['maker:interaction-request', 'maker:interaction-dismissed'])('repairs the publish confirmation after %s hits backpressure', async channel => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    const capabilities = [PLUGIN_PUBLISH_CONFIRM_CAPABILITY, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1];
+    projectOwner.current = stamp;
+    try {
+      __testing.handleLinkOpen(client as never, 'phone', 'open', { ...backgroundOpen, capabilities });
+      subscriptions.subscribe('phone', ['session:task'], 'Phone', capabilities);
+      client.sendPush.mockImplementationOnce(() => { throw backpressure(); });
+      const event = channel === 'maker:interaction-request'
+        ? { request: { kind: 'plugin_publish_confirm', requestId: 'publish' } }
+        : { requestId: 'publish', reason: 'resolved' };
+      tapWindowBroadcast(channel, { ...event, sessionId: 'task', publisherConfirmation: true }, stamp);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(client.sendPush.mock.calls).toContainEqual(['phone', SESSION_SYNC_CHANNEL,
+        expect.objectContaining({ sessionId: 'task', resyncRequired: true }), stamp]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });
