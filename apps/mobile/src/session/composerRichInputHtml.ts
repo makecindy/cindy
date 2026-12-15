@@ -123,6 +123,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   let pendingDraftDetach = null;
   let pendingSendCapture = null;
   const editStarts = [];
+  let editHistoryStartRevision = 0;
   let retainedEditDocumentChars = 0;
   let composing = false;
   let compositionStartedAt = 0;
@@ -704,7 +705,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         const savedBoundary = editStarts[firstLaterEdit]?.before;
         const sendDocument = firstLaterEdit < 0 ? currentDocument : savedBoundary && JSON.parse(savedBoundary);
         const sendRevision = firstLaterEdit < 0 ? editRevision : editRevision - editStarts.length + firstLaterEdit;
-        const truncated = firstLaterEdit === 0 && sendRevision !== 0;
+        const truncated = firstLaterEdit === 0 && sendRevision !== editHistoryStartRevision;
         post({ type: 'snapshot', requestId, documentId, document: currentDocument, editRevision,
           pendingPaste: hasPendingPaste() || !sendDocument || truncated
             || (settleComposition && composing && compositionStartedAt === compositionAtCapture),
@@ -756,6 +757,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         const rest = actual.slice(prefix.length);
         render({ version: 1, nodes: rest ? [{ type: 'text', text: rest }] : [] }, document.activeElement === root);
         editRevision++;
+        editHistoryStartRevision = editRevision;
         editStarts.length = 0;
         retainedEditDocumentChars = 0;
         respond(false);
@@ -772,6 +774,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       if (Number.isSafeInteger(nextDocumentId) && documentId !== nextDocumentId) {
         documentId = nextDocumentId;
         editRevision = 0;
+        editHistoryStartRevision = 0;
         editStarts.length = 0;
         retainedEditDocumentChars = 0;
         pendingDraftDetach = null;

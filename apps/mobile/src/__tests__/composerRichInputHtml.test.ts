@@ -497,6 +497,72 @@ describe('mobile composer rich input HTML', () => {
     },
   );
 
+  it.each([1, 65])('keeps two sends in the same WebView with %i edits after the second click', (continuationEdits) => {
+    const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: textComposerDocument('a') });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const snapshots: Array<{
+      requestId: number; document: unknown; editRevision: number; sendDocument?: unknown; sendRevision?: number; pendingPaste: boolean;
+    }> = [];
+    let now = 100;
+    Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => {
+      const message = JSON.parse(data);
+      if (message.type === 'snapshot') snapshots.push(message);
+    } } });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node, Date: { now: () => now },
+        ResizeObserver: class { observe() {} },
+      });
+      const root = window.document.getElementById('editor')!;
+      const composer = (window as unknown as { cindyComposer: {
+        captureDraftForSend(id: number, clickedAt: number): void;
+        detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number): void;
+      } }).cindyComposer;
+      const edit = (text: string, offset: number) => {
+        now++;
+        window.getSelection()!.collapse(root.firstChild!, offset);
+        root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertText' }));
+        root.firstChild!.nodeValue = text;
+        root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertText' }));
+      };
+
+      edit('A', 0);
+      const firstClick = ++now;
+      composer.captureDraftForSend(41, firstClick);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 41, sendRevision: 1, editRevision: 1,
+        pendingPaste: false, sendDocument: textComposerDocument('A') });
+      edit('AB', 1);
+      composer.detachDraftAfterEdits(42, textComposerDocument('A'), 0, 1, firstClick);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 42, editRevision: 3,
+        pendingPaste: false, document: textComposerDocument('B') });
+
+      const secondClick = ++now;
+      for (let index = 0; index < continuationEdits; index++) edit('B' + 'C'.repeat(index + 1), index + 1);
+      composer.captureDraftForSend(43, secondClick);
+      const current = textComposerDocument('B' + 'C'.repeat(continuationEdits));
+      if (continuationEdits > 1) {
+        expect(snapshots.at(-1)).toMatchObject({ requestId: 43, editRevision: 68,
+          pendingPaste: true, document: current });
+        return;
+      }
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 43, sendRevision: 3, editRevision: 4,
+        pendingPaste: false, sendDocument: textComposerDocument('B'), document: current });
+      composer.detachDraftAfterEdits(44, textComposerDocument('B'), 0, 3, secondClick);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 44, editRevision: 5,
+        pendingPaste: false, document: textComposerDocument('C') });
+      edit('C edited', 1);
+      composer.captureDraftForSend(45, ++now);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 45, sendRevision: 6, editRevision: 6,
+        pendingPaste: false, document: textComposerDocument('C edited') });
+      expect(snapshots.map(snapshot => snapshot.requestId)).toEqual([41, 42, 43, 44, 45]);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it('initializes on the Android WebView 85 API baseline', () => {
     const legacyHtml = buildComposerRichInputHtml({
       accessibilityLabel: '输入消息',
