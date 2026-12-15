@@ -4,13 +4,12 @@ import path from 'node:path';
 import matter from 'gray-matter';
 import type { AgentCustomization, ListCustomizationsResult } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
-import { canonicalBuiltInSkillActivationPath, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { canonicalBuiltInSkillActivationPath, isProtectedFormalSkillPath, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
 import type { StoredInstall } from './registry/types';
 import type { ProjectInput, ScanResult, Skill, SkillFileEntry, SkillScope, SkillKind, SourceReport } from './scanner';
 import { inspectLocalSkillTarget, isPluginManagedSkillPath } from './localSkillTarget';
 import { isIgnoredSkillPackagePath } from './packageIgnore';
 import { workingDirComparisonKey } from '../../shared/workingDir';
-import { isPathWithin } from './skillPathPolicy';
 
 export interface SkillListProjectionInput {
   projects: ProjectInput[];
@@ -109,7 +108,6 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
   const formalRoot = pathKey(realPathOrNormalized(sharedBuiltInSkillsRoot(appDataDir)));
   const storageRoot = pathKey(realPathOrNormalized(input.builtInSkillStorageRoot ?? resolveBuiltInSkillsRoot(userDataDir, appDataDir)));
   const excludeFormalStorage = storageRoot !== formalRoot;
-  const privateStorageNested = excludeFormalStorage && isPathWithin(formalRoot, storageRoot);
   const projectByWorkingDir = new Map<string, ProjectInput>();
   const projectsByCanonicalWorkingDir = new Map<string, ProjectInput[]>();
   const projectPathKey = (value: string) => workingDirComparisonKey(path.normalize(value))!;
@@ -176,8 +174,7 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
     if (HIDDEN_SCOPES.has(c.scope)) continue;
     if (isBackupPath(c.absolutePath)) continue;
     const realKey = realPathOrNormalized(c.absolutePath);
-    if (excludeFormalStorage && isPathWithin(formalRoot, pathKey(realKey))
-      && !(privateStorageNested && isPathWithin(storageRoot, pathKey(realKey)))) continue;
+    if (excludeFormalStorage && isProtectedFormalSkillPath(realKey, formalRoot, storageRoot)) continue;
     const normalizedScope = normalizeScope(c.engine, c.scope);
     const project = normalizedScope === 'project' ? projectForWorkingDir(c.workingDir) : undefined;
     const dedupeKey = project ? `${realKey}\0project:${project.hash}` : realKey;

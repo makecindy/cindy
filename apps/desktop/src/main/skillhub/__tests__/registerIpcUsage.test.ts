@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteResourceProvider } from '../../device-link/remoteResourceRegistry';
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-ipc-management-'));
 afterAll(() => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
@@ -16,6 +18,8 @@ vi.mock('../activationPreferences', () => ({
   isCindyLearnSkillEnabledForListing: isCindyLearnSkillEnabled,
   setCindySkillEnabled,
   readDisabledSkillPathsForListing: () => [],
+  isCindySkillEnabled: () => true,
+  snapshotSkillActivation: () => null,
 }));
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -67,7 +71,7 @@ vi.mock('electron', () => ({
 }));
 
 const registeredRemoteProviders = vi.hoisted(
-  () => [] as Array<{ list?: (context: { controllerDeviceId: string }) => Promise<unknown> }>,
+  () => [] as RemoteResourceProvider[],
 );
 vi.mock('../../device-link/remoteResourceRegistry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../device-link/remoteResourceRegistry')>()),
@@ -191,6 +195,8 @@ const marketService = {
 
 describe('registerSkillhubIpc usage handlers', () => {
   beforeEach(async () => {
+    configureAppDataDir(fixtureRoot);
+    configureUserDataDir(fixtureRoot);
     publishServiceOptions.onProgress = null;
     isTrustedAppRendererWindow.mockReset();
     ownerState.generation = 1;
@@ -286,6 +292,75 @@ describe('registerSkillhubIpc usage handlers', () => {
         filePath: path.join(userCopy, 'SKILL.md'), content: '# User changed',
       });
     } finally { writeSkillFile.mockReset(); }
+  });
+
+  it('protects formal descendants reached through a normal ancestor grant while keeping user edits available', async () => {
+    const { buildSkillList } = await import('../skillListProjection');
+    const actual = await vi.importActual<typeof import('../scanner')>('../scanner');
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'ancestor-formal-'));
+    const appData = path.join(root, 'app-data');
+    const ancestor = path.join(root, 'home', '.claude', 'skills', 'container');
+    const user = path.join(root, 'home', '.claude', 'skills', 'user-copy');
+    const formalStorage = path.join(ancestor, 'formal-storage');
+    const formal = path.join(formalStorage, '.versions', 'fixture', 'learn');
+    for (const dir of [ancestor, user, formal, path.join(appData, 'Cindy')]) fs.mkdirSync(dir, { recursive: true });
+    for (const dir of [ancestor, user, formal]) fs.writeFileSync(path.join(dir, 'SKILL.md'), '# Synthetic fixture\n');
+    fs.symlinkSync(formalStorage, path.join(appData, 'Cindy', 'shared-system-skills'), process.platform === 'win32' ? 'junction' : 'dir');
+    configureAppDataDir(appData);
+    configureUserDataDir(path.join(root, 'profile'), { isolated: true });
+    const projected = buildSkillList({
+      projects: [], registryEntries: [], managedSkillRoots: [], builtInSkills: [], disabledPaths: [],
+      userDataDir: path.join(root, 'profile'), appDataDir: appData,
+      builtInSkillStorageRoot: path.join(root, 'profile', 'system-skills'),
+      listed: { errors: [], items: [ancestor, user].map(absolutePath => ({
+        engine: 'claude-code', kind: 'skill', scope: 'global', name: path.basename(absolutePath),
+        absolutePath, mdPath: path.join(absolutePath, 'SKILL.md'),
+      })) },
+    });
+    expect(projected.skills).toHaveLength(2);
+    resolveExistingSkillPathForGrant.mockImplementation(actual.resolveExistingSkillPathForGrant);
+    isExistingSkillPathGranted.mockImplementation(actual.isExistingSkillPathGranted);
+    scanAllSkills.mockResolvedValue(projected);
+    writeSkillFile.mockResolvedValue({ success: true });
+    renameLocalSkill.mockResolvedValue({ success: true, newAbsolutePath: ancestor });
+    installServiceMocks.uninstall.mockResolvedValue({ success: true });
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      remoteIsRelayOnline: () => true, getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots, getAllowedProjectRoots,
+      marketService: marketService as never, publishService: { publish, cancel } as never,
+    });
+    const event = { sender: { id: 325, on: vi.fn(), once: vi.fn() } };
+    const invoke = async (channel: string, params: unknown) =>
+      Promise.resolve(handlers.get(channel)!(event, params)).catch(error => ({ success: false, error }));
+    try {
+      await invoke('skillhub:scan', { projects: [] });
+      const results = [
+        await invoke('skillhub:write-file', { filePath: path.join(formal, 'SKILL.md'), content: '# changed' }),
+        await invoke('skillhub:rename-local', { absolutePath: formal, newName: 'renamed' }),
+        await invoke('skillhub:rename-local', { absolutePath: ancestor, newName: 'renamed' }),
+        await invoke('skillhub:uninstall', { absolutePath: ancestor }),
+      ];
+      expect(results).toEqual(results.map(() => expect.objectContaining({ success: false })));
+      expect(writeSkillFile).not.toHaveBeenCalled();
+      expect(renameLocalSkill).not.toHaveBeenCalled();
+      expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+      const response = await registeredRemoteProviders.at(-1)!.invoke!({ controllerDeviceId: 'phone' }, {
+        collectionId: 'skills', client: { protocolVersion: 1, primitives: [] },
+        actionId: 'management:snapshot', input: { installedOnly: true },
+      });
+      const snapshot = response.result as { items: Array<{ name: string; canUninstall: boolean }> };
+      expect(snapshot.items.find(item => item.name === 'container')?.canUninstall).toBe(false);
+      expect(snapshot.items.find(item => item.name === 'user-copy')?.canUninstall).toBe(true);
+      await expect(invoke('skillhub:write-file', { filePath: path.join(ancestor, 'SKILL.md'), content: '# Own text' }))
+        .resolves.toMatchObject({ success: true });
+      await expect(invoke('skillhub:uninstall', { absolutePath: user })).resolves.toMatchObject({ success: true });
+      expect(installServiceMocks.uninstall).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(path.join(formal, 'SKILL.md'), 'utf8')).toBe('# Synthetic fixture\n');
+    } finally {
+      writeSkillFile.mockReset(); renameLocalSkill.mockReset(); scanAllSkills.mockReset(); installServiceMocks.uninstall.mockReset();
+      configureUserDataDir(fixtureRoot); configureAppDataDir(fixtureRoot);
+    }
   });
 
   it.each(['unchanged', 'generation', 'revoked', 'failure', '429', '503', 'network', '404'] as const)(
@@ -480,7 +555,9 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
 
     try {
-      await expect(registeredRemoteProviders.at(-1)!.list!({ controllerDeviceId: 'phone' }))
+      await expect(registeredRemoteProviders.at(-1)!.list!({ controllerDeviceId: 'phone' }, {
+        collectionId: 'skills', client: { protocolVersion: 1, primitives: [] },
+      }))
         .resolves.toMatchObject({ collectionId: 'skills' });
       expect(order).toEqual(['prepare', 'read-built-ins', 'scan']);
     } finally {

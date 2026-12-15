@@ -33,6 +33,18 @@ export function resolveBuiltInSkillsRoot(userDataDir: string, appDataDir?: strin
     : builtInSkillsRoot(userDataDir);
 }
 
+export function isProtectedFormalSkillPath(source: string, formalRoot: string, storageRoot: string, includeAncestors = false): boolean {
+  const target = normalizeForCompare(source);
+  const formal = normalizeForCompare(formalRoot);
+  const selected = normalizeForCompare(storageRoot);
+  const inside = (candidate: string, root: string) => {
+    const relative = path.relative(root, candidate);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  };
+  const privateTarget = selected !== formal && inside(selected, formal) && inside(target, selected);
+  return (inside(target, formal) && !privateTarget) || (includeAncestors && inside(formal, target));
+}
+
 export function canonicalBuiltInSkillActivationPath(
   source: string,
   userDataDir: string,

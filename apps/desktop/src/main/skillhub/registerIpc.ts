@@ -16,6 +16,8 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
+import { isProtectedFormalSkillPath, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { getAppDataDir, getUserDataDir, isIsolatedUserDataDir } from '../userDataPath';
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { getCurrentDataOwnerId } from '../authManager';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState';
@@ -262,13 +264,19 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       && !path.isAbsolute(relative)
     );
   };
-  const isBuiltInSkillPath = (targetPath: string): boolean => (
-    (options.getBuiltInSkills?.() ?? []).some((skill) => {
+  const isBuiltInSkillPath = (targetPath: string): boolean => {
+    const target = realPathOrResolved(targetPath);
+    if (isIsolatedUserDataDir(getUserDataDir())) {
+      const formalRoot = realPathOrResolved(sharedBuiltInSkillsRoot(getAppDataDir()));
+      const storageRoot = realPathOrResolved(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()));
+      if (isProtectedFormalSkillPath(target, formalRoot, storageRoot, true)) return true;
+    }
+    return (options.getBuiltInSkills?.() ?? []).some((skill) => {
       const root = realPathOrResolved(skill.absolutePath);
       return isSameOrInside(normalizePathForCompare(targetPath), normalizePathForCompare(skill.absolutePath))
-        || isSameOrInside(realPathOrResolved(targetPath), root);
-    })
-  );
+        || isSameOrInside(target, root) || isSameOrInside(root, target);
+    });
+  };
 
   const sweepLocalImportGrants = () => {
     const now = Date.now();
@@ -321,7 +329,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     onProgress: broadcastPublishProgress,
   });
   if (options.remoteIsRelayOnline) {
-    remoteResourceRegistry.register(createRemoteSkillsHost(options, marketService, broadcastLocalChange, refreshCodexProjectSkillCache).provider());
+    remoteResourceRegistry.register(createRemoteSkillsHost(options, marketService, broadcastLocalChange, refreshCodexProjectSkillCache, isBuiltInSkillPath).provider());
   }
   configureSkillhubAgentServices({
     market: marketService,
@@ -1099,7 +1107,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     'skillhub:uninstall',
     async (event, { absolutePath, skillId }: { absolutePath: string; skillId?: string }) => {
       const { target, skill } = await requireLocalSkill(event, absolutePath, skillId);
-      if (skill.builtIn || !target || !isLocalSkillTargetCurrent(target) || isPluginManagedSkillPath(target.sourcePath, options.getManagedSkillRoots())) {
+      if (skill.builtIn || isBuiltInSkillPath(absolutePath) || !target || !isLocalSkillTargetCurrent(target) || isPluginManagedSkillPath(target.sourcePath, options.getManagedSkillRoots())) {
         throwIpcError('PRECONDITION_FAILED', 'Skill cannot be uninstalled; refresh and retry');
       }
       const ownerId = getCurrentDataOwnerId();
@@ -1138,6 +1146,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       }
       const result = await installService.uninstall(absolutePath, target,
         () => approvalCurrent()
+          && !isBuiltInSkillPath(target.sourcePath)
           && !isPluginManagedSkillPath(target.sourcePath, options.getManagedSkillRoots()));
       if (!result.success) {
         broadcastLocalChange();

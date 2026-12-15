@@ -72,6 +72,7 @@ export function createRemoteSkillsHost(
   marketService: SkillhubMarketService,
   changed: () => void,
   refresh: (workingDir?: string) => Promise<void>,
+  isReadOnlyPath: (source: string) => boolean,
 ) {
   const projectTargets = async () =>
     (await options.getAllowedProjectRoots()).flatMap((root) => {
@@ -147,7 +148,7 @@ export function createRemoteSkillsHost(
               enabled: skill.cindyEnabled !== false,
               managedByPlugin,
               builtIn: skill.builtIn === true,
-              canUninstall: !skill.builtIn && !managedByPlugin && uninstall !== null,
+              canUninstall: !skill.builtIn && !isReadOnlyPath(skill.absolutePath) && !managedByPlugin && uninstall !== null,
               version: skill.registryEntry?.version,
               market: skill.registryEntry
                 ? {
@@ -270,7 +271,8 @@ export function createRemoteSkillsHost(
           return (
             current() &&
             (!record ||
-              (physicalRevision(record.target.skill) === record.target.physical &&
+              (((kind !== 'uninstall' && kind !== 'update') || !isReadOnlyPath(record.target.skill.absolutePath)) &&
+                physicalRevision(record.target.skill) === record.target.physical &&
                 !isPluginManagedSkillPath(
                   record.target.skill.absolutePath,
                   options.getManagedSkillRoots(),
@@ -303,6 +305,7 @@ export function createRemoteSkillsHost(
           target,
           () =>
             current() &&
+            !isReadOnlyPath(target.sourcePath) &&
             !isPluginManagedSkillPath(target.sourcePath, options.getManagedSkillRoots()),
           async () => valid() && (await allowed()) && valid(),
         );
