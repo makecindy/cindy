@@ -3,7 +3,7 @@ import { parseSessionStatusIds, type PluginObserveTask, type PluginSessionStatus
 export interface PluginObserveAdapter {
   projectTasks(project: string): Promise<PluginObserveTask[]>;
   openTask(taskId: string, guard: () => void): Promise<void>;
-  openSession?(sessionId: string, deviceId: string | undefined, guard: () => void): Promise<void>;
+  openSession?(sessionId: string, deviceId: string | undefined, guard: () => void, messageId?: string): Promise<void>;
   sessionStatus?(sessionIds: string[], deviceId: string | undefined, guard: () => void): Promise<PluginSessionStatus[]>;
 }
 
@@ -21,7 +21,7 @@ export async function handlePluginObserveRequest(
   hasHistoryApproval: () => boolean = () => false,
 ) {
   if (!adapter) return fail('HOST_NOT_READY');
-  const request = payload as { kind?: unknown; project?: unknown; taskId?: unknown; sessionId?: unknown; sessionIds?: unknown; deviceId?: unknown } | null;
+  const request = payload as { kind?: unknown; project?: unknown; taskId?: unknown; sessionId?: unknown; sessionIds?: unknown; deviceId?: unknown; messageId?: unknown } | null;
   try {
     if (request?.kind === 'project-tasks') {
       const project = idParam(request.project);
@@ -54,9 +54,16 @@ export async function handlePluginObserveRequest(
       }
       const sessionId = idParam(request.sessionId);
       if (!sessionId || sessionId.includes('::') || /[\u0000-\u001f\u007f]/.test(sessionId)) return fail('INVALID_PARAMS');
+      let messageId: string | undefined;
+      if (request.messageId !== undefined) {
+        const parsedMessageId = idParam(request.messageId);
+        if (!parsedMessageId || /[\u0000-\u001f\u007f]/.test(parsedMessageId)) return fail('INVALID_PARAMS');
+        messageId = parsedMessageId;
+      }
       guard();
       if (!adapter.openSession) return fail('HOST_NOT_READY');
-      await adapter.openSession(sessionId, deviceId, guard);
+      if (messageId !== undefined) await adapter.openSession(sessionId, deviceId, guard, messageId);
+      else await adapter.openSession(sessionId, deviceId, guard);
       return { ok: true as const, data: { opened: true } };
     }
     return fail('INVALID_PARAMS');
