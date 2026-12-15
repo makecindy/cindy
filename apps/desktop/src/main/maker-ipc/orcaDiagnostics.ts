@@ -1,4 +1,5 @@
 import type { OrcaExecutionDirectory } from './orcaRemoteWorkers.js';
+import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { EngineKind } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
@@ -20,6 +21,7 @@ export interface OrcaDiagnosticWorkerSnapshot {
   focused: boolean;
   idleSince: string | null;
   updatedAt: string;
+  archived?: boolean;
   session: {
     agentKind: EngineKind;
     model: string;
@@ -83,7 +85,9 @@ function redactTurnErrorSummary(summary: OrcaTurnErrorSummary): OrcaTurnErrorSum
 
 export interface OrcaDiagnosticsDeps {
   readActiveTeam(leadSessionId: string): Promise<OrcaDiagnosticTeamSnapshot | null>;
+  readLatestTeam?(leadSessionId: string): Promise<OrcaDiagnosticTeamSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaDiagnosticWorkerSnapshot[]>;
+  listWorkersByTeamIncludingArchived?(teamId: string): Promise<OrcaDiagnosticWorkerSnapshot[]>;
   getSessionStatus(sessionId: string): string;
   readSessionActivity?(sessionId: string): Promise<Pick<SessionActivitySnapshot, 'phase' | 'interactionKind'> | null>;
   getWorkerFlowStatus(sessionId: string): Promise<{
@@ -137,15 +141,19 @@ function idleMs(worker: OrcaDiagnosticWorkerSnapshot): number | null {
 }
 
 async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnosticWorkerSnapshot) {
-  const worktree = worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
-  const sessionStatus = deps.getSessionStatus(worker.sessionId);
-  const flow = await deps.getWorkerFlowStatus(worker.sessionId);
-  const activity = worker.executionDevice ? null : await deps.readSessionActivity?.(worker.sessionId);
+  const archived = worker.archived === true;
+  const worktree = archived || worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
+  const sessionStatus = archived ? 'archived' : deps.getSessionStatus(worker.sessionId);
+  const flow = archived
+    ? { isWorking: false, willQueue: false, queuedCount: 0, queuePaused: false }
+    : await deps.getWorkerFlowStatus(worker.sessionId);
+  const activity = archived || worker.executionDevice ? null : await deps.readSessionActivity?.(worker.sessionId);
   const waitingForUser = activity ? activity.phase === 'needs-interaction' : null;
   return {
     worker_id: worker.id,
     session_id: worker.sessionId,
     status: worker.status,
+    ...(archived ? { archived: true } : {}),
     session_status: sessionStatus,
     activity_phase: activity?.phase ?? null,
     waiting_for_user: waitingForUser,
@@ -200,6 +208,8 @@ export async function getOrcaWorkspaceInfoReadOnly(
   deps: OrcaDiagnosticsDeps,
   leadSessionId: string,
   listExecutionDirectory?: () => Promise<OrcaExecutionDirectory>,
+  remoteWorkerModel?: OrcaRemoteWorkerDefault,
+  options?: { includeArchived?: boolean },
 ): Promise<{
   ok: true;
   workflow: {
@@ -211,24 +221,35 @@ export async function getOrcaWorkspaceInfoReadOnly(
   worker_count: number;
   workers: OrcaWorkerSummary[];
   executionDirectoryAuthoritative?: true;
+  remote_worker_default?: OrcaRemoteWorkerDefault;
   execution_devices?: Array<{ device_id: string; name: string; platform: string | null; supported: boolean }>;
 }> {
+  const includeArchived = options?.includeArchived === true;
   const active = await deps.readActiveTeam(leadSessionId);
-  const workers = active ? await readDiagnosticWorkers(deps, leadSessionId) : [];
+  const team = active ?? (includeArchived ? (await deps.readLatestTeam?.(leadSessionId)) ?? null : null);
+  const workers = !team
+    ? []
+    : includeArchived && deps.listWorkersByTeamIncludingArchived
+      ? await Promise.all((await deps.listWorkersByTeamIncludingArchived(team.id)).map((worker) => toWorkerSummary(deps, worker)))
+      : active
+        ? await readDiagnosticWorkers(deps, leadSessionId)
+        : [];
+  const activeWorkerCount = workers.filter((worker) => worker.archived !== true).length;
   const directory = listExecutionDirectory
     ? await listExecutionDirectory().catch(() => ({ devices: [], authoritative: false }))
     : undefined;
   return {
     ok: true,
-    workflow: active ? {
-      workflow_id: active.id,
-      lead_session_id: active.leadSessionId,
-      status: active.status,
+    workflow: team ? {
+      workflow_id: team.id,
+      lead_session_id: team.leadSessionId,
+      status: team.status,
     } : null,
     ui_capacity: 1,
-    worker_count: workers.length,
+    worker_count: activeWorkerCount,
     workers,
     ...(directory?.authoritative ? { executionDirectoryAuthoritative: true } : {}),
+    ...(remoteWorkerModel ? { remote_worker_default: remoteWorkerModel } : {}),
     ...(directory ? { execution_devices: directory.devices.map(device => ({
       device_id: device.deviceId,
       name: device.name,

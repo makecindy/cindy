@@ -5,6 +5,7 @@ import {
   advanceViewedPriorityHold,
   holdViewedPriorityRank,
   sessionPriorityRank,
+  sessionRecencyMs,
 } from '../features/cc-agent/lib/mainListModel';
 import { LIVE_TASK_PRIORITY } from '../../shared/liveTaskPriority';
 
@@ -44,4 +45,36 @@ it('isolates manually unread remote rows by device row key', () => {
   );
   expect(sessionPriorityRank(deviceA, context)).toBe(LIVE_TASK_PRIORITY.unread);
   expect(sessionPriorityRank(deviceB, context)).toBe(LIVE_TASK_PRIORITY.rest);
+});
+
+it('retains remote running recency boost even when an unread waiting signal gives the row waiting priority rank', () => {
+  const runningWithFailedSchedule = {
+    id: 'sched-run',
+    deviceLinkDeviceId: 'dev-a',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    userSendAt: '2026-12-01T00:00:00.000Z',
+  } as Session;
+  const idleSameIdOtherDevice = {
+    id: 'sched-run',
+    deviceLinkDeviceId: 'dev-b',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    userSendAt: '2026-12-01T00:00:00.000Z',
+  } as Session;
+  const liveProgressMs = Date.parse('2026-12-05T00:00:00.000Z');
+  const context = sidebarPriorityContext(
+    {
+      runningSessionIds: new Set<string>(),
+      attentionSessionIds: new Set<string>(),
+      remoteWaitingRows: new Set<string>(['dev-a:sched-run']),
+      runningActivityAtByRow: new Map<string, number>([
+        ['dev-a:sched-run', liveProgressMs],
+        ['dev-b:sched-run', liveProgressMs],
+      ]),
+    },
+    [runningWithFailedSchedule, idleSameIdOtherDevice],
+    (session) => (session.deviceLinkDeviceId === 'dev-a' ? 'running' : undefined),
+  );
+  expect(sessionPriorityRank(runningWithFailedSchedule, context)).toBe(LIVE_TASK_PRIORITY.waiting);
+  expect(sessionRecencyMs(runningWithFailedSchedule, context)).toBe(liveProgressMs);
+  expect(sessionRecencyMs(idleSameIdOtherDevice, context)).toBe(Date.parse('2026-12-01T00:00:00.000Z'));
 });

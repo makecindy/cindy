@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { commitVolatileAppSession } from '../../appSessionState';
+import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
@@ -96,6 +97,16 @@ async function reserve() {
   if (!snapshot) throw new Error('Missing project snapshot');
   return { id, repo, meta, head, snapshot, request, options };
 }
+
+it('withdraws access to the owner permission mode during a guest turn', async () => {
+  const { id, snapshot } = await reserve();
+  expect(snapshot.isOwnerTurn?.()).toBe(true);
+  const release = markSharedGuestSteer({ id, instanceId: 'guest-turn' });
+  try {
+    expect(snapshot.isOwnerTurn?.()).toBe(false);
+  } finally { release(); }
+  expect(snapshot.isOwnerTurn?.()).toBe(true);
+}, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {
   const { id, repo, meta, head, snapshot, request, options } = await reserve();

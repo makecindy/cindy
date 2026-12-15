@@ -211,7 +211,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     async thread(i: Input<'thread'>) {
       const e = effects('thread', i, i.groupId);
       const page = await deliver(e, ports.projections.thread({ ...i, markRead: false }, e));
-      const readBefore = !i.before && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
+      const readBefore = !i.before && !i.cacheOnly && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
       return readBefore === undefined ? page : { ...page, readBefore };
     },
     async listThreads(i: Input<'listThreads'>) {

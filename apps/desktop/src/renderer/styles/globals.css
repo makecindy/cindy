@@ -5,6 +5,12 @@
 @tailwind components;
 @tailwind utilities;
 
+@property --sidebar-scroll-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');
@@ -1745,7 +1751,7 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-.msg-stream-items:not([data-share-selection-active]):has(> * > [data-automation-summary]):has(> [data-work-row]) {
+.msg-stream-items[data-automation-inline-layout]:not([data-share-selection-active]) {
   container-type: inline-size;
   flex-flow: row wrap;
   column-gap: 0;
@@ -1755,14 +1761,13 @@ body.resizing-pane [data-ghost-webview] {
     min-width: 0;
   }
 
-  & > :has(> [data-automation-summary]:only-child):has(+ [data-work-row]) {
+  & > [data-automation-pair]:has(> [data-automation-summary]:only-child) {
     flex-basis: auto;
     align-self: flex-start;
     max-width: 42%;
     padding-right: 4px;
 
-    &:is([data-work-row] + *),
-    &:has(+ [data-work-row] + * + [data-work-row]) {
+    &:is([data-work-row] + *, [data-automation-pair-aligned]) {
       flex-basis: min(42%, 12rem);
 
       & + [data-work-row] {
@@ -1775,7 +1780,7 @@ body.resizing-pane [data-ghost-webview] {
       min-height: 32px;
       font-size: var(--text-12);
     }
-    & .automation-label:has(+ .automation-name),
+    & .automation-label[data-has-name],
     & [data-message-origin="scheduler"] > svg:last-child {
       display: none;
     }
@@ -1790,7 +1795,7 @@ body.resizing-pane [data-ghost-webview] {
       & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
         min-height: 32px;
       }
-      & > .work-group > div > :first-child:has(> [data-work-rhythm]) {
+      & > .work-group > div > [data-work-rhythm-header] {
         flex-wrap: wrap;
       }
       & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
@@ -1962,8 +1967,6 @@ body.resizing-pane [data-ghost-webview] {
 .plugin-review-motion {
   --review-travel: 260ms;
   --review-ease: cubic-bezier(0.22, 0, 0.28, 1);
-  --review-stagger: 22ms;
-  --review-flight-duration: 172ms;
 }
 
 .plugin-review-collapse.plugin-review-collapse {
@@ -1976,73 +1979,13 @@ body.resizing-pane [data-ghost-webview] {
   transition-timing-function: var(--review-ease);
 }
 
-.plugin-review-trigger-glyph,
 .plugin-review-glyph,
 .plugin-review-star {
   display: inline-flex;
 }
 
-.plugin-review-flight {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  place-items: center;
-  pointer-events: none;
-}
-
-.plugin-review-flight > span {
-  grid-area: 1 / 1;
-  display: inline-flex;
-}
-
-.plugin-review-satellite {
-  width: 0;
-  height: 0;
-  offset-path: var(--review-path);
-  offset-rotate: 0deg;
-}
-
-.plugin-review-satellite > svg {
-  position: absolute;
-  transform: translate(-50%, -50%);
-}
-
-.plugin-review-flight[data-review-flight] .plugin-review-satellite,
-.plugin-review-collapse[data-review-flight] .plugin-review-glyph {
-  --review-delay: calc(var(--review-i) * var(--review-stagger));
-  --review-direction: normal;
-}
-
-.plugin-review-flight:is([data-review-flight='close'], [data-review-flight='saved']) .plugin-review-satellite,
-.plugin-review-collapse:is([data-review-flight='close'], [data-review-flight='saved']) .plugin-review-glyph {
-  --review-delay: calc((4 - var(--review-i)) * var(--review-stagger));
-  --review-direction: reverse;
-}
-
-.plugin-review-flight[data-review-flight] .plugin-review-satellite {
-  animation:
-    plugin-review-travel var(--review-flight-duration) var(--review-ease) var(--review-delay) var(--review-direction) both,
-    plugin-review-travel-ink var(--review-flight-duration) linear var(--review-delay) var(--review-direction) both;
-}
-
-.plugin-review-collapse[data-review-flight] .plugin-review-glyph {
-  animation: plugin-review-land var(--review-flight-duration) linear var(--review-delay) var(--review-direction) both;
-}
-
-.plugin-review-collapse:is([data-review-flight='close'], [data-review-flight='saved']),
-.plugin-review-collapse:is([data-review-flight='close'], [data-review-flight='saved']) > :first-child,
 .plugin-review-motion[data-review-closing='true'] {
   --review-ease: cubic-bezier(0.72, 0, 0.78, 1);
-}
-
-.plugin-review-saved-star {
-  animation: plugin-review-confirm 260ms var(--review-ease) 90ms both;
-}
-
-.plugin-review-saved-arc {
-  color: var(--status-success);
-  animation: plugin-review-seal 275ms var(--review-ease) 105ms both;
 }
 
 .plugin-review-detail-saved {
@@ -2100,35 +2043,9 @@ body.resizing-pane [data-ghost-webview] {
   animation: plugin-review-halo 175ms var(--motion-ease-out) calc(var(--review-i) * 26ms) both;
 }
 
-@keyframes plugin-review-travel {
-  from { offset-distance: 0%; transform: scale(0.58); }
-  to { offset-distance: 100%; transform: scale(1); }
-}
-
-@keyframes plugin-review-travel-ink {
-  0%, 100% { opacity: 0; }
-  12%, 76% { opacity: 1; }
-}
-
-@keyframes plugin-review-land {
-  0%, 76% { opacity: 0; }
-  100% { opacity: 1; }
-}
-
-@keyframes plugin-review-reveal {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 @keyframes plugin-review-confirm {
   0%, 100% { opacity: 0; }
   25%, 64% { opacity: 1; }
-}
-
-@keyframes plugin-review-seal {
-  0% { transform: rotate(-100deg) scale(0.75); opacity: 0; }
-  35% { opacity: 0.9; }
-  100% { transform: rotate(130deg) scale(1.1); opacity: 0; }
 }
 
 @keyframes plugin-review-ink {
@@ -2156,10 +2073,7 @@ body.resizing-pane [data-ghost-webview] {
 .plugin-review-glyph { position: relative; }
 .plugin-review-color { display: inline-flex; }
 
-:is([data-five-stars='true'] .plugin-review-color,
-    [data-five-stars='true'] .plugin-review-satellite,
-    .plugin-review-trigger-row:has(+ .plugin-review-collapse [data-five-stars='true']) [data-review-flight='open'] .plugin-review-satellite)
-.plugin-review-star-icon {
+[data-five-stars='true'] .plugin-review-color .plugin-review-star-icon {
   color: color-mix(in srgb, var(--review-hue) 55%, var(--text-tertiary));
   fill: color-mix(in srgb, currentColor 75%, var(--text-tertiary));
   filter: drop-shadow(0 0 2px color-mix(in srgb, currentColor 48%, transparent));
@@ -2194,25 +2108,6 @@ body.resizing-pane [data-ghost-webview] {
   100% { opacity: 0; stroke-dashoffset: -62; }
 }
 
-.plugin-review-collapse[data-reduced='true'],
-.plugin-review-collapse[data-reduced='true'] > :first-child {
-  transition: none;
-}
-
-.plugin-review-collapse[data-reduced='true'][data-review-flight='open'] {
-  animation: plugin-review-reveal var(--motion-instant) both;
-}
-
-.plugin-review-collapse[data-reduced='true']:is([data-review-flight='close'], [data-review-flight='saved']) {
-  animation: plugin-review-reveal var(--motion-instant) reverse both;
-}
-
-.plugin-review-flight[data-reduced='true'] .plugin-review-saved-star {
-  animation: plugin-review-confirm var(--motion-instant) both;
-}
-
-:is(.plugin-review-trigger-glyph, .plugin-review-flight, .plugin-review-collapse)[data-reduced='true'] .plugin-review-satellite,
-.plugin-review-collapse[data-reduced='true'][data-review-flight] .plugin-review-glyph,
 [data-reduced='true'] .plugin-review-glyph,
 [data-reduced='true'] .plugin-review-star,
 [data-reduced='true'] .plugin-review-star svg,
@@ -2229,15 +2124,11 @@ body.resizing-pane [data-ghost-webview] {
   .plugin-review-five-echo { display: none; }
   .plugin-review-collapse.plugin-review-collapse,
   .plugin-review-collapse > :first-child { transition: none; }
-  .plugin-review-flight[data-review-flight] .plugin-review-satellite,
-  .plugin-review-saved-arc,
-  .plugin-review-collapse[data-review-flight] .plugin-review-glyph,
   .plugin-review-star:is([data-preview], [data-pop]),
   .plugin-review-star:is([data-preview], [data-pop]) svg,
   .plugin-review-star[data-halo]::after {
     animation: none;
   }
-  .plugin-review-flight[data-review-flight] :is(.plugin-review-satellite, .plugin-review-saved-arc),
   .plugin-review-star[data-halo]::after {
     display: none;
   }
@@ -3561,9 +3452,9 @@ html[data-wallpaper-active='true'] body::before {
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
   .app-wallpaper-surface,
-  main[class~='bg-[var(--surface)]'],
-  [class~='bg-[var(--panel-bg)]'],
-  [class~='bg-[var(--settings-bg)]']
+  main.bg-\[var\(--surface\)\],
+  .bg-\[var\(--panel-bg\)\],
+  .bg-\[var\(--settings-bg\)\]
 ) {
   background-color: transparent;
 }
@@ -3605,36 +3496,36 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
   --wallpaper-glass-opacity: max(64%, var(--app-wallpaper-glass-floor, 0%));
 }
-[class~='bg-[var(--chat-input-bg)]'] { --wallpaper-glass-fill: var(--chat-input-bg); }
-[class~='bg-[var(--msg-user-bg)]'] { --wallpaper-glass-fill: var(--msg-user-bg); }
-[class~='bg-[var(--msg-tool-card-bg)]'] { --wallpaper-glass-fill: var(--msg-tool-card-bg); }
-[class~='bg-[var(--msg-table-header-bg)]'] { --wallpaper-glass-fill: var(--msg-table-header-bg); }
-[class~='bg-[var(--surface-elevated)]'] { --wallpaper-glass-fill: var(--surface-elevated); }
-[class~='bg-[var(--settings-theme-card-bg)]'] { --wallpaper-glass-fill: var(--settings-theme-card-bg); }
-[class~='bg-[var(--settings-input-bg)]'] { --wallpaper-glass-fill: var(--settings-input-bg); }
-[class~='bg-[var(--settings-profile-card-bg)]'] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
-[class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
+.bg-\[var\(--chat-input-bg\)\] { --wallpaper-glass-fill: var(--chat-input-bg); }
+.bg-\[var\(--msg-user-bg\)\] { --wallpaper-glass-fill: var(--msg-user-bg); }
+.bg-\[var\(--msg-tool-card-bg\)\] { --wallpaper-glass-fill: var(--msg-tool-card-bg); }
+.bg-\[var\(--msg-table-header-bg\)\] { --wallpaper-glass-fill: var(--msg-table-header-bg); }
+.bg-\[var\(--surface-elevated\)\] { --wallpaper-glass-fill: var(--surface-elevated); }
+.bg-\[var\(--settings-theme-card-bg\)\] { --wallpaper-glass-fill: var(--settings-theme-card-bg); }
+.bg-\[var\(--settings-input-bg\)\] { --wallpaper-glass-fill: var(--settings-input-bg); }
+.bg-\[var\(--settings-profile-card-bg\)\] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
+.bg-\[var\(--search-input-bg\)\] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
   .app-wallpaper-surface,
   aside.bg-sidebar:not([data-sidebar-peek-drawer]),
-  [class~='bg-[var(--panel-bg)]'],
-  [class~='bg-[var(--settings-bg)]']
+  .bg-\[var\(--panel-bg\)\],
+  .bg-\[var\(--settings-bg\)\]
 )) :is(
-  [class~='bg-[var(--chat-input-bg)]'],
-  [class~='bg-[var(--msg-user-bg)]'],
-  [class~='bg-[var(--msg-tool-card-bg)]'],
-  [class~='bg-[var(--msg-table-header-bg)]'],
-  [class~='bg-[var(--surface-elevated)]'],
-  [class~='bg-[var(--settings-theme-card-bg)]'],
-  [class~='bg-[var(--settings-input-bg)]'],
-  [class~='bg-[var(--settings-profile-card-bg)]'],
-  [class~='bg-[var(--search-input-bg)]'],
+  .bg-\[var\(--chat-input-bg\)\],
+  .bg-\[var\(--msg-user-bg\)\],
+  .bg-\[var\(--msg-tool-card-bg\)\],
+  .bg-\[var\(--msg-table-header-bg\)\],
+  .bg-\[var\(--surface-elevated\)\],
+  .bg-\[var\(--settings-theme-card-bg\)\],
+  .bg-\[var\(--settings-input-bg\)\],
+  .bg-\[var\(--settings-profile-card-bg\)\],
+  .bg-\[var\(--search-input-bg\)\],
   .bg-sidebar-item-active
 ):where(:not(
   .absolute, .fixed, .sticky,
-  :has(.hljs, [class^='hljs-']),
+  :has(.hljs),
   [data-wallpaper-opaque='true'], [data-wallpaper-opaque='true'] *,
   [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip'],
   :is([role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip']) *
@@ -3835,4 +3726,49 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
 html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy-dark'])
   aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
   background: var(--sidebar-bg, var(--surface));
+}
+
+:root {
+  --chat-locate-highlight-bg: color-mix(in srgb, var(--bot-unread-bg) 11%, transparent);
+}
+.dark {
+  --chat-locate-highlight-bg: color-mix(in srgb, var(--bot-unread-bg) 16%, transparent);
+}
+
+@keyframes chat-message-locate-pulse {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  68% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.chat-message-locate-overlay {
+  background-color: var(--chat-locate-highlight-bg);
+  will-change: opacity;
+}
+
+.chat-message-locate-overlay:not([hidden]) {
+  animation: chat-message-locate-pulse 2000ms var(--motion-ease-out) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-message-locate-overlay:not([hidden]) {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .chat-message-locate-overlay {
+    border: 1px solid Highlight;
+    forced-color-adjust: none;
+  }
 }

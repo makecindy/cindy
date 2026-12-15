@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:android:set-adb-path",
+  "row": "| `maker:android:set-adb-path` | invoke | contract | — | 0 | `maker-ipc/androidHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

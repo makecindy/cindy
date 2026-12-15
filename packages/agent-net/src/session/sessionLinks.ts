@@ -48,6 +48,12 @@ const MAX_TRACKED_OFFERS = 16;
 const SESSION_REPLACE_GRACE_MS = 5_000;
 const READ_REPLACE_WAIT_MS = 5_000;
 const SLOW_REQUEST_LOG_MS = 1_000;
+const READ_STALL_WINDOW_MS = 4_000;
+const WATCHED_READ_CHANNELS = new Set([
+  'local-db:sessions:list', 'local-db:sessions:get', 'local-db:messages:view',
+  'maker:model-catalog:read', 'maker:remote-resources:list', 'maker:session-background-activity',
+  'git-context:pr-status', 'git-context:mr-status',
+]);
 const DIRECT_NULL_RTT_STALL_MS = 3_000;
 const DIRECT_STALL_REPORT_COOLDOWN_MS = 5_000;
 const SUSPEND_WAKE_ELAPSED_FLOOR_MS = 60_000;
@@ -85,6 +91,7 @@ interface PeerState {
   outboundLost: boolean;
   outboundClosed: boolean;
   inbound: boolean;
+  inboundSessionToken?: symbol;
   offers: Map<string, { capabilities: string[]; resumeOnly: boolean }>;
   pushDictionary: number | undefined;
   githubRead: boolean;
@@ -104,6 +111,11 @@ interface PeerState {
     hadOutbound: boolean;
     hadInbound: boolean;
   } | null;
+  readWatch?: {
+    session: SessionHandle;
+    pending: Map<string, number>;
+    timer?: ReturnType<typeof setTimeout>;
+  };
   directStallWatch: { timer: ReturnType<typeof setTimeout>; armedAt: number } | null;
   lastDirectStallReportedAt: number;
 }
@@ -195,6 +207,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
   ownsOutbound(deviceId: string): boolean { return this.peers.get(deviceId)?.outbound !== undefined && this.peers.get(deviceId)!.outbound !== 'idle'; }
   ownsInbound(deviceId: string): boolean { const peer = this.peers.get(deviceId); return !!peer && (peer.inbound || peer.offers.size > 0); }
+  getInboundSessionToken(deviceId: string): symbol | undefined { const peer = this.peers.get(deviceId); return peer?.inbound ? peer.inboundSessionToken : undefined; }
   hasInboundReplaceGrace(deviceId: string): boolean { return this.peers.get(deviceId)?.pendingReplaceOffline?.hadInbound === true; }
   ownsLinkOpen(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.offers.has(requestId) === true; }
   ownsRequest(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.requests.has(requestId) === true; }
@@ -212,6 +225,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!peer) return;
     this.clearReplaceGrace(peer);
     peer.linkOnSession = false;
+    if (direction === 'inbound') peer.inboundSessionToken = undefined;
     if (direction === 'outbound') { peer.outboundLost = false; peer.outboundClosed = false; this.notifyReopen(deviceId); }
   }
 
@@ -295,6 +309,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const initialGraceMs = this.sessionCapablePeers.has(deviceId) || this.options.path?.(deviceId) !== 'direct'
       ? RELAY_SESSION_GRACE_MAX_MS
       : SESSION_GRACE_MAX_MS;
+    const deadline = performance.now() + initialGraceMs;
     const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
@@ -306,7 +321,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         return;
       }
       if (this.options.connectedAt?.(deviceId) == null) return;
-      const pending = this.sessionPendingMs(deviceId);
+      const pending = Math.min(this.sessionPendingMs(deviceId), Math.max(0, deadline - performance.now()));
       if (pending > 0) current.until(pending); else current.release();
     }, current.release);
     return wait;
@@ -479,6 +494,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       peer.outbound = 'idle';
       peer.outboundLost = false;
       peer.outboundClosed = true;
+      this.clearReadWatch(peer);
       const closeError = new DeviceLinkError('LINK_NOT_OPEN', `control link closed locally (${reason})`);
       this.listingReadCoalescer.cancelPeer(dst, closeError);
       this.retiredReadInvokes.clear(dst);
@@ -626,6 +642,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     peer.generation += 1;
     peer.linkOnSession = true;
     peer.inbound = true;
+    peer.inboundSessionToken = Symbol();
     this.clearReplaceGrace(peer);
     const accepted = offer && !isScopedPeer(dst) && !this.pushDeflateRejected.has(dst) ? acceptedPushDeflateDictionaries(offer.capabilities) : [];
     peer.pushDictionary = accepted.length > 0 ? Math.max(...accepted) : undefined;
@@ -731,6 +748,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.deltaBases.clear();
     for (const peer of this.peers.values()) {
       this.clearReplaceGrace(peer);
+      this.clearReadWatch(peer);
       this.clearDirectStallWatch(peer);
     }
     this.peers.clear();
@@ -811,6 +829,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const peer = this.peers.get(src);
     if (peer) {
       this.clearReplaceGrace(peer);
+      this.clearReadWatch(peer);
       this.clearDirectStallWatch(peer);
       peer.offers.clear();
       if (reason !== 'transport-timeout') {
@@ -838,6 +857,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!peer) return;
     const pendingOffline = peer.pendingReplaceOffline;
     this.clearReplaceGrace(peer);
+    this.clearReadWatch(peer);
     this.clearDirectStallWatch(peer);
     const hadCurrentLink = peer.outbound !== 'idle' || peer.inbound;
     const hadOutbound = peer.outbound !== 'idle' || !!pendingOffline?.hadOutbound;
@@ -934,19 +954,24 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         const resumeOnlyReplay = attempt > 0 && continuable;
         if (attempt === 0) onDispatched?.();
         else checkBeforeResend();
-        const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
-          unordered: idempotentRead,
-          ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
-            : Object.keys(extra).length ? { extra } : {}) });
-        setUnderlyingControls?.({
-          cancel: () => {
-            cancelledByCaller = true;
-            activeSession.cancelRequest(id);
-          },
-          isInFlight: () => true,
-          sharesProgressTimeout: true,
-        });
-        try { outcome = await pending; } catch (error) { onWritten?.(); throw error; }
+        const finishRead = this.watchRead(dst, peer, activeSession, channel);
+        try {
+          const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
+            unordered: idempotentRead, ...(finishRead ? { onResultStarted: finishRead } : {}),
+            ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
+              : Object.keys(extra).length ? { extra } : {}) });
+          setUnderlyingControls?.({
+            cancel: () => {
+              cancelledByCaller = true;
+              activeSession.cancelRequest(id);
+            },
+            isInFlight: () => true,
+            sharesProgressTimeout: true,
+          });
+          try { outcome = await pending; } catch (error) { onWritten?.(); throw error; }
+        } finally {
+          finishRead?.();
+        }
         if (outcome.ok || outcome.error.code !== 'NOT_SENT') onWritten?.();
         if (resumeOnlyReplay && outcome.ok) {
           const result = outcome.result as InvokeResultPayload;
@@ -995,6 +1020,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         break;
       }
     } finally {
+      this.listingReadCoalescer.onInvokeSettled(dst, channel);
       peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
       if (!outcome.ok && peer.pendingInvokes <= 0 && (this.live(dst)?.bufferedAmount ?? 0) <= 0) {
         this.clearDirectStallWatch(peer);
@@ -1150,6 +1176,60 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       clearTimeout(pending.timer);
       peer.pendingReplaceOffline = null;
     }
+  }
+
+  private clearReadWatch(peer: PeerState): void {
+    clearTimeout(peer.readWatch?.timer);
+    delete peer.readWatch;
+  }
+
+  private watchRead(dst: string, peer: PeerState, session: SessionHandle, channel: string): (() => void) | undefined {
+    if (!WATCHED_READ_CHANNELS.has(channel) || isScopedPeer(dst) || this.stopped
+      || (!this.options.onDirectStall && !this.options.onRelayStall)) return;
+    if (peer.readWatch?.session !== session) {
+      this.clearReadWatch(peer);
+      peer.readWatch = { session, pending: new Map() };
+    }
+    const watch = peer.readWatch;
+    const pending = watch.pending;
+    pending.set(channel, (pending.get(channel) ?? 0) + 1);
+    const arm = (confirmation = false) => {
+      const path = this.options.path?.(dst);
+      if (!path || pending.size < 2 || watch.timer) return;
+      const armedAt = performance.now();
+      watch.timer = setTimeout(() => {
+        if (this.stopped || peer.readWatch !== watch || this.live(dst) !== session) return;
+        if (this.options.path?.(dst) !== path || performance.now() - armedAt >= READ_STALL_WINDOW_MS * 2) {
+          watch.timer = undefined;
+          arm();
+          return;
+        }
+        this.options.log.info(`agent-net session reads stalled peer=${shortDeviceRef(dst)} path=${path} channels=${pending.size}`);
+        if (path === 'direct') {
+          this.reportDirectStall(dst, peer);
+        } else {
+          this.options.onRelayStall?.(dst);
+          if (!confirmation && peer.readWatch === watch) {
+            watch.timer = undefined;
+            arm(true);
+          }
+        }
+      }, READ_STALL_WINDOW_MS);
+      (watch.timer as { unref?: () => void }).unref?.();
+    };
+    arm();
+    let finished = false;
+    return () => {
+      if (finished || peer.readWatch !== watch) return;
+      finished = true;
+      const left = (pending.get(channel) ?? 1) - 1;
+      if (left) pending.set(channel, left);
+      else pending.delete(channel);
+      clearTimeout(watch.timer);
+      watch.timer = undefined;
+      if (!pending.size) this.clearReadWatch(peer);
+      else arm();
+    };
   }
 
   private clearDirectStallWatch(peer: PeerState): void {

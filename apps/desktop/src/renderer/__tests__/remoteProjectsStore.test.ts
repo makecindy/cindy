@@ -47,7 +47,7 @@ function mk(id: string, partial: Partial<Session> = {}): Session {
 }
 
 describe('remoteProjectsStore', () => {
-  it('keeps a single visible task across snapshots without putting the pending task in the host mirror', () => {
+  it('keeps a single visible task across snapshots without putting the pending task in the host mirror', async () => {
     const id = 'creating';
     const createdAt = '2026-11-18T00:00:00.000Z';
     const message = { clientId: 'first', role: 'user' as const, content: 'First message', createdAt };
@@ -58,7 +58,8 @@ describe('remoteProjectsStore', () => {
     } as const;
     const refresh = vi.spyOn(remoteRefresh, 'refreshRemoteDeviceSessions').mockResolvedValue('ok');
     try {
-      previewRemoteCreation(creation, message.content, message);
+      vi.stubGlobal('window', { electronAPI: { remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} } } });
+      await previewRemoteCreation(creation, message.content, message);
       remoteProjectsStore.setDeviceSessions('host', 'Host', []);
       expect(remoteProjectsStore.getDeviceSessions('host')).toEqual([]);
       expect(remoteProjectsStore.getVisibleMergedRemoteSessions())
@@ -70,6 +71,7 @@ describe('remoteProjectsStore', () => {
       remoteProjectsStore.clearCreationPreview(id);
       expect(remoteProjectsStore.getVisibleMergedRemoteSessions().map(s => [s.id, s.title])).toEqual([[id, 'Host title']]);
     } finally {
+      vi.unstubAllGlobals();
       refresh.mockRestore();
       clearSessionStarting(id);
     }
