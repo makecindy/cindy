@@ -2009,11 +2009,6 @@ function ExpandedView({
     return sortSessionsForSidebar(sessions, filter.sortBy);
   }, [groups.unclassified, vendorPredicate, filter.sortBy]);
 
-  const railUnclassified = useMemo(
-    () => (filter.projects === 'all' ? visibleUnclassified : EMPTY_SESSION_LIST),
-    [filter.projects, visibleUnclassified],
-  );
-
   const visibleDialogues = useMemo(() => {
     const sessions = vendorPredicate ? groups.dialogues.filter(vendorPredicate) : groups.dialogues;
     if (filter.projectsAsSet === null) return sessions;
@@ -2046,10 +2041,6 @@ function ExpandedView({
   }, [harnessOptionSessions, filter.vendor]);
 
   const [dialogueSortBy, setDialogueSortBy] = useState<DialogueSortBy>('recency');
-  const railDialogues = useMemo(
-    () => visibleDialogues.slice().sort((a, b) => compareDialogueSessions(a, b, dialogueSortBy)),
-    [visibleDialogues, dialogueSortBy],
-  );
 
   const hostProjectSort = useMemo(() => {
     const scope = projectOrderWriteScopeForSelection(selectedMachineId);
@@ -2145,6 +2136,27 @@ function ExpandedView({
     visibleUnclassified,
   ]);
   const projectPriorityContext = projectPriorityProjection.context;
+  const railDialogues = useMemo(
+    () =>
+      visibleDialogues
+        .slice()
+        .sort((a, b) =>
+          compareDialogueSessions(
+            a,
+            b,
+            dialogueSortBy,
+            dialogueSortBy === 'recency' ? projectPriorityContext : undefined,
+          ),
+        ),
+    [visibleDialogues, dialogueSortBy, projectPriorityContext],
+  );
+  const railUnclassified = useMemo(
+    () =>
+      filter.projects === 'all' && visibleUnclassified.length > 0
+        ? sortSessionsForMainList(visibleUnclassified, filter.sortBy, projectPriorityContext)
+        : EMPTY_SESSION_LIST,
+    [filter.projects, filter.sortBy, visibleUnclassified, projectPriorityContext],
+  );
   const pinnedSortContext =
     filter.sortBy === 'priority' ||
     (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)

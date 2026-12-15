@@ -10,6 +10,7 @@ beforeEach(() => { feature.enabled = true; });
 
 import { LIVE_TASK_PRIORITY } from '../../shared/liveTaskPriority';
 import type { Session } from '@/lib/ccAgent.types';
+import { compareDialogueSessions } from '../features/cc-agent/sidebar/sections/DialogueSection';
 import type { ProjectNode } from '../features/cc-agent/lib/projectGrouping';
 import {
   advanceViewedPriorityHold,
@@ -1886,6 +1887,21 @@ describe('live running-progress recency sorting', () => {
     });
     expect(labels(flatRecency)).toEqual(['s:Long run', 's:Newer idle']);
     expect(longRunning.updatedAt).toBe('2026-12-01T08:05:00Z');
+    expect(
+      [newerIdle, longRunning]
+        .sort((a, b) => compareDialogueSessions(a, b, 'recency', runningCtx))
+        .map((s) => s.title),
+    ).toEqual(['Long run', 'Newer idle']);
+    expect(
+      [newerIdle, longRunning]
+        .sort((a, b) => compareDialogueSessions(a, b, 'time', runningCtx))
+        .map((s) => s.title),
+    ).toEqual(['Long run', 'Newer idle']);
+    expect(
+      [longRunning, newerIdle]
+        .sort((a, b) => compareDialogueSessions(a, b, 'recency'))
+        .map((s) => s.title),
+    ).toEqual(['Newer idle', 'Long run']);
 
     const groupedRecency = buildMainListEntries({
       projects: [project('IdleProject', [newerIdle]), project('RunningProject', [longRunning])],
