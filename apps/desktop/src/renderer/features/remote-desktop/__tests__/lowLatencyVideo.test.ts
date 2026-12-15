@@ -51,7 +51,7 @@ function installProcessor() {
   );
 }
 
-function mount(lowLatencyVideo: boolean) {
+function mount(lowLatencyVideo: boolean | 'after-idle') {
   document.body.innerHTML =
     '<div id="stage"><div id="bg"><canvas id="bg-canvas"></canvas></div><img id="image"><video id="video"></video><div id="cursor"><img id="cursor-image"></div></div><textarea id="keyboard-input"></textarea><div id="mouse-buttons"><button id="mouse-left"></button><button id="mouse-right"></button><button id="mouse-wheel"><span id="mouse-wheel-grip"></span></button></div>';
   const video = document.getElementById('video') as HTMLVideoElement;
@@ -135,6 +135,112 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.body.innerHTML = '';
+});
+
+async function idleViewer() {
+  const video = mount('after-idle');
+  const callbacks = new Map<number, (time: number, metadata: { rtpTimestamp?: number }) => void>();
+  let id = 0;
+  Object.assign(video, {
+    requestVideoFrameCallback(callback: (time: number, metadata: { rtpTimestamp?: number }) => void) {
+      callbacks.set(++id, callback);
+      return id;
+    },
+    cancelVideoFrameCallback: (key: number) => callbacks.delete(key),
+  });
+  function present(rtpTimestamp?: number) {
+    const current = [...callbacks.values()];
+    callbacks.clear();
+    for (const callback of current) callback(performance.now(), { rtpTimestamp });
+  }
+  async function decode(rtpTimestamp?: number, elapsed = 17) {
+    await vi.advanceTimersByTimeAsync(elapsed);
+    const next = { ...frame(), metadata: () => ({ rtpTimestamp }) };
+    pushFrame(next);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.close).toHaveBeenCalledOnce();
+  }
+  await connect(video);
+  present(1);
+  await vi.advanceTimersByTimeAsync(40);
+  await decode(1);
+  return { video, canvas: document.getElementById('video-fast')!, callbacks, present, decode };
+}
+
+it('only paints after an idle gap and waits for the same frame before returning to video', async () => {
+  const { video, canvas, callbacks, present, decode } = await idleViewer();
+  await decode(2, 250);
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(canvas.style.display).toBe('none');
+  await decode(3, 251);
+  expect(canvas.style.display).toBe('block');
+  expect(video.style.visibility).toBe('hidden');
+  for (let i = 4; i <= 7; i++) await decode(i);
+  expect(callbacks.size).toBe(0);
+  await decode(8);
+  expect(callbacks.size).toBe(1);
+  await decode(9);
+  present(8);
+  expect(canvas.style.display).toBe('block');
+  await decode(10);
+  present(10);
+  expect(canvas.style.display).toBe('none');
+  expect(video.style.visibility).not.toBe('hidden');
+  const painted = drawImage.mock.calls.length;
+  await decode(11);
+  expect(drawImage).toHaveBeenCalledTimes(painted);
+  await decode(0, 1000);
+  expect(canvas.style.display).toBe('block');
+  expect(drawImage).toHaveBeenCalledTimes(painted + 1);
+});
+
+it('abandons a pending handoff if motion stops and cancels it on disconnect', async () => {
+  const { video, canvas, callbacks, present, decode } = await idleViewer();
+  await decode(2, 300);
+  for (let i = 3; i <= 7; i++) await decode(i);
+  expect(callbacks.size).toBe(1);
+  await decode(8, 500);
+  present(8);
+  expect(canvas.style.display).toBe('block');
+  for (let i = 9; i <= 13; i++) await decode(i);
+  expect(callbacks.size).toBe(1);
+  viewer.dispose();
+  expect(callbacks.size).toBe(0);
+  expect(copyStop).toHaveBeenCalledOnce();
+  expect(video.style.visibility).not.toBe('hidden');
+});
+
+it('retains the current canvas instead of an older video frame when disconnected after idle', async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,YQ==');
+  const { canvas, decode } = await idleViewer();
+  await decode(2, 300);
+  expect(canvas.style.display).toBe('block');
+  viewer.receive({ type: 'stop', preserveFrame: true });
+  expect(drawImage).toHaveBeenCalledWith(canvas, 0, 0, 1280, 720);
+  expect(canvas.style.display).toBe('none');
+});
+
+it('leaves a video-only client playing when it cannot verify the handoff', async () => {
+  const video = mount('after-idle');
+  Object.defineProperty(video, 'requestVideoFrameCallback', { value: undefined });
+  await connect(video);
+  expect(copyStop).not.toHaveBeenCalled();
+  expect(video.srcObject).toBeTruthy();
+  expect(video.style.visibility).not.toBe('hidden');
+  expect(document.getElementById('video-fast')!.style.display).toBe('none');
+});
+
+it.each(['decoded', 'presented'])('keeps video usable without %s RTP timestamps', async (phase) => {
+  const { video, canvas, present, decode } = await idleViewer();
+  await decode(phase === 'decoded' ? undefined : 2, 300);
+  if (phase === 'presented') {
+    for (let i = 3; i <= 7; i++) await decode(i);
+    present();
+  }
+  expect(canvas.style.display).toBe('none');
+  expect(video.style.visibility).not.toBe('hidden');
+  expect(video.srcObject).toBeTruthy();
+  expect(copyStop).toHaveBeenCalledOnce();
 });
 
 it('paints each decoded frame straight onto a desynchronized canvas laid over the video', async () => {

@@ -8,6 +8,6 @@ export function mountRemoteDesktopViewer(
     keyCodes: readonly string[];
     desktop?: boolean;
     nativeMedia?: boolean;
-    lowLatencyVideo?: boolean;
+    lowLatencyVideo?: boolean | "after-idle";
   },
 ): { receive(message: object): void; dispose(): void };

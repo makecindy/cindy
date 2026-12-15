@@ -180,21 +180,38 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function startFastVideo(track) {
     stopFastVideo();
     if (!fastVideoContext || !fastVideo.isConnected || fastVideoContext.isContextLost?.()) return;
-    const copy = track.clone();
-    let reader;
+    const afterIdle = config.lowLatencyVideo === "after-idle";
+    if (afterIdle && typeof video.requestVideoFrameCallback !== "function") return;
+    let copy, reader;
     try {
+      copy = track.clone();
       reader = new globalThis.MediaStreamTrackProcessor({
         track: copy,
       }).readable.getReader();
     } catch {
-      copy.stop();
+      copy?.stop();
       return;
     }
     let stopped = false;
     const previousVisibility = video.style.visibility;
+    const idleGapMs = 250, motionGapMs = 90, motionFrames = 5;
+    let lastDecodedAt = null, continuous = 0, paintedRtp = null, handoff = null;
+    function returnToVideo(_, metadata) {
+      handoff = null;
+      if (stopped) return;
+      if (!Number.isInteger(metadata?.rtpTimestamp)) {
+        stopFastVideo();
+        return;
+      }
+      if (continuous >= motionFrames && metadata.rtpTimestamp === paintedRtp) {
+        video.style.visibility = previousVisibility;
+        fastVideo.style.display = "none";
+      }
+    }
     const feed = {
       stop() {
         stopped = true;
+        if (handoff !== null) video.cancelVideoFrameCallback?.(handoff);
         video.style.visibility = previousVisibility;
         reader.cancel().catch(() => {});
         copy.stop();
@@ -208,6 +225,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (done) break;
           try {
             if (stopped) break;
+            if (afterIdle) {
+              const now = performance.now();
+              const gap = lastDecodedAt === null ? 0 : now - lastDecodedAt;
+              lastDecodedAt = now;
+              if (!videoPresented || (fastVideo.style.display !== "block" && gap <= idleGapMs))
+                continue;
+              paintedRtp = frame.metadata?.()?.rtpTimestamp;
+              if (!Number.isInteger(paintedRtp)) break;
+              continuous = gap <= motionGapMs ? continuous + 1 : 0;
+            }
             const width = frame.displayWidth,
               height = frame.displayHeight;
             if (fastVideo.width !== width || fastVideo.height !== height) {
@@ -219,6 +246,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               fastVideo.style.display = "block";
               video.style.visibility = "hidden";
             }
+            if (afterIdle && continuous >= motionFrames && handoff === null)
+              handoff = video.requestVideoFrameCallback(returnToVideo);
           } finally {
             frame.close();
           }
@@ -2008,7 +2037,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       const context = canvas.getContext("2d");
       if (context) {
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const picture = fastVideo?.style.display === "block" ? fastVideo : video;
+        context.drawImage(picture, 0, 0, canvas.width, canvas.height);
         image.onload = null;
         image.src = canvas.toDataURL("image/jpeg", 0.7);
       }
