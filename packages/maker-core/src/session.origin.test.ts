@@ -2435,4 +2435,46 @@ describe("Host per-turn settings refresh", () => {
       await session.close();
     }
   });
+
+  it("suppresses trailing text and thinking events after cindy_request_worktree until activated", async () => {
+    const h = createControllableHandle({ agentKind: "claude-code" });
+    const imProjectQuery = { requested: false };
+    const session = new Session({
+      id: "sess-worktree-suppress",
+      agentKind: "claude-code",
+      handle: h.handle,
+      workDir: "/tmp/scratch",
+      permissionMode: "ask",
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      imProjectQuery,
+    });
+    const seen: AgentEvent[] = [];
+    session.onEvent((ev) => seen.push(ev));
+
+    try {
+      await expect(session.send("edit repo")).resolves.toEqual({ accepted: true });
+      await h.emit({ type: "text", data: { text: "before request" }, source: "claude-code" });
+
+      imProjectQuery.requested = true;
+      await h.emit({ type: "thinking", data: { thinking: "should be dropped" }, source: "claude-code" });
+      await h.emit({ type: "text", data: { text: "placeholder promise" }, source: "claude-code" });
+      await h.emit({
+        type: "text",
+        data: { text: "background note" },
+        source: "claude-code",
+        turnScope: "background",
+      });
+      await h.emit({ type: "done", data: { turn: 1 }, source: "claude-code" });
+
+      expect(seen.filter((ev) => ev.type === "thinking")).toHaveLength(0);
+      expect(seen.filter((ev) => ev.type === "text").map((ev) => (ev.data as { text: string }).text)).toEqual([
+        "before request",
+        "background note",
+      ]);
+      expect(seen.filter((ev) => ev.type === "done")).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
 });

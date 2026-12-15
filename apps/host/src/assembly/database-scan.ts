@@ -13,8 +13,9 @@ export function createHostDatabaseScan(ports: Omit<Ports, 'scanDatabase' | 'capt
     admission: () => ports.admission(),
     ownerLeaseRetired: ports.ownerLeaseRetired,
     get startup() { return ports.startup; },
-    canSchedule: () => process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && ports.canSchedule(),
-    relaunch: id => ports.relaunch(id),
+    executor: ports.executor && (() => ports.executor!()),
+    canSchedule: () => process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && !!ports.canSchedule?.(),
+    relaunch: ports.relaunch && (id => ports.relaunch!(id)),
     captureDocument: (...args) => confirmations.captureDocument(...args),
     confirm(registration, { active, backupEnabled }, scope) {
       scope.assertCurrent();
@@ -32,4 +33,9 @@ export function createHostDatabaseScan(ports: Omit<Ports, 'scanDatabase' | 'capt
       });
     },
   });
+}
+
+export function createHostDatabaseScanOwner(ports: Omit<Parameters<typeof createHostDatabaseScan>[0],
+  'startup' | 'canSchedule' | 'relaunch' | 'executor'> & { executor: NonNullable<Ports['executor']> }) {
+  return createHostDatabaseScan({ ...ports, executor: () => ports.executor() });
 }

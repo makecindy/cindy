@@ -15479,7 +15479,7 @@
       },
       "remove": "Entfernen",
       "removeAria": "{{platform}} entfernen",
-      "empty": "Füge einen vorhandenen Bot hinzu oder verbinde unten dein persönliches WeChat. {{name}} antwortet dann dort.",
+      "empty": "Verbinde Plattformen unter Einstellungen → IM-Bots und übergib sie an {{name}}.",
       "feishuReply": {
         "reactions": "Emoji-Reaktionen",
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
@@ -15686,7 +15686,13 @@
       "handedOver": "{{apps}}: In den Einstellungen antwortet {{name}} hier.",
       "handedOverSeparator": ", ",
       "manageInSettings": "In den Einstellungen verwalten",
-      "handedOverHint": "Unten hinzugefügte Bots gehören ausschließlich {{name}} und sind von den Bots in den Einstellungen getrennt."
+      "handedOverHint": "Unten hinzugefügte Bots gehören ausschließlich {{name}} und sind von den Bots in den Einstellungen getrennt.",
+      "emptyTitle": "Noch keine Messaging-Plattformen",
+      "manageMoreInSettings": "In Einstellungen → IM-Bots verwalten oder hinzufügen",
+      "remoteEmpty": "Verbinde Plattformen unter Einstellungen → IM-Bots auf {{device}} und übergib sie an {{name}}.",
+      "remoteShared": {
+        "title": "Weitere Plattformen auf {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18846,6 +18852,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
       "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
@@ -24567,6 +24574,7 @@
       "submitDeviceOffline": "{{name}} ist offline",
       "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Rolle auswählen",
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
       "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
@@ -24619,6 +24627,7 @@
         "cancel": "Abbrechen"
       },
       "addRole": "Rolle hinzufügen",
+      "useCustomRole": "Rolle verwenden",
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
@@ -24694,6 +24703,7 @@
       "deviceUnreachable": "Status nicht verfügbar",
       "unknownDevice": "Anderer Computer",
       "archiveRemoteWorkerConfirmDesc": "Entfernt ihn aus dieser Zusammenarbeit und stoppt die aktuelle Runde auf {{device}}. Die Aufgabe, der Verlauf und die Dateien auf {{device}} bleiben erhalten und werden als „Zusammenarbeit beendet“ markiert. Du kannst sie dort weiterhin ansehen.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Entfernt den Worker aus der Zusammenarbeit und stoppt die aktuelle Runde auf {{device}}. Nicht festgeschriebene Änderungen im Worktree werden als Snapshot gespeichert, bevor das Verzeichnis entfernt wird. Auf {{device}} kannst du den Worker als normale Aufgabe wiederherstellen.",
       "editWorkerAria": "Worker {{name}} bearbeiten"
     },
     "split": {
@@ -25376,7 +25386,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Aktuelles Abo",
@@ -26765,6 +26776,14 @@
     "fullscreen": "Vollbild"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Zeile {{line}}",
+      "invalid": "{{field}} ungültig",
+      "missing": "{{field}} fehlt",
+      "limit": "Limit für {{field}} überschritten",
+      "duplicate": "{{field}} doppelt",
+      "more": "Weitere verworfene Zeilen: {{count}}"
+    },
     "invalidImageReference": "Dieser Bildverweis ist ungültig.",
     "requestImageAgain": "Erneute Anzeige anfordern",
     "requestImageAgainMessage": "Zeige dieses vorhandene Bild erneut an ({{name}}, Verweis: {{source}}). Prüfe das ursprüngliche Werkzeugergebnis oder die Datei und verwende die tatsächliche Adresse. Erzeuge kein neues Bild; frage mich zuerst, falls du das Bild nicht eindeutig zuordnen kannst.",

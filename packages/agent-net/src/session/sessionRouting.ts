@@ -285,7 +285,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     hasPendingRequestsTo: (dst) => links.hasPendingRequestsTo(dst) || target.hasPendingRequestsTo(dst),
     isOutboundExplicitlyClosed: (dst) => (links.knowsOutbound(dst) ? links.isOutboundExplicitlyClosed(dst) : target.isOutboundExplicitlyClosed(dst)),
     getPeerLinkGeneration: (dst) => (links.ownsGeneration(dst) ? links.getPeerLinkGeneration(dst) : target.getPeerLinkGeneration(dst)),
-    getInboundSessionToken: (dst) => links.getInboundSessionToken(dst),
+    getInboundSessionToken: (dst) => links.getInboundSessionToken(dst) ?? target.getInboundSessionToken?.(dst),
     hasBackgroundTransferPressure: (dst) => links.ownsInbound(dst) ||
       (target.hasBackgroundTransferPressure?.(dst) ?? true),
     hasPendingInvokeResult: (dst, id) => !links.ownsInbound(dst) && (target.hasPendingInvokeResult?.(dst, id) ?? false),
