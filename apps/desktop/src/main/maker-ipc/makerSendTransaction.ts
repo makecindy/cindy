@@ -79,6 +79,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
+import { RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -213,7 +214,9 @@ type MakerSendOptions = {
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
+    onReopenQuotaDispatching?(): void;
     liveQuotaOnly?: true;
+    reopenQuota?: true;
     signal: AbortSignal;
     schedulerRunSignal?: AbortSignal;
     isCurrent(): boolean;
@@ -346,7 +349,8 @@ export interface CapturedSharedReconnectRecovery {
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
-  close(): Promise<boolean>;
+  close(options: { signal: AbortSignal; reopenQuota: boolean }): Promise<boolean>;
+  releaseBeforeWriteGuard?(): void;
   captureOffer<T>(send: () => Promise<T>, evidence?: SharedReconnectSendEvidence, replacement?: boolean): Promise<T>;
   takeOffer(error: unknown): (() => void) | undefined;
   dispose(): void;
@@ -409,7 +413,7 @@ export interface MakerSendTransactionDeps {
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }>;
-  captureSharedReconnectRecovery?(session: MakerSendTransactionSession): CapturedSharedReconnectRecovery | undefined;
+  captureSharedReconnectRecovery?(session: MakerSendTransactionSession, watchReclaimedPermissions?: true): CapturedSharedReconnectRecovery | undefined;
   onSharedReconnectClaimed?(sessionId: string, clientId: string): void;
   onSharedReconnectFailed?(sessionId: string, runId: string, error: unknown, stopped?: true): void;
   onSharedReconnectFinished?(sessionId: string, clientId: string): void;
@@ -595,6 +599,8 @@ export interface SharedReconnectRecovery {
   };
   offer?(): void;
   liveQuotaNativeId?: string;
+  reopenQuotaNativeId?: string;
+  assertQuotaReopenOffer?(token: string | undefined): void;
   undispatchedClientIds?: ReadonlySet<string>;
   assertCurrent(): void;
 }
@@ -2248,6 +2254,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let userPromptPreviewClientId: string | null = null;
       const userPromptPreviewClientIds: string[] = [];
       const reconnectInput = requestedSendOpts.reconnectRecovery;
+      const reopenQuotaNativeId = !recovery && reconnectInput?.reopenQuota ? liveSharedClaudeNativeId(sess) : undefined;
       const capturedLiveQuota = reconnectInput?.liveQuota;
       const liveQuotaNativeId = capturedLiveQuota?.session === sess && capturedLiveQuota.nativeId === liveSharedNativeId(sess)
         ? capturedLiveQuota.nativeId : undefined;
@@ -2255,14 +2262,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (!recovery && createOpts && persistUserMessage && reconnectInput && reconnectInput.canCapture?.(sess) !== false) {
         if (capturedLiveQuota) {
           if (liveQuotaNativeId) reconnect = capturedLiveQuota.recovery;
+        } else if (reopenQuotaNativeId) {
+          reconnect = deps.captureSharedReconnectRecovery?.(sess, true);
         } else if (!reconnectInput.liveQuotaOnly) {
           reconnect = deps.captureSharedReconnectRecovery?.(sess);
         }
       }
       const sendEvidence: SharedReconnectSendEvidence | undefined = recovery?.observeSend?.evidence ?? (reconnect
-        && (liveQuotaNativeId || reconnectInput?.onUndispatchedFailure)
+        && (liveQuotaNativeId || reopenQuotaNativeId || reconnectInput?.onUndispatchedFailure)
         ? {
             handedToTransport: false,
+            ...(reopenQuotaNativeId ? { captureReopenQuota: true as const } : {}),
             ...(liveQuotaNativeId ? { captureLiveQuota: 'initial' as const } : {}),
           } : undefined);
       const replacementEvidence: SharedReconnectSendEvidence = { handedToTransport: false };
@@ -2775,6 +2785,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           deps.onUndispatchedDirectUserTurn?.(sessionId);
         }
         completion = { error: err };
+        const quotaReopen = !!reopenQuotaNativeId && error instanceof RemoteAgentRemoteError
+          && error.phase === 'start' && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED';
+        const reopenRejection = sendEvidence?.reopenQuotaRejection;
+        const canUseReopenOffer = quotaReopen && !sendEvidence?.handedToTransport
+          && sendEvidence?.failure?.kind !== 'unconfirmed' && reopenRejection?.error === err;
+        if (quotaReopen) {
+          const reason = sendEvidence?.handedToTransport || unconfirmed ? 'send-written-or-unconfirmed'
+            : !reconnect || !userMessagePersisted || sendAccepted ? 'ineligible'
+              : reopenRejection?.error !== err ? 'not-captured'
+                : !reopenRejection?.offer ? 'no-credential' : null;
+          if (reason) deps.log.warn('send: shared quota reopen did not claim credential', { sessionId, reason });
+        }
         if (reconnect && reconnectInput && sess.agentDeviceId && !sendAccepted && userMessagePersisted && persistUserMessage) {
           originalFailure = { error: err };
           const shareDeviceId = sess.agentDeviceId;
@@ -2801,12 +2823,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               schedulerRunSignal?.throwIfAborted();
               if (!reconnectInput.isCurrent() || !reconnect.isCurrent()) throw err;
             };
-            const offer = sendEvidence?.handedToTransport || reconnectInput.liveQuotaOnly
-              ? undefined : reconnect.takeOffer(err);
+            const reopenOffer = canUseReopenOffer ? reopenRejection?.offer : undefined;
+            const offer = quotaReopen ? reopenOffer?.publish
+              : sendEvidence?.handedToTransport || reconnectInput.liveQuotaOnly ? undefined : reconnect.takeOffer(err);
             if (!offer && !liveQuota) {
-              deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'no-credential' });
+              if (!quotaReopen) deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'no-credential' });
               throw err;
             }
+            const guardReplacement = liveQuota || quotaReopen;
             const runId = so.origin?.kind === 'scheduler' ? so.origin.runId : undefined;
             let replacementSettled = false;
             let scheduledModesChanged = false;
@@ -2819,28 +2843,31 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               const retry = async () => {
                 requestedSendOpts.onUndispatchedRetry?.();
                 assertCurrent();
-                const closed = await reconnect.close().catch((error: unknown) => {
+                const signal = AbortSignal.any([reconnectInput.signal, reconnect.signal,
+                  ...(schedulerRunSignal ? [schedulerRunSignal] : []),
+                  ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
+                ]);
+                const closed = await reconnect.close({ signal, reopenQuota: !!reopenOffer }).catch((error: unknown) => {
                   deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-failed' });
                   throw error;
                 });
                 if (closed) {
                   assertCurrent();
-                  const signal = AbortSignal.any([reconnectInput.signal, reconnect.signal,
-                    ...(schedulerRunSignal ? [schedulerRunSignal] : []),
-                    ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
-                  ]);
-                  const replacementOpts = liveQuota ? { ...so, signal }
+                  const replacementOpts = guardReplacement ? { ...so, signal }
                     : schedulerRunSignal ? { ...so, signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal } : so;
-                  if (liveQuota) replacementEvidence.captureLiveQuota = 'replacement';
+                  if (guardReplacement) replacementEvidence.captureLiveQuota = 'replacement';
+                  if (reopenOffer) replacementEvidence.onRequestWritten = reconnect.releaseBeforeWriteGuard;
                   const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
                     {
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
                       signal,
                       runtimeContext, offer, assertCurrent,
-                      ...(liveQuota ? { liveQuotaNativeId, undispatchedClientIds: persistedBatchRows } : {}),
+                      ...(liveQuota ? { liveQuotaNativeId } : {}),
+                      ...(reopenOffer ? { reopenQuotaNativeId, assertQuotaReopenOffer: reopenOffer.assertBeforeOpen } : {}),
+                      ...(guardReplacement ? { undispatchedClientIds: persistedBatchRows } : {}),
                       onReplacementSession: session => {
                         replacement = session;
-                        if (!liveQuota) return;
+                        if (!guardReplacement) return;
                         const permission = session.stablePermissionModeState?.generation;
                         const plan = session.stablePlanModeState?.generation;
                         replacementEvidence.assertBeforeWrite = () => {
@@ -2850,9 +2877,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         };
                       },
                       onScheduledModesChanged: () => { scheduledModesChanged = true; },
-                      onDispatching: () => { replacementDispatching = true; },
+                      onDispatching: () => {
+                        replacementDispatching = true;
+                        if (reopenOffer) reconnectInput.onReopenQuotaDispatching?.();
+                      },
                       onDispatched: () => { replacementDispatched = true; },
-                      ...(liveQuota || reconnectInput.onUndispatchedFailure ? { observeSend: {
+                      ...(guardReplacement || reconnectInput.onUndispatchedFailure ? { observeSend: {
                         evidence: replacementEvidence,
                         run: send => reconnect.captureOffer(send, replacementEvidence, true),
                       } } : {}),
@@ -2861,7 +2891,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   const status = replacement?.getStatus?.();
                   const replacementLive = replacement != null && !replacement.hasStartedClosing?.()
                     && status !== 'closed' && status !== 'error';
-                  if (liveQuota && !replacementResult.accepted && !replacementEvidence.handedToTransport) throw err;
+                  if (guardReplacement && !replacementResult.accepted && !replacementEvidence.handedToTransport) throw err;
                   if (replacementResult.accepted) {
                     replacementSettled = replacementLive && deps.getSession(sessionId) === replacement;
                     if (!replacementSettled) {
@@ -2880,15 +2910,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               if (!rejection || !reconnectInput.retryLiveQuota) throw err;
               return await reconnectInput.retryLiveQuota(rejection, AbortSignal.any([reconnectInput.signal, reconnect.signal]), retry);
             } catch (error) {
-              if (liveQuota && replacementEvidence.failure?.kind === 'not-written') throw err;
               if (error instanceof TurnDispatchUnconfirmedError ||
-                (liveQuota && replacementEvidence.failure?.kind === 'unconfirmed')) {
+                (guardReplacement && replacementEvidence.failure?.kind === 'unconfirmed')) {
                 failure = error instanceof TurnDispatchUnconfirmedError ? error : new TurnDispatchUnconfirmedError(
                   'The remote computer may have received this message.', { cause: error },
                 );
                 throw failure;
               }
-              if (liveQuota && !replacementEvidence.handedToTransport) throw err;
+              if (guardReplacement && (!replacementEvidence.handedToTransport || replacementEvidence.failure?.kind === 'not-written')) {
+                if (reopenOffer && !reconnectInput.wasStopped?.()) reconnectInput.signal.throwIfAborted();
+                throw err;
+              }
               if (runId && !replacementDispatching) {
                 if (schedulerRunSignal?.aborted) return cancelledBeforeDispatch();
                 if (reconnectInput.wasStopped?.()) {

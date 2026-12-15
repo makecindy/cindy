@@ -25,6 +25,8 @@ import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
+import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
+import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -1428,6 +1430,57 @@ describe('late task-link read guidance', () => {
 });
 
 describe('maker SEND transaction', () => {
+  it.each(['no-credential', 'not-captured', 'ineligible', 'send-written-or-unconfirmed', 'share-unavailable', 'stop', 'new-input'] as const)(
+    'preserves the original quota error without consuming a reopen offer (%s)', async reason => {
+      const quotaError = new RemoteAgentRemoteError({
+        code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+        message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+      }, 'start');
+      const signal = new AbortController().signal;
+      const stop = new AbortController();
+      const close = vi.fn(async () => true);
+      const offer = vi.fn();
+      const takeOffer = vi.fn(() => offer);
+      let evidence: SharedReconnectSendEvidence | undefined;
+      const { deps, session } = createDeps({
+        captureSharedReconnectRecovery: () => ({
+          signal, close, takeOffer, dispose: vi.fn(), isCurrent: () => reason !== 'share-unavailable',
+          captureOffer: (send, captured) => { evidence = captured; return send(); },
+        }),
+      }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+      vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        if (evidence) {
+          evidence.handedToTransport = reason === 'send-written-or-unconfirmed';
+          evidence.reopenQuotaRejection = {
+            error: reason === 'not-captured' ? new RemoteAgentRemoteError(quotaError.info, 'start') : quotaError,
+            ...(reason === 'no-credential' ? {} : { offer: { publish: offer, assertBeforeOpen: vi.fn() } }),
+          };
+        }
+        if (reason === 'stop') stop.abort();
+        throw quotaError;
+      });
+
+      await expect(createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'queued input', {
+        id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+      }, {
+        persistUserMessage: { clientId: 'reopen-input', content: 'queued input' },
+        signal: stop.signal,
+        reconnectRecovery: { signal, isCurrent: () => reason !== 'new-input', liveQuotaOnly: true, reopenQuota: true,
+          canCapture: () => reason !== 'ineligible' },
+      })).rejects.toBe(quotaError);
+      expect(deps.log.warn).toHaveBeenCalledWith(
+        reason === 'share-unavailable' || reason === 'stop' || reason === 'new-input'
+          ? 'send: remote agent switch credential abandoned' : 'send: shared quota reopen did not claim credential',
+        { sessionId: session.id, reason },
+      );
+      expect(takeOffer).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(offer).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
     const offer = vi.fn();
