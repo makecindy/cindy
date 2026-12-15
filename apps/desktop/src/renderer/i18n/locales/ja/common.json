@@ -21412,7 +21412,7 @@
           "pin": "上部に固定",
           "unpin": "固定を解除",
           "pinLimit": "固定できる PR は最大 3 件です",
-          "reorderHint": "Alt+↑/↓ で固定済みまたは未固定のグループ内の順序を変更します。",
+          "reorderHint": "ドラッグして、固定済みまたは未固定のグループ内で並べ替えます。",
           "dragHandle": "{{repo}} {{numberLabel}} をドラッグして並べ替え",
           "remove": "PR を削除",
           "errors": {

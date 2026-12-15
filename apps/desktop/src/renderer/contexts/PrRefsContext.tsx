@@ -10,6 +10,7 @@ import {
   parsePushedPrStatusResult,
   remotePrStatuses,
   prStatusQuery,
+  orderSessionPrs,
   redactSensitiveText,
   type PrIdentity,
 } from '@cindy/maker-shared';
@@ -127,6 +128,7 @@ function sameStatus(a: PrStatusResult | undefined, b: PrStatusResult): boolean {
 interface PrCacheStore {
   subscribe: (listener: () => void) => () => void;
   getRefs: (sessionId: string) => SessionPrRef[];
+  getRawRefs: (sessionId: string) => readonly SessionPrRef[];
   getStatus: (sessionId: string, key: string) => PrStatusResult | undefined;
   getStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
   getSuccessfulStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
@@ -162,6 +164,10 @@ interface PrCacheStore {
 
 function createPrCacheStore(): PrCacheStore {
   const refsBySession = new Map<string, SessionPrRef[]>();
+  const orderedSnapshots = new WeakMap<SessionPrRef[], {
+    statuses: ReadonlyMap<string, PrStatusResult>;
+    ordered: SessionPrRef[];
+  }>();
   const statusesBySession = new Map<string, Map<string, PrStatusResult>>();
   const statusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
   const successfulStatusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
@@ -249,6 +255,19 @@ function createPrCacheStore(): PrCacheStore {
       };
     },
     getRefs(sessionId) {
+      const refs = refsBySession.get(sessionId);
+      if (!refs) return EMPTY_REFS;
+      const statuses = successfulStatusSnapshots.get(sessionId) ?? EMPTY_STATUSES;
+      const cached = orderedSnapshots.get(refs);
+      if (cached?.statuses === statuses) return cached.ordered;
+      const next = orderSessionPrs(refs, (ref) => ref, (ref) => statuses.get(prStatusKey(ref)));
+      const ordered = cached && next.every((ref, index) => cached.ordered[index] === ref)
+        ? cached.ordered
+        : next;
+      orderedSnapshots.set(refs, { statuses, ordered });
+      return ordered;
+    },
+    getRawRefs(sessionId) {
       return refsBySession.get(sessionId) ?? EMPTY_REFS;
     },
     getStatus(sessionId, key) {
@@ -443,7 +462,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const nativeWindowHiddenRef = useRef<boolean | undefined>(getNativeWindowHidden());
   const listAllControlRef = useRef<{ pause: () => void; resume: () => void } | null>(null);
   const fetchStatusesForRefsRef = useRef<
-    (sessionId: string, refs: readonly SessionPrRef[], periodic?: boolean) => void
+    (sessionId: string, periodic?: boolean) => void
   >(() => undefined);
   const hoverStatusInFlight = useRef(new Map<string, number>());
   const hoverStatusFetchedAt = useRef(new Map<string, number>());
@@ -503,7 +522,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         store.setRefreshError(sessionId, 'refs', false);
         store.setSessionRefs(sessionId, refs);
         if (refs.length > 0 && prConsumers.current.has(sessionId)) {
-          fetchStatusesForRefsRef.current(sessionId, refs, periodic);
+          fetchStatusesForRefsRef.current(sessionId, periodic);
         }
       },
       onError: (sessionId, err, fromPush) => {
@@ -718,7 +737,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           if (dirty.has(sid)) continue;
           const refs = grouped.get(sid);
           if (refs) {
-            fetchStatusesForRefs(sid, refs);
+            fetchStatusesForRefs(sid);
             continue;
           }
           if (!entry.deviceId) fetchRefsForLocalSession(sid);
@@ -845,8 +864,9 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- store / fetchStatusesForRefs 均为稳定引用
   }, [dataOwnerId, waitingForAssignment]);
 
-  const fetchStatusesForRefs = useRef((sessionId: string, refsInput: readonly SessionPrRef[], periodic = false) => {
-    const snapshot = refsInput.slice(0, MAX_TASK_STATUS_QUERIES);
+  const fetchStatusesForRefs = useRef((sessionId: string, periodic = false) => {
+    const rawSnapshot = store.getRawRefs(sessionId);
+    const snapshot = store.getRefs(sessionId).slice(0, MAX_TASK_STATUS_QUERIES);
     const refs = periodic
       ? snapshot.filter(ref => {
           const result = store.getStatus(sessionId, prStatusKey(ref));
@@ -1141,10 +1161,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       } finally {
         if (inFlightSessions.current.get(sessionId) === gen) {
           inFlightSessions.current.delete(sessionId);
-          if (gen === ownerGenRef.current && prConsumers.current.has(sessionId)) {
+          if (gen === ownerGenRef.current && prConsumers.current.has(sessionId) &&
+              rawSnapshot !== store.getRawRefs(sessionId)) {
             const latest = store.getRefs(sessionId).slice(0, MAX_TASK_STATUS_QUERIES);
             if (latest.some(ref => !snapshotKeys.has(prStatusKey(ref)))) {
-              fetchStatusesForRefs(sessionId, latest);
+              fetchStatusesForRefs(sessionId);
             }
           }
         }
@@ -1154,7 +1175,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   fetchStatusesForRefsRef.current = fetchStatusesForRefs;
 
   const fetchStatusesForSession = useRef((sessionId: string) => {
-    fetchStatusesForRefs(sessionId, store.getRefs(sessionId));
+    fetchStatusesForRefs(sessionId);
   }).current;
 
   const fetchRefsForRemoteSession = useRef((sessionId: string, deviceId: string, periodic = false) => {
@@ -1196,10 +1217,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         log.debug('remote pr refs fetched', { sessionId, count: refs.length });
         const previousRefs = store.getRefs(sessionId);
         const knownKeys = new Set(previousRefs.slice(0, MAX_TASK_STATUS_QUERIES).map(prStatusKey));
-        const hasNewRef = refs.slice(0, MAX_TASK_STATUS_QUERIES).some(ref => !knownKeys.has(prStatusKey(ref)));
         store.setSessionRefs(sessionId, refs);
-        if (refs.length > 0 && prConsumers.current.has(sessionId)) {
-          fetchStatusesForRefs(sessionId, refs, periodic && !hasNewRef);
+        const ordered = store.getRefs(sessionId);
+        const hasNewRef = ordered.slice(0, MAX_TASK_STATUS_QUERIES).some(ref => !knownKeys.has(prStatusKey(ref)));
+        if (ordered.length > 0 && prConsumers.current.has(sessionId)) {
+          fetchStatusesForRefs(sessionId, periodic && !hasNewRef);
         }
       } catch (err) {
         if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
@@ -1249,7 +1271,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     if (gate.isScoped(sessionId, deviceId)) return;
     if (deviceId) fetchRefsForRemoteSession(sessionId, deviceId, periodic);
     else fetchRefsForLocalSession(sessionId, periodic);
-    fetchStatusesForRefs(sessionId, store.getRefs(sessionId), periodic);
+    fetchStatusesForRefs(sessionId, periodic);
   }).current;
 
   const ensurePrStatus = useRef((sessionId: string, ref: PrIdentity, deviceId?: string) => {

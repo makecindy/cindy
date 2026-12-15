@@ -21548,7 +21548,7 @@
           "pin": "In der Kopfzeile anheften",
           "unpin": "PR lösen",
           "pinLimit": "Bis zu 3 PRs anheften",
-          "reorderHint": "Mit Alt+↑/↓ innerhalb der angehefteten oder nicht angehefteten Gruppe umsortieren.",
+          "reorderHint": "Zum Umsortieren innerhalb der angehefteten oder nicht angehefteten Gruppe ziehen.",
           "dragHandle": "Ziehen, um {{repo}} {{numberLabel}} umzusortieren",
           "remove": "PR entfernen",
           "errors": {

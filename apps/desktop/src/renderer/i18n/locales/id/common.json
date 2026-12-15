@@ -21511,7 +21511,7 @@
           "pin": "Sematkan ke header",
           "unpin": "Lepas sematan",
           "pinLimit": "Sematkan maksimal 3 PR",
-          "reorderHint": "Tekan Alt+↑/↓ untuk mengatur urutan dalam grup tersemat atau tidak tersemat.",
+          "reorderHint": "Seret untuk mengatur urutan dalam grup tersemat atau tidak tersemat.",
           "dragHandle": "Seret untuk mengubah urutan {{repo}} {{numberLabel}}",
           "remove": "Hapus PR",
           "errors": {

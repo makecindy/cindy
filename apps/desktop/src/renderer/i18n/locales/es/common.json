@@ -21802,7 +21802,7 @@
           "pin": "Fijar en el encabezado",
           "unpin": "Dejar de fijar PR",
           "pinLimit": "Fija hasta 3 PR",
-          "reorderHint": "Usa Alt+↑/↓ para reordenar dentro del grupo de fijados o no fijados.",
+          "reorderHint": "Arrastra para reordenar dentro del grupo de fijados o no fijados.",
           "dragHandle": "Arrastra para reordenar {{repo}} {{numberLabel}}",
           "remove": "Quitar enlace de PR",
           "errors": {

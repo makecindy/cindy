@@ -21802,7 +21802,7 @@
           "pin": "Épingler dans l’en-tête",
           "unpin": "Désépingler la PR",
           "pinLimit": "Épingler jusqu’à 3 PR",
-          "reorderHint": "Utilisez Alt+↑/↓ pour réorganiser les PR au sein du groupe épinglé ou non épinglé.",
+          "reorderHint": "Faites glisser les PR pour les réorganiser au sein du groupe épinglé ou non épinglé.",
           "dragHandle": "Faire glisser pour réorganiser {{repo}} {{numberLabel}}",
           "remove": "Supprimer la PR",
           "errors": {

@@ -69,6 +69,28 @@ describe('PrRefsProvider local owner', () => {
     };
   });
 
+  it('keeps an old open PR in the visible three after a new mention of a merged PR', async () => {
+    const rows = [4, 3, 2, 1].map((prNumber) => ({
+      id: String(prNumber), sessionId: 'session-local', owner: 'example', repo: 'demo', prNumber,
+      firstSeenAt: 1, lastSeenAt: prNumber, url: `https://github.com/example/demo/pull/${prNumber}`,
+    }));
+    mocks.listAllPrRefs.mockResolvedValue(rows);
+    const api = window.electronAPI.gitContext;
+    vi.mocked(api.listPrRefs).mockResolvedValue(rows);
+    vi.mocked(api.getPrStatuses).mockResolvedValue(rows.map((ref) => ({
+      ...ref, ok: true, status: ref.prNumber === 4 ? 'merged' : 'open',
+      branch: `branch-${ref.prNumber}`, title: '', htmlUrl: ref.url, unresolvedCount: 0,
+    })));
+    const hook = renderHook(() => {
+      const { registerPrConsumer } = usePrActions();
+      useEffect(() => registerPrConsumer('session-local'), [registerPrConsumer]);
+      return usePrRefsForSession('session-local');
+    }, { wrapper: PrRefsProvider });
+    await waitFor(() => expect(hook.result.current.map((ref) => ref.prNumber)).toEqual([3, 2, 1, 4]));
+    expect(api.getPrStatuses).toHaveBeenCalledOnce();
+    expect(api.getPrStatuses).toHaveBeenCalledWith(rows.map(({ owner, repo, prNumber }) => ({ owner, repo, prNumber })));
+  });
+
   it('loads PR refs for the account-free local data owner', async () => {
     render(
       <PrRefsProvider>

@@ -36,6 +36,8 @@ const managerMocks = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ invalidateRemotePrRefs: managerMocks.invalidate }),
+  usePrRefsForSession: () => [],
+  usePrStatuses: () => ({ successfulStatuses: new Map() }),
 }));
 vi.mock('sortablejs', () => ({
   default: {
@@ -757,6 +759,18 @@ describe('GitContextBadge', () => {
   });
 });
 
+function dropManagerRow(id: string, oldIndex: number, newIndex: number) {
+  const list = managerMocks.sortables.find(({ element }) =>
+    element.querySelector(`[data-sortable-id="${id}"]`),
+  )!;
+  return act(async () => {
+    const item = list.element.children[oldIndex]!;
+    const siblings = [...list.element.children].filter((child) => child !== item);
+    list.element.insertBefore(item, siblings[newIndex] ?? null);
+    (list.options.onEnd as (event: unknown) => void)({ item, from: list.element, oldIndex, newIndex });
+  });
+}
+
 describe('SessionPrManager', () => {
   function fixture(deviceId?: string, activeCount = 4, readOnly = false) {
     managerMocks.sortables.length = 0;
@@ -928,15 +942,7 @@ describe('SessionPrManager', () => {
     await f.open();
     f.addRef(9);
     f.manage.mockRejectedValueOnce(new Error('[INVALID_PARAMS] Incomplete group'));
-    const move = async () =>
-      act(async () => {
-        fireEvent.keyDown(
-          screen.getByRole('button', {
-            name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-          }),
-          { key: 'ArrowDown', altKey: true },
-        );
-      });
+    const move = () => dropManagerRow('manager-2', 0, 1);
     await move();
     expect(f.manage.mock.calls.map(([op]) => op.action)).toEqual(['list', 'reorder', 'list']);
     expect(screen.getByRole('alert').textContent).toBe(
@@ -1082,73 +1088,30 @@ describe('SessionPrManager', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('handle-only reorder keeps keyboard focus and excludes removed rows', async () => {
+  it('reorders only by dragging within a group and excludes removed rows', async () => {
     const f = fixture();
     await f.open();
     const handleName = (number: number) =>
       `ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#${number}"}`;
-    const handle = screen.getByRole('button', { name: handleName(2) });
-    const row = handle.closest('[data-sortable-id]')!.firstElementChild as HTMLElement;
-    expect(row.tabIndex).toBe(-1);
-    expect(screen.queryByRole('button', { name: handleName(5), hidden: true })).toBeNull();
-    await act(async () => {
-      fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true });
-      fireEvent.click(handle);
-    });
+    const handle = screen.getByRole('img', { name: handleName(3) });
+    const row = handle.closest('[data-sortable-id]')!;
+    expect(handle.tabIndex).toBe(-1);
+    expect(screen.queryByRole('img', { name: handleName(5), hidden: true })).toBeNull();
+    fireEvent.keyDown(handle, { key: 'ArrowUp', altKey: true });
+    fireEvent.click(handle);
     expect(f.manage).toHaveBeenCalledTimes(1);
-    const applyReorder = f.manage.getMockImplementation()!;
-    let finishReorder!: () => void;
-    const pendingReorder = new Promise<void>((resolve) => {
-      finishReorder = resolve;
-    });
-    f.manage.mockImplementationOnce(async (action) => {
-      await pendingReorder;
-      return applyReorder(action);
-    });
-    await act(async () => {
-      handle.focus();
-    });
-    await act(async () => {
-      fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true });
-    });
+    expect(f.rowClick).not.toHaveBeenCalled();
+    const list = managerMocks.sortables.find(({ element }) => element.contains(handle))!;
+    expect(handle.matches(list.options.handle as string)).toBe(true);
+    expect(handle.closest(list.options.filter as string)).toBeNull();
+    expect(row.querySelector('button')!.matches(list.options.filter as string)).toBe(true);
+    await dropManagerRow('manager-3', 1, 0);
     expect(f.manage).toHaveBeenLastCalledWith({
       sessionId: dialogueSession.id,
       action: 'reorder',
       ids: ['manager-3', 'manager-2', 'manager-4'],
     });
-    await act(async () => {
-      finishReorder();
-    });
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: handleName(2) }));
     expect(f.statuses).toHaveBeenCalledTimes(1);
-    const pinned = screen.getByRole('button', { name: handleName(1) });
-    await act(async () => {
-      fireEvent.keyDown(pinned, { key: 'ArrowDown', altKey: true });
-    });
-    expect(f.manage).toHaveBeenCalledTimes(2);
-    const list = managerMocks.sortables.find((item) =>
-      item.element.querySelector('[data-sortable-id="manager-3"]'),
-    )!;
-    const moved = list.element.children[0] as HTMLElement;
-    const currentHandle = screen.getByRole('button', { name: handleName(3) });
-    expect(currentHandle.matches(list.options.handle as string)).toBe(true);
-    expect(currentHandle.closest(list.options.filter as string)).toBeNull();
-    expect(screen.getByText('repo #3').closest(list.options.handle as string)).toBeNull();
-    expect(moved.querySelector('button')!.matches(list.options.filter as string)).toBe(true);
-    await act(async () => {
-      list.element.append(moved);
-      (list.options.onEnd as (event: unknown) => void)({
-        item: moved,
-        from: list.element,
-        oldIndex: 0,
-        newIndex: 2,
-      });
-    });
-    expect(f.manage).toHaveBeenLastCalledWith({
-      sessionId: dialogueSession.id,
-      action: 'reorder',
-      ids: ['manager-2', 'manager-4', 'manager-3'],
-    });
   });
 
   it('keeps the saved order on failure and explains reorder, add and pin errors separately', async () => {
@@ -1179,14 +1142,7 @@ describe('SessionPrManager', () => {
     );
     expect(order()).toEqual(original);
     f.manage.mockRejectedValueOnce(failure());
-    await act(async () => {
-      fireEvent.keyDown(
-        screen.getByRole('button', {
-          name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-        }),
-        { key: 'ArrowDown', altKey: true },
-      );
-    });
+    await dropManagerRow('manager-2', 0, 1);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.reorderFailed',
     );
@@ -1211,14 +1167,7 @@ describe('SessionPrManager', () => {
     expect(screen.getByRole('alert').textContent).toBe('ccAgent.gitContext.pr.manage.pinLimit');
 
     f.manage.mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unavailable'));
-    await act(async () => {
-      fireEvent.keyDown(
-        screen.getByRole('button', {
-          name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-        }),
-        { key: 'ArrowDown', altKey: true },
-      );
-    });
+    await dropManagerRow('manager-2', 0, 1);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.unsupported',
     );

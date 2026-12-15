@@ -289,6 +289,7 @@ import {
   applyHomeSessionPrStatus,
   clearHomeSessionPrCache,
   notifyHomeSessionPrInvalidation,
+  orderPrStripCards,
 } from '@/session/homeSessionPrStore';
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
@@ -429,6 +430,20 @@ function cardIds(): string[] {
 function card(id: string): HTMLElement {
   return node.querySelector(`[data-testid="session.prStrip.card.${id}"]`) as HTMLElement;
 }
+
+it('preserves phone PR precedence for pins, priorities, unknown status and recency', () => {
+  const rows = [
+    { ref: ref(10), status: makeOkStatus(10, { status: 'merged' }) },
+    { ref: ref(8, { priority: 2 }), status: makeOkStatus(8, { status: 'closed' }) },
+    { ref: ref(9), status: null },
+    { ref: ref(11, { pinned: true }), status: makeOkStatus(11, { status: 'merged' }) },
+    { ref: ref(12), status: { ...ref(12), ok: false as const, reason: 'fetch-failed' as const } },
+    { ref: ref(7), status: makeOkStatus(7) },
+    { ref: ref(6, { priority: 1 }), status: makeOkStatus(6) },
+  ];
+  expect(orderPrStripCards(rows).map((row) => row.ref.prNumber)).toEqual([11, 8, 6, 12, 9, 7, 10]);
+  expect(rows.map((row) => row.ref.prNumber)).toEqual([10, 8, 9, 11, 12, 7, 6]);
+});
 
 describe('ComposerPrButton', () => {
   it('keeps the failure in the ring, with details in the accessible label and sheet', async () => {
