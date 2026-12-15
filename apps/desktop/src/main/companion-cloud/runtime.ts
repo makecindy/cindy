@@ -392,7 +392,7 @@ export function startCompanionCloud(input: {
     signal: aborts.signal,
   };
   type InstallOwner = 'mine' | 'other' | 'handed';
-  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number; settledEpoch?: number }>();
   const installChecks = new Map<string, { actorId: string; promise: Promise<void> }>();
   const installId = input.host.installationId?.();
   const installOwner = (botId: string) => installId ? installs.get(botId)?.owner : 'mine';
@@ -570,7 +570,7 @@ export function startCompanionCloud(input: {
     if (!row) throw new CompanionProfileRepairError('changed');
     correctedProfile(row, correction);
     if (!input.host.repairProfileSources || !input.host.materializer?.backupProfileSource) throw new CompanionProfileRepairError('backup');
-    await claimInstall(actor, 'check', input.api);
+    if (await claimInstall(actor, 'check', input.api) !== 'mine') throw new CompanionProfileRepairError('changed');
     repairFence.assertCurrent();
     await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: input.selfDeviceId, expectedHomeDeviceId: correction.home });
     repairFence.assertCurrent();
@@ -666,9 +666,42 @@ export function startCompanionCloud(input: {
     return run;
   }
 
-  async function claimInstall(actor: CompanionRuntimeActor, mode: 'check' | 'handed' | 'takeover', api: CompanionApi): Promise<InstallOwner> {
+  const installEpochs = new Map<string, number>();
+  const nextInstallEpoch = (botId: string) => {
+    const next = (installEpochs.get(botId) ?? 0) + 1;
+    installEpochs.set(botId, next);
+    return next;
+  };
+  const currentInstallEpoch = (botId: string, epoch: number) => installEpochs.get(botId) === epoch;
+  const settledInstallOwner = (botId: string, actorId: string): InstallOwner | null => {
+    const latest = installs.get(botId);
+    const currentEpoch = installEpochs.get(botId);
+    return latest?.actorId === actorId && latest.owner !== 'pending' && currentEpoch !== undefined && latest.settledEpoch === currentEpoch
+      ? latest.owner
+      : null;
+  };
+  const dropStaleMineInstall = (botId: string, minEpoch: number) => {
+    const latest = installs.get(botId);
+    if (latest && latest.owner === 'mine' && (latest.settledEpoch === undefined || latest.settledEpoch < minEpoch)) {
+      installs.delete(botId);
+      publish();
+    }
+  };
+
+  async function claimInstall(
+    actor: CompanionRuntimeActor,
+    mode: 'check' | 'handed' | 'takeover',
+    api: CompanionApi,
+    epoch = nextInstallEpoch(actor.externalId),
+  ): Promise<InstallOwner> {
     if (!installId) return 'mine';
     const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
+    if (mode === 'check' && !currentInstallEpoch(actor.externalId, epoch)) {
+      const settled = settledInstallOwner(actor.externalId, actor.id);
+      if (settled) return settled;
+      dropStaleMineInstall(actor.externalId, installEpochs.get(actor.externalId) ?? epoch);
+      return 'other';
+    }
     const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
     const current = record.installationId;
     const handedFromOtherDevice = typeof record.deviceId === 'string'
@@ -679,18 +712,73 @@ export function startCompanionCloud(input: {
       : current === installId
         ? 'mine'
         : 'other';
+    let claimed = false;
     if ((owner === 'other' && (mode === 'takeover' || typeof current !== 'string')) || (owner === 'handed' && mode !== 'check')) {
       try {
         await api('/preferences', 'POST', { operationId: `cinstall:${actor.id}:${installId}:${row?.revision ?? 0}`,
           key: COMPANION_INSTALL_KEY, expectedRevision: row?.revision ?? 0,
           value: { installationId: installId, ...(input.selfDeviceId ? { deviceId: input.selfDeviceId } : {}) } }, actor.id);
         owner = 'mine';
+        claimed = true;
       } catch (error) {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
       }
     }
-    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
+    let settledEpoch = epoch;
+    if (claimed && mode !== 'check') {
+      settledEpoch = nextInstallEpoch(actor.externalId);
+    } else if (!currentInstallEpoch(actor.externalId, epoch)) {
+      const settled = settledInstallOwner(actor.externalId, actor.id);
+      if (settled) return settled;
+      dropStaleMineInstall(actor.externalId, installEpochs.get(actor.externalId) ?? epoch);
+      return mode === 'check' ? 'other' : owner;
+    }
+    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now(), settledEpoch });
     return owner;
+  }
+
+  const homeConflict = (homeDeviceId: string | null | undefined) =>
+    Object.assign(new Error('HOME_DEVICE_CONFLICT'), { status: 409, details: { homeDeviceId: homeDeviceId ?? null } });
+
+  async function readInstallOwner(actor: CompanionRuntimeActor, api: CompanionApi): Promise<InstallOwner | 'unclaimed'> {
+    if (!installId) return 'mine';
+    const epoch = nextInstallEpoch(actor.externalId);
+    const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
+    fence.assertCurrent();
+    const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
+    const current = record.installationId;
+    const handedFromOtherDevice = typeof record.deviceId === 'string'
+      && !!input.selfDeviceId
+      && record.deviceId !== input.selfDeviceId;
+    const owner: InstallOwner | 'unclaimed' = handedFromOtherDevice
+      ? 'handed'
+      : current === installId
+        ? 'mine'
+        : typeof current === 'string' && current.length > 0
+          ? 'other'
+          : 'unclaimed';
+    if (!currentInstallEpoch(actor.externalId, epoch)) {
+      const settled = settledInstallOwner(actor.externalId, actor.id);
+      if (settled) return settled;
+      dropStaleMineInstall(actor.externalId, installEpochs.get(actor.externalId) ?? epoch);
+      if (owner === 'other' || owner === 'handed') throw homeConflict(actor.homeDeviceId);
+      throw new Error('INSTALL_CHECK_SUPERSEDED');
+    }
+    if (owner === 'mine' || owner === 'other') {
+      const prior = installs.get(actor.externalId);
+      installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now(), settledEpoch: epoch });
+      if (prior?.actorId !== actor.id || prior.owner !== owner) publish();
+    } else if (owner === 'handed') {
+      const prior = installs.get(actor.externalId);
+      installs.set(actor.externalId, { actorId: actor.id, owner: 'handed', checkedAt: Number.NEGATIVE_INFINITY, settledEpoch: epoch });
+      if (prior?.owner === 'mine' || prior?.owner === 'other') publish();
+    }
+    return owner;
+  }
+
+  async function verifyLocalOnlyInstallOwner(actor: CompanionRuntimeActor, api: CompanionApi): Promise<void> {
+    const owner = await readInstallOwner(actor, api);
+    if (owner === 'other' || owner === 'handed') throw homeConflict(actor.homeDeviceId);
   }
 
   function checkInstall(actor: CompanionRuntimeActor) {
@@ -698,9 +786,19 @@ export function startCompanionCloud(input: {
     const prior = installs.get(actor.externalId);
     const known = prior?.actorId === actor.id ? prior : undefined;
     if (known && Date.now() - known.checkedAt < INSTALL_RECHECK_MS) return;
-    const checking = { actorId: actor.id, owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
+    const epoch = nextInstallEpoch(actor.externalId);
+    const checking = {
+      actorId: actor.id,
+      owner: known?.owner ?? 'pending' as const,
+      checkedAt: Date.now(),
+      ...(known?.settledEpoch !== undefined ? { settledEpoch: known.settledEpoch } : {}),
+    };
     installs.set(actor.externalId, checking);
-    const promise = claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
+    const promise = claimInstall(actor, 'check', backgroundIdentityApi, epoch).then(owner => {
+      if (!currentInstallEpoch(actor.externalId, epoch)) {
+        if (installs.get(actor.externalId) === checking) installs.delete(actor.externalId);
+        return;
+      }
       if (owner === 'handed' && input.host.materializer) scheduleAuto(actor);
       if (owner !== known?.owner) {
         publish();
@@ -716,7 +814,7 @@ export function startCompanionCloud(input: {
         if (deferred && known) installs.set(actor.externalId, known);
         else installs.delete(actor.externalId);
       }
-      if (deferred) return;
+      if (deferred || !currentInstallEpoch(actor.externalId, epoch)) return;
       input.log?.warn('Companion installation check will retry', { actorId: actor.id, code: errorCode(error) });
     }).finally(() => {
       if (installChecks.get(actor.externalId)?.promise === promise) installChecks.delete(actor.externalId);
@@ -996,15 +1094,27 @@ export function startCompanionCloud(input: {
 
   const settling = new Map<string, Promise<void>>();
 
-  async function restoreSyncAfterHomeConflict(botId: string, actorId: string) {
+  async function restoreSyncAfterHomeConflict(
+    botId: string,
+    actorId: string,
+    previous?: CompanionCloudSyncSetting,
+    previousCleared = false,
+  ) {
     const write = input.host.writeCloudSync;
     const sync = input.cloudSync;
     if (!write || !sync) return;
-    const { since } = syncOf(botId);
-    await write(botId, true, since, fence.assertCurrent);
-    sync.set(botId, { off: false, ...(since !== undefined ? { since } : {}) });
+    const current = syncOf(botId);
+    const target: CompanionCloudSyncSetting = previous ?? { off: false, ...(current.since !== undefined ? { since: current.since } : {}) };
+    if (current.off !== target.off || current.since !== target.since) {
+      await write(botId, !target.off, target.since, fence.assertCurrent);
+      sync.set(botId, { off: target.off, ...(target.since !== undefined ? { since: target.since } : {}) });
+    }
     if (state.bot(botId)?.actorId === actorId) {
-      state.update(botId, actorId, entry => { delete entry.cloudClear; delete entry.cloudCleared; });
+      state.update(botId, actorId, entry => {
+        delete entry.cloudClear;
+        if (previous && previousCleared) entry.cloudCleared = true;
+        else delete entry.cloudCleared;
+      });
     }
     publish();
   }
@@ -1013,6 +1123,14 @@ export function startCompanionCloud(input: {
     const running = settling.get(botId);
     if (running) return running;
     const retryKey = `cloud-sync:${botId}`;
+    const disableRetryKey = `cloud-sync-disable:${botId}`;
+    const noteDisableRetry = (error: unknown) => {
+      if (input.backgroundIdentity?.isDeferred(error)) return;
+      const status = (error as { status?: unknown })?.status;
+      if (status !== 429 && status !== 401 && status !== 409) {
+        autoRetryAt.set(disableRetryKey, Date.now() + AUTO_RETRY_MS);
+      }
+    };
     const task = (async () => {
       const api = mode === 'background' ? backgroundIdentityApi : input.api;
       const self = input.selfDeviceId;
@@ -1021,7 +1139,7 @@ export function startCompanionCloud(input: {
       let clear = clearFor(actor);
       if (!localOnly(botId) && (!clear || actor.homeDeviceId !== self)) return;
       if ((actor.homeDeviceId != null && actor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other') {
-        throw Object.assign(new Error('HOME_DEVICE_CONFLICT'), { status: 409, details: { homeDeviceId: actor.homeDeviceId } });
+        throw homeConflict(actor.homeDeviceId);
       }
       const patch = async (disabled: boolean, request = api) => {
         fence.assertCurrent();
@@ -1039,14 +1157,41 @@ export function startCompanionCloud(input: {
         actor.homeDeviceId = self;
       };
       const finishDisable = async (request: CompanionApi) => {
-        await patch(true, request);
+        try {
+          await patch(true, request);
+        } catch (error) {
+          noteDisableRetry(error);
+          throw error;
+        }
+        autoRetryAt.delete(disableRetryKey);
         state.update(botId, actor.id, entry => {
           if (entry.cloudClear) delete entry.cloudClear.disablePending;
         });
         publish();
       };
+      let ownershipVerified = false;
+      const ensureInstallOwner = async (request: CompanionApi): Promise<boolean> => {
+        if (ownershipVerified) return true;
+        try {
+          await verifyLocalOnlyInstallOwner(actor, request);
+        } catch (error) {
+          if (mode === 'background' && input.backgroundIdentity?.isDeferred(error)) return false;
+          throw error;
+        }
+        ownershipVerified = true;
+        return true;
+      };
       if (clear?.disablePending) {
-        await finishDisable(mode === 'background' ? input.backgroundMirror?.api ?? api : api);
+        if (mode === 'background' && Date.now() < (autoRetryAt.get(disableRetryKey) ?? 0)) return;
+        const request = mode === 'background' ? input.backgroundMirror?.api ?? api : api;
+        try {
+          if (!await ensureInstallOwner(request)) return;
+          await finishDisable(request);
+        } catch (error) {
+          if (mode === 'background' && input.backgroundIdentity?.isDeferred(error)) return;
+          noteDisableRetry(error);
+          throw error;
+        }
         return;
       }
       if (mode === 'background' && Date.now() < (autoRetryAt.get(retryKey) ?? 0)) return;
@@ -1057,8 +1202,14 @@ export function startCompanionCloud(input: {
             throw error;
           }
         }
+        if (!await ensureInstallOwner(api)) return;
         state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'values', disablePending: true }; });
-        await patch(false);
+        try {
+          await patch(false);
+        } catch (error) {
+          noteDisableRetry(error);
+          throw error;
+        }
         try {
           await mirror.ensureRoom(botId, actor.id, actor.name, fence.assertCurrent, api);
           await clearCompanionValues({ api, state, ...(store ? { store } : {}), botId, actorId: actor.id, keep: new Set([COMPANION_INSTALL_KEY]) });
@@ -1069,13 +1220,26 @@ export function startCompanionCloud(input: {
         clear = clearFor(actor);
       }
       if (!actor.disabled) {
+        if (!await ensureInstallOwner(api)) return;
         await patch(true);
         input.log?.info?.('Companion cloud sync is off; its cloud identity is disabled', { actorId: actor.id });
         publish();
       }
-      if (clear?.stage === 'room' && mode === 'foreground') roomClears.kick(botId, 0);
+      if (clear?.stage === 'room' && mode === 'foreground') {
+        await ensureInstallOwner(api);
+        roomClears.kick(botId, 0);
+      }
       autoRetryAt.delete(retryKey);
+      autoRetryAt.delete(disableRetryKey);
     })().catch(error => {
+      if (mode === 'background' && live() && chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) {
+        autoRetryAt.delete(disableRetryKey);
+        const currentActor = cloudActor(botId);
+        if (currentActor && clearFor(currentActor)) {
+          state.update(botId, currentActor.id, entry => { delete entry.cloudClear; });
+          publish();
+        }
+      }
       autoRetryAt.set(retryKey, Date.now() + AUTO_RETRY_MS);
       throw error;
     }).finally(() => { settling.delete(botId); });
@@ -1091,13 +1255,27 @@ export function startCompanionCloud(input: {
       if (!entry?.cloudClear || entry.cloudClear.stage !== 'room' || entry.cloudClear.disablePending) continue;
       const actor = cloudActor(botId);
       if (!actor?.disabled || actor.id !== entry.actorId || actor.homeDeviceId !== input.selfDeviceId) continue;
+      if (state.isDemoted(botId) || installOwner(botId) === 'other') {
+        state.update(botId, entry.actorId, next => { delete next.cloudClear; });
+        publish();
+        continue;
+      }
       if (entry.roomId) {
         try {
           input.backgroundMirror?.check();
           const api = input.backgroundMirror?.api ?? input.api;
+          const identityApi = input.backgroundMirror?.api ?? backgroundIdentityApi;
+          await verifyLocalOnlyInstallOwner(actor, identityApi);
           if (!await clearCompanionRoom({ api, state, botId, actorId: entry.actorId, roomId: entry.roomId })) continue;
         } catch (error) {
-          if (input.backgroundIdentity?.isDeferred(error) || (error as { status?: unknown })?.status === 429) return;
+          if (chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) {
+            if (live()) {
+              state.update(botId, entry.actorId, next => { delete next.cloudClear; });
+              publish();
+            }
+            continue;
+          }
+          if (!live() || input.backgroundIdentity?.isDeferred(error) || (error as { status?: unknown })?.status === 429) return;
           input.log?.warn('Companion cloud conversation clear will retry', { actorId: entry.actorId, code: errorCode(error) });
           continue;
         }
@@ -1132,7 +1310,9 @@ export function startCompanionCloud(input: {
               await settleLocalOnly(botId, 'background');
             }
           } catch (error) {
-            input.log?.warn('Companion cloud sync switch-off will retry', { actorId: actor.id, code: errorCode(error) });
+            if (!chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) {
+              input.log?.warn('Companion cloud sync switch-off will retry', { actorId: actor.id, code: errorCode(error) });
+            }
           }
           if (!live()) return;
           if (localOnly(botId) || clearingHere) continue;
@@ -1635,19 +1815,21 @@ export function startCompanionCloud(input: {
       if (!enabled) {
         switchingSync.add(botId);
         try {
+          await settling.get(botId)?.catch(() => undefined);
           await input.drainActorRegistration?.();
           await mirrors.exclusive(() => uploads.exclusive(async () => undefined));
           fence.assertCurrent();
           const currentActor = cloudActor(botId);
           if ((currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other')
             return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
-          const before = syncOf(botId);
+          const before = { ...syncOf(botId) };
           if (!before.off) {
             await write(botId, false, Date.now(), fence.assertCurrent);
             sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
             publish();
           }
           const entry = state.bot(botId);
+          const previousCleared = Boolean(currentActor && entry?.actorId === currentActor.id && entry.cloudCleared);
           if (options.clearCloud && currentActor && (entry?.actorId !== currentActor.id || !entry.cloudClear)) {
             state.update(botId, currentActor.id, entry => { entry.cloudClear = { stage: 'values' }; delete entry.cloudCleared; });
             publish();
@@ -1656,7 +1838,7 @@ export function startCompanionCloud(input: {
             await settleLocalOnly(botId, 'foreground');
           } catch (error) {
             if (currentActor && chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) {
-              await restoreSyncAfterHomeConflict(botId, currentActor.id);
+              await restoreSyncAfterHomeConflict(botId, currentActor.id, before, previousCleared);
               void refreshForeground?.().catch(() => undefined);
               return homeActionFailure('cloudSync', botId, error);
             }
@@ -1678,11 +1860,18 @@ export function startCompanionCloud(input: {
         await input.drainActorRegistration?.();
         fence.assertCurrent();
         const currentActor = cloudActor(botId);
-        if (currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self)
-          return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor.homeDeviceId };
+        if ((currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other')
+          return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
         if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
+        if (currentActor) await verifyLocalOnlyInstallOwner(currentActor, input.api);
         if (currentActor?.disabled) {
-          await input.api(`/actors/${currentActor.id}`, 'PATCH', { disabled: false, expectedHomeDeviceId: currentActor.homeDeviceId ?? null });
+          try {
+            await input.api(`/actors/${currentActor.id}`, 'PATCH', { disabled: false, expectedHomeDeviceId: currentActor.homeDeviceId ?? null });
+          } catch (error) {
+            const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
+            if (conflict) currentActor.homeDeviceId = typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null;
+            throw error;
+          }
           fence.assertCurrent();
           currentActor.disabled = false;
           currentActor.deleteDisposition = null;
@@ -1695,6 +1884,7 @@ export function startCompanionCloud(input: {
         await input.drainActorRegistration?.();
         fence.assertCurrent();
       } catch (error) {
+        if (chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) void refreshForeground?.().catch(() => undefined);
         return homeActionFailure('cloudSync', botId, error);
       } finally {
         switchingSync.delete(botId);

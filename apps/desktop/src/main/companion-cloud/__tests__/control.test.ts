@@ -2054,6 +2054,73 @@ describe('installation guard', () => {
       && JSON.stringify((call.data as { value: unknown }).value) === JSON.stringify({ installationId: 'install-a', deviceId: 'desk' }))).toBe(true);
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
   });
+
+  it('aborts repairOwnProfile when its installation check is superseded by a background recheck after takeover', async () => {
+    vi.useFakeTimers();
+    const repairRead = Promise.withResolvers<unknown>();
+    const recheckRead = Promise.withResolvers<unknown>();
+    const brokenProfile = { ...MIA, soul: 'x'.repeat(12001) };
+    let installReads = 0;
+    const t = setup({
+      home: 'desk',
+      installationId: 'install-a',
+      handler: (route, method, data, actorId) => {
+        if (route === '/preferences' && method === 'GET') {
+          if (actorId === 'actor-1') {
+            installReads += 1;
+            if (installReads === 1) {
+              return [
+                { key: 'companion.profile.v1', revision: 1, value: brokenProfile },
+                { key: 'companion.install.v1', revision: 1, value: { installationId: 'install-a', deviceId: 'desk' } },
+              ];
+            }
+            if (installReads === 2 || installReads === 3) {
+              return [{ key: 'companion.profile.v1', revision: 1, value: brokenProfile }];
+            }
+            if (installReads === 4) return repairRead.promise;
+            if (installReads === 5) return recheckRead.promise;
+          }
+          return [
+            { key: 'companion.profile.v1', revision: 1, value: brokenProfile },
+            { key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } },
+          ];
+        }
+        if (route === '/preferences' && method === 'POST') return { revision: ((data as { expectedRevision?: number }).expectedRevision ?? 0) + 1 };
+        return {};
+      },
+    });
+    t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+    const repairWrite = vi.fn(async () => undefined);
+    Object.assign(t.host, { repairProfileSources: repairWrite });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+    if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+    const saving = t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'corrected' },
+    });
+    await vi.waitFor(() => expect(installReads).toBe(4));
+
+    vi.setSystemTime(Date.now() + 121_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(installReads).toBe(5);
+
+    repairRead.resolve([{ key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } }]);
+    expect(await saving).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+    expect(repairWrite).not.toHaveBeenCalled();
+
+    recheckRead.resolve([{ key: 'companion.install.v1', revision: 2, value: { installationId: 'install-b', deviceId: 'desk' } }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
 });
 
 describe('flushing copies of Cindy', () => {
