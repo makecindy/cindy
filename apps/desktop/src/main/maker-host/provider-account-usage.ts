@@ -402,38 +402,18 @@ function internUsageIdentity(identities: Map<string, string>, value: string): st
   return id;
 }
 
-const credentialFingerprints = new Map<string, string>();
-
 function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
   const key = `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}`;
   if (key !== cacheOwnerStampKey) {
     cacheOwnerStampKey = key;
     cache.clear();
-    credentialFingerprints.clear();
   }
 }
 
 const CREDENTIAL_FINGERPRINT_SALT = 'cindy.provider-usage.persisted-key.v1';
 
-function credentialFingerprint(key: string): string {
-  const memoKey = createHmac('sha256', quotaRefSecret).update(key).digest('hex');
-  const cached = credentialFingerprints.get(memoKey);
-  if (cached !== undefined) {
-    credentialFingerprints.delete(memoKey);
-    credentialFingerprints.set(memoKey, cached);
-    return cached;
-  }
-  const fingerprint = scryptSync(key, CREDENTIAL_FINGERPRINT_SALT, 16, { N: 1024, r: 8, p: 1 }).toString('hex');
-  credentialFingerprints.set(memoKey, fingerprint);
-  if (credentialFingerprints.size > MAX_CACHE_ENTRIES) {
-    const oldest = credentialFingerprints.keys().next().value;
-    if (oldest !== undefined) credentialFingerprints.delete(oldest);
-  }
-  return fingerprint;
-}
-
 function persistedProviderUsageKey(resolution: ProviderAccountUsageResolution): string {
-  const credentialHash = credentialFingerprint(resolution.key);
+  const credentialHash = scryptSync(resolution.key, CREDENTIAL_FINGERPRINT_SALT, 16, { N: 1024, r: 8, p: 1 }).toString('hex');
   return usagePersistenceKey('provider-usage', [resolution.integrationId, resolution.endpoint, credentialHash]);
 }
 
@@ -1020,11 +1000,10 @@ async function readResolvedAccountUsage(
   shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
   const now = accountUsageNow();
-  const persistKey = persistedProviderUsageKey(resolution);
   let record = cache.get(cacheKey);
   if (!record && canReadPersistedUsageSnapshots()) {
     const expectedKind = INTEGRATIONS[resolution.integrationId].kind;
-    const persisted = await readPersistedUsageSnapshot<ProviderAccountUsageSnapshot>(persistKey, {
+    const persisted = await readPersistedUsageSnapshot<ProviderAccountUsageSnapshot>(persistedProviderUsageKey(resolution), {
       now: accountUsageNow,
       validate: (value) => (isPersistedProviderUsageSnapshot(value, expectedKind) ? value : null),
     });
@@ -1123,7 +1102,7 @@ async function readResolvedAccountUsage(
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
-    void writePersistedUsageSnapshot(persistKey, snapshot, { isCurrent: current, now: accountUsageNow });
+    void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), snapshot, { isCurrent: current, now: accountUsageNow });
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
@@ -1140,7 +1119,7 @@ async function readResolvedAccountUsage(
         retryAt: newestDeepSeekOutcome ? latest?.retryAt ?? 0 : 0,
         ...(newestDeepSeekOutcome ? { deepSeekOrder } : {}),
       });
-      void writePersistedUsageSnapshot(persistKey, null, { isCurrent: current, now: accountUsageNow });
+      void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), null, { isCurrent: current, now: accountUsageNow });
       return { status: 'unavailable', error: code };
     }
     log.warn(
@@ -1191,7 +1170,6 @@ async function readResolvedAccountUsage(
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
   cacheOwnerStampKey = '';
-  credentialFingerprints.clear();
   usageIdentities.clear();
   codingBindingIdentities.clear();
   providerActivitySeq.clear();
