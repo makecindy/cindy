@@ -148,21 +148,23 @@ export const ComposerNativeInput = forwardRef<
     },
     applyDocumentAndSetSelectionToEnd(document) {
       rememberedSelection.current = null;
+      const recovering = keyboardRecoveryRef.current.recoverIfNeeded();
       void native.current?.setDocument(
         payload(document),
         nativeComposerNodes(document).reduce(
           (n, x) => n + (x.node.type === "text" ? x.node.text.length : 1),
           0,
         ),
-        true,
+        !recovering,
       );
     },
     applyDocumentAndFocusSelection(document, offset) {
       rememberedSelection.current = null;
+      const recovering = keyboardRecoveryRef.current.recoverIfNeeded();
       void native.current?.setDocument(
         payload(document),
         composerOffsetToNative(document, offset),
-        true,
+        !recovering,
       );
     },
     applyDocumentAndSetSelection(document, offset) {
