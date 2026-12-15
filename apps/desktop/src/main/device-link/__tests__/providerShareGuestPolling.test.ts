@@ -1,3 +1,4 @@
+import { remoteSendFailureOf } from '../../remote-agent/sendDiagnostics';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -191,7 +192,9 @@ describe('received share credential consent at remote startup', () => {
     await guest.refreshReceivedShares('offline-list');
 
     expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
-    await expect(guest.resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('shared provider service is unavailable');
+    const resolution = guest.resolveRemoteAgentTargetWhenReady(target);
+    await expect(resolution).rejects.toThrow('shared provider service is unavailable');
+    await expect(resolution.catch(remoteSendFailureOf)).resolves.toEqual({ hop: 'local-to-host', stage: 'share-directory' });
     expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason: 'share-not-found' }]]);
   });
 
@@ -216,6 +219,86 @@ afterEach(() => {
 });
 
 describe('provider share guest polling (characterization of the received-list poller)', () => {
+  it('keeps the healthy poll cadence across resume and connectivity signals', async () => {
+    state.listed = [[share('m1')]];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await settle();
+    const isOnline = () => true;
+    guest.wakeReceivedShareRefresh(isOnline);
+    await vi.advanceTimersByTimeAsync(30_000);
+    guest.wakeReceivedShareRefresh(isOnline);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(state.listCalls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.listCalls).toHaveLength(2);
+  });
+
+  it('waits offline, backs off during WiFi and VPN recovery, and publishes the restored share', async () => {
+    const row = { ...share('m1'), hostOnline: false };
+    let online = false;
+    const isOnline = () => online;
+    const changed = vi.fn();
+    guest.wakeReceivedShareRefresh(isOnline);
+    state.listed = [[row], failure(), failure(), failure(), failure(), [row]];
+    guest.startProviderShareGuest({ changed, settled: vi.fn() });
+    await settle();
+    guest.wakeReceivedShareRefresh(isOnline);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.listCalls).toHaveLength(1);
+
+    online = true;
+    guest.wakeReceivedShareRefresh(isOnline);
+    await settle();
+    expect(() => guest.resolveRemoteAgentTarget('share:share-1')).toThrow();
+    for (const delay of [5_000, 10_000, 20_000, 30_000]) {
+      const count = state.listCalls.length;
+      guest.wakeReceivedShareRefresh(isOnline);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(state.listCalls).toHaveLength(count);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.listCalls).toHaveLength(count + 1);
+    }
+    expect(changed).toHaveBeenLastCalledWith([row], true);
+    expect(guest.findReceivedShareForExecution(row.shareId)?.hostOnline).toBe(false);
+    expect(guest.resolveRemoteAgentTarget('share:share-1')).toBe(providerShareHostPeer('share-1', 'owner-mac'));
+  });
+
+  it('returns to the normal backoff when the three-minute recovery window runs out', async () => {
+    state.listed = [failure()];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await settle();
+    guest.wakeReceivedShareRefresh(() => true);
+    await settle();
+    for (const delay of [5_000, 10_000, 20_000, 30_000, 30_000, 30_000, 30_000, 60_000]) {
+      const count = state.listCalls.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(state.listCalls).toHaveLength(count);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.listCalls).toHaveLength(count + 1);
+    }
+  });
+
+  it('coalesces concurrent recovery signals with a directory read and honors Retry-After', async () => {
+    const row = share('m1');
+    const isOnline = () => true;
+    const response = Promise.withResolvers<ProviderShareReceived[]>();
+    state.listed = [[row]];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await settle();
+    vi.mocked(api.listReceived).mockImplementationOnce(() => response.promise);
+    const inFlight = guest.refreshReceivedShares('directory-read');
+    guest.wakeReceivedShareRefresh(isOnline);
+    guest.wakeReceivedShareRefresh(isOnline);
+    expect(api.listReceived).toHaveBeenCalledTimes(2);
+    response.reject(Object.assign(new Error('rate limited'), { status: 429, retryAt: Date.now() + 45_000 }));
+    await inFlight;
+    guest.wakeReceivedShareRefresh(isOnline);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(api.listReceived).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.listReceived).toHaveBeenCalledTimes(3);
+  });
+
   it('polls idle every 5 min, every 60 s with shares, doubles failure backoff to 60 s and honours retryAfterMs', async () => {
     const cadence = share('m1', 'share-cadence');
     state.listed = [[], [cadence], failure(), failure(), failure(), failure(), failure(), failure(),

@@ -100,7 +100,11 @@
     "removeTitle": "Hapus judul",
     "managersOnlyTopicNotice": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk membalas.",
     "newTopic": "Topik baru",
-    "closeNewTopic": "Tutup kolom topik"
+    "closeNewTopic": "Tutup kolom topik",
+    "slowmodeActive": "Mode lambat: 1 pesan setiap {{duration}}",
+    "slowmodeTopicActive": "Mode lambat: 1 topik baru setiap {{duration}}",
+    "slowmodeCooldown": "Mode lambat · tunggu {{duration}} untuk mengirim",
+    "slowmodeTopicCooldown": "Mode lambat · tunggu {{duration}} untuk membuat topik"
   },
   "timeline": {
     "newMessages_one": "{{count}} pesan baru",
@@ -389,7 +393,18 @@
     "topicPostPermission": "Siapa yang dapat membuat topik baru",
     "topicPostPermissionAll": "Semua anggota",
     "topicPostPermissionManagers": "Hanya pemilik grup dan admin",
-    "replyModeTopicAllNote": "Di Mode Topik, balas otomatis hanya berlaku untuk topik baru di beranda grup. Balasan di dalam topik tetap memerlukan @mention atau kutipan."
+    "replyModeTopicAllNote": "Di Mode Topik, balas otomatis hanya berlaku untuk topik baru di beranda grup. Balasan di dalam topik tetap memerlukan @mention atau kutipan.",
+    "slowmodeSection": "Mode lambat",
+    "slowmodeOff": "Nonaktif",
+    "slowmodeSeconds": "{{count}} dtk",
+    "slowmodeMinutes": "{{count}} mnt",
+    "slowmodeHours": "{{count}} jam",
+    "messageSlowmode": "Jeda pesan",
+    "messageSlowmodeHint": "Jeda minimum antar pesan untuk anggota. Pemilik grup, admin, dan rekan dikecualikan.",
+    "topicPostSlowmode": "Jeda topik baru",
+    "topicPostSlowmodeHint": "Jeda minimum untuk topik baru dan balasan. Pemilik grup, admin, dan rekan dikecualikan.",
+    "topicReplySlowmode": "Jeda balasan topik",
+    "topicReplySlowmodeHint": "Jeda minimum antar balasan di dalam topik. Pemilik grup, admin, dan rekan dikecualikan."
   },
   "errors": {
     "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -423,7 +438,10 @@
     "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
     "threadShareForbidden": "Berbagi balasan ke beranda grup tidak tersedia di Mode Topik.",
     "topicRootDeleted": "Topik ini telah dihapus dan tidak menerima balasan lagi.",
-    "messageDeleteForbidden": "Kamu tidak memiliki izin untuk menghapus pesan ini."
+    "messageDeleteForbidden": "Kamu tidak memiliki izin untuk menghapus pesan ini.",
+    "slowmodeLimited": "Mode lambat aktif. Tunggu hingga jeda selesai sebelum mengirim lagi.",
+    "topicLocked": "Topik ini dikunci dan tidak lagi menerima balasan.",
+    "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka kunci topik."
   },
   "followUp": {
     "next": "Pembagian kerja · Langkah berikutnya",
@@ -554,7 +572,14 @@
     "deleteMessageBody": "Pesan ini akan dihapus permanen untuk semua anggota grup.",
     "deleteTopicTitle": "Hapus topik ini?",
     "deleteTopicMessage": "Topik asli akan dihapus permanen. Balasan yang ada tetap bersifat hanya baca.",
-    "deleteMessageConfirm": "Hapus"
+    "deleteMessageConfirm": "Hapus",
+    "lockTopic": "Kunci topik",
+    "unlockTopic": "Buka kunci topik",
+    "lockTopicFailed": "Tidak dapat memperbarui status kunci topik.",
+    "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
+    "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
+    "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
+    "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar"
   },
   "mask": {
     "toolAccess": "Izin tool",
@@ -820,6 +845,8 @@
   "topicCard": {
     "replyTopic": "Balas topik",
     "expand": "Luaskan",
-    "collapse": "Ciutkan"
+    "collapse": "Ciutkan",
+    "lockedBadge": "Dikunci",
+    "viewTopic": "Lihat topik"
   }
 }

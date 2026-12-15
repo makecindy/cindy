@@ -1,6 +1,7 @@
+import type { MobilePluginPublishRequest } from '@cindy/device-link';
 import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
-import { clearIssueConfirmDraft } from './interactionDraftStore';
+import { clearIssueConfirmDraft, clearPluginPublishDraft } from './interactionDraftStore';
 import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
@@ -66,6 +67,8 @@ import { useAskCardVoice } from '@/session/useAskCardVoice';
 import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
+
+export const AskSheetHeaderWrapContext = createContext<((node: ReactNode) => ReactNode) | null>(null);
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
   answerKey,
@@ -126,6 +129,10 @@ const PLAN_PREVIEW_LINE_HEIGHT = 20;
 
 const EMPTY_COLLAPSED_REQUEST_IDS: readonly string[] = [];
 
+const PluginPublishConfirmCard = lazy(async () => ({
+  default: (await import('./PluginPublishConfirmCard')).PluginPublishConfirmCard,
+}));
+
 const PhoneDiagnosticCard = lazy(async () => ({
   default: (await import('./PhoneDiagnosticCard')).PhoneDiagnosticCard,
 }));
@@ -140,6 +147,7 @@ const LOCALIZED_INTERACTION_KINDS = new Set([
   'plugin_setup',
   'input_handoff',
   'phone_diagnostics',
+  'plugin_publish_confirm',
 ]);
 
 function localizedInteractionKindKey(kind: string): string {
@@ -378,6 +386,7 @@ function InteractionPanelContent({
   );
   const toggleCollapsed = () => {
     if (!activeRequestIdForPresentation) return;
+    Keyboard.dismiss();
     collapse?.onToggle(activeRequestIdForPresentation);
   };
   const { accessibilityLabel: collapsedBarLabel, summaryText } = buildCollapsedPendingInteractionPresentation({
@@ -395,7 +404,11 @@ function InteractionPanelContent({
           testID="interaction.panel.collapsedBar"
         >
           <View style={styles.collapsedInteractionText}>
-            <Text style={styles.collapsedInteractionLabel}>{activeQueuePresentation.title}</Text>
+            <Text style={styles.collapsedInteractionLabel}>
+              {summaryText && kind === 'ask_user_question'
+                ? (activeQueuePresentation.active?.label ?? activeQueuePresentation.title)
+                : activeQueuePresentation.title}
+            </Text>
             {summaryText ? (
               <Text numberOfLines={1} style={styles.collapsedInteractionTitle}>{summaryText}</Text>
             ) : null}
@@ -525,6 +538,7 @@ function PendingTaskHeader({
 }) {
   const styles = useInteractionStyles();
   const companion = useContext(CompanionInteractionContext);
+  const wrapHeader = useContext(AskSheetHeaderWrapContext);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const activeIndex = Math.max(0, presentation.items.findIndex((item) => item.active));
@@ -542,57 +556,61 @@ function PendingTaskHeader({
     return map;
   }, [interactions]);
   if (companion && presentation.totalCount <= 1 && !onCollapse) return null;
+  const headerRow = (
+    <View
+      collapsable={false}
+      style={[
+        styles.taskHeader,
+        {
+          gap: touchLayout.taskHeaderGap,
+          minHeight: touchLayout.taskHeaderMinHeight,
+        },
+      ]}
+    >
+      <View style={styles.taskHeaderText}>
+        {!companion && <Text style={styles.taskEyebrow}>{t('interaction.panel.pendingRequests')}</Text>}
+        {!companion && <Text numberOfLines={1} style={styles.taskTitle}>{presentation.title}</Text>}
+      </View>
+      {presentation.totalCount > 1 ? (
+        <InteractionTouchButton
+          accessibilityLabel={nextItem ? t('interaction.panel.queueSwitchTo', { position: nextItem.positionLabel, label: nextItem.label }) : t('interaction.panel.queueSwitchGeneric')}
+          disabled={!nextItem?.requestId}
+          onPress={() => onSelectRequest(nextItem?.requestId ?? null)}
+          style={[styles.taskCountPill, { minHeight: touchLayout.taskCountPillMinHeight }]}
+          testID="interaction.queuePreview.next"
+        >
+          <Text style={styles.taskCountText}>
+            ‹ {activeIndex + 1}/{presentation.totalCount} ›
+          </Text>
+        </InteractionTouchButton>
+      ) : null}
+      {onCloseAllAsync && presentation.totalCount <= 1 ? (
+        <InteractionTouchButton
+          accessibilityLabel={t('interaction.panel.closeAllAsync')}
+          disabled={closingAllAsync}
+          onPress={onCloseAllAsync}
+          style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
+          testID="interaction.queueOverview.closeAll"
+        >
+          <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
+        </InteractionTouchButton>
+      ) : null}
+      {onCollapse ? (
+        <InteractionTouchButton
+          accessibilityLabel={t('interaction.panel.collapsePendingCard')}
+          onPress={onCollapse}
+          style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
+          testID="interaction.panel.collapseButton"
+        >
+          <Minus color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+          <Text style={styles.taskCollapseText}>{t('interaction.panel.collapse')}</Text>
+        </InteractionTouchButton>
+      ) : null}
+    </View>
+  );
   return (
     <View style={styles.taskHeaderWrap} testID="interaction.panelHeader">
-      <View
-        style={[
-          styles.taskHeader,
-          {
-            gap: touchLayout.taskHeaderGap,
-            minHeight: touchLayout.taskHeaderMinHeight,
-          },
-        ]}
-      >
-        <View style={styles.taskHeaderText}>
-          {!companion && <Text style={styles.taskEyebrow}>{t('interaction.panel.pendingRequests')}</Text>}
-          {!companion && <Text numberOfLines={1} style={styles.taskTitle}>{presentation.title}</Text>}
-        </View>
-        {presentation.totalCount > 1 ? (
-          <InteractionTouchButton
-            accessibilityLabel={nextItem ? t('interaction.panel.queueSwitchTo', { position: nextItem.positionLabel, label: nextItem.label }) : t('interaction.panel.queueSwitchGeneric')}
-            disabled={!nextItem?.requestId}
-            onPress={() => onSelectRequest(nextItem?.requestId ?? null)}
-            style={[styles.taskCountPill, { minHeight: touchLayout.taskCountPillMinHeight }]}
-            testID="interaction.queuePreview.next"
-          >
-            <Text style={styles.taskCountText}>
-              ‹ {activeIndex + 1}/{presentation.totalCount} ›
-            </Text>
-          </InteractionTouchButton>
-        ) : null}
-        {onCloseAllAsync && presentation.totalCount <= 1 ? (
-          <InteractionTouchButton
-            accessibilityLabel={t('interaction.panel.closeAllAsync')}
-            disabled={closingAllAsync}
-            onPress={onCloseAllAsync}
-            style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
-            testID="interaction.queueOverview.closeAll"
-          >
-            <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
-          </InteractionTouchButton>
-        ) : null}
-        {onCollapse ? (
-          <InteractionTouchButton
-            accessibilityLabel={t('interaction.panel.collapsePendingCard')}
-            onPress={onCollapse}
-            style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
-            testID="interaction.panel.collapseButton"
-          >
-            <Minus color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-            <Text style={styles.taskCollapseText}>{t('interaction.panel.collapse')}</Text>
-          </InteractionTouchButton>
-        ) : null}
-      </View>
+      {wrapHeader ? wrapHeader(headerRow) : headerRow}
       {presentation.totalCount > 1 ? (
         <View style={styles.queueOverviewBar}>
           <ScrollView
@@ -754,6 +772,7 @@ function InteractionItem({
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
+      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
@@ -852,6 +871,10 @@ function InteractionItem({
         touchLayout={touchLayout}
       />
     );
+  }
+  if (kind === 'plugin_publish_confirm' && deviceId && !isScopedPeer(deviceId)) {
+    return <Suspense fallback={<ActivityIndicator />}><PluginPublishConfirmCard key={requestId} sessionId={sessionId} request={item.request as unknown as MobilePluginPublishRequest}
+      busy={busy} onDecision={decision => void submitDecision({ ...decision, sessionId }, { optimisticDismiss: false })} /></Suspense>;
   }
   if (kind === 'phone_diagnostics' && deviceId && !isScopedPeer(deviceId)) {
     return <Suspense fallback={<ActivityIndicator />}>
@@ -1698,6 +1721,7 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    Keyboard.dismiss();
     playHaptic('selection');
     onStartAnswer();
     if (!isMulti) {

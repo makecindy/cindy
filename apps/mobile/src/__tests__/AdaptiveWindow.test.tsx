@@ -41,7 +41,10 @@ beforeEach(() => {
   host = document.createElement('div');
   root = createRoot(host);
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => {
+  act(() => root.unmount());
+  vi.unstubAllEnvs();
+});
 
 it('keeps responsive fallback until a native snapshot arrives and clears the fold when flat', () => {
   render();
@@ -53,6 +56,47 @@ it('keeps responsive fallback until a native snapshot arrives and clears the fol
   expect(latest.insets).toEqual(fixture.insets);
   emit({ ...fixture.size, regions: [], reservedRegionsSupported: true });
   expect(latest.regions).toEqual([]);
+});
+
+it.each([
+  ['android', 659.9, 480, 0],
+  ['android', 660, 479.9, 0],
+  ['android', 660, 480, 260],
+  ['android', 699.9, 650, 299],
+  ['android', 700, 650, 300],
+  ['android', 700.9, 650, 300],
+  ['android', 701.9, 650, 301],
+  ['android', 759.9, 650, 359],
+  ['ios', 660, 650, 0],
+  ['ios', 759.9, 650, 0],
+  ['ios', 760, 480, 360],
+])('uses the safe %s viewport at %d × %d', (platform, width, height, sidebar) => {
+  vi.stubEnv('EXPO_OS', platform);
+  Object.assign(Platform, { OS: platform });
+  fixture.insets = { left: 17, right: 23, top: 24, bottom: 24 };
+  fixture.size = { width: width + 40, height: height + 48 };
+  render();
+  const layout = sessionPaneLayout(latest, 420);
+  expect(layout.sidebarWidth).toBe(sidebar);
+  expect(layout.persistent).toBe(sidebar > 0);
+  expect(layout.detail.x).toBe(17 + sidebar);
+  expect(layout.detail.width).toBeCloseTo(width - sidebar);
+  if (sidebar) expect(layout.detail.width).toBeGreaterThanOrEqual(400);
+  if (sidebar <= 300) expect(layout.resizeBounds).toBeNull();
+  else expect(layout.resizeBounds).toEqual({ min: 300, max: sidebar });
+});
+
+it('keeps a separating fold fixed and falls back to ordinary panes on a flat Android screen', () => {
+  vi.stubEnv('EXPO_OS', 'android');
+  render();
+  emit({ ...fixture.size, regions: [{ kind: 'division', x: 340, y: 0, width: 12, height: 900 }] });
+  expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 340, sidebarGap: 12, resizeBounds: null });
+  emit({ ...fixture.size, regions: [] });
+  expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 300, sidebarGap: 0, resizeBounds: null });
+  expect(sessionPaneLayout({ ...latest, regularWidth: false }).persistent).toBe(false);
+  fixture.size = { width: 390, height: 800 };
+  render();
+  expect(sessionPaneLayout(latest).persistent).toBe(false);
 });
 
 it('drops stale bounds during window resize and accepts the next local-dp snapshot', () => {

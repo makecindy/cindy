@@ -125,6 +125,8 @@ export function botRemoteCollectionItemFromSource(
       lastReplyAt: source.lastReplyAt ?? 0,
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
+      pinned: Boolean(source.pinnedAt),
+      ...(source.pinnedAt ? { pinnedAt: source.pinnedAt } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
@@ -167,7 +169,7 @@ export function visibleBotRemoteResourceSources(
     .filter(source => isBotVisibleRemotely(source) && !isCompanionShadowed(source.id))
     .sort((left, right) => {
       const pinned = Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt));
-      return pinned || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
+      return pinned || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
     });
 }
 
