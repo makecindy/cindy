@@ -48,6 +48,7 @@ import { createHostServer } from '../server.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { createMaintenanceServices } from './maintenance-services.js';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { requiresNativeOwnerEvent } from './native-owner-events.js';
 import type { DocumentRegistration } from './request-document.js';
 import { batchThreeSources, createSessionControlAdmission } from './wiring/services.js';
 import { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
@@ -225,7 +226,7 @@ async function fixture(t: TestContext) {
   const token = randomUUID();
   assert.equal(nativeWindowPublicKey.asymmetricKeyType, 'ed25519');
   const server = createHostServer({
-    instanceId: 'host', token, nativeWindowPublicKey, ipcRoute: route, events,
+    instanceId: 'host', token, nativeWindowPublicKey, ipcRoute: route, events, requiresNativeOwnerEvent,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: current,
     connectController(caller: string, send: () => boolean) {
       const off = controllers.connect(caller, send), attach = off.registerDocument;
@@ -272,6 +273,8 @@ async function fixture(t: TestContext) {
       'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
     };
     const ready = Promise.withResolvers<void>();
+    const received: Array<Record<string, unknown>> = [];
+    const arrivals = new EventEmitter();
     const sse = startHostEventStream({
       confirmations: true,
       wallpaperProgress: {
@@ -279,7 +282,11 @@ async function fixture(t: TestContext) {
         onReady(port) { roles.ready(port); ready.resolve(); },
       },
       onState: connection => { state.stream = connection.status; },
-      onEvent: event => assert.notEqual(event.type, 'host_wallpaper_progress'),
+      onEvent: event => {
+        assert.notEqual(event.type, 'host_wallpaper_progress');
+        received.push(event);
+        arrivals.emit('event');
+      },
       onError: ready.reject,
       open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
     });
@@ -350,6 +357,13 @@ async function fixture(t: TestContext) {
       return {
         send: async <T = Record<string, unknown>>(key: string, args: unknown[] = [], senderFrame: MockFrame = frame): Promise<T> =>
           await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
+        async heard(match: (event: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> {
+          for (;;) {
+            const hit = received.find(match);
+            if (hit) return hit;
+            await once(arrivals, 'event');
+          }
+        },
         child: { ...frame, parent: frame },
         navigate: () => sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }),
         close() { dead = true; sender.emit('destroyed'); windows.delete(sender); },
@@ -407,6 +421,26 @@ test('managed main and secondary each use all five maintenance operations on dur
   assert.equal((await secondary.send<{ idleDays: number }>(setPolicy, [{ idleDays: 30 }])).idleDays, 30);
   assert.equal((await main.send<{ idleDays: number }>(policy)).idleDays, 30);
   assert.deepEqual(f.registered.map(r => r.role), ['main', 'secondary']);
+});
+
+test('undo and reapply in one window reach the event stream of the other window on the same task', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = await f.seed();
+  const main = f.openWindow('main'), secondary = (await f.connect())('secondary');
+  const owner = getActiveDataOwnerPushStamp();
+  const update = (state: string, afterSequence = 0) => (event: Record<string, unknown>) => {
+    const payload = event.payload as { sessionId?: string; summary?: { id?: string; workspaceState?: string } } | undefined;
+    return Number(event.seq) > afterSequence && event.type === 'plugin_push' && event.channel === 'maker:turn-change-set:updated'
+      && payload?.sessionId === 'task' && payload.summary?.id === id && payload.summary.workspaceState === state;
+  };
+  assert.equal((await main.send<{ changed: boolean }>(apply, ['task', id, 'undo'])).changed, true);
+  const undone = await secondary.heard(update('undone'));
+  assert.deepEqual(undone.ownerStamp, owner);
+  assert.equal(await f.note(), 'old\n');
+  assert.equal((await secondary.send<{ changed: boolean }>(apply, ['task', id, 'reapply'])).changed, true);
+  const reapplied = await main.heard(update('applied', Number(undone.seq)));
+  assert.deepEqual(reapplied.ownerStamp, owner);
+  assert.equal(await f.note(), 'new\n');
 });
 
 test('tools, plugin pages, child frames and unendorsed roles cannot change settings', async t => {
