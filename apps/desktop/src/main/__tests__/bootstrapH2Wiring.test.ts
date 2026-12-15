@@ -41,7 +41,7 @@ const bind = createGhostProductionCallbacks<{
     'runProjectFromTask', 'startReadyWorktreeMaintenance'],
   variables: ['windowDocuments', 'windowOwners', 'sessionLifetime', 'nativeOAuth'],
   callbacks: { enter: ['ipcMain.handle', 'auth:enter-local'], exit: ['ipcMain.handle', 'auth:exit-local'] },
-  initialize: 'let stopIdleImMaintenance;',
+  initialize: 'let stopIdleImMaintenance, stopBotCanonicalRotation;',
 });
 
 function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
@@ -52,6 +52,8 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
   const authManager = { getActiveAuthRealm: () => 'cn', getAuthState: () => owner,
     waitForSessionInvalidation: vi.fn(), enterLocalMode: vi.fn(), exitLocalMode: vi.fn() };
   const startIdleWorktreeMaintenance = vi.fn();
+  const startBotCanonicalRotationMaintenance =
+    vi.fn<typeof import('../localDb/ipc/botCanonicalRotationCore.js').startBotCanonicalRotationMaintenance>(() => vi.fn());
   const startWorktreeRecycleMaintenance = vi.fn();
   const mainWindowRef = { isDestroyed: () => false };
   const api = bind({
@@ -63,7 +65,8 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
     getActiveAppSession: () => ({ mode: 'cloud' }), capturePickerDocument: () => native,
     isQuitting: false, mainWindowRef, worktreeMaintenanceReadyWindows: new Set([mainWindowRef]),
     worktreeRuntimeCloseReady: true, getMakerIfReady: () => ({}), tryGetDbClient: () => ({}),
-    startIdleWorktreeMaintenance, startWorktreeRecycleMaintenance,
+    startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance, startWorktreeRecycleMaintenance,
+    dbClientLog: { warn: vi.fn() },
     MAKER_PUSH: { PROVIDER_OAUTH_PROGRESS: 'progress' }, hasGrokOAuthLogin: () => true,
     ...extra,
   });
@@ -71,7 +74,8 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
     sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
     sender.emit('did-navigate');
   };
-  return { api, event, authManager, navigate, startIdleWorktreeMaintenance, startWorktreeRecycleMaintenance, owner, native };
+  return { api, event, authManager, navigate, startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance,
+    startWorktreeRecycleMaintenance, owner, native };
 }
 
 it.each(['navigation', 'account', 'cancel', 'current'])('binds xAI device progress and publication to the original document: %s', async scenario => {
@@ -233,7 +237,7 @@ afterEach(() => {
   configureWorktreeAutoCleanupPolicyStore(null);
 });
 
-it('prevents client cleanup timers, direct scans and recycle startup even when ready', async () => {
+it('prevents client worktree and bot session maintenance even when ready', async () => {
   vi.useFakeTimers();
   const get = vi.fn(() => ({ enabled: true }));
   configureWorktreeAutoCleanupPolicyStore({ get, set: vi.fn() });
@@ -246,11 +250,26 @@ it('prevents client cleanup timers, direct scans and recycle startup even when r
   expect(get).not.toHaveBeenCalled();
   client.api.startReadyWorktreeMaintenance();
   expect(client.startIdleWorktreeMaintenance).not.toHaveBeenCalled();
+  expect(client.startBotCanonicalRotationMaintenance).not.toHaveBeenCalled();
   expect(client.startWorktreeRecycleMaintenance).not.toHaveBeenCalled();
   const embedded = fixture(false);
   embedded.api.startReadyWorktreeMaintenance();
   expect(embedded.startIdleWorktreeMaintenance).toHaveBeenCalledOnce();
+  expect(embedded.startBotCanonicalRotationMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
+});
+
+it('checks the current desktop composer draft before rotating a companion session', async () => {
+  const getDesktopComposerDraft = vi.fn(async (id: string) => ({
+    draft: id === 'with-draft' ? { text: 'unsent' } : null,
+  }));
+  const embedded = fixture(false, { getDesktopComposerDraft });
+  embedded.api.startReadyWorktreeMaintenance();
+  const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
+  const hasDraft = readPorts()!.hasDraft!;
+  await expect(hasDraft('with-draft')).resolves.toBe(true);
+  await expect(hasDraft('without-draft')).resolves.toBe(false);
+  expect(getDesktopComposerDraft.mock.calls).toEqual([['with-draft'], ['without-draft']]);
 });
 
 it.each(['navigation', 'account', 'occupied', 'replaced'])('recovers the interrupted task move using only original entries: %s', async scenario => {
