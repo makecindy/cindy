@@ -7042,7 +7042,6 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.topicCard.collapse')).toBeNull();
     const body = await resize(420, 320);
     expect(byId(expanded ? 'botGroup.topicCard.collapse' : 'botGroup.topicCard.expand')).not.toBeNull();
-    // The measured content must stay unconstrained; clipping it would emit a spurious 220.
     expect(body.style.maxHeight).toBe('');
     expect(body.parentElement?.style.maxHeight).toBe(expanded ? '' : '220px');
     expect(body.parentElement?.style.overflow).toBe(expanded ? '' : 'scroll');
