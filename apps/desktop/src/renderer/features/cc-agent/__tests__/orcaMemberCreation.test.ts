@@ -274,6 +274,28 @@ describe('requesting an additional Orca member', () => {
     }));
   });
 
+  it('omits the permission default marker for a manual single member', async () => {
+    const { createWorker } = stubIpc();
+    createWorker.mockResolvedValue({ ...worker, ok: true });
+
+    await expect(requestCreateOrcaMember({
+      ...input, form: { ...form, workerPermissionMode: 'auto' },
+    }, 'single')).resolves.toMatchObject({ status: 'created', ...worker });
+    expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      workerPermissionMode: 'auto',
+      initialTask: form.initialTask,
+    }));
+    expect(createWorker.mock.calls[0][0]).not.toHaveProperty('followsWorkerPermissionDefault');
+  });
+
+  it('prefers the actual assigned label reported by the creation receipt', async () => {
+    const { createWorker } = stubIpc();
+    createWorker.mockResolvedValue({ ...worker, ok: true, label: ' TESTER-3 ' });
+    await expect(requestCreateOrcaMember({ ...input, label: 'tester-2' })).resolves.toMatchObject({
+      status: 'created', label: 'tester-3',
+    });
+  });
+
   it.each([
     ['DUPLICATE_LABEL', 'not-created', 'DUPLICATE_LABEL'],
     ['WORKER_CREATION_IN_PROGRESS', 'not-created', 'WORKER_CREATION_IN_PROGRESS'],

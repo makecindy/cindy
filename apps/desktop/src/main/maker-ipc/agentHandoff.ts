@@ -31,6 +31,7 @@ export interface HandoffSourceMessage {
   content: unknown;
   createdAt: number;
   rowid?: number;
+  refusedTurnStart?: { createdAt: number; rowid: number };
   toolUseId?: string | null;
   agentMeta?: unknown;
 }
@@ -61,7 +62,8 @@ export interface BuildHandoffOptions {
     | 'model-window-switch'
     | 'pi-prompt-timeout'
     | 'native-session-recovery'
-    | 'idle-gap';
+    | 'idle-gap'
+    | 'canonical-rotation';
   idleGapMs?: number;
   companion?: boolean;
   companionSessionIds?: readonly string[];
@@ -750,8 +752,14 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
     || isProviderSafetyRefusalError(text, error?.reason);
 }
 
+function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
+  if (row.role !== 'agent_switch') return;
+  const content = asRecord(parseJsonObjectString(row.content));
+  return typeof content?.refusedTurnClientId === 'string' ? content.refusedTurnClientId.trim() || undefined : undefined;
+}
+
 function isRefusalTurnBoundary(row: HandoffSourceMessage): boolean {
-  if (row.role === 'agent_switch') return true;
+  if (row.role === 'agent_switch') return !!refusedUserAtSwitch(row);
   if (row.role !== 'user') return false;
   return !hasSubagentParent({ agentMeta: asRecord(parseJsonObjectString(row.agentMeta)) });
 }
@@ -788,14 +796,28 @@ function refusedTurnFragmentSet(
     }
   }
   const explicitIds = normalizeRefusedUserClientIds(stripAfterRefusedUserClientId);
-  for (const row of messages) {
-    if (row.role !== 'agent_switch') continue;
-    const content = asRecord(parseJsonObjectString(row.content));
-    const boundaryRefusedId = typeof content?.refusedTurnClientId === 'string'
-      ? content.refusedTurnClientId.trim()
-      : '';
-    if (boundaryRefusedId && !explicitIds.includes(boundaryRefusedId)) {
+  const currentRefusedIds = new Set(explicitIds);
+  const lastRefusalByUser = new Map<string, number>();
+  const firstTurnBoundary = messages.findIndex(isRefusalTurnBoundary);
+  for (const [index, row] of messages.entries()) {
+    const boundaryRefusedId = refusedUserAtSwitch(row);
+    if (!boundaryRefusedId) continue;
+    const previousRefusal = lastRefusalByUser.get(boundaryRefusedId);
+    lastRefusalByUser.set(boundaryRefusedId, index);
+    if (!explicitIds.includes(boundaryRefusedId)) {
       explicitIds.push(boundaryRefusedId);
+    }
+    if (row.refusedTurnStart || index === firstTurnBoundary || previousRefusal !== undefined) {
+      const start = row.refusedTurnStart;
+      for (let j = start ? 0 : (previousRefusal ?? -1) + 1; j < index; j++) {
+        const fragment = messages[j]!;
+        if (!start || fragment.createdAt > start.createdAt
+          || (fragment.createdAt === start.createdAt && (fragment.rowid ?? Infinity) > start.rowid)) {
+          if (refusedUserAtSwitch(fragment) === boundaryRefusedId) continue;
+          if (isRefusalTurnBoundary(fragment)) break;
+          dropped.add(fragment);
+        }
+      }
     }
   }
   for (const targetClientId of explicitIds) {
@@ -807,9 +829,13 @@ function refusedTurnFragmentSet(
         break;
       }
     }
+    const lastRefusal = lastRefusalByUser.get(targetClientId);
+    if (userIndex < 0 && currentRefusedIds.has(targetClientId)) userIndex = lastRefusal ?? -1;
     if (userIndex < 0) continue;
-    for (let j = userIndex + 1; j < messages.length; j++) {
+    const end = currentRefusedIds.has(targetClientId) ? messages.length : lastRefusal ?? messages.length;
+    for (let j = userIndex + 1; j < end; j++) {
       const row = messages[j]!;
+      if (refusedUserAtSwitch(row) === targetClientId) continue;
       if (isRefusalTurnBoundary(row)) break;
       dropped.add(row);
     }
@@ -1465,6 +1491,14 @@ export function buildHandoff(
   messages: HandoffSourceMessage[],
   options: BuildHandoffOptions,
 ): BuildHandoffResult {
+  return buildHandoffWithReplayUser(messages, options);
+}
+
+function buildHandoffWithReplayUser(
+  messages: HandoffSourceMessage[],
+  options: BuildHandoffOptions,
+  replayUserIds?: ReadonlySet<string>,
+): BuildHandoffResult {
   const requestedMode: 'full' | 'delta' = options.mode === 'delta' ? 'delta' : 'full';
   const parkedDowngradedToFresh =
     requestedMode === 'delta' &&
@@ -1475,13 +1509,15 @@ export function buildHandoff(
     : messages;
   const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
   const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope, options.stripAfterRefusedUserClientId);
+  const keepMessage = (row: HandoffSourceMessage) => !droppedRefusalFragments.has(row)
+    && !(row.role === 'user' && row.clientId && replayUserIds?.has(row.clientId));
   const cleanedWorkStateMessages = options.workStateMessages
-    ? (droppedRefusalFragments.size > 0
-      ? options.workStateMessages.filter((row) => !droppedRefusalFragments.has(row))
+    ? (droppedRefusalFragments.size > 0 || replayUserIds
+      ? options.workStateMessages.filter(keepMessage)
       : options.workStateMessages)
     : undefined;
-  const effectiveMessages = droppedRefusalFragments.size > 0
-    ? effectiveMessagesRaw.filter((row) => !droppedRefusalFragments.has(row))
+  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserIds
+    ? effectiveMessagesRaw.filter(keepMessage)
     : effectiveMessagesRaw;
   const opts: BuildHandoffOptions = {
     ...options,
@@ -1572,29 +1608,20 @@ export interface UserReplayHandoff {
   text: string;
 }
 
+export interface UserReplayTarget {
+  sourceClientIds: readonly string[];
+  retryClientId: string;
+}
+
 export function buildUserReplayHandoff(
-  source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string,
+  source: HandoffSourceMessage[], options: BuildHandoffOptions, target?: string | UserReplayTarget,
 ): UserReplayHandoff | undefined {
-  if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
-  const dropScope = options.workStateMessages ?? source;
-  const dropped = refusedTurnFragmentSet(dropScope, options.stripAfterRefusedUserClientId);
-  const cleanedSource = dropped.size > 0 ? source.filter((row) => !dropped.has(row)) : source;
-  const cleanedWorkState = options.workStateMessages
-    ? (dropped.size > 0 ? options.workStateMessages.filter((row) => !dropped.has(row)) : options.workStateMessages)
-    : undefined;
-  const replayOptions: BuildHandoffOptions = {
-    ...options,
-    stripAfterRefusedUserClientId: undefined,
-    ...(cleanedWorkState
-      ? { workStateMessages: cleanedWorkState.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId) }
-      : {}),
-  };
+  if (!target) return;
+  const ids = new Set(typeof target === 'string' ? [target] : target.sourceClientIds);
+  if (!source.some(entry => entry.role === 'user' && entry.clientId && ids.has(entry.clientId))) return;
   return {
-    userClientId,
-    text: buildHandoff(
-      cleanedSource.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
-      replayOptions,
-    ).handoff,
+    userClientId: typeof target === 'string' ? target : target.retryClientId,
+    text: buildHandoffWithReplayUser(source, options, ids).handoff,
   };
 }
 
@@ -1715,9 +1742,12 @@ export function handoffPreviewText(handoff: string): string {
 
 export function projectHandoffPreview(value: unknown): unknown {
   const content = asRecord(value);
-  if (!content || typeof content.handoff !== 'string') return value;
-  const handoff = handoffPreviewText(content.handoff);
-  return handoff === content.handoff ? value : { ...content, handoff };
+  if (!content) return value;
+  const handoff = typeof content.handoff === 'string' ? handoffPreviewText(content.handoff) : content.handoff;
+  if (handoff === content.handoff && !('accountReplay' in content)) return value;
+  const preview: Record<string, unknown> = { ...content, handoff };
+  delete preview.accountReplay;
+  return preview;
 }
 
 export function buildHandoffText(messages: HandoffSourceMessage[], opts: BuildHandoffOptions): string {
@@ -1737,7 +1767,8 @@ function isRebuildReason(reason: BuildHandoffOptions['reason']): boolean {
     reason === 'model-window-switch' ||
     reason === 'pi-prompt-timeout' ||
     reason === 'native-session-recovery' ||
-    reason === 'idle-gap'
+    reason === 'idle-gap' ||
+    reason === 'canonical-rotation'
   );
 }
 
@@ -1834,6 +1865,9 @@ function assembleHandoffSections(
           ? `The previous native agent session stopped responding to prompts, so Cindy started a fresh native session in the same task. ` +
             `Below is the valid conversation history before the unresponsive turn; treat only these records as the prior conversation, ` +
             `and do not try to recover, cite, or infer messages that are not listed. `
+        : opts.reason === 'canonical-rotation'
+          ? `This companion's previous backing native session was automatically rotated to keep model context compact and responsive while keeping the full conversation history intact in this chat. ` +
+            `Below is a compact carry-over of the most recent conversation; earlier verbatim history remains in this chat and searchable through the history tools below. `
         : `The user edited this conversation's local record, which invalidated the current native session context. ` +
           `Below is the valid conversation history after that edit; treat only these records as the prior conversation, ` +
           `and do not try to recover, cite, or infer messages that are not listed. `;
@@ -1869,7 +1903,7 @@ function assembleHandoffSections(
   const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
     ? messages
     : opts.workStateMessages ?? messages;
-  const work = extractWorkState(stripRefusedTurnFragments(workSource, opts.stripAfterRefusedUserClientId));
+  const work = extractWorkState(workSource);
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];
@@ -2064,7 +2098,7 @@ export interface AgentHandoffPendingRegistry {
 }
 
 export function createAgentHandoffPendingRegistry(
-  queryPending: (sessionId: string) => Promise<string | null>,
+  queryPending: (sessionId: string) => Promise<string | { text: string; replay?: UserReplayHandoff } | null>,
   onConsume?: (sessionId: string, assertCommit?: () => void) => void,
   prepareDecoration?: (sessionId: string) => Promise<((handoff: string) => string) | undefined>,
 ): AgentHandoffPendingRegistry {
@@ -2098,34 +2132,34 @@ export function createAgentHandoffPendingRegistry(
     async peek(sessionId, retryClientId) {
       const forInput = (entry: Entry) =>
         retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
-      const entry = pending.get(sessionId);
+      let entry = pending.get(sessionId);
       const gen = genOf(sessionId);
-      if (entry) {
-        if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
+      if (!entry) {
+        let stored;
         try {
-          const decorate = await prepareDecoration(sessionId);
-          if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
-          const composed: Entry = {
-            text: decorate ? decorate(entry.text) : entry.text,
-            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
-            decorated: true,
-            ...(entry.cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
-          };
-          pending.set(sessionId, composed);
-          return forInput(composed);
+          stored = await queryPending(sessionId);
         } catch {
-          return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+          return null;
         }
+        if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
+        entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
+        pending.set(sessionId, entry);
       }
-      let fromDb: string | null;
+      if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
       try {
-        fromDb = await queryPending(sessionId);
+        const decorate = await prepareDecoration(sessionId);
+        if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
+        const composed: Entry = {
+          ...entry,
+          text: decorate ? decorate(entry.text) : entry.text,
+          replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+          decorated: true,
+        };
+        pending.set(sessionId, composed);
+        return forInput(composed);
       } catch {
-        return null;
+        return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
       }
-      if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
-      pending.set(sessionId, { text: fromDb, decorated: true });
-      return fromDb;
     },
     consume(sessionId, assertCommit) {
       assertCommit?.();

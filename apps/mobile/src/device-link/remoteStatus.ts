@@ -214,6 +214,7 @@ export function classifyOutboxCreationFailure(error: unknown): OutboxCreationFai
   if (error instanceof OutboxCreationError) return error.failureKind;
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
   if (parseAgentAuthError(formatted)) return 'auth';
+  if (parseAgentErrorCode(formatted)?.code === 'MODEL_SELECTION_UNAVAILABLE') return 'model';
   const engineReason = remoteCreateEngineFailureReason(formatted);
   if (engineReason === 'binary_not_ready' || engineReason === 'pi_selection_invalid') return 'model';
   if (/MODEL_HIDDEN|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|INVALID_MODEL|PROVIDER_NOT_FOUND|UNKNOWN_MODEL/i.test(formatted)) {

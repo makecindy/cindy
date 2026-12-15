@@ -15,7 +15,21 @@ import { captureSessionMessageCacheWriteAuthority, retireCoveredSessionMessages 
 let store: Promise<HistoryDiskStore> | null = null;
 let loadedStore: HistoryDiskStore | null = null;
 let epoch = 0;
+const MAX_TRACKED_EPOCHS = 512;
+const deviceEpochs = new Map<string, number>();
+const sessionEpochs = new Map<string, number>();
 const keyEpochs = new Map<string, number>();
+const bumpScopedEpoch = (map: Map<string, number>, key: string) => {
+  const next = (map.get(key) ?? 0) + 1;
+  map.delete(key);
+  map.set(key, next);
+  if (deviceEpochs.size + sessionEpochs.size + keyEpochs.size > MAX_TRACKED_EPOCHS) {
+    epoch++;
+    deviceEpochs.clear();
+    sessionEpochs.clear();
+    keyEpochs.clear();
+  }
+};
 const disk = () => store ??= import('./historyDiskStoreExpo')
   .then(({ createHistoryDiskIO }) => {
     loadedStore = new HistoryDiskStore(
@@ -29,8 +43,9 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const realm = getActiveMobileSessionRealm();
   const generation = epoch;
   const key = JSON.stringify([realm, owner.accountId, deviceId, sessionId]);
+  const deviceEpoch = deviceEpochs.get(deviceId) ?? 0;
+  const sessionEpoch = sessionEpochs.get(sessionId) ?? 0;
   const keyEpoch = keyEpochs.get(key) ?? 0;
-  keyEpochs.set(key, keyEpoch);
   const ownerCurrent = () => !!owner.accountId && isMobileAuthOwnerCurrent(owner) && realm === getActiveMobileSessionRealm();
   return {
     key,
@@ -38,13 +53,16 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
     sessionId,
     ownerCurrent,
     current: () => !!owner.accountId && !!deviceId && !!sessionId
-      && generation === epoch && keyEpoch === (keyEpochs.get(key) ?? 0)
+      && generation === epoch
+      && deviceEpoch === (deviceEpochs.get(deviceId) ?? 0)
+      && sessionEpoch === (sessionEpochs.get(sessionId) ?? 0)
+      && keyEpoch === (keyEpochs.get(key) ?? 0)
       && ownerCurrent(),
   };
 }
 type Authority = ReturnType<typeof historyDiskAuthority>;
 
-const PARKED_HISTORY_WRITES_MAX = 16;
+const PARKED_HISTORY_WRITES_MAX = 6;
 const parkedHistoryWrites = new Map<string, { authority: Authority; snapshot: HistoryViewSnapshot<RemoteMessage>; seq: number }>();
 const keyWriteSeq = new Map<string, number>();
 const nextKeyWriteSeq = (key: string) => {
@@ -63,14 +81,15 @@ type WrittenSnapshotStamp = {
   readReceipt: HistoryViewSnapshot<RemoteMessage>['readReceipt'];
 };
 const writtenHistoryStamps = new WeakMap<readonly HistoryViewItem<RemoteMessage>[], WrittenSnapshotStamp>();
-const diskGeneration = (key: string) => `${key}\u0000${epoch}\u0000${keyEpochs.get(key) ?? 0}`;
+const diskGeneration = (authority: Authority) =>
+  `${authority.key}\u0000${epoch}\u0000${deviceEpochs.get(authority.deviceId) ?? 0}\u0000${sessionEpochs.get(authority.sessionId) ?? 0}\u0000${keyEpochs.get(authority.key) ?? 0}`;
 
 export function isHistorySnapshotWritten(
   authority: Authority,
   snapshot: HistoryViewSnapshot<RemoteMessage>,
 ): boolean {
   const stamp = writtenHistoryStamps.get(snapshot.items);
-  if (!stamp || stamp.key !== authority.key || stamp.generation !== diskGeneration(authority.key)) return false;
+  if (!stamp || stamp.key !== authority.key || stamp.generation !== diskGeneration(authority)) return false;
   return loadedStore?.isResident(authority.key, stamp.file) === true
     && stamp.details === snapshot.details
     && stamp.expanded === snapshot.expanded
@@ -308,7 +327,7 @@ export async function writeHistoryDisk(
   nextKeyWriteSeq(authority.key);
   parkedHistoryWrites.delete(authority.key);
   if (!authority.current() || !snapshot.ready || snapshot.loading || snapshot.error) return false;
-  const generation = diskGeneration(authority.key);
+  const generation = diskGeneration(authority);
   if (isHistorySnapshotWritten(authority, snapshot)) return true;
   const shrunk = options?.preFitted
     ? { snapshot, stage: 'none' as const, droppedDetails: 0 }
@@ -377,9 +396,29 @@ export function clearHistoryDisk(deviceId?: string, sessionId?: string): Promise
   };
   const isGlobal = deviceId === undefined && sessionId === undefined;
   if (isGlobal) {
-    epoch++; keyEpochs.clear(); keyWriteSeq.clear();
+    epoch++;
+    deviceEpochs.clear();
+    sessionEpochs.clear();
+    keyEpochs.clear();
+    keyWriteSeq.clear();
   } else {
-    for (const [key, value] of keyEpochs) if (matches(key)) keyEpochs.set(key, value + 1);
+    if (deviceId !== undefined && sessionId !== undefined) {
+      const targetKey = historyDiskAuthority(deviceId, sessionId).key;
+      for (const key of [...keyEpochs.keys()]) {
+        if (key !== targetKey && matches(key)) keyEpochs.delete(key);
+      }
+      bumpScopedEpoch(keyEpochs, targetKey);
+    } else if (deviceId !== undefined) {
+      for (const key of [...keyEpochs.keys()]) {
+        if (matches(key)) keyEpochs.delete(key);
+      }
+      bumpScopedEpoch(deviceEpochs, deviceId);
+    } else if (sessionId !== undefined) {
+      for (const key of [...keyEpochs.keys()]) {
+        if (matches(key)) keyEpochs.delete(key);
+      }
+      bumpScopedEpoch(sessionEpochs, sessionId);
+    }
     for (const key of [...keyWriteSeq.keys()]) if (matches(key)) keyWriteSeq.delete(key);
   }
   for (const key of [...parkedHistoryWrites.keys()]) if (matches(key)) parkedHistoryWrites.delete(key);

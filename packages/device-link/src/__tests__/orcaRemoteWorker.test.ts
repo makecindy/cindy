@@ -1,3 +1,4 @@
+import { isPeerResetRetryableInvoke } from '../invokePolicy.js';
 import { describe, expect, it } from 'vitest';
 import {
   INVOKE_TIMEOUT_OVERRIDES_MS,
@@ -6,6 +7,8 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
+  parseOrcaRemoteWorkerWorktreeRequest,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
@@ -140,6 +143,10 @@ describe('execution host model discovery', () => {
   it('preserves remote scopes and rejects malformed inputs before discovery', () => {
     expect(parseOrcaRemoteWorkerModelsRequest({})).toEqual({});
     expect(parseOrcaRemoteWorkerModelsRequest({ agent: 'pi', agentDeviceId: 'provider-pc' })).toEqual({ agent: 'pi', agentDeviceId: 'provider-pc' });
+    expect(parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true }))
+      .toEqual({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true });
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ snapshotOnly: 'true' })).toThrow(/INVALID_PARAMS/);
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ omitLocations: 1 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 42 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agent: 'unknown' })).toThrow(/INVALID_PARAMS/);
   });
@@ -153,4 +160,16 @@ describe('parseOrcaRemoteWorkerReleaseRequest', () => {
     expect(() => parseOrcaRemoteWorkerReleaseRequest({ sessionId: 'a b' })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerReleaseRequest(null)).toThrow(/INVALID_PARAMS/);
   });
+});
+
+it('only retries the read-only worktree status and rejects write fields on that action', () => {
+  const id = { sessionId: 'a', workerId: 'b', teamId: 'c', leadSessionId: 'd' };
+  const request = { ...id, action: 'status' };
+  expect(REMOTE_INVOKE_ALLOWLIST.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(true);
+  expect(parseOrcaRemoteWorkerWorktreeRequest(request)).toEqual(request);
+  expect(isPeerResetRetryableInvoke(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [request])).toBe(true);
+  for (const action of ['open', 'archive', 'abandon']) {
+    expect(isPeerResetRetryableInvoke(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [{ ...id, action }])).toBe(false);
+  }
+  expect(() => parseOrcaRemoteWorkerWorktreeRequest({ ...request, workingDir: '/project' })).toThrow('[INVALID_PARAMS]');
 });

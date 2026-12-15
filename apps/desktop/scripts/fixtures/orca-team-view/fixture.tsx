@@ -66,6 +66,13 @@ const leadProject: WorkerProjectInfo = {
   dirty: false,
   isWorktree: false,
 };
+const leadDialogue: WorkerProjectInfo = {
+  ...leadProject,
+  directory: '/dialogues/631c3bed-a97a-4cdf-81bd-a519e06a1cda',
+  baseRepo: null,
+  branch: null,
+  headState: undefined,
+};
 const projects = ['cindy', 'design-system'].map((name) => ({
   path: `/projects/${name}`, name, description: `/projects/${name}`, missing: false,
 }));
@@ -80,10 +87,10 @@ const moreDevices: readonly WorkerTeamDevice[] = ['Linux 服务器', '公司 iMa
   deviceId: `extra-${index}`, name, platform: null, online: true, supported: true,
 }));
 const localBuddy: Extract<SelectableCompanion, { kind: 'local' }> = {
-  key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '',
+  key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '整理日程和会议安排。',
   deviceId: null, deviceName: null, supported: true,
   bot: {
-    id: 'planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
+    id: 'planner', name: '日程助手', description: '整理日程和会议安排。', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
     status: 'active', capabilities: { harness: 'codex', model: 'fixture-buddy', providerId, effort: 'low' },
   } as Extract<SelectableCompanion, { kind: 'local' }>['bot'],
 };
@@ -95,7 +102,7 @@ const extraCompanions = Array.from({ length: 14 }, (_, index) => {
 const roleChoices = ['developer', 'reviewer', 'tester', 'researcher'];
 
 function fixtureDevices(scenario: string): readonly WorkerTeamDevice[] {
-  if (scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
+  if (scenario === 'lead-dialogue-local' || scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
   return scenario === 'many' || scenario === 'limit' || scenario === 'tall-canvas' ? [...remoteDevices, ...moreDevices] : remoteDevices;
 }
 
@@ -143,8 +150,8 @@ Object.assign(window, { orcaTeamView: {
 } });
 
 const existingLocalMembers = [
-  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelLabel: 'Fixture Fast', projectLabel: '跟随 Lead' },
-  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelLabel: 'Fixture Model', projectLabel: '跟随 Lead' },
+  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Fast' },
+  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Model' },
 ];
 
 function Fixture({ scenario }: { scenario: string }) {
@@ -219,6 +226,7 @@ function Fixture({ scenario }: { scenario: string }) {
         <Button data-ui-page-control data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
       </div>
       <WorkerTeamView
+        onOpenLimitSettings={() => {}}
         open={open}
         onClose={() => setOpen(false)}
         lead={{
@@ -230,7 +238,10 @@ function Fixture({ scenario }: { scenario: string }) {
             : undefined,
         }}
         autoOpenAddMember={scenario === 'v5-add' || scenario === 'single-empty'}
-        existingMembers={scenario === 'single-append' ? existingLocalMembers : undefined}
+        existingMembers={scenario === 'single-append' ? existingLocalMembers.map((member) => ({
+          ...member,
+          projectLabel: t('orca.teamView.followLeadProject'),
+        })) : undefined}
         title={scenario === 'single-append' ? t('orca.teamView.appendTitle') : undefined}
         draft={draft}
         onDraftChange={setDraft}
@@ -238,7 +249,7 @@ function Fixture({ scenario }: { scenario: string }) {
         roles={roleChoices}
         companions={companions}
         limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: scenario === 'single-details' ? 2 : 5, hardLimit: 8 }}
-        favoritesContext={single || scenario.startsWith('favorites-')
+        favoritesContext={single || scenario === 'v5-add' || scenario.startsWith('favorites-')
           ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, capabilities }
           : undefined}
         submitLabel={scenario === 'single-append' ? t('orca.teamView.appendMembers', { count: draft.members.length }) : undefined}
@@ -300,11 +311,11 @@ function Fixture({ scenario }: { scenario: string }) {
   );
 }
 
-function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice }: WorkerTeamEditorProps) {
+function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice, companionChoices }: WorkerTeamEditorProps) {
   const { t } = useTranslation();
   const values = member.values;
   const local = values.executionDeviceId === null;
-  const devices = ctx.case.startsWith('single-') ? remoteDevices.slice(0, 1) : fixtureDevices(ctx.case);
+  const devices = ctx.case.startsWith('single-') ? singleDevice ? [] : remoteDevices.slice(0, 1) : fixtureDevices(ctx.case);
   const currentOnChange = useRef(onChange);
   currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
@@ -326,7 +337,11 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
     onChange={onChange}
     voiceRef={voiceRef}
     settlingVoice={settlingVoice}
-    singleDevice={singleDevice}
+    identity={{
+      eligibleCompanions: companionChoices ?? [],
+      selectedCompanionKey: values.selectedBotKey,
+      selectCompanion: (companion) => patch({ selectedBotKey: companion?.key ?? null }),
+    }}
     permission={{
       effectivePermission: values.selectedWorkerPermissionMode,
       resettingPermission: false,
@@ -365,7 +380,7 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
     }}
     moreSettings={{
       project: local ? { selection: project, disabled: false, dialogueAllowed: true } : null,
-      execution: devices.length > 0 && !values.selectedBotKey ? {
+      execution: devices.some(device => device.online && device.supported) && !values.selectedBotKey ? {
         devices: devices.filter((device) => device.online),
         leadComputerLabel: t('orca.createWorker.thisComputer'),
         deviceLabel: (item) => item.name,
@@ -406,7 +421,7 @@ const capabilities = {
 };
 
 function fixtureFavorites(scenario: string) {
-  if (!scenario.startsWith('favorites-') && !scenario.startsWith('single-')) return {};
+  if (scenario !== 'v5-add' && !scenario.startsWith('favorites-') && !scenario.startsWith('single-')) return {};
   let favorites: OrcaSavedTeam[] = [];
   let revision = 0;
   const snapshot = () => ({ revision, favorites, legacyImport: { importedCount: 0 } });
@@ -455,7 +470,10 @@ void mountPage({
       orcaWorkflows: {
         projectContext: async (_id: string, directory?: string): Promise<WorkerProjectContext | WorkerProjectInfo> =>
           directory ? { ...leadProject, directory, baseRepo: directory === favoriteDirectory ? favoriteRepository : directory }
-            : { recordedDirectory: leadProject.directory, inherited: leadProject, selected: leadProject, dialogue: false, projects },
+            : _ctx.case.startsWith('lead-dialogue') ? {
+              recordedDirectory: leadDialogue.directory, inherited: leadDialogue, selected: leadDialogue, dialogue: true,
+              projects: [{ path: leadDialogue.directory, name: '631c3bed-a97a-4cdf-81bd-a519e06a1cda', description: leadDialogue.directory, missing: false }, ...projects],
+            } : { recordedDirectory: leadProject.directory, inherited: leadProject, selected: leadProject, dialogue: false, projects },
       },
     },
     getNewMakerWorktreeBranchPreference: async () => null,

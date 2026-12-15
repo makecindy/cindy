@@ -298,6 +298,7 @@ rl.on('line', (line) => {
     const inputScript = path.join(tmpRoot, 'exiting-input');
     await fs.writeFile(inputScript, `#!${process.execPath}
 const readline = require('node:readline');
+process.stdout.write('ready\\n');
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   if (JSON.parse(line).some((event) => event.kind === 'move')) process.exit(1);
@@ -690,5 +691,21 @@ rl.on('line', (line) => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports canCapture false when Linux or Windows native capture is unavailable', async () => {
+    const linuxAdapter = createDefaultPlatformAdapter({
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'wayland' },
+      probeDisplaysOverride: async () => [],
+    });
+    await expect(linuxAdapter.canCapture?.()).resolves.toBe(false);
+
+    const winAdapter = createDefaultPlatformAdapter({
+      platform: 'win32',
+      mediaBinaryPath: path.join(tmpRoot, 'missing-media.exe'),
+      probeDisplaysOverride: async () => [],
+    });
+    await expect(winAdapter.canCapture?.()).resolves.toBe(false);
   });
 });

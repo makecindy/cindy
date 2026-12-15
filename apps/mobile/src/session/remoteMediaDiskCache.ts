@@ -66,10 +66,10 @@ export function createRemoteMediaDiskCache(
   let initPromise: Promise<void> | null = null;
   const downloading = new Map<string, { downloadUrl: string; task: Promise<boolean> }>();
 
-  async function init(): Promise<void> {
-    initPromise ??= (async () => {
+  function init(): Promise<void> {
+    return initPromise ??= (async () => {
       await io.ensureDir();
-      const text = await io.readIndexText().catch(() => null);
+      const text = await io.readIndexText();
       entries = new Map(Object.entries(parseIndex(text)));
       const known = new Set([...entries.values()].map((entry) => entry.name));
       const files = await Promise.resolve(io.listFiles()).catch(() => [] as string[]);
@@ -77,9 +77,15 @@ export function createRemoteMediaDiskCache(
         if (known.has(name)) continue;
         await Promise.resolve(io.deleteFile(name)).catch(() => undefined);
       }
-    })();
-    try { await initPromise; }
-    catch (error) { entries = null; initPromise = null; throw error; }
+    })().catch(error => {
+      entries = null;
+      initPromise = null;
+      throw error;
+    });
+  }
+
+  function tryInit(): Promise<boolean> {
+    return init().then(() => true, () => false);
   }
 
   async function persistIndex(): Promise<void> {
@@ -136,7 +142,7 @@ export function createRemoteMediaDiskCache(
   }
 
   async function prune(requiredBytes = 0, protectedSourceUrl?: string): Promise<boolean> {
-    await init();
+    if (!await tryInit()) return false;
     const protectedKey = protectedSourceUrl === undefined ? undefined : cacheKeyOf(protectedSourceUrl);
     const enough = () => !options.availableBytes ||
       options.availableBytes() >= requiredBytes + (options.reserveBytes ?? 0);
@@ -183,7 +189,7 @@ export function createRemoteMediaDiskCache(
     },
     async lookup(sourceUrl, version) {
       if (version !== undefined && !validFileVersion(version)) return null;
-      await init();
+      if (!await tryInit()) return null;
       const key = cacheKeyOf(sourceUrl);
       const entry = entries?.get(key);
       if (!entry) return null;
@@ -204,7 +210,7 @@ export function createRemoteMediaDiskCache(
 
     async store(sourceUrl, downloadUrl, mimeType, expectedSize, version) {
       if (version !== undefined && !validFileVersion(version)) return false;
-      await init();
+      if (!await tryInit()) return false;
       if (expectedSize !== undefined && expectedSize > maxBytes) return false;
       if (options.availableBytes && !(await prune(expectedSize ?? 0, sourceUrl))) return false;
       const key = cacheKeyOf(sourceUrl);
@@ -230,7 +236,7 @@ export function createRemoteMediaDiskCache(
 
     async storeBytes(sourceUrl, base64, mimeType) {
       if (!io.writeFileBase64 || !base64) return false;
-      await init();
+      if (!await tryInit()) return false;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();

@@ -7,8 +7,9 @@
 }
 
 .worker-team-canvas {
+  --canvas-surface: color-mix(in srgb, var(--surface) 72%, var(--surface-elevated));
   container: worker-team / inline-size;
-  background: color-mix(in srgb, var(--surface) 72%, var(--surface-elevated));
+  background: var(--canvas-surface);
 }
 
 .worker-collab-panel .worker-team-mode-switch[data-disabled='true'] {
@@ -30,34 +31,142 @@
   border-radius: calc(var(--radius-xl) - var(--radius-offset-sm));
 }
 
+@property --worker-team-flow-columns {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+
 .worker-team-device-grid {
+  --canvas-columns: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(var(--canvas-columns), minmax(0, 1fr));
   align-items: start;
   gap: 16px;
 }
 
 @container worker-team (min-width: 490px) {
+  .worker-team-members[data-local-columns] {
+    max-width: 100%;
+  }
+
+  .worker-team-members[data-local-columns='1'] {
+    max-width: 360px;
+  }
+
+  .worker-team-members[data-local-columns='2'] {
+    max-width: 600px;
+  }
+
+  .worker-team-members[data-local-columns] .worker-team-device {
+    grid-column: 1 / -1;
+  }
+
+  .worker-team-members[data-local-columns] .worker-team-device-members {
+    --worker-team-flow-columns: var(--requested-columns);
+    --visible-columns: min(var(--canvas-columns), var(--worker-team-flow-columns));
+    grid-auto-columns: calc((100% + var(--member-gap)) / var(--visible-columns) - var(--member-gap));
+    overflow: clip;
+    overflow-clip-margin: 4px;
+  }
+
   .worker-team-device-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    --canvas-columns: 2;
   }
 }
 
 @container worker-team (min-width: 710px) {
   .worker-team-device-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    --canvas-columns: 3;
   }
 }
 
-.worker-team-single-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
-  grid-auto-rows: 1fr;
-  gap: 12px;
+.worker-team-device {
+  --device-surface: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
+  --device-background: rgb(from var(--device-surface) r g b / 1);
+  --device-columns: min(var(--requested-columns), var(--canvas-columns));
+  grid-column: span var(--device-columns);
+  background: var(--device-background);
 }
 
-.worker-team-device {
-  background: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
+.worker-team-existing-member {
+  container: worker-team-member / inline-size;
+}
+
+.worker-team-existing-member-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%) auto;
+  grid-template-areas:
+    'identity badge archive'
+    'model model model'
+    'project project project';
+  align-items: center;
+}
+
+.worker-team-existing-member-identity {
+  grid-area: identity;
+}
+
+.worker-team-existing-member-badge {
+  grid-area: badge;
+  align-self: start;
+  margin-block-start: 4px;
+  margin-inline-start: 6px;
+}
+
+.worker-team-existing-member-archive {
+  grid-area: archive;
+  align-self: start;
+  justify-self: end;
+  margin-inline-start: 6px;
+}
+
+.worker-team-existing-member-model {
+  grid-area: model;
+  margin-block-start: 4px;
+}
+
+.worker-team-existing-member-project {
+  grid-area: project;
+  margin-block-start: 4px;
+}
+
+@container worker-team-member (max-width: 190px) {
+  .worker-team-existing-member-layout {
+    grid-template-columns: minmax(0, 1fr) fit-content(56%) auto;
+    grid-template-areas:
+      'identity identity archive'
+      'model badge badge'
+      'project project project';
+  }
+
+  .worker-team-existing-member-badge {
+    align-self: center;
+    justify-self: end;
+  }
+}
+
+.worker-team-device-members {
+  --member-gap: 8px;
+  --rows: round(up, var(--member-count) / var(--device-columns), 1);
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(min(var(--member-count), max(3, var(--rows))), auto);
+  gap: var(--member-gap);
+}
+
+.worker-team-device-members button {
+  scroll-margin-bottom: 56px;
+}
+
+.worker-team-device-add {
+  display: grid;
+  position: sticky;
+  bottom: calc(-1 * var(--canvas-inset, 0px));
+  margin-block: -8px;
+  padding-block: 8px;
+  background: var(--device-background);
 }
 
 .worker-team-lead[data-team-creating='true'],
@@ -72,38 +181,16 @@
 
 .worker-team-lead-line {
   stroke: var(--border-default);
-  overflow: visible;
 }
 
 .worker-team-lead-line[data-team-creating='true'] {
   stroke: var(--status-info);
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
 }
 
-.worker-team-creation-particles {
-  pointer-events: none;
-}
-
-.worker-team-creation-particle {
-  opacity: 0;
-  transform-box: fill-box;
-  offset-anchor: center;
-  offset-rotate: 0deg;
-  stroke: none;
-}
-
-.worker-team-creation-particle-halo {
-  fill: var(--status-info);
-  fill-opacity: 0.35;
-}
-
-.worker-team-creation-particle-core {
-  fill: var(--text-primary-on-dark);
-}
-
-@keyframes worker-team-particle-travel {
-  from { offset-distance: 0%; opacity: 0; }
-  16%, 82% { opacity: 1; }
-  to { offset-distance: 100%; opacity: 0; }
+@keyframes worker-team-connector-flow {
+  to { stroke-dashoffset: -10; }
 }
 
 .worker-team-device[data-creating='true'] {
@@ -138,11 +225,16 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-cindy-reduced-motion='true']) .worker-team-creation-particle {
-    animation-name: worker-team-particle-travel;
-    animation-duration: calc(var(--motion-base) * 6);
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-members[data-local-columns] {
+    transition: max-width var(--motion-base) var(--motion-ease-out);
+  }
+
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-members[data-local-columns] .worker-team-device-members {
+    transition: --worker-team-flow-columns var(--motion-base) var(--motion-ease-out);
+  }
+
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-lead-line[data-team-creating='true'] {
+    animation: worker-team-connector-flow calc(var(--motion-base) * 2) linear infinite;
   }
 
   :root:not([data-cindy-reduced-motion='true']) .worker-team-device[data-creating='true'] {

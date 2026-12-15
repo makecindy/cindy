@@ -65,6 +65,7 @@ const VimiumHintOverlay = lazy(() =>
   })),
 );
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
+import { CompanionPortraitMigration } from '@/features/bots/animated-avatar/companionPortraitMigration';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 const SetupMigrationHost = lazy(() =>
   import('@/features/setup-migration/SetupMigrationHost').then((module) => ({
@@ -520,6 +521,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <SplashScreen />}
                             <EnvCheckGuard>
                               <MakerBootstrap />
+                              {!import.meta.env.DEV && !isSecondaryWindow() && !isSidebarWindow() && <CompanionPortraitMigration />}
                               <AppWindowSync />
                               {!isSecondaryWindow() && !isSidebarWindow() && <RemoteDesktopHost />}
                               <ProjectAutomationNotifyBridge />

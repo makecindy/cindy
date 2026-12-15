@@ -40,6 +40,7 @@ const mocks = {
     } | null>
   >(async () => null),
   pushReplyAnchor: vi.fn(),
+  readGroupTopicThreadId: vi.fn<() => Promise<string | undefined>>(),
   pushPatchableOpener: vi.fn(),
   evictOpenThreadOutcome: vi.fn(),
   recallOwnMessage: vi.fn(async () => true),
@@ -91,6 +92,7 @@ vi.doMock('../outbound.js', () => ({
   openThread: mocks.openThread,
   resolveReplyMessage: mocks.resolveReplyMessage,
   pushReplyAnchor: mocks.pushReplyAnchor,
+  readGroupTopicThreadId: mocks.readGroupTopicThreadId,
   pushPatchableOpener: mocks.pushPatchableOpener,
   evictOpenThreadOutcome: mocks.evictOpenThreadOutcome,
   recallOwnMessage: mocks.recallOwnMessage,
@@ -171,6 +173,7 @@ beforeEach(async () => {
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
+  mocks.readGroupTopicThreadId.mockReset().mockResolvedValue(undefined);
   feishuEvents.removeAllListeners('message');
   mocks.firstAllowed.mockReturnValue(OWNER);
   mocks.checkOwner.mockImplementation((id: string) => id === OWNER);
@@ -333,6 +336,38 @@ describe('feishu group inbound gate', () => {
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
+  it('logs only group replies missing thread_id and routes ordinary quotes to the main stream without a topic lookup', async () => {
+    await connect();
+    const events = collectEvents();
+    const receive = mocks.eventHandlers['im.message.receive_v1']!;
+    const quote = groupMessage({ parentId: 'om_root', rootId: 'om_root', messageId: 'om_quote' });
+    const unmentioned = groupMessage({ rootId: 'om_root', mentions: [], messageId: 'om_unmentioned' });
+    unmentioned.message.message_type = 'ou_private_value';
+    const direct = groupMessage({ parentId: 'om_dm_parent', messageId: 'om_direct' });
+    direct.message.chat_type = 'p2p';
+    await receive(quote);
+    await receive(quote);
+    await receive(unmentioned);
+    await receive(groupMessage({ messageId: 'om_flat' }));
+    await receive(groupMessage({ threadId: 'omt_native', messageId: 'om_native', rootId: 'om_native_root' }));
+    await receive(direct);
+
+    expect(mocks.readGroupTopicThreadId).not.toHaveBeenCalled();
+    expect(mocks.resolveReplyMessage.mock.calls).toEqual([
+      ['om_root', 'oc_chat1'], ['om_dm_parent', 'oc_chat1'],
+    ]);
+    expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1', 'g/oc_chat1/omt_native', OWNER]);
+    expect(mocks.pushReplyAnchor).toHaveBeenLastCalledWith('g/oc_chat1/omt_native', 'om_native', 'om_native_root');
+    expect(mocks.log.info.mock.calls.filter(([name]) => name === 'feishu_topic_evidence_missing_thread_id')).toEqual([
+      ['feishu_topic_evidence_missing_thread_id', {
+        has_root: true, has_parent: true, root_eq_parent: true, message_type: 'text', mentioned_bot: true, dispatched: true,
+      }],
+      ['feishu_topic_evidence_missing_thread_id', {
+        has_root: true, has_parent: false, root_eq_parent: false, message_type: 'other', mentioned_bot: false, dispatched: false,
+      }],
+    ]);
+  });
+
   it('delivers private reply context without changing the direct lane', async () => {
     mocks.resolveReplyMessage.mockResolvedValueOnce({ replyContext: { author: 'Alice', text: 'quoted text' } });
     await connect();
@@ -428,7 +463,7 @@ describe('feishu group inbound gate', () => {
     expect(events[0]!.senderId).toBe('g/oc_chat1/omt_topic7');
     expect(events[0]!.groupContextLane).toBeUndefined();
     expect(events[0]!.replyContext).toBeUndefined();
-    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1');
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1', undefined);
     expect(mocks.openThread).not.toHaveBeenCalled();
     expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
   });

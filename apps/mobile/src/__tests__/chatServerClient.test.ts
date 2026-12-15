@@ -4,7 +4,7 @@ import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
-import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRateLimitDeadline, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, resolveBotGroupQuote, buildBotGroupQuoteCard, buildBotGroupTaskCard, botGroupProcessCard } from '@cindy/maker-shared/botGroupChat';
 import { orderedBotGroups } from '@/session/botGroupRemote';
@@ -1915,6 +1915,14 @@ it('projects group thread summaries with participation and persistent @mention t
   })]);
   expect(view.threads?.[0]?.responders?.map(r => r.authorBotId)).toEqual([id(10), id(11)]);
 
+  const later = { ...mentionReply, id: id(26), seq: message(26).seq, content: [{ type: 'text', text: '@Me already read' }] };
+  const partial = chatGroupView({ snapshot: {
+    ...snap, reads: [{ thread_key: root.id, read_seq: root.seq }], mentionReadIds: [later.id], messages: [later, mentionReply, root],
+  }, messages: [root], before: null }, id(10));
+  expect(partial.threads?.[0]).toMatchObject({
+    unread: { mentioned: true }, lastMention: { messageId: mentionReply.id }, lastReply: { text: '@Me already read' },
+  });
+
   const broadcastReply = { ...message(23), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], mentionAudience: 'humans' as const, content: [{ type: 'text', text: '@所有人 check update' }] };
   const broadcastSnap = { ...snapshot(), messages: [broadcastReply, root], reads: [{ thread_key: root.id, read_seq: broadcastReply.seq, following: false }] };
   const broadcastView = chatGroupView({ snapshot: broadcastSnap, messages: [root], before: null }, id(10));
@@ -1944,6 +1952,35 @@ it('projects group thread summaries with participation and persistent @mention t
     rootKind: 'task',
     rootText: '修复 Windows 提示',
   });
+
+  const zeroTopic = {
+    ...message(27),
+    id: id(27),
+    seq: '27',
+    authorId: id(10),
+    author: { kind: 'human', name: 'Me' },
+    title: 'Alpha Topic',
+    replyCount: 0,
+    content: [{ type: 'text', text: 'Zero-reply body' }],
+  };
+  const standardZeroSnap = { ...snapshot(), messages: [zeroTopic], reads: [] };
+  expect(chatGroupView({ snapshot: standardZeroSnap, messages: [zeroTopic], before: null }, id(10)).threads).toEqual([]);
+  const topicZeroSnap = {
+    ...snapshot(),
+    room: { ...snapshot().room, chat_mode: 'topic' as const },
+    messages: [zeroTopic],
+    reads: [{ thread_key: zeroTopic.id, read_seq: zeroTopic.seq, following: true }],
+  };
+  expect(chatGroupView({ snapshot: topicZeroSnap, messages: [zeroTopic], before: null }, id(10)).threads).toEqual([
+    expect.objectContaining({
+      rootId: zeroTopic.id,
+      rootText: 'Alpha Topic',
+      replyCount: 0,
+      following: true,
+      participated: true,
+      lastReply: null,
+    }),
+  ]);
 });
 
 it('backfills historical threads from older pages and snapshot reads on mobile', async () => {
@@ -2273,5 +2310,164 @@ describe('topic mode projection, optional title send, and delete capability', ()
     await client2.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-4');
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ chatMode: 'topic', topicPostPermission: 'managers' }), id(10));
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(30)}`, 'DELETE', { operationId: 'op-4' }, undefined);
+  });
+
+  it('deletes a companion via cloud with purge or keep_project disposition markers and capability-gated PATCH', async () => {
+    const actorId = id(50);
+    const humanId = id(51);
+    const calls: Array<{ route: string; method: string; body: unknown }> = [];
+    let caps: Record<string, unknown> = { companionHome: true };
+    const request = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: humanId, kind: 'human' }, capabilities: caps };
+      calls.push({ route, method, body });
+      return { ok: true };
+    });
+    const legacyClient = createChatServerClient(request as never);
+    await legacyClient.deleteCompanion(actorId, 'purge');
+    expect(calls).toEqual([
+      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v2:${actorId}`, value: { actorId, disposition: 'purge' } }) },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+
+    calls.length = 0;
+    await legacyClient.deleteCompanion(actorId, 'keep_project');
+    expect(calls).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({
+          key: `companion.deleted.v2:${actorId}`,
+          value: { actorId, disposition: 'keep_project' },
+        }),
+      },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+
+    calls.length = 0;
+    caps = { companionHome: true, companionDeleteDisposition: 1 };
+    const modernClient = createChatServerClient(request as never);
+    await modernClient.capabilities();
+    await modernClient.deleteCompanion(actorId, 'keep_project');
+    expect(calls.find(call => call.method === 'PATCH')).toEqual({
+      route: `/actors/${actorId}`,
+      method: 'PATCH',
+      body: { disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project' },
+    });
+
+    calls.length = 0;
+    let patchCount = 0;
+    const fallbackRequest = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: humanId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } };
+      calls.push({ route, method, body });
+      if (route === `/actors/${actorId}` && method === 'PATCH') {
+        patchCount += 1;
+        if (patchCount === 1) throw Object.assign(new Error('INVALID_INPUT'), { status: 400, code: 'INVALID_INPUT' });
+      }
+      return { ok: true };
+    });
+    const fallbackClient = createChatServerClient(fallbackRequest as never);
+    await fallbackClient.capabilities();
+    await fallbackClient.deleteCompanion(actorId, 'purge');
+    expect(calls.filter(call => call.method === 'PATCH')).toEqual([
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null, deleteDisposition: 'purge' } },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+  });
+
+  it('exposes a retired companion for roster reconciliation without treating disabled sync as a retirement', async () => {
+    const rows = [
+      { id: id(50), kind: 'bot', externalId: 'retired', homeDeviceId: null, disabled: true },
+      { id: id(51), kind: 'bot', externalId: 'local', homeDeviceId: 'mac', disabled: true },
+      { id: id(52), kind: 'bot', externalId: 'live', homeDeviceId: 'mac', disabled: false },
+    ];
+    const request = vi.fn(async () => rows);
+    const client = createChatServerClient(request as never);
+    expect((await client.actors()).map(actor => actor.externalId)).toEqual(['live']);
+    expect(await client.actors({ includeRetiredCompanions: true })).toMatchObject([
+      { externalId: 'retired', retired: true }, { externalId: 'live' },
+    ]);
+  });
+
+  it('retries retirement only when the stored deletion disposition matches the request', async () => {
+    const actorId = id(50);
+    const key = `companion.deleted.v2:${actorId}`;
+    const conflict = Object.assign(new Error('REVISION_CONFLICT'), { status: 409, code: 'REVISION_CONFLICT' });
+    const request = vi.fn(async (route: string, method = 'GET', _body?: unknown) => {
+      if (route === '/me') return { actor: { id: id(51), kind: 'human' } };
+      if (route === '/preferences' && method === 'POST') throw conflict;
+      if (route === `/preferences?key=${encodeURIComponent(key)}`) return [{ key, value: { actorId, disposition: 'keep_project' } }];
+      return { ok: true };
+    });
+    const client = createChatServerClient(request as never);
+
+    await expect(client.deleteCompanion(actorId, 'purge')).rejects.toBe(conflict);
+    expect(request.mock.calls.some(([, method]) => method === 'PATCH')).toBe(false);
+
+    await client.deleteCompanion(actorId, 'keep_project');
+    expect(request).toHaveBeenCalledWith(`/actors/${actorId}`, 'PATCH', { disabled: true, homeDeviceId: null });
+  });
+
+  it('projects slowmode, topic lock, and chat-mode change metadata, enforces capabilities, and ignores SLOWMODE_LIMITED in chatRateLimitDeadline', async () => {
+    const adminId = id(10);
+    const peerId = id(11);
+    const snap: ChatSnapshot = {
+      ...snapshot(),
+      room: {
+        ...snapshot().room,
+        chat_mode: 'topic',
+        chat_mode_changed_seq: '1',
+        slowmode_seconds: 30,
+        topic_post_slowmode_seconds: 300,
+      },
+      members: [
+        { id: adminId, kind: 'human', name: 'Admin', state: 'joined', role: 'admin', ownerActorId: adminId, ownerName: 'Admin', avatar: null },
+        { id: peerId, kind: 'human', name: 'Peer', state: 'joined', role: 'member', ownerActorId: peerId, ownerName: 'Peer', avatar: null },
+      ],
+    };
+    const oldMsg: ChatMessage = { ...message(1), seq: '1', id: id(21), authorId: peerId, entryMode: 'standard' };
+    const switchMsg: ChatMessage = {
+      ...message(2),
+      seq: '2',
+      id: id(22),
+      authorId: adminId,
+      origin: 'system',
+      content: [{ type: 'card', namespace: 'cindy.chat-mode-changed', schemaRevision: 1, data: { chatMode: 'topic', actorName: 'Admin' } }],
+    };
+    const lockedRoot: ChatMessage = { ...message(3), seq: '3', id: id(23), authorId: peerId, entryMode: 'topic', locked: true, lockedBy: adminId };
+    const view = chatGroupView(
+      { snapshot: snap, messages: [lockedRoot, switchMsg, oldMsg], before: null },
+      adminId,
+      [],
+      'group',
+      { supportsTopicLock: true },
+    );
+    expect(view.slowmodeSeconds).toBe(30);
+    expect(view.topicPostSlowmodeSeconds).toBe(300);
+    expect(view.chatModeChangedSeq).toBe('1');
+    const byId = new Map(view.messages.map(m => [m.id, m]));
+    expect(byId.get(id(21))?.entryMode).toBe('standard');
+    expect(byId.get(id(22))?.chatModeChange).toEqual({ chatMode: 'topic', actorName: 'Admin' });
+    expect(byId.get(id(23))).toMatchObject({ entryMode: 'topic', locked: true, lockedBy: adminId, canLock: true });
+
+    const beforeRateLimit = Date.now();
+    expect(chatRateLimitDeadline(Object.assign(new Error('429'), { status: 429, code: 'SLOWMODE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBeUndefined();
+    expect(chatRateLimitDeadline(Object.assign(new Error('429'), { status: 429, code: 'RATE_LIMITED', retryAt: beforeRateLimit + 30_000 }))).toBe(beforeRateLimit + 30_000);
+
+    let caps: Record<string, number> = {};
+    const request = vi.fn(async (route: string) => {
+      if (route === '/me') return { actor: { id: adminId, kind: 'human' }, capabilities: caps };
+      return {};
+    });
+    const oldClient = createChatServerClient(request as never);
+    await expect(oldClient.manageGroup(id(1), adminId, { type: 'update', expectedRevision: 1, slowmodeSeconds: 60 }, 'op-sm-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    await expect(oldClient.manageGroup(id(1), undefined, { type: 'lockTopic', messageId: id(23), locked: false }, 'op-lk-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+
+    caps = { groupSlowmode: 1, groupTopicLock: 1 };
+    const newClient = createChatServerClient(request as never);
+    await newClient.manageGroup(id(1), adminId, { type: 'update', expectedRevision: 1, slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }, 'op-sm-2');
+    await newClient.manageGroup(id(1), undefined, { type: 'lockTopic', messageId: id(23), locked: false }, 'op-lk-2');
+    expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
   });
 });

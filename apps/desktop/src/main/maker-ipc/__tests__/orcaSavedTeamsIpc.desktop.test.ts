@@ -5,7 +5,7 @@ import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { markAppContentWindow } from '../../windowFocusClassifier';
-import { registerOrcaSavedTeamsIpc } from '../orcaSavedTeamsIpc.desktop';
+import { getDesktopOrcaSavedTeamsService, registerOrcaSavedTeamsIpc, supportsDesktopOrcaSavedTeamsTools } from '../orcaSavedTeamsIpc.desktop';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>(),
@@ -45,13 +45,18 @@ it('allows trusted task windows to read and save but admits migration only from 
     const task = windowEvent(true);
     const unregistered = windowEvent(false);
     const subframe = { ...task.event, senderFrame: { ...task.event.senderFrame, parent: task.event.senderFrame } } as IpcMainInvokeEvent;
-    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, getMainWindow: () => main.win, notify: vi.fn() });
+    const notify = vi.fn();
+    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, enableTools: true, getMainWindow: () => main.win, notify });
+    expect(supportsDesktopOrcaSavedTeamsTools()).toBe(true);
+    const toolService = getDesktopOrcaSavedTeamsService()!;
+    const toolRead = vi.spyOn(toolService, 'get');
     const stamp = { scope: dataOwnerStorageKey('fixture-owner'), generation: 3 };
     const handle = (method: string, event: IpcMainInvokeEvent, ...args: unknown[]) =>
       Promise.resolve().then(() => mocks.handlers.get('maker:orca-saved-teams:' + method)!(event, stamp, ...args));
     const migration = { kind: 'import', source: { kind: 'missing' } };
     const add = { kind: 'add', name: 'Release review', members: [{ role: 'reviewer', agent: 'codex', model: '', providerId: null }] };
     await expect(handle('get', main.event)).resolves.toMatchObject({ ok: true, canImport: true });
+    expect(toolRead).toHaveBeenCalledOnce();
     await expect(handle('get', task.event)).resolves.toMatchObject({ ok: true, canImport: false });
     await expect(handle('apply', task.event, migration)).rejects.toThrow('[PERMISSION_DENIED]');
     await expect(handle('get', task.event)).resolves.toMatchObject({ snapshot: { revision: 0, legacyImport: null } });
@@ -62,6 +67,11 @@ it('allows trusted task windows to read and save but admits migration only from 
       await expect(handle('apply', event, add)).rejects.toThrow('[PERMISSION_DENIED]');
     }
     await expect(handle('apply', main.event, migration)).resolves.toMatchObject({ ok: true, snapshot: { legacyImport: { importedCount: 0 } } });
+    await expect(toolService.apply({ ...add, name: 'Tool review' })).resolves.toMatchObject({ ok: true, snapshot: { revision: 3 } });
+    expect(notify).toHaveBeenLastCalledWith('maker:orca-saved-teams:changed', 3, { dataOwnerId: 'fixture-owner', ownerGeneration: 3 });
+    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, getMainWindow: () => main.win, notify });
+    expect(supportsDesktopOrcaSavedTeamsTools()).toBe(false);
+    expect(getDesktopOrcaSavedTeamsService()).toBeUndefined();
   } finally {
     await fs.rm(profileDir, { recursive: true, force: true });
   }

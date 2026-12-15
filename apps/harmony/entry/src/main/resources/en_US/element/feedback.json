@@ -1,0 +1,202 @@
+{
+  "string": [
+    { "name": "feedback_invalid_pr_url", "value": "Enter a valid PR or MR URL" },
+    { "name": "feedback_duplicate_picture", "value": "The draft already contains the same image" },
+    { "name": "feedback_action_unavailable", "value": "This action is unavailable for this computer or task" },
+    {
+      "name": "feedback_push_enabled",
+      "value": "Task notifications are on"
+    },
+    {
+      "name": "feedback_push_signature",
+      "value": "Huawei Push could not verify this app’s signature"
+    },
+    {
+      "name": "feedback_push_unconfigured",
+      "value": "Huawei notification delivery is unavailable on this server"
+    },
+    {
+      "name": "feedback_push_code",
+      "value": "Huawei notifications are unavailable (%1$s)"
+    },
+    {
+      "name": "feedback_push_unavailable",
+      "value": "Notifications are unavailable"
+    },
+    {
+      "name": "feedback_push_system",
+      "value": "Allow notifications for Cindy in system settings"
+    },
+    {
+      "name": "feedback_push_permission",
+      "value": "System notification permission is off"
+    },
+    {
+      "name": "feedback_push_token",
+      "value": "Couldn’t get a Huawei Push token for this device"
+    },
+    {
+      "name": "feedback_push_server",
+      "value": "The server hasn’t enabled Huawei notification delivery"
+    },
+    {
+      "name": "feedback_push_retry",
+      "value": "Couldn’t unregister notifications. Try again."
+    },
+    {
+      "name": "feedback_sso_region",
+      "value": "This organization uses a different sign-in region"
+    },
+    {
+      "name": "feedback_sso_disabled",
+      "value": "This organization hasn’t enabled enterprise SSO"
+    },
+    {
+      "name": "feedback_sso_choose",
+      "value": "Choose a sign-in method provided by your organization"
+    },
+    {
+      "name": "feedback_sso_browser",
+      "value": "Couldn’t open the system browser"
+    },
+    {
+      "name": "feedback_sso_denied",
+      "value": "Enterprise authorization was canceled or denied"
+    },
+    {
+      "name": "feedback_sso_callback",
+      "value": "The sign-in response is missing an authorization code"
+    },
+    {
+      "name": "feedback_login_digits",
+      "value": "Enter the six-digit verification code"
+    },
+    {
+      "name": "feedback_login_phone_disabled",
+      "value": "Phone sign-in is unavailable in this region"
+    },
+    {
+      "name": "feedback_login_captcha",
+      "value": "This sign-in flow requires an unsupported CAPTCHA"
+    },
+    {
+      "name": "feedback_login_no_code",
+      "value": "The verification code wasn’t sent"
+    },
+    {
+      "name": "feedback_login_verify",
+      "value": "Verify your identity again"
+    },
+    {
+      "name": "feedback_login_binding",
+      "value": "This account needs linking or organization verification"
+    },
+    {
+      "name": "feedback_login_response",
+      "value": "The sign-in response was incomplete"
+    },
+    {
+      "name": "feedback_login_signed_out",
+      "value": "You’ve signed out"
+    },
+    {
+      "name": "feedback_login_again",
+      "value": "Sign in again"
+    },
+    {
+      "name": "feedback_relay_error",
+      "value": "Relay connection interrupted"
+    },
+    {
+      "name": "feedback_relay_failed",
+      "value": "Couldn’t connect to the relay"
+    },
+    {
+      "name": "feedback_network_retry",
+      "value": "Couldn’t connect. Try again."
+    },
+    {
+      "name": "feedback_network_offline",
+      "value": "Cindy will reconnect when the network is available"
+    },
+    {
+      "name": "feedback_host_disconnected",
+      "value": "Your computer disconnected"
+    },
+    {
+      "name": "feedback_http_error",
+      "value": "The request failed (HTTP %1$s)"
+    },
+    {
+      "name": "feedback_uploading",
+      "value": "Uploading"
+    },
+    {
+      "name": "feedback_picking",
+      "value": "Selecting files"
+    },
+    {
+      "name": "feedback_edit_sending",
+      "value": "Sending the edited message"
+    },
+    {
+      "name": "feedback_edit_unconfirmed",
+      "value": "The last edit hasn’t been confirmed. You can recover its contents."
+    },
+    {
+      "name": "feedback_send_checking",
+      "value": "Checking the last send"
+    },
+    {
+      "name": "feedback_send_receipt",
+      "value": "Waiting for delivery confirmation"
+    },
+    {
+      "name": "feedback_send_not_received",
+      "value": "The computer hasn’t received the original message"
+    },
+    {
+      "name": "feedback_device_not_ready",
+      "value": "This device is unavailable. Try again."
+    },
+    {
+      "name": "feedback_device_invalid_name",
+      "value": "Enter a device name of 1 to 64 characters."
+    },
+    {
+      "name": "feedback_device_name_receipt",
+      "value": "Couldn’t confirm the new name of this device."
+    },
+    {"name": "feedback_room_switched", "value": "The conversation has changed"},
+    {"name": "feedback_room_readonly", "value": "Messages cannot be sent to this group right now"},
+    {"name": "feedback_room_attachments", "value": "This group does not support attachments"},
+    {"name": "feedback_room_file", "value": "Attachment unavailable"},
+    {"name": "feedback_room_host_file", "value": "This attachment is only available on its computer"},
+    {"name": "feedback_room_preview", "value": "Attachment preview unavailable"},
+    {"name": "feedback_room_offline", "value": "Computer offline"},
+    {"name": "feedback_room_url", "value": "Invalid attachment address"},
+    {"name": "feedback_room_metadata", "value": "Invalid attachment details"},
+    {"name": "feedback_room_sending", "value": "The previous message is still sending"},
+    {"name": "feedback_room_retry", "value": "Retry the previous unconfirmed message first"},
+    {"name": "feedback_room_file_type", "value": "This attachment is not supported in this group"},
+    {"name": "feedback_room_quote", "value": "This message cannot be quoted"},
+    {"name": "feedback_room_roster", "value": "The device list changed. Try again."},
+    {"name": "feedback_room_move", "value": "This companion cannot switch computers"},
+    {"name": "feedback_room_target", "value": "The selected computer is unavailable"},
+    {"name": "feedback_room_choose", "value": "Select a computer again"},
+    {"name": "feedback_room_changed", "value": "The primary computer has changed"},
+    {"name": "feedback_room_reopen", "value": "The primary computer changed. Reopen the companion."},
+    {"name": "feedback_guest_invalid", "value": "Paste a valid invitation link or code."},
+    {"name": "feedback_guest_closed", "value": "This task is no longer shared with you."},
+    {"name": "feedback_guest_invite_unavailable", "value": "This invitation is invalid or has expired. Ask the host for a new invitation."},
+    {"name": "feedback_guest_invite_renew", "value": "This old invitation cannot be used to rejoin. Ask the host for a new invitation."},
+    {"name": "feedback_room_catalog_invalid", "value": "The conversation list could not be read."},
+    {"name": "feedback_room_unavailable", "value": "This conversation is no longer available."},
+    {"name": "feedback_room_history_invalid", "value": "Conversation history could not be loaded."},
+    {"name": "feedback_room_actor_invalid", "value": "Your group identity is unavailable."},
+    {"name": "feedback_room_server_owned", "value": "The chat service manages this group."},
+    {"name": "feedback_worktree_pending", "value": "The last worktree creation was not confirmed. Clean up its unused worktree and retry? The computer preserves worktrees with changes or an attached task."},
+    {"name": "feedback_guest_agent_net", "value": "This invitation requires Agent-Net. Open it in a Cindy client that supports Agent-Net."},
+    {"name": "feedback_schedule_uncertain", "value": "Creation has not been confirmed. Check the automations list before creating another."}
+  ]
+}

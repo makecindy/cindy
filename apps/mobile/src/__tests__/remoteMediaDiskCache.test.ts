@@ -312,11 +312,40 @@ describe('remoteMediaDiskCache', () => {
     expect(getIndexText()).toBeNull();
   });
 
-  it('reconciles orphan files against the index on init (corrupt index case)', async () => {
+  it('shares a failed index read without sweeping or replacing files and retries on the next lookup', async () => {
+    const h = memoryIO({ writeFileBase64: vi.fn(() => 3) });
+    const seed = createRemoteMediaDiskCache(h.io);
+    await seed.store(URL_A, 'file:///a', 'image/png');
+    await seed.store(URL_B, 'file:///b', 'image/png');
+    const cache = createRemoteMediaDiskCache(h.io);
+    h.io.listFiles = vi.fn(h.io.listFiles);
+    vi.mocked(h.io.readIndexText).mockClear().mockRejectedValueOnce(Error('temporarily unavailable'));
+    vi.mocked(h.io.writeIndexText).mockClear();
+    vi.mocked(h.io.download).mockClear();
+    expect(await Promise.all([
+      cache.lookup(URL_A),
+      cache.lookup(URL_B),
+      cache.store(URL_C, 'file:///c', 'image/png'),
+      cache.storeBytes(URL_C, 'YWJj', 'image/png'),
+      cache.prune(),
+    ])).toEqual([null, null, false, false, false]);
+    expect(h.io.readIndexText).toHaveBeenCalledTimes(1);
+    expect(h.io.listFiles).not.toHaveBeenCalled();
+    expect(h.io.deleteFile).not.toHaveBeenCalled();
+    expect(h.io.download).not.toHaveBeenCalled();
+    expect(h.io.writeFileBase64).not.toHaveBeenCalled();
+    expect(h.io.writeIndexText).not.toHaveBeenCalled();
+    expect(await cache.lookup(URL_A)).toMatchObject({ size: 1000 });
+    expect(await cache.lookup(URL_B)).toMatchObject({ size: 1000 });
+    expect(h.io.readIndexText).toHaveBeenCalledTimes(2);
+    expect(h.io.listFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, '{corrupted'])('reconciles orphan files on init with index %j', async index => {
     const { io, files, setIndexText } = memoryIO();
     files.set('orphan-a.png', 500);
     files.set('orphan-b.jpg', 600);
-    setIndexText('{corrupted');
+    setIndexText(index);
     const cache = createRemoteMediaDiskCache(io);
     await cache.lookup(URL_A);
     expect(files.size).toBe(0);

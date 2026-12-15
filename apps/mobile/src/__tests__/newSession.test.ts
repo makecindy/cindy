@@ -2080,7 +2080,7 @@ describe('new session model', () => {
     const hookBlock = source.slice(hookStart, optionsStart);
     expect(hookBlock).toContain('deviceAvailable,');
     expect(hookBlock).toContain('deviceConnectionEpoch,');
-    expect(source).toContain('getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch');
+    expect(source).toContain('useDeviceLinkNewSessionState(selectedDeviceId)');
 
     const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
     expect(optionsBlock).toContain('registered: registeredProjects.rows,');

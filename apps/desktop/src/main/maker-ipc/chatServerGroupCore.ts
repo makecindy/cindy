@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
-  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS, botGroupPictureUrl,
-  botGroupMessageHeadline, botGroupMessageSummaryText, canDeleteBotGroupMessage, chatGroupNotificationPreference,
-  groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden, normalizeBotGroupTopicTitle,
-  readBotGroupAssistantNotice, readBotGroupCapabilityNotice,
+  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS,
+  BOT_GROUP_SLOWMODE_MAX_SECONDS, botGroupPictureUrl,
+  botGroupMessageHeadline, botGroupMessageSummaryText, canDeleteBotGroupMessage, canLockBotGroupTopic,
+  chatGroupNotificationPreference,
+  groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden,
+  normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
+  readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
   readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
   readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   type BotGroupAttachment, type BotGroupChatMode, type BotGroupMemberView, type BotGroupMessageView,
@@ -20,7 +23,47 @@ import {
 import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
 import { notificationPreview } from '../notificationPreview.js';
 
-export interface Actor { id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null; disabled?: boolean }
+export interface Actor {
+  id: string;
+  kind: string;
+  externalId: string;
+  name: string;
+  avatar?: string | null;
+  avatarSource?: string | null;
+  homeDeviceId?: string | null;
+  disabled?: boolean;
+  deleteDisposition?: 'purge' | 'keep_project' | null;
+}
+
+export function applyActorChangedEvent(
+  actors: Actor[],
+  change: { entityId?: unknown; data?: unknown },
+): boolean {
+  if (typeof change.entityId !== 'string' || !change.data || typeof change.data !== 'object' || Array.isArray(change.data)) {
+    return false;
+  }
+  const target = actors.find(actor => actor.id === change.entityId);
+  if (!target) return false;
+  const data = change.data as { homeDeviceId?: unknown; disabled?: unknown; deleteDisposition?: unknown };
+  if (typeof data.homeDeviceId === 'string' || data.homeDeviceId === null) {
+    target.homeDeviceId = data.homeDeviceId;
+  }
+  if (typeof data.disabled === 'boolean') {
+    target.disabled = data.disabled;
+    if (data.disabled === false) {
+      target.deleteDisposition = null;
+    } else if ('deleteDisposition' in data) {
+      target.deleteDisposition = data.deleteDisposition === 'purge' || data.deleteDisposition === 'keep_project'
+        ? data.deleteDisposition
+        : null;
+    }
+  } else if ('deleteDisposition' in data) {
+    target.deleteDisposition = data.deleteDisposition === 'purge' || data.deleteDisposition === 'keep_project'
+      ? data.deleteDisposition
+      : null;
+  }
+  return true;
+}
 export interface Member { id: string; kind: 'human' | 'bot' | 'integration'; name: string; state: string; role: 'owner' | 'admin' | 'member' | 'guest';
   displayName: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
   orgName?: string | null; department?: string | null; departmentPath?: string | null; external?: boolean; showOrgName?: boolean;
@@ -31,6 +74,8 @@ export interface Message {
   id: string; seq: string; authorId: string; replyCount?: number; reactions?: Array<{ emoji: string; count: number; me: boolean }>; author: { kind: string; name: string };
   content: Array<{ type: string; text?: string; fallback?: string; namespace?: string; schemaRevision?: number; data?: Record<string, unknown>; mediaId?: string; caption?: string }>;
   origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; replyToId?: string | null; title?: string | null; revision?: number;
+  entry_mode?: BotGroupChatMode; entryMode?: BotGroupChatMode;
+  locked?: boolean; lockedAt?: string | null; lockedBy?: string | null; locked_at?: string | null; locked_by?: string | null;
   mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
   actingFor?: { actorId: string; name: string } | null;
 }
@@ -41,6 +86,8 @@ export interface Room {
   id: string; name: string; topic: string; description: string; response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential';
   bot_reply_in_thread?: boolean;
   chat_mode?: BotGroupChatMode; topic_post_permission?: BotGroupTopicPostPermission;
+  chat_mode_changed_seq?: string | null;
+  slowmode_seconds?: number | null; topic_post_slowmode_seconds?: number | null;
   allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean; created_at: string; updated_at: string; revision: number; archived: boolean; dissolved_at?: string | null; organizer_id?: string | null; kind?: string;
   org_id?: string | null; org_name?: string | null; external?: boolean;
   project?: GroupRepository | null;
@@ -154,6 +201,8 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsMessageDelete: caps?.groupMessageDelete === 1,
     supportsOwnerTransferLeave: caps?.groupOwnerTransferLeave === 1,
     supportsDissolveHide: caps?.groupDissolveHide === 1,
+    supportsSlowmode: caps?.groupSlowmode === 1,
+    supportsTopicLock: caps?.groupTopicLock === 1,
   };
 }
 
@@ -187,6 +236,8 @@ interface GroupCapabilities {
   supportsBotReplyInThread?: boolean;
   supportsTopicMode?: boolean;
   supportsMessageDelete?: boolean;
+  supportsSlowmode?: boolean;
+  supportsTopicLock?: boolean;
 }
 
 export function createChatGroupProjection(ports: {
@@ -195,6 +246,8 @@ export function createChatGroupProjection(ports: {
   selfDeviceId(): string | null;
   canChooseAssistantComputer(): boolean;
   supportsMessageDelete?(): boolean;
+  supportsTopicLock?(): boolean;
+  roomChatMode?(roomId: string): BotGroupChatMode | undefined;
   localBot(actorId: string): Pick<BotGroupMemberView, 'avatar' | 'avatarColor' | 'status'> | undefined;
   botId(actorId: string): string | undefined;
   actorHome(actorId: string): string | null | undefined;
@@ -225,7 +278,15 @@ export function createChatGroupProjection(ports: {
     const messages = shownMessages(s.messages, s.members, s.room.assistant_device_id ?? null);
     return messages.length === s.messages.length ? s : { ...s, messages };
   }
-  function messageView(m: Message, members: Member[], ownerMembers: readonly Member[] = members, assistantDeviceId?: string | null, supportsMessageDelete = ports.supportsMessageDelete?.() === true): BotGroupMessageView {
+  function messageView(
+    m: Message,
+    members: Member[],
+    ownerMembers: readonly Member[] = members,
+    assistantDeviceId?: string | null,
+    supportsMessageDelete = ports.supportsMessageDelete?.() === true,
+    supportsTopicLock = ports.supportsTopicLock?.() === true,
+    roomChatMode?: BotGroupChatMode,
+  ): BotGroupMessageView {
     const selfId = ports.selfId();
     const selfDeviceId = ports.selfDeviceId();
     const selfMember = members.find(candidate => candidate.id === selfId);
@@ -233,9 +294,11 @@ export function createChatGroupProjection(ports: {
       const joined = !m.deleted && m.threadRootId === null ? m.content.find(b => b.type === 'card' &&
         b.namespace === 'cindy.membership' && b.schemaRevision === 1 && b.data?.type === 'member.joined' &&
         chatId.safeParse(b.data.actorId).success && typeof b.data.displayName === 'string' && b.data.displayName.trim()) : undefined;
+      const chatModeChange = !m.deleted && m.threadRootId === null ? readBotGroupChatModeChangeEvent(m) : null;
       return { id: m.id, sequence: Number(m.seq), serverSequence: m.seq, kind: 'notice', authorKind: 'system', isSelf: false,
-        authorBotId: null, authorName: joined ? String(joined.data!.displayName) : '', content: displayText(m),
+        authorBotId: null, authorName: joined ? String(joined.data!.displayName) : (chatModeChange?.actorName ?? ''), content: displayText(m),
         threadRootId: m.threadRootId, replyCount: 0, reactions: [], mentions: { all: false, botIds: [] },
+        ...(chatModeChange ? { chatModeChange } : {}),
         noticeCode: joined ? 'member-joined' : null, planId: null, files: [], attachments: [], createdAt: Date.parse(m.createdAt) };
     }
     const notice = m.origin === 'integration' && !m.deleted ? m.content.find(b => b.namespace === 'cindy.group-notice' && b.schemaRevision === 1) : undefined;
@@ -286,6 +349,13 @@ export function createChatGroupProjection(ports: {
       ? (({ startedTasks: _omitted, ...rest }) => rest)(rawProcess)
       : rawProcess;
     const topicTitle = !m.deleted && m.threadRootId === null ? normalizeBotGroupTopicTitle(m.title) : null;
+    const rawEntryMode = m.entryMode ?? m.entry_mode;
+    const entryMode = m.threadRootId === null && (rawEntryMode === 'standard' || rawEntryMode === 'topic') ? rawEntryMode : undefined;
+    const locked = m.threadRootId === null && m.locked === true;
+    const rawLockedAt = m.lockedAt ?? m.locked_at;
+    const rawLockedBy = m.lockedBy ?? m.locked_by;
+    const lockedAt = locked && typeof rawLockedAt === 'string' && Number.isFinite(Date.parse(rawLockedAt)) ? Date.parse(rawLockedAt) : null;
+    const lockedBy = locked && typeof rawLockedBy === 'string' && rawLockedBy.trim() ? rawLockedBy.trim() : null;
     const canDelete = canDeleteBotGroupMessage({
       supportsMessageDelete,
       viewerActorId: selfId,
@@ -297,7 +367,17 @@ export function createChatGroupProjection(ports: {
       deleted: m.deleted,
     });
     const revision = typeof m.revision === 'number' && Number.isSafeInteger(m.revision) && m.revision > 0 ? m.revision : 1;
-    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
+    const canLock = canLockBotGroupTopic({
+      supportsTopicLock,
+      chatMode: roomChatMode,
+      viewerRole: selfMember?.role ?? null,
+      threadRootId: m.threadRootId,
+      messageAuthorKind: m.author.kind === 'human' || m.author.kind === 'bot' || m.author.kind === 'integration' ? m.author.kind : null,
+      messageOrigin: m.origin ?? null,
+      deleted: m.deleted,
+      locked,
+    });
+    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), ...(locked ? { locked: true, ...(lockedAt !== null ? { lockedAt } : {}), ...(lockedBy ? { lockedBy } : {}) } : {}), ...(canLock ? { canLock: true } : {}), ...(entryMode ? { entryMode } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
       ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
@@ -318,9 +398,10 @@ export function createChatGroupProjection(ports: {
   }
 
   function messageViews(roomId: string, messages: Message[], members: Member[], ownerMembers: readonly Member[] = members,
-    assistantDeviceId?: string | null, attachment = ports.attachment, supportsMessageDelete = ports.supportsMessageDelete?.() === true): BotGroupMessageView[] {
+    assistantDeviceId?: string | null, attachment = ports.attachment, supportsMessageDelete = ports.supportsMessageDelete?.() === true,
+    supportsTopicLock = ports.supportsTopicLock?.() === true, roomChatMode = ports.roomChatMode?.(roomId)): BotGroupMessageView[] {
     return messages.map(message => {
-      const view = messageView(message, members, ownerMembers, assistantDeviceId, supportsMessageDelete);
+      const view = messageView(message, members, ownerMembers, assistantDeviceId, supportsMessageDelete, supportsTopicLock, roomChatMode);
       for (const block of message.content) if (!message.deleted && block.type === 'media' && block.mediaId) {
         const name = ports.attachmentName(block);
         const parsed = chatId.safeParse(block.mediaId);
@@ -340,6 +421,8 @@ export function createChatGroupProjection(ports: {
       supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress } = capabilities;
     const supportsTopicMode = !direct && capabilities.supportsTopicMode === true;
     const supportsMessageDelete = !direct && capabilities.supportsMessageDelete === true;
+    const supportsSlowmode = !direct && capabilities.supportsSlowmode === true;
+    const supportsTopicLock = !direct && capabilities.supportsTopicLock === true;
     const supportsGroupAvatar = !direct && capabilities.supportsGroupAvatar === true;
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const avatarUrl = chatGroupAvatarUrl(s.room, supportsGroupAvatar);
@@ -380,8 +463,15 @@ export function createChatGroupProjection(ports: {
         supportsTopicMode: true,
         chatMode: s.room.chat_mode ?? 'standard',
         topicPostPermission: s.room.topic_post_permission ?? 'all',
+        ...(s.room.chat_mode_changed_seq ? { chatModeChangedSeq: s.room.chat_mode_changed_seq } : {}),
       } : {}),
       ...(supportsMessageDelete ? { supportsMessageDelete: true } : {}),
+      ...(supportsSlowmode ? {
+        supportsSlowmode: true,
+        slowmodeSeconds: normalizeBotGroupSlowmodeSeconds(s.room.slowmode_seconds),
+        topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(s.room.topic_post_slowmode_seconds),
+      } : {}),
+      ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
       dissolvedAt: s.room.dissolved_at ?? null, archived: s.room.archived, selfActorId: selfId, topic: s.room.topic,
       description: s.room.description, revision: s.room.revision,
       canInvite: !direct && !s.room.archived && !s.room.dissolved_at && (!!publicAddress || !!chatGroupInvitationActor(s.members, selfId,
@@ -456,6 +546,8 @@ export const groupUpdateInput = z.object({
   replyMode: z.enum(['all', 'mentioned']).optional(), speakingMode: z.enum(['auto', 'sequential']).optional(),
   allowMentionAllBots: z.boolean().optional(), allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), botReplyInThread: z.boolean().optional(),
   chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
+  slowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
+  topicPostSlowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
   organizerBotId: z.string().nullable().optional(), expectedRevision: z.number().int().positive().optional(),
   projectDir: z.string().max(4096).nullable().optional(), autoContinue: z.boolean().optional(),
   repository: z.string().trim().max(600).nullable().optional(),
@@ -472,8 +564,11 @@ export const groupActionInput = z.discriminatedUnion('type', [
     speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(),
     allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), botReplyInThread: z.boolean().optional(),
     chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
+    slowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
+    topicPostSlowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
     assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
   z.object({ type: z.literal('deleteMessage'), messageId: chatId }).strict(),
+  z.object({ type: z.literal('lockTopic'), messageId: chatId, locked: z.boolean() }).strict(),
   actorAction.extend({ type: z.literal('avatar'), avatar: z.discriminatedUnion('type', [
     z.object({ type: z.literal('keep') }).strict(), z.object({ type: z.literal('reset') }).strict(),
     z.object({ type: z.literal('set'), data: z.instanceof(Uint8Array), mimeType: z.string() }).strict(),
@@ -500,15 +595,16 @@ type GroupAction = Exclude<z.infer<typeof groupActionInput>,
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
 type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsOwnerTransferLeave' | 'supportsDissolveHide' |
   'supportsNotificationSettings' | 'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' |
-  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete'>;
+  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete' | 'supportsSlowmode' | 'supportsTopicLock'>;
 
-function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission'>,
+function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission' | 'slowmodeSeconds' | 'topicPostSlowmodeSeconds'>,
   capabilities: ManageCapabilities): void {
   if ((settings.allowMemberInvites !== undefined && !capabilities.supportsMemberInvites)
     || (settings.botReplyInThread !== undefined && !capabilities.supportsBotReplyInThread)
     || (settings.allowMemberMentionAll !== undefined && !capabilities.supportsMemberMentionAll)
     || (settings.allowMentionAllBots !== undefined && !capabilities.supportsMentionAudiences)
-    || ((settings.chatMode !== undefined || settings.topicPostPermission !== undefined) && !capabilities.supportsTopicMode)) throw new Error('CHAT_UNAVAILABLE');
+    || ((settings.chatMode !== undefined || settings.topicPostPermission !== undefined) && !capabilities.supportsTopicMode)
+    || ((settings.slowmodeSeconds !== undefined || settings.topicPostSlowmodeSeconds !== undefined) && !capabilities.supportsSlowmode)) throw new Error('CHAT_UNAVAILABLE');
 }
 
 export function createChatGroupManagement(ports: {
@@ -558,7 +654,9 @@ export function createChatGroupManagement(ports: {
           name: input.name, responseMode: input.replyMode, speakingMode: input.speakingMode, organizerId,
           allowMentionAllBots: input.allowMentionAllBots, allowMemberMentionAll: input.allowMemberMentionAll,
           allowMemberInvites: input.allowMemberInvites, botReplyInThread: input.botReplyInThread, chatMode: input.chatMode,
-          topicPostPermission: input.topicPostPermission, project,
+          topicPostPermission: input.topicPostPermission,
+          slowmodeSeconds: input.slowmodeSeconds,
+          topicPostSlowmodeSeconds: input.topicPostSlowmodeSeconds, project,
         };
         const fields = Object.entries(patch).filter(([, value]) => value !== undefined);
         if (!fields.length) return;
@@ -660,6 +758,29 @@ export function createChatGroupManagement(ports: {
         })) throw new Error('MESSAGE_DELETE_FORBIDDEN');
         const actorId = targetMessage.authorId === self ? undefined : manager(s);
         await request(`${route}/messages/${action.messageId}`, 'DELETE', { operationId: randomUUID() }, actorId);
+        return;
+      }
+      if (action.type === 'lockTopic') {
+        if (!capabilities.supportsTopicLock) throw new Error('CHAT_UNAVAILABLE');
+        const s = await ports.recentSnapshot(room);
+        const targetMessage = s.messages.find(message => message.id === action.messageId)
+          ?? await request<Message>(`${route}/messages/${action.messageId}`);
+        const self = ports.selfId();
+        const selfMember = s.members.find(member => member.id === self);
+        if (!canLockBotGroupTopic({
+          supportsTopicLock: true,
+          chatMode: s.room.chat_mode ?? 'standard',
+          viewerRole: selfMember?.role ?? null,
+          threadRootId: targetMessage.threadRootId,
+          messageAuthorKind: targetMessage.author.kind === 'human' || targetMessage.author.kind === 'bot' || targetMessage.author.kind === 'integration' ? targetMessage.author.kind : null,
+          messageOrigin: targetMessage.origin ?? null,
+          deleted: targetMessage.deleted,
+          locked: targetMessage.locked === true,
+        })) throw new Error('TOPIC_LOCK_FORBIDDEN');
+        await request(`${route}/messages/${action.messageId}/lock`, 'PATCH', {
+          operationId: randomUUID(),
+          locked: action.locked,
+        }, manager(s));
         return;
       }
       if (action.type === 'update') {

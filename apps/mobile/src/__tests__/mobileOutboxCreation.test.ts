@@ -227,6 +227,21 @@ describe('createMobileOutboxCreationHandlers', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps the queued draft when the task computer no longer confirms its BYOK route', async () => {
+    const selection = {
+      providerId: 'acp-plugin:fixture:droid@byok-fixture', model: 'fixture-model',
+      effort: 'max', permissionMode: 'ask',
+    };
+    const record = makeRecord({
+      draft: makeDraft({ pluginEngine: selection, firstMessage: 'Keep my draft' }),
+    }, { deviceId: 'computer-with-old-catalog' });
+    const harness = makeMockHarness(record);
+
+    await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
+  });
+
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {
     const record = makeRecord({
       originalWorkingDir: '/plain/folder',
@@ -477,6 +492,89 @@ describe('createMobileOutboxCreationHandlers', () => {
     await harness.handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
     expect(harness.applyModelGroupResult).toHaveBeenCalledTimes(2);
     expect(harness.stored.creation?.collabApplied).toBe(true);
+  });
+
+  it('prebinds a routed model group before host.createSession and skips duplicate bind after creation', async () => {
+    const order: string[] = [];
+    const bindModelGroupSession = vi.fn(async () => {
+      order.push('bind');
+      return true;
+    });
+    const resolvedResult = {
+      outcome: 'routed' as const,
+      groupName: 'Smart',
+      decisionId: 'dec-outbox-1',
+      modelName: 'Agent',
+      sourceName: 'Plugin',
+      why: 'order',
+      quota: null,
+      limitedUntilMs: null,
+      exceptions: [],
+      route: {
+        agentKind: 'acp' as const,
+        providerId: 'acp-plugin:test:engine',
+        model: 'dsh-v1',
+        accountId: 'acct-b',
+      },
+    };
+    const record = makeRecord({
+      modelRoute: {
+        routeId: 'route-acp',
+        isSourceRoute: false,
+        keptModelName: 'dsh-v1',
+        resolved: true,
+        resolvedResult,
+      },
+    });
+    const harness = makeMockHarness(record);
+    harness.host.createSession.mockImplementationOnce(async (opts: { id?: string; workingDir?: string }) => {
+      order.push('create');
+      return {
+        sessionId: opts.id ?? 'sess-1',
+        session: {
+          id: opts.id ?? 'sess-1',
+          workingDir: opts.workingDir ?? '/repo/app',
+          status: 'active',
+          source: null,
+        },
+      };
+    });
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'official:user-1',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => [harness.stored],
+      connectionEpochFor: () => 1,
+      maker: harness.maker,
+      sessionStore: harness.sessionStore,
+      seedSessionHandoff: harness.seedSessionHandoff,
+      confirmAgentAuth: harness.confirmAgentAuth,
+      resolveModelGroup: harness.resolveModelGroup,
+      bindModelGroupSession,
+      applyModelGroupResult: harness.applyModelGroupResult,
+    });
+
+    expect(await handlers.createMissingSession(harness.stored, harness.updateRecord)).toBe(true);
+    expect(order).toEqual(['bind', 'create']);
+    expect(bindModelGroupSession).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      'route-acp',
+      resolvedResult,
+      expect.objectContaining({ throwOnError: expect.any(Function) }),
+    );
+    expect(harness.stored.creation?.modelRoute?.prebound).toBe(true);
+
+    await handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
+    expect(harness.applyModelGroupResult).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      'route-acp',
+      resolvedResult,
+      expect.anything(),
+      expect.objectContaining({ skipBind: true }),
+    );
   });
 
   it('records deterministic Orca startup failure and marks collabApplied so first message can proceed', async () => {

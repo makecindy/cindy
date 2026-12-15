@@ -5,6 +5,7 @@ const members = [
   { botId: 'b', name: 'Nova' },
 ];
 const base = { name: 'Design review', members, messages: 0, sidebar: true };
+const controlledGroup = { ...base, controlled: true };
 const QUEUE_CROWD = ['Aster', 'Nova', 'Mira', 'Orin', 'Pax', 'Quill', 'Rhea'].map((name, i) => ({ botId: 'abcdefg'[i], name }));
 const CROWD = [
   { botId: 'a', name: 'Aster', ownerName: 'Ada', isOwned: false, actorKind: 'bot' },
@@ -32,15 +33,15 @@ async function teammateAvatarBox(column) {
 export default {
   name: 'group-chat',
   stubs: {
-    'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
+    'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: window.__uiPage.ctx.data.controlled ? 'cloud' : 'local', dataOwnerId: 'fixture-account', user: null });` },
     'src/renderer/voice-input/workletUrl': 'export function getVoiceInputWorkletUrl() { return ""; }',
     'src/renderer/features/cc-agent/workdir-browse/FileBodyView': 'export const FileBodyView = () => null;',
   },
   entry: './group-control-fixture.tsx',
   viewport: { width: 1280, height: 800 },
-  real: 'BotGroupChatView (timeline, composer, send button, header registration), ControlledBanner, ContentHeader shell, Markdown, theme, fonts and translations',
+  real: 'BotGroupChatView (timeline, composer, send button, header registration), DeviceConnectionIndicator, device status modal store, ContentHeader shell, Markdown, theme, fonts and translations',
   notCovered:
-    'Account sign-in, audio capture, native voice shortcuts, real IPC/network sending (send-status/share-pending control host receipts), round control, real device-link control and revocation, answering pending owner interactions, server plan scheduling and attachment IO; plan-read cases control the full-read receipt; the bubbles case shows a task snapshot, not a live task; the sidebar renders the real group row for work-state/topic-preview cases and is otherwise an empty frame',
+    'Account sign-in, audio capture, native voice shortcuts, real IPC/network sending (send-status/share-pending control host receipts), round control, device management dialog contents, real device-link control and revocation, answering pending owner interactions, server plan scheduling and attachment IO; plan-read cases control the full-read receipt; the bubbles case shows a task snapshot, not a live task; the sidebar shell only renders the group row for work-state/topic-preview cases or the status button for device checks',
   cases: {
     'topic-preview': { about: 'Sidebar row quotes a task card as 「Cindy：[任务] 标题」, one non-nested button that opens the main group chat',
       viewport: { width: 1000, height: 700 }, data: { ...base, name: 'Cindy 讨论', bubbles: true, topicPreview: true } },
@@ -48,6 +49,10 @@ export default {
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 发布大群', sidebar: false, topicMode: 'open', threadPanel: true } },
     'topic-mode-readonly': { about: 'Topic Mode with managers-only topic posting shows a read-only composer banner to ordinary members',
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 公告话题群', sidebar: false, topicMode: 'managers-only', threadPanel: true } },
+    'topic-mode-v2': { about: 'Topic Mode v2: legacy boundary divider, locked topic badge & unlock flow, and left-pane active thread selected highlight',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 话题二期群', sidebar: false, topicMode: 'v2-manager', threadPanel: true } },
+    'topic-mode-v2-slowmode': { about: 'Topic Mode v2 slowmode hints and live countdown for ordinary members',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 限频大群', sidebar: false, topicMode: 'v2-slowmode', threadPanel: true } },
     'reply-composer': {
       about: 'Real thread reply composer with microphone and editable draft at narrow width',
       viewport: { width: 420, height: 600 },
@@ -116,24 +121,24 @@ export default {
       viewport: { width: 720, height: 700 },
       data: { ...base, sidebar: false, bodyAnswer: true },
     },
-    default: { about: 'Empty group, short controller name, expanded sidebar', data: base },
+    default: { about: 'Empty group, short controller name, expanded sidebar', data: controlledGroup },
     'long-thread': {
-      about: '40 messages: bottom pin and history position survive notice changes',
+      about: '40 messages: bottom pin and history position survive viewing, executing and disconnecting',
       viewport: { width: 800, height: 600 },
-      data: { ...base, messages: 40 },
+      data: { ...controlledGroup, messages: 40 },
     },
     'long-device': {
-      about: 'Long controller device name in the notice',
-      data: base,
+      about: 'Long controller name stays accessible without widening the sidebar indicator',
+      data: controlledGroup,
       controller: LONG_DEVICE,
     },
-    multiline: { about: 'Eight-line draft pushes the composer up', data: base, lines: 8 },
+    multiline: { about: 'Eight-line draft pushes the composer up', data: controlledGroup, lines: 8 },
     crowded: {
       about: 'Nine members from three accounts: the header names the group and a member count, not every member',
       viewport: { width: 800, height: 600 },
-      data: { ...base, members: CROWD, bubbles: true },
+      data: { ...controlledGroup, members: CROWD, bubbles: true },
     },
-    'no-sidebar': { about: 'Collapsed sidebar layout', data: { ...base, sidebar: false } },
+    'no-sidebar': { about: 'Collapsed sidebar shows connection status in the header', data: { ...controlledGroup, sidebar: false } },
     bubbles: {
       about: 'Teammate bubbles: quote, corner reactions, thread entry, task card, long text at the width cap; hover shows the toolbar beside the bubble',
       data: { ...base, bubbles: true },
@@ -283,6 +288,54 @@ export default {
       await ui.capture('topic-mode-readonly');
       return;
     }
+    if (ui.case === 'topic-mode-v2') {
+      await page.getByTestId('bot-group-chat-mode-divider').waitFor();
+      await page.getByText('话题模式二期上线验收清单').waitFor();
+      await page.getByTestId('bot-group-topic-locked-badge').waitFor();
+      assert.equal(await page.getByTestId('bot-group-topic-card').count(), 2, 'only post-switch messages render as topic cards');
+      const timeline = page.getByTestId('bot-group-timeline');
+      const topic1Row = timeline.locator('[data-bot-group-message-id="t1"]');
+      const topic2Row = timeline.locator('[data-bot-group-message-id="t2"]');
+      const legacyRow = timeline.locator('[data-bot-group-message-id="legacy-1"]');
+      await topic1Row.getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-active-topic');
+      await topic2Row.getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByTestId('bot-group-thread-locked-notice').waitFor();
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-locked-topic');
+      await page.getByTestId('bot-group-thread-locked-notice').getByRole('button', { name: await ui.t('bots.groupChat.timeline.unlockTopic'), exact: true }).click();
+      await page.getByTestId('bot-group-thread-locked-notice').waitFor({ state: 'detached' });
+      assert.equal(await page.getByTestId('bot-group-topic-locked-badge').count(), 0);
+      await legacyRow.locator('[data-thread-preview="legacy-1"]').click();
+      await page.getByText('历史普通消息下的已有话题回复仍可完整打开。', { exact: true }).waitFor();
+      assert.equal(await legacyRow.getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-legacy-active');
+      await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
+      assert.equal(await legacyRow.getAttribute('data-thread-active'), null);
+      return;
+    }
+    if (ui.case === 'topic-mode-v2-slowmode') {
+      await page.getByTestId('bot-group-slowmode-hint').waitFor();
+      await page.getByTestId('bot-group-new-topic-button').click();
+      await page.getByTestId('bot-group-topic-title-input').fill('限频测试话题');
+      await page.getByRole('textbox').last().fill('发帖后应立即进入慢速冷却倒计时。');
+      await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
+      await page.getByTestId('bot-group-timeline').getByText('限频测试话题').waitFor();
+      await page.locator('[data-bot-group-message-id="t1"]').getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      const threadPanel = page.locator('aside');
+      await threadPanel.getByTestId('bot-group-slowmode-hint').waitFor();
+      await threadPanel.locator('textarea').fill('在话题内回复并触发 30 秒慢速冷却。');
+      await threadPanel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await threadPanel.getByText('在话题内回复并触发 30 秒慢速冷却。', { exact: true }).waitFor();
+      await ui.capture('v2-slowmode-cooldown');
+      return;
+    }
     if (ui.case === 'topic-preview') {
       const row = page.locator('[data-bot-group-id="fixture-group"]');
       const group = row.getByRole('button', { name: 'Cindy 讨论', exact: true });
@@ -334,7 +387,7 @@ export default {
       await row.hover();
       await add.click();
       const gapToPrevious = () => row.evaluate(node => {
-        const previous = node.previousElementSibling;
+        const previous = node.closest('[data-testid="bot-group-timeline"]').querySelector('[data-bot-group-message-id="a1"]');
         return node.querySelector('[data-testid="bot-group-bubble"]').getBoundingClientRect().top - previous.getBoundingClientRect().bottom;
       });
       const originalGap = await gapToPrevious();
@@ -895,20 +948,33 @@ export default {
       return;
     }
     if (ui.case === 'read-receipts-fill') {
-      const rows = await page.evaluate(() => [...document.querySelectorAll('[data-bot-group-message-id]')].flatMap(row => {
-        const mark = row.querySelector('[data-testid=read-receipt]'), bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
-        if (!mark || !bubble) return [];
-        const m = mark.getBoundingClientRect(), b = bubble.getBoundingClientRect();
-        const walker = document.createTreeWalker(row.querySelector('p'), NodeFilter.SHOW_TEXT);
-        let last = null;
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent.trim()) last = node;
-        const range = document.createRange(); range.selectNodeContents(last);
-        const covers = [...range.getClientRects()].some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
-        const tail = row.querySelector('[data-read-tail]')?.getBoundingClientRect();
-        const rects = [...range.getClientRects()].map(r => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
-        return [{ id: row.getAttribute('data-bot-group-message-id'), height: Math.round(b.height), covers, ...(covers ? { mark: [m.left, m.top, m.right, m.bottom].map(Math.round), tail: tail && [tail.left, tail.top, tail.right, tail.bottom].map(Math.round), rects } : {}) }];
-      }));
-      assert.ok(rows.length === 30 && rows.every(row => !row.covers), `no check covers text: ${JSON.stringify(rows)}`);
+      const timeline = page.getByTestId('bot-group-timeline');
+      const ids = Array.from({ length: 30 }, (_, index) => `rr-fill-${index}`);
+      const items = timeline.locator('[data-render-item-key^="rr-fill-"]');
+      assert.deepEqual(await items.evaluateAll(list => list.map(item => item.dataset.renderItemKey)), ids);
+      const rows = [];
+      for (const id of ids) {
+        const slot = timeline.locator(`[data-render-item-key="${id}"]`);
+        await slot.scrollIntoViewIfNeeded();
+        const message = slot.locator(`[data-bot-group-message-id="${id}"]`);
+        await message.getByTestId('read-receipt').waitFor();
+        rows.push(await message.evaluate(row => {
+          const mark = row.querySelector('[data-testid=read-receipt]'), bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const m = mark.getBoundingClientRect(), b = bubble.getBoundingClientRect();
+          const walker = document.createTreeWalker(row.querySelector('p'), NodeFilter.SHOW_TEXT);
+          let last = null;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent.trim()) last = node;
+          const range = document.createRange(); range.selectNodeContents(last);
+          const boxes = [...range.getClientRects()];
+          if (!boxes.some(r => r.width > 0 && r.height > 0)) throw new Error(`Missing text in ${row.dataset.botGroupMessageId}`);
+          const covers = boxes.some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
+          const tail = row.querySelector('[data-read-tail]')?.getBoundingClientRect();
+          const rects = boxes.map(r => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
+          return { id: row.getAttribute('data-bot-group-message-id'), height: Math.round(b.height), covers, ...(covers ? { mark: [m.left, m.top, m.right, m.bottom].map(Math.round), tail: tail && [tail.left, tail.top, tail.right, tail.bottom].map(Math.round), rects } : {}) };
+        }));
+      }
+      assert.deepEqual(rows.map(row => row.id), ids);
+      assert.ok(rows.every(row => !row.covers), `no check covers text: ${JSON.stringify(rows)}`);
       console.log('heights', rows.map(row => row.height).join(','));
       await ui.capture('fill');
       return;
@@ -929,29 +995,6 @@ export default {
       await ui.capture('reply-draft');
       return;
     }
-    const chip = page.locator('[data-controlled-banner-chip]');
-    const collapsedDot = page.locator('[data-controlled-banner="collapsed"]');
-    const scroller = page.getByTestId('bot-group-timeline');
-    const connect = async (connected = true) => {
-      const name = definition.controller ?? 'Mac Studio';
-      assert.ok(
-        await ui.emit('controlledState', {
-          controllers: connected ? [{ deviceId: 'fixture', name }] : [],
-        }),
-        'banner subscribed to controlled state',
-      );
-      await chip.waitFor({ state: connected ? 'visible' : 'detached' });
-    };
-    const collapse = async () => {
-      await page.locator('[data-controlled-banner-collapse]').click();
-      await collapsedDot.waitFor();
-      assert.equal(await chip.count(), 0);
-    };
-    const expand = async () => {
-      await collapsedDot.click();
-      await chip.waitFor();
-    };
-
     if (ui.case === 'settings') {
       const drawer = page.getByRole('dialog');
       await drawer.getByRole('button', { name: new RegExp(`^${await ui.t('bots.groupChat.server.settings.manage')}`) }).click();
@@ -1069,10 +1112,28 @@ export default {
       assert.ok(label.includes('3'), `the hint counts the two Threads that mention the reader and the one they follow (${label})`);
       await ui.capture('hint');
       await hint.locator('button').first().click();
-      const rows = page.locator('[data-thread-hint-row]');
+      const panel = page.getByTestId('bot-group-thread-list-panel');
+      const rows = panel.locator('[data-thread-index-row]');
+      const readThreads = () => rows.evaluateAll(list => list.map(row => [
+        row.dataset.threadIndexRow,
+        row.querySelector('[data-thread-index-unread]')?.dataset.threadIndexUnread ?? null,
+      ]));
+      await panel.getByRole('tab', { name: await ui.t('bots.groupChat.server.thread.filterMine'), exact: true, selected: true }).waitFor();
       await rows.first().waitFor();
-      assert.deepEqual(await rows.evaluateAll(list => list.map(row => row.getAttribute('data-thread-hint-row'))), ['a1', 'q3', 'q2', 'q4']);
+      const unread = [['a1', '2'], ['q3', '1'], ['q2', '1']];
+      assert.deepEqual(await readThreads(), unread);
+      await ui.capture('related');
+      const all = panel.getByRole('tab', { name: await ui.t('bots.groupChat.server.thread.filterAll'), exact: true });
+      await all.click();
+      assert.equal(await all.getAttribute('aria-selected'), 'true');
+      const older = panel.getByRole('button', { name: await ui.t('ccAgent.sidebar.dateGroup.older') });
+      assert.equal(await older.getAttribute('aria-expanded'), 'false');
+      await older.click();
+      await panel.locator('[data-thread-index-row="q4"]').waitFor();
+      assert.deepEqual(await readThreads(), [...unread, ['q4', null]]);
       await ui.capture('list');
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'detached' });
       return;
     }
 
@@ -1095,19 +1156,21 @@ export default {
       const q2CountLabel = await ui.t('bots.groupChat.server.replyCount', { count: 1 });
       const hitTarget = await page.evaluate((label) => {
         const row = document.querySelector('[data-bot-group-message-id="a1"]');
-        const article = row.querySelector('article').getBoundingClientRect();
         const bubble = row.querySelector('[data-testid="bot-group-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-bubble"] p')?.getBoundingClientRect();
         const count = [...preview.children].find(el => el.textContent === label);
-        const x = Math.round(article.right - 16);
+        const x = Math.round(previewBox.left + previewBox.width / 2);
         const y = Math.round(previewBox.top + previewBox.height / 2);
         const hitEl = document.elementFromPoint(x, y);
         return {
-          leftGap: previewBox.left - bubble.left,
-          rightGap: article.right - previewBox.right,
-          blankSpace: article.right - time.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
+          compactWidth: previewBox.width < bubble.width - 80,
+          hasTime: preview.querySelectorAll('time').length,
           x,
           y,
           hitInside: Boolean(hitEl && preview.contains(hitEl)),
@@ -1120,13 +1183,15 @@ export default {
       await page.mouse.move(hitTarget.x, hitTarget.y);
       await ui.capture('row-hover');
       if (ui.role === 'after') {
-        assert.ok(hitTarget.blankSpace > 120, 'test exercises blank space right of the timestamp');
-        assert.ok(Math.abs(hitTarget.leftGap) <= 1, `thread entry aligns with bubble left (${hitTarget.leftGap}px)`);
-        assert.ok(Math.abs(hitTarget.rightGap) <= 1, `thread entry spans full row to article right (${hitTarget.rightGap}px)`);
-        assert.equal(hitTarget.hitInside, true, 'right-side blank coordinate hits the thread button');
-        assert.equal(hitTarget.hitCursor, 'pointer', 'blank area shows pointer cursor');
-        assert.equal(hitTarget.hasChevron, 0, 'thread entry omits trailing chevron');
-        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting row stays transparent');
+        assert.equal(hitTarget.inBubble, true, 'thread entry attaches inside the message bubble');
+        assert.equal(hitTarget.insideBubble, true, 'compact thread entry stays inside the bubble bounds');
+        assert.ok(hitTarget.avatarAlignDiff !== null && hitTarget.avatarAlignDiff <= 1.5, `avatars align with body left edge (${hitTarget.avatarAlignDiff}px)`);
+        assert.equal(hitTarget.compactWidth, true, 'wide bubble keeps thread entry compact rather than stretching empty space');
+        assert.equal(hitTarget.hasTime, 0, 'in-bubble thread entry omits inline timestamp');
+        assert.equal(hitTarget.hitInside, true, 'coordinate hits the thread button');
+        assert.equal(hitTarget.hitCursor, 'pointer', 'thread entry shows pointer cursor');
+        assert.equal(hitTarget.hasChevron, 1, 'in-bubble thread entry shows trailing chevron');
+        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting entry stays transparent');
         assert.equal(hitTarget.decoBefore, 'none', 'resting label has no underline');
         const readState = (id, label) => page.evaluate(([rowId, text]) => {
           const preview = document.querySelector(`[data-thread-preview="${rowId}"]`);
@@ -1141,13 +1206,10 @@ export default {
         }, [id, label]);
 
         const hovered = await readState('a1', a1CountLabel);
-        assert.equal(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered row stays transparent (no grey fill)');
-        assert.equal(hovered.deco, 'underline', 'hovering blank space underlines reply count');
+        assert.notEqual(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered in-bubble entry shows subtle surface hover');
+        assert.equal(hovered.deco, 'none', 'in-bubble entry does not underline reply count on hover');
 
         await page.mouse.down();
-        const pressed = await readState('a1', a1CountLabel);
-        assert.equal(pressed.bg, 'rgba(0, 0, 0, 0)', 'pressed row stays transparent (no grey fill)');
-        assert.equal(pressed.deco, 'underline', 'pressing blank space underlines reply count');
         await page.mouse.up();
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1155,9 +1217,7 @@ export default {
 
         await page.mouse.move(0, 0);
         const focused = await readState('a1', a1CountLabel);
-        assert.equal(focused.focused, true, 'Escape returns focus to the thread row button');
-        assert.equal(focused.bg, 'rgba(0, 0, 0, 0)', 'focused row stays transparent (no grey fill)');
-        assert.equal(focused.deco, 'underline', 'focused row underlines reply count');
+        assert.equal(focused.focused, true, 'Escape returns focus to the thread entry button');
         assert.notEqual(focused.boxShadow, 'none', 'keyboard focus renders a visible focus ring');
         await page.keyboard.press('Enter');
         await page.locator('aside.thread-panel').waitFor();
@@ -1166,33 +1226,33 @@ export default {
 
         const selfRow = page.locator('[data-bot-group-message-id="q2"]');
         await selfRow.scrollIntoViewIfNeeded();
-        const selfHit = await selfRow.evaluate(row => {
+        const selfHit = await selfRow.evaluate((row) => {
           const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
           const preview = row.querySelector('[data-thread-preview]');
           const previewBox = preview.getBoundingClientRect();
-          const time = preview.querySelector('time').getBoundingClientRect();
-          const x = Math.round(bubble.right - 12);
+          const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+          const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
+          const x = Math.round(previewBox.left + previewBox.width / 2);
           const y = Math.round(previewBox.top + previewBox.height / 2);
           const hitEl = document.elementFromPoint(x, y);
           return {
-            leftGap: previewBox.left - bubble.left,
-            rightGap: bubble.right - previewBox.right,
-            blankSpace: bubble.right - time.right,
+            inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+            insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+            avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
             x,
             y,
             hitInside: Boolean(hitEl && preview.contains(hitEl)),
             hitCursor: hitEl ? getComputedStyle(hitEl).cursor : null,
           };
         });
-        assert.ok(selfHit.blankSpace > 40, 'self bubble has clickable blank space right of timestamp');
-        assert.ok(Math.abs(selfHit.leftGap) <= 1, `self thread entry aligns with bubble left (${selfHit.leftGap}px)`);
-        assert.ok(Math.abs(selfHit.rightGap) <= 1, `self thread entry spans bubble right (${selfHit.rightGap}px)`);
-        assert.equal(selfHit.hitInside, true, 'self blank coordinate hits the thread button');
-        assert.equal(selfHit.hitCursor, 'pointer', 'self blank area shows pointer cursor');
+        assert.equal(selfHit.inBubble, true, 'self bubble attaches thread entry inside the bubble');
+        assert.equal(selfHit.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(selfHit.avatarAlignDiff !== null && selfHit.avatarAlignDiff <= 1.5, `self thread avatars align with body left edge (${selfHit.avatarAlignDiff}px)`);
+        assert.equal(selfHit.hitInside, true, 'self coordinate hits the thread button');
+        assert.equal(selfHit.hitCursor, 'pointer', 'self thread entry shows pointer cursor');
         await page.mouse.move(selfHit.x, selfHit.y);
         const selfHovered = await readState('q2', q2CountLabel);
-        assert.equal(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self row stays transparent');
-        assert.equal(selfHovered.deco, 'underline', 'hovering self blank space underlines reply count');
+        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill');
         await page.mouse.click(selfHit.x, selfHit.y);
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1267,15 +1327,25 @@ export default {
       const shortThread = await page.evaluate(() => {
         const row = document.querySelector('[data-bot-group-message-id="q3"]');
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
-        const preview = row.querySelector('[data-thread-preview]').getBoundingClientRect();
+        const preview = row.querySelector('[data-thread-preview]');
+        const previewBox = preview.getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         const text = document.createRange();
         text.selectNodeContents(row.querySelector('[data-testid="bot-group-self-bubble"] p'));
-        return { offset: preview.left - bubble.left, right: article.right - bubble.right,
-          entryWiderThanText: preview.width > text.getBoundingClientRect().width };
+        const textBox = text.getBoundingClientRect();
+        return {
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars ? avatars.left - textBox.left : null,
+          right: article.right - bubble.right,
+          entryWiderThanText: previewBox.width > textBox.width,
+        };
       });
+      if (ui.role === 'after') {
+        assert.equal(shortThread.insideBubble, true, 'short self thread entry stays inside bubble bounds');
+        assert.ok(shortThread.avatarOffset !== null && Math.abs(shortThread.avatarOffset) <= 1.5, `short self thread avatars align with text left (${shortThread.avatarOffset}px)`);
+      }
       assert.ok(shortThread.entryWiderThanText, 'short root exercises an entry wider than its text');
-      assert.ok(Math.abs(shortThread.offset) <= 1, `short self thread entry aligns with bubble left (${shortThread.offset}px)`);
       assert.ok(Math.abs(shortThread.right) <= 1, `short self bubble stays right-aligned (${shortThread.right}px)`);
       for (const id of ['q4', 'q5']) {
         const shared = page.locator(`[data-bot-group-message-id="${id}"]`);
@@ -1306,18 +1376,23 @@ export default {
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         return {
-          offset: previewBox.left - bubble.left,
-          previewRight: previewBox.right - bubble.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars && body ? avatars.left - body.left : null,
+          compactWidth: previewBox.width < bubble.width - 40,
           right: article.right - bubble.right,
-          room: bubble.right - time.right,
         };
       });
-      assert.ok(thread.room > 10, 'self bubble is wider than its thread label');
-      assert.ok(Math.abs(thread.offset) <= 1, `self thread entry aligns with bubble left (${thread.offset}px)`);
-      if (ui.role === 'after') assert.ok(Math.abs(thread.previewRight) <= 1, `self thread entry spans bubble width (${thread.previewRight}px)`);
+      if (ui.role === 'after') {
+        assert.equal(thread.inBubble, true, 'self bubble uses in-bubble thread entry');
+        assert.equal(thread.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(thread.avatarOffset !== null && Math.abs(thread.avatarOffset) <= 1.5, `self thread avatars align with body left (${thread.avatarOffset}px)`);
+        assert.equal(thread.compactWidth, true, 'self wide bubble keeps thread entry compact');
+      }
       assert.ok(Math.abs(thread.right) <= 1, `self message stays right-aligned (${thread.right}px)`);
       const mention = await page.evaluate(() => {
         const text = [...document.querySelectorAll('[data-bot-group-message-id="q2"] [data-testid="bot-group-self-bubble"] p')]
@@ -1336,27 +1411,39 @@ export default {
       return;
     }
 
+    const indicator = page.getByTestId(`device-connection-indicator-${ui.data.sidebar ? 'sidebar' : 'header'}`);
+    await indicator.waitFor();
+    assert.equal(await indicator.textContent(), '0', 'no devices are connected initially');
+    const initialIndicator = await indicator.boundingBox();
+    const changeActivity = async (activity) => {
+      await setDeviceActivity(page, activity, definition.controller);
+      assert.deepEqual(await indicator.boundingBox(), initialIndicator, 'the compact indicator keeps its place and size');
+    };
     if (ui.case === 'long-thread') {
-      const bottomGap = () =>
-        scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      const scroller = page.getByTestId('bot-group-timeline');
+      const transitions = ['viewing', 'executing', 'viewing', 'disconnected'];
+      const last = scroller.locator(`[data-bot-group-message-id="m${ui.data.messages - 1}"]`);
+      await last.waitFor();
       await page.waitForFunction(() => {
         const el = document.querySelector('[data-testid="bot-group-timeline"]');
-        return (
-          el &&
-          el.scrollHeight > el.clientHeight &&
-          el.scrollHeight - el.clientHeight - el.scrollTop < 1
-        );
+        return el.scrollTop > 0 && Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1;
       });
-      for (const [step, action] of [
-        ['connection', () => connect()],
-        ['collapse', collapse],
-        ['expand', expand],
-        ['disconnection', () => connect(false)],
-      ]) {
-        await action();
-        assert.ok((await bottomGap()) < 1, `${step} keeps the thread pinned to the bottom`);
+      await scroller.hover();
+      await page.mouse.wheel(0, 120);
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="bot-group-timeline"]');
+        return el.scrollHeight - el.clientHeight === el.scrollTop;
+      });
+      const top = await scroller.evaluate(el => el.scrollTop);
+      const tail = await last.boundingBox();
+      const viewport = await scroller.boundingBox();
+      assert.ok(tail.y + tail.height <= viewport.y + viewport.height, 'the last message is fully in view');
+      for (const activity of transitions) {
+        await changeActivity(activity);
+        assert.equal(await scroller.evaluate(el => el.scrollTop), top, `${activity} preserves the bottom scroll position`);
+        assert.equal(await scroller.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop), 0, `${activity} stays pinned to the bottom`);
+        assert.deepEqual(await last.boundingBox(), tail, `${activity} keeps the last message in place`);
       }
-      const top = await scroller.evaluate((el) => el.scrollTop);
       await scroller.hover();
       await page.mouse.wheel(0, 180 - top);
       await page.waitForFunction(() => {
@@ -1364,109 +1451,89 @@ export default {
         return el && Math.abs(el.scrollTop - 180) < 1;
       });
       const before = await scroller.evaluate((el) => el.scrollTop);
-      for (const [step, action] of [
-        ['connection', () => connect()],
-        ['collapse', collapse],
-        ['expand', expand],
-        ['disconnection', () => connect(false)],
-      ]) {
-        await action();
-        assert.equal(
-          await scroller.evaluate((el) => el.scrollTop),
-          before,
-          `${step} keeps history position`,
-        );
+      for (const activity of transitions) {
+        await changeActivity(activity);
+        assert.equal(await scroller.evaluate(el => el.scrollTop), before, `${activity} keeps history position`);
       }
-      await connect();
+      await changeActivity('viewing');
       await ui.capture('history');
       return;
     }
 
-    await connect();
-    await input.fill(
-      Array(definition.lines ?? 1)
-        .fill('Layout check only; never sent.')
-        .join('\n'),
-    );
-    const sendLabel = await ui.t('bots.send');
-    const layout = await page.evaluate((sendLabel) => {
-      const notice = document.querySelector('[data-controlled-banner-chip]');
-      const textarea = document.querySelector('textarea');
-      const card = textarea.parentElement.getBoundingClientRect();
-      const send = textarea.parentElement.querySelector(`button[aria-label="${sendLabel}"]`);
-      const reachable = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-      };
-      const n = notice.getBoundingClientRect();
-      return {
-        centerDelta: Math.abs(n.x + n.width / 2 - card.x - card.width / 2),
-        above: n.bottom <= card.y,
-        reachable: [
-          textarea,
-          send,
-          notice.querySelector('button'),
-          notice.querySelector('[data-controlled-banner-collapse]'),
-        ].map(reachable),
-      };
-    }, sendLabel);
-    assert.ok(layout.centerDelta < 1, 'notice is centered on the composer');
-    assert.ok(layout.above, 'notice sits above the composer');
-    assert.deepEqual(
-      Object.fromEntries(
-        ['input', 'send', 'revoke', 'collapse'].map((name, i) => [name, layout.reachable[i]]),
-      ),
-      { input: true, send: true, revoke: true, collapse: true },
-      `input, send ("${sendLabel}"), revoke and collapse are clickable`,
-    );
+    const draft = Array(definition.lines ?? 1).fill('Layout check only; never sent.').join('\n');
+    const composer = page.locator('[data-chat-composer-stack]');
+    const empty = await composer.boundingBox();
+    await input.fill(draft);
+    const send = composer.getByRole('button', { name: await ui.t('bots.send'), exact: true });
+    await send.waitFor();
+    const editing = await composer.boundingBox();
+    if (definition.lines > 1) assert.ok(editing.y < empty.y, 'the multiline draft grows upward');
+    for (const activity of ['viewing', 'executing', 'disconnected', 'viewing']) {
+      await changeActivity(activity);
+      assert.deepEqual(await composer.boundingBox(), editing, 'device changes leave the composer in place');
+      assert.equal(await input.inputValue(), draft, 'the draft is preserved');
+      assert.ok(await input.evaluate(el => document.activeElement === el), 'connection changes preserve typing focus');
+      await assertReachable(input, 'input');
+      await assertReachable(send, 'send');
+      if (activity === 'executing' || activity === 'disconnected') await ui.capture(activity);
+    }
     await ui.capture('connected');
-    await collapse();
-    const dot = await page.evaluate(() => {
-      const el = document.querySelector('[data-controlled-banner="collapsed"]');
-      const r = el.getBoundingClientRect();
-      const card = document.querySelector('textarea').parentElement.getBoundingClientRect();
-      return {
-        centerDelta: Math.abs(r.x + r.width / 2 - card.x - card.width / 2),
-        above: r.bottom <= card.y,
-        reachable: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
-      };
-    });
-    assert.ok(dot.centerDelta < 1 && dot.above && dot.reachable, 'collapsed indicator placement');
-    await ui.capture('collapsed');
-    await expand();
-    const viaKeyboard = async (selector, key) => {
-      await input.focus();
-      await page.keyboard.press('Shift+Tab');
-      const target = page.locator(selector);
-      assert.ok(
-        await target.evaluate(
-          (el) =>
-            el === document.activeElement &&
-            Boolean(el.getAttribute('aria-label')) &&
-            el.matches(':focus-visible') &&
-            getComputedStyle(el).boxShadow !== 'none',
-        ),
-        `${selector} is keyboard reachable with visible focus`,
-      );
-      await page.keyboard.press(key);
-    };
-    for (const key of ['Enter', 'Space']) {
-      await viaKeyboard('[data-controlled-banner-collapse]', key);
-      await collapsedDot.waitFor();
-      await viaKeyboard('[data-controlled-banner="collapsed"]', key);
-      await chip.waitFor();
+    const request = page.locator('[data-device-status-tab="devices"]');
+    for (const activation of ['click', 'Enter', 'Space']) {
+      assert.equal(await page.locator('[data-device-status-tab]').count(), 0, 'no unsolicited device dialog');
+      if (activation === 'click') {
+        await indicator.click();
+      } else {
+        await page.keyboard.press('Tab');
+        assert.ok(await indicator.evaluate(el => el !== document.activeElement), 'Tab moves off the indicator');
+        await page.keyboard.press('Shift+Tab');
+        assert.ok(await indicator.evaluate(el =>
+          el === document.activeElement && el.matches(':focus-visible') && getComputedStyle(el).boxShadow !== 'none',
+        ), 'the device indicator is a visible keyboard stop');
+        await page.keyboard.press(activation);
+      }
+      await request.waitFor({ state: 'attached' });
+      assert.equal(await ui.emit('dismissDeviceStatus'), 1);
+      await request.waitFor({ state: 'detached' });
     }
     await input.focus();
-    await page.keyboard.press('Shift+Tab');
-    await page.keyboard.press('Shift+Tab');
-    assert.ok(
-      await chip
-        .locator('button')
-        .first()
-        .evaluate((el) => el === document.activeElement),
-      'revoke is a separate tab stop',
-    );
-    assert.equal(await page.getByRole('dialog').count(), 0, 'folding never opens a dialog');
+    assert.equal(await input.inputValue(), draft, 'opening device management leaves the draft intact');
+    assert.equal(await page.getByRole('dialog').count(), 0, 'no extra dialog appears in group chat');
   },
 };
+
+async function assertReachable(control, name) {
+  assert.ok(await control.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return !el.matches(':disabled') && !el.closest('[inert]') &&
+      el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }), `${name} is enabled and clickable`);
+}
+
+export async function setDeviceActivity(page, activity, name = 'Mac Studio') {
+  const connected = activity !== 'disconnected';
+  const { listeners, label, sidebar } = await page.evaluate(({ activity, connected, name }) => {
+    const { ctx, emit, t } = window.__uiPage;
+    const listeners = emit('controlledState', {
+      controllers: connected ? [{ deviceId: 'fixture', name, activity }] : [],
+    });
+    const primary = connected ? t('remoteDevice.indicator.tooltipOnline', { count: 1 }) : t('remoteDevice.indicator.tooltipNone');
+    const detail = !connected ? t('remoteDevice.indicator.tooltipManage')
+      : t(activity === 'executing' ? 'remoteDevice.indicator.tooltipExecutingOne' : 'remoteDevice.indicator.tooltipViewingOne', { name });
+    return { listeners, label: `${primary} · ${detail}`, sidebar: ctx.data.sidebar };
+  }, { activity, connected, name });
+  assert.equal(listeners, 1, 'one shared subscription receives device activity');
+  const region = page.locator(sidebar ? '[data-ui-frame="sidebar"]' : 'header[data-plugin-ui-element="header"]');
+  const indicator = region.getByTestId(`device-connection-indicator-${sidebar ? 'sidebar' : 'header'}`);
+  await region.getByRole('button', { name: label, exact: true }).waitFor();
+  assert.equal(await indicator.getAttribute('aria-label'), label);
+  assert.equal(await indicator.textContent(), connected ? '1' : '0');
+  assert.equal(await indicator.evaluate(el => el.style.backgroundColor), '', 'a known controller has no new-device highlight');
+  assert.equal(await indicator.locator('span[aria-hidden]').evaluate(el => el.style.backgroundColor),
+    connected ? 'var(--status-bar-accent)' : 'var(--remote-status-disconnected)');
+  assert.equal(await indicator.locator('.session-status-breathing').count(), activity === 'executing' ? 1 : 0);
+  assert.equal(await page.locator('[data-testid^="device-connection-indicator-"]').count(), 1);
+  assert.equal(await page.locator('[data-controlled-banner-chip], [data-controlled-banner]').count(), 0,
+    'device status never appears over the group composer');
+  await assertReachable(indicator, 'device status');
+}

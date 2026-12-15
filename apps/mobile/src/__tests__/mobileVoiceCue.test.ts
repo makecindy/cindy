@@ -39,10 +39,14 @@ import {
   playMobileVoiceInputEndCue,
 } from '@/session/mobileVoiceCue';
 
-function playedEndCueLevels(): number[] {
+function playedEndCueSamples(): Int16Array {
   playMobileVoiceInputEndCue();
   const bytes = Buffer.from(players.at(-1)!.uri.split(',')[1], 'base64');
-  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2);
+  return new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2);
+}
+
+function playedEndCueLevels(): number[] {
+  const pcm = playedEndCueSamples();
   const window = 441;
   const levels: number[] = [];
   for (let start = 0; start + window <= pcm.length; start += window) {
@@ -84,6 +88,15 @@ describe('mobile voice cue', () => {
     expect(loud[0]).toBe(0);
     expect(loud).toContain(14);
     expect(Math.max(...levels.slice(8, 14))).toBeLessThan(100);
+  });
+
+  it('softens the first millisecond and lowers the peak of both end notes', () => {
+    const pcm = playedEndCueSamples();
+    for (const start of [0, 6174]) {
+      expect(pcm.slice(start, start + 45).every((sample) => sample === 0)).toBe(true);
+      const peak = Math.max(...pcm.slice(start, start + 4851).map(Math.abs)) / 32767;
+      expect(peak).toBeCloseTo(0.09, 3);
+    }
   });
 
   it('keeps the player alive until playback finishes, then releases it once', () => {

@@ -6,6 +6,7 @@ import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_REMOTE_WORKER_VERSION,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
 } from '@cindy/device-link';
 
 import {
@@ -465,6 +466,20 @@ describe('orca remote worker host', () => {
     await expect(foreign.release({ sessionId: 'w_remote_1' })).rejects.toThrow(/NOT_FOUND/);
   });
 
+  it('advertises and forwards snapshot parameters only when the catalog supports them', async () => {
+    const { deps } = setup();
+    const readModels = vi.fn(async () => ({ agentDeviceId: null, codex: [] }));
+    const legacy = createOrcaRemoteWorkerHost({ ...deps, readModels });
+    const request = { agentDeviceId: null, snapshotOnly: true, omitLocations: true };
+    expect(legacy.caps().modelCatalogSnapshot).toBeUndefined();
+    await expect(legacy.models(request)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    expect(readModels).not.toHaveBeenCalled();
+    const host = createOrcaRemoteWorkerHost({ ...deps, readModels, supportsModelCatalogSnapshot: true });
+    expect(host.caps().modelCatalogSnapshot).toBe(true);
+    await host.models(request);
+    expect(readModels).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
   it('registers the three device-link channels', async () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     const { host } = setup();
@@ -627,4 +642,14 @@ describe('orca remote worker host', () => {
     );
     expect(broadcastSessionCreated).not.toHaveBeenCalled();
   });
+});
+
+it('keeps the worktree request outside the legacy receiver before session writes', () => {
+  const { host, deps } = setup();
+  const registry = new Map();
+  registerOrcaRemoteWorkerHandlers({ handle: (channel, handler) => { registry.set(channel, handler); } }, host);
+  expect(host.caps()).not.toHaveProperty('ownedWorktree');
+  expect(registry.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(false);
+  expect(deps.openSession).not.toHaveBeenCalled();
+  expect(deps.writeRemoteLead).not.toHaveBeenCalled();
 });

@@ -624,6 +624,21 @@ beforeEach(async () => {
   });
 });
 
+it('rejects an incomplete config sync list through the registered skill IPC without changing display reads', async () => {
+  const list = h.handlers.get('local-db:bots:skills:list')!;
+  const syncList = h.handlers.get('local-db:bots:skills:list-for-sync')!;
+  const dir = appSessionState.ownerScopedUserDataPath('bots', 'bot-1', 'disabled-skills');
+  const readdir = fsPromises.readdir;
+  const fault = vi.spyOn(fsPromises, 'readdir').mockImplementation(async (directory, options) => {
+    if (directory === dir) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return readdir(directory, options);
+  });
+  try {
+    await expect(list({}, 'bot-1')).resolves.toEqual([]);
+    await expect(syncList({}, 'bot-1')).rejects.toThrow('Could not list personal skills');
+  } finally { fault.mockRestore(); }
+});
+
 describe('Bot project ownership IPC', () => {
   const workspace = () => join(h.userDataDir, 'owners', testSha256(h.ownerScopeKey), 'bots', 'bot-1', 'workspace');
 
@@ -2366,6 +2381,49 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.showOpenDialog).not.toHaveBeenCalled();
     expect(h.sqlite!.prepare("SELECT ref_id, ref_kind FROM media_refs WHERE ref_id = 'bot-1'").all())
       .toEqual([{ ref_id: 'bot-1', ref_kind: 'bot-avatar' }]);
+  });
+
+  it('rejects a chosen avatar when expectedAvatar no longer matches the stored avatar', async () => {
+    h.showOpenDialog.mockClear();
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: `cindy-media://blobs/${'ab'.repeat(32)}.png`,
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('writes a chosen avatar when expectedAvatar matches the stored avatar', async () => {
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    const result = await invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: before.avatar,
+    });
+    expect(result.canceled).toBe(false);
+    expect(result.profile.avatar).not.toBe(storedAvatar);
+    expect(readFileSync(resolveSafe(result.profile.avatar).absPath)).toEqual(bytes);
+  });
+
+  it('rejects a non-string expectedAvatar before reading or writing avatar bytes', async () => {
+    h.showOpenDialog.mockClear();
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      expectedAvatar: 42,
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
   });
 
   it.each(['not base64', Buffer.from('not an image').toString('base64'), ''])('rejects invalid avatar bytes %j without a native dialog or profile change', async avatarImageBase64 => {

@@ -6,6 +6,7 @@ import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
 
 const state = vi.hoisted(() => ({
+  focused: true,
   scope: '',
   listDir: vi.fn(),
   exportFile: vi.fn(),
@@ -45,7 +46,7 @@ vi.mock('expo-router', () => {
     Stack: { Screen: () => null },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
-    useIsFocused: () => true,
+    useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
 });
@@ -127,6 +128,7 @@ let host: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0; });
+  state.focused = true;
   state.scope += 'next';
   state.listDir.mockImplementation(() => new Promise(() => {}));
   state.exportFile.mockReset().mockResolvedValue('https://oss.example.invalid/report.pdf');
@@ -139,6 +141,28 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
 
 describe('Android PDF preview', () => {
+  it('cancels pending export on blur, retries on return and ignores the late result', async () => {
+    let finish!: (url: string) => void;
+    state.exportFile.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    const show = async (focused: boolean) => {
+      state.focused = focused;
+      await act(async () => { root.render(<Screen />); });
+    };
+    await show(false);
+    expect(state.exportFile).not.toHaveBeenCalled();
+    await show(true);
+    const request = state.exportFile.mock.calls[0][0];
+    expect(request.isCancelled()).toBe(false);
+    await show(false);
+    expect(request.isCancelled()).toBe(true);
+    await show(true);
+    await act(async () => finish('https://example.invalid/old.pdf'));
+    expect(host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri')).toBe('https://oss.example.invalid/report.pdf');
+    await show(false);
+    await show(true);
+    expect(state.exportFile).toHaveBeenCalledTimes(2);
+  });
+
   it("previews the authorized PDF on Android and shares the original on tap", async () => {
     await act(async () => { root.render(<Screen />); });
 

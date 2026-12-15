@@ -7,6 +7,7 @@ import {
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
+  type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
   type ComposerDraftMutation,
 } from '@cindy/device-link';
@@ -27,12 +28,17 @@ import {
 } from '@/lib/composerListDocument';
 import type { AttachedFile } from '@/lib/fileTypes';
 import {
+  buildUserMessageAttachmentPayload,
   isRemoteMaterializationValid,
   serializeAttachedFiles,
 } from '@/lib/messageAttachmentPayload';
 import {
+  clearDraft,
+  getDraft,
+  waitForComposerDraftHydration,
   flushComposerDraftPersistence,
   mergeIncomingAttachments,
+  moveDraftToSession,
   registerDraftFlush,
   resetComposerDraftSyncForTest,
   saveDraft,
@@ -2152,6 +2158,103 @@ describe('composerDraftSyncBridge', () => {
   };
   const inlineImage = { ...droppedImage, base64: 'iVBORw0KGgoAAAAN' };
 
+  it.each(['in order', 'in reverse after RPC completion', 'in reverse after Host confirmation'])('keeps all four new-task images as paths arrive %s', async order => {
+    const files = Array.from({ length: 4 }, (_, i) => ({
+      ...inlineImage, id: 'png-' + i, name: i + '.png', path: 'C:\\CindyQA\\' + i + '.png',
+      base64: btoa('image-' + i),
+    }));
+    const hostConfirmed = order === 'in reverse after Host confirmation';
+    const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    if (hostConfirmed) {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+    }
+    const paths: ComposerDraftAttachment[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'addAttachment') {
+        const attachment = { ...mutation.attachment, addedAt: 1000 };
+        paths.push(attachment);
+        await pending;
+        if (hostConfirmed) return { applied: true, revision: 5 - paths.indexOf(attachment), draft: null, attachment };
+      }
+      return { applied: true, revision: 1, draft: null };
+    });
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const push = (revision: number, attachments: ComposerDraftAttachment[], op: 'addAttachment' | 'removeAttachment') =>
+      localPushCb?.({ sessionKey, op, revision, updatedAt: 1000,
+        draft: { sessionKey, revision, text: 'compare', updatedAt: 1000, attachments } }, stamp);
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToComposerDocument('compare'), attachments: files });
+      await vi.waitFor(() => expect(paths).toHaveLength(4));
+      const echoed = [...paths];
+      if (order !== 'in order') {
+        finish();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        echoed.reverse();
+      }
+      for (let i = 1; i <= files.length; i++) {
+        push(i + 1, echoed.slice(0, i), 'addAttachment');
+        expect(getDraft(NEW_MAKER_DRAFT_KEY)!.attachments.map(file => file.id)).toEqual(files.map(file => file.id));
+      }
+      if (hostConfirmed) push(6, echoed, 'addAttachment');
+      const restored = getDraft(NEW_MAKER_DRAFT_KEY)!.attachments;
+      expect(restored.map(file => file.base64)).toEqual(files.map(file => file.base64));
+      expect(buildUserMessageAttachmentPayload(restored).imageAttachments).toHaveLength(4);
+      push(7, echoed.filter(file => file.id !== files[0]!.id), 'removeAttachment');
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)!.attachments.map(file => file.id)).toEqual(files.slice(1).map(file => file.id));
+    } finally {
+      finish();
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
+  it.each(['draft', 'attachment', 'different path', 'different size', 'unconfirmed'])(
+    'honors removal after an inline image add RPC precedes its Host push (%s)', async reply => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+      const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+      const text = plainTextToComposerDocument('compare');
+      const { path, ...metadata } = droppedImage;
+      const image: ComposerDraftAttachment = { ...metadata, category: 'image', stagedPath: path, addedAt: 1000 };
+      const record = (revision: number, attachments: ComposerDraftAttachment[]) =>
+        ({ sessionKey, revision, text: 'compare', updatedAt: 1000, attachments });
+      const push = (op: 'addAttachment' | 'removeAttachment', draft: ReturnType<typeof record>) =>
+        localPushCb?.({ sessionKey, op, revision: draft.revision, updatedAt: 1000, draft }, stamp);
+      const confirmed = reply === 'draft' || reply === 'attachment';
+      const attachment = reply === 'different path' ? { ...image, stagedPath: path + '.other' }
+        : reply === 'different size' ? { ...image, size: image.size + 1 } : image;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => mutation.op === 'addAttachment'
+        ? { applied: true, revision: 3, draft: reply === 'draft' ? record(3, [image]) : null,
+            ...(reply === 'unconfirmed' ? {} : { attachment }) }
+        : { applied: true, revision: 1, draft: null });
+      try {
+        setComposerDraftOwner(ownerId);
+        await waitForComposerDraftHydration();
+        saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [inlineImage] });
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'addAttachment' }), stamp));
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        push('addAttachment', record(3, [image]));
+        expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments[0]?.base64).toBe(inlineImage.base64);
+        push('removeAttachment', record(4, []));
+        const remaining = getDraft(NEW_MAKER_DRAFT_KEY)!.attachments;
+        expect(remaining.map(file => file.id)).toEqual(confirmed ? [] : [image.id]);
+        saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToComposerDocument('edited'), attachments: remaining });
+        if (confirmed) expect(localMutate.mock.calls.filter(([m]) => m.op === 'addAttachment')).toHaveLength(1);
+      } finally {
+        clearDraft(NEW_MAKER_DRAFT_KEY);
+        setComposerDraftOwner(null);
+        resetComposerDraftSyncForTest();
+      }
+    },
+  );
+
   it('keeps the local inline image sendable after the host echoes its path-only draft record', () => {
     const files = mergeIncomingAttachments([inlineImage], [{ ...droppedImage, originalName: 'sample.png' }]);
 
@@ -2174,6 +2277,403 @@ describe('composerDraftSyncBridge', () => {
 
   it('does not resurrect an inline path-backed image removed from the host draft', () => {
     expect(mergeIncomingAttachments([inlineImage], [])).toEqual([]);
+  });
+
+  it.each([false, true])('keeps the spilled image until Host confirmation unless explicitly removed: %s', async (remove) => {
+    const sessionKey = 'spilled-local';
+    const url = 'cindy-media://blobs/' + '4'.repeat(64) + '.png';
+    const attachment = { id: 'spill', name: 'paste.png', ext: '.png', mimeType: 'image/png', category: 'image' as const, size: 7 * 1024 * 1024 };
+    let finish!: () => void;
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'addAttachment') await new Promise<void>((resolve) => { finish = resolve; });
+      return { applied: true, revision: mutation.op === 'addAttachment' ? 4 : 5, draft: null };
+    });
+    Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url }) });
+    const push = (revision: number, present: boolean) => localPushCb?.({ sessionKey, op: 'addAttachment', revision,
+      updatedAt: 1000, draft: { sessionKey, revision, text: 'caption', updatedAt: 1000,
+        attachments: present ? [{ ...attachment, mediaUrl: url, addedAt: 1000 }] : [] } });
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      const text = plainTextToComposerDocument('caption');
+      saveDraft(sessionKey, { text, attachments: [{ ...attachment, path: 'clipboard://paste', base64: 'YWFh'.repeat(3 * 1024 * 1024) }] });
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      expect(localPushCb).toBeTypeOf('function');
+      push(2, false);
+      const restored = getDraft(sessionKey)?.attachments;
+      expect(restored).toHaveLength(1);
+      expect(buildUserMessageAttachmentPayload(restored).imageAttachments).toEqual([expect.objectContaining({ url })]);
+      if (remove) saveDraft(sessionKey, { text, attachments: [] });
+      push(3, true);
+      expect(getDraft(sessionKey)?.attachments).toHaveLength(remove ? 0 : 1);
+      finish();
+      if (remove) await vi.waitFor(() => expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'removeAttachment', attachmentId: 'spill' })));
+      expect(getDraft(sessionKey)?.attachments).toHaveLength(remove ? 0 : 1);
+    } finally {
+      clearDraft(sessionKey);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
+  describe('pending local spill snapshots', () => {
+    const sessionKey = 'pending-spill';
+    const firstUrl = 'cindy-media://blobs/' + '1'.repeat(64) + '.png';
+    const secondUrl = 'cindy-media://blobs/' + '2'.repeat(64) + '.png';
+    const first = { id: 'first', name: 'first.png', ext: '.png', mimeType: 'image/png', category: 'image' as const,
+      size: 9 * 1024 * 1024, stagedPath: '/staged/first.png', addedAt: 1000 };
+    const second = { ...first, id: 'second', name: 'second.png', stagedPath: '/staged/second.png', mediaUrl: secondUrl };
+    const text = plainTextToComposerDocument('caption');
+    const push = (revision: number, attachments: ComposerDraftAttachment[], op: 'addAttachment' | 'removeAttachment' | 'setText' = 'addAttachment') =>
+      localPushCb?.({ sessionKey, op, revision, updatedAt: 1000, draft: { sessionKey, revision, text: 'caption', updatedAt: 1000, attachments } });
+
+    async function spillFirst() {
+      Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url: firstUrl }) });
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      push(2, [second]);
+      saveDraft(sessionKey, { text, attachments: [{ ...first, path: first.stagedPath, base64: 'YWFh'.repeat(3 * 1024 * 1024) }, ...getDraft(sessionKey)!.attachments] });
+      await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments[0]?.url).toBe(firstUrl));
+    }
+
+    function expectImageUrls(urls: string[]) {
+      const restored = getDraft(sessionKey)!.attachments;
+      expect(restored.map((file) => file.url)).toEqual(urls);
+      const refs = urls.map((url) => expect.objectContaining({ url }));
+      expect(buildUserMessageAttachmentPayload(restored)).toMatchObject({ imageAttachments: refs, persistImageRefs: refs });
+    }
+
+    afterEach(() => {
+      clearDraft(sessionKey);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    });
+
+    function holdImageAdds() {
+      const flights = new Map<string, () => void>();
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) {
+          await new Promise<void>(resolve => { flights.set(mutation.sessionKey, resolve); });
+          return { applied: true, revision: 9, draft: null, attachment: { ...first, id: mutation.attachment.id, mediaUrl: firstUrl } };
+        }
+        return { applied: true, revision: 1, draft: null };
+      });
+      return async (key: string) => {
+        expect(flights.has(key)).toBe(true);
+        flights.get(key)!();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      };
+    }
+
+    it.each(['cleared', 'partially retained', 'destination ID collision', 'already confirmed', 'already confirmed with collision'])('binds a moved spill to its destination when the source is %s', async disposition => {
+      const destination = 'moved-pending';
+      const finish = holdImageAdds();
+      await spillFirst();
+      const confirmed = disposition.startsWith('already confirmed');
+      if (confirmed) await finish(sessionKey);
+      const image = getDraft(sessionKey)!.attachments[0]!;
+      const strokes = [{ points: [{ x: 2, y: 1 }] }];
+      const remoteOnly = { ...image, id: 'stranded', url: undefined, remoteTargetDeviceId: 'remote', remoteStagedPath: image.path };
+      saveDraft(sessionKey, { text, attachments: [{ ...image, annotationStrokes: strokes }, ...(disposition === 'partially retained' ? [remoteOnly] : [])] });
+      const existing = { ...first, id: disposition.endsWith('collision') ? first.id : 'document', name: 'note.pdf', mimeType: 'application/pdf', ext: '.pdf', category: 'pdf' as const };
+      const host = (revision: number, op: 'setText' | 'removeAttachment') => localPushCb?.({ sessionKey: destination, revision, op, updatedAt: 1000,
+        draft: { sessionKey: destination, revision, text: 'destination', updatedAt: 1000, attachments: [existing] } });
+      host(2, 'setText');
+      expect(moveDraftToSession(sessionKey, destination, text)).toBe(true);
+      const movedId = getDraft(destination)!.attachments[1]!.id;
+      expect(movedId).not.toBe(existing.id);
+      const checkDestination = () => {
+        const files = getDraft(destination)!.attachments;
+        expect(files.map(file => file.id)).toEqual([existing.id, movedId]);
+        expect(files[1]).toMatchObject({ url: firstUrl, annotationStrokes: strokes });
+        expect(buildUserMessageAttachmentPayload(files).imageAttachments).toEqual([expect.objectContaining({ url: firstUrl })]);
+      };
+      host(5, 'setText');
+      checkDestination();
+      expect(getDraft(sessionKey)?.attachments.map(file => file.id) ?? []).toEqual(disposition === 'partially retained' ? ['stranded'] : []);
+      if (!confirmed) await finish(sessionKey);
+      push(10, [], 'removeAttachment');
+      host(6, 'setText');
+      checkDestination();
+      await finish(destination);
+      host(10, 'removeAttachment');
+      expect(getDraft(destination)?.attachments.map(file => file.id)).toEqual([existing.id]);
+      clearDraft(destination);
+    });
+
+    it.each(['A', 'B'])('keeps mixed clipboard siblings in send order when %s stays inline', async retained => {
+      const pressureKey = 'mixed-clipboard-pressure';
+      const attempted: string[] = [];
+      const anchor = { ...second, id: 'C', name: 'C.png' };
+      const finish = holdImageAdds();
+      Object.assign(window.electronAPI!, { cacheImageFromBuffer: async ({ suggestedName }: { suggestedName: string }) => {
+        attempted.push(suggestedName);
+        if (suggestedName === retained + '.png') throw new Error('cache unavailable');
+        return { url: suggestedName === 'pressure.png' ? secondUrl : firstUrl };
+      } });
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      push(2, [anchor]);
+      const inline = ['A', 'B'].map(id => ({ ...first, id, name: id + '.png', path: 'clipboard://' + id, base64: 'YWFh'.repeat(5 * 256 * 1024) }));
+      saveDraft(sessionKey, { text, attachments: [...inline, ...getDraft(sessionKey)!.attachments] });
+      if (retained === 'B') saveDraft(pressureKey, { text, attachments: [{ ...inline[0]!, name: 'pressure.png' }] });
+      await vi.waitFor(() => expect(attempted).toContain(retained + '.png'));
+      const cached = retained === 'A' ? 'B' : 'A';
+      await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments.find(file => file.id === cached)?.url).toBe(firstUrl));
+      clearDraft(pressureKey);
+      push(5, [anchor], 'setText');
+      const files = getDraft(sessionKey)!.attachments;
+      const payload = buildUserMessageAttachmentPayload(files);
+      expect(files.map(file => file.id)).toEqual(['A', 'B', 'C']);
+      expect(payload.serializedFiles?.map(file => file.id)).toEqual(['A', 'B', 'C']);
+      expect(payload.imageAttachments?.map(image => image.originalName)).toEqual(['A.png', 'B.png', 'C.png']);
+      expect(payload.persistImageRefs.map(image => image.url)).toEqual([firstUrl, secondUrl]);
+      await finish(sessionKey);
+      push(10, [], 'removeAttachment');
+      expect(getDraft(sessionKey)?.attachments.map(file => file.id)).toEqual([retained]);
+    });
+
+    it.each([
+      { incoming: ['Z', 'X'], expected: ['Z', 'X', 'A', 'B', 'D'] },
+      { incoming: ['Z', 'Y', 'X', 'C'], expected: ['Z', 'A', 'B', 'Y', 'X', 'C', 'D'] },
+    ])('stably places surviving siblings against host anchors $incoming', ({ incoming, expected }) => {
+      const file = (id: string) => ({ ...first, id, path: ['A', 'B', 'D'].includes(id) ? 'clipboard://' + id : '/staged/' + id });
+      const files = mergeIncomingAttachments(['A', 'C', 'B', 'Y', 'D'].map(file), incoming.map(file));
+      expect(files.map(item => item.id)).toEqual(expected);
+    });
+
+    it.each([
+      ['A', 'RPC first'], ['A', 'broadcast first'], ['B', 'RPC first'], ['B', 'broadcast first'],
+    ])('preserves sibling order across host tail acknowledgments: %s caches first, %s', async (leader, delivery) => {
+      const pressure = 'tail-spill-pressure';
+      const urls = new Map([['A', firstUrl], ['B', 'cindy-media://blobs/' + '3'.repeat(64) + '.png'], ['C', secondUrl]]);
+      const anchor = { ...second, id: 'C', name: 'C.png' };
+      const host: ComposerDraftAttachment[] = [anchor];
+      const flights = new Map<string, { append: () => void; ack: (revision: number) => void }>();
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op !== 'addAttachment' || mutation.sessionKey !== sessionKey) return { applied: true, revision: 1, draft: null };
+        const input = mutation.attachment;
+        const revision = await new Promise<number>(ack => flights.set(input.id, {
+          append: () => host.push({ ...input, addedAt: 1000 }), ack,
+        }));
+        return { applied: true, revision, draft: { sessionKey, revision, text: 'caption', updatedAt: 1000, attachments: [...host] } };
+      });
+      let allowBoth = false;
+      Object.assign(window.electronAPI!, { cacheImageFromBuffer: async ({ suggestedName }: { suggestedName: string }) => {
+        const id = suggestedName.split('.')[0]!;
+        if (id !== leader && !allowBoth) throw new Error('cache unavailable');
+        return { url: urls.get(id) ?? secondUrl };
+      } });
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      push(2, host);
+      const inline = ['A', 'B'].map(id => ({ ...first, id, name: id + '.png', path: 'clipboard://' + id, base64: 'YWFh'.repeat(5 * 256 * 1024) }));
+      saveDraft(sessionKey, { text, attachments: [...inline, ...getDraft(sessionKey)!.attachments] });
+      const check = (ids: string[], cached: string[]) => {
+        const files = getDraft(sessionKey)!.attachments;
+        const payload = buildUserMessageAttachmentPayload(files);
+        expect(files.map(file => file.id)).toEqual(ids);
+        expect(payload.serializedFiles?.map(file => file.id)).toEqual(ids);
+        expect(payload.imageAttachments?.map(file => file.originalName)).toEqual(ids.map(id => id + '.png'));
+        expect(payload.persistImageRefs.map(ref => ref.url)).toEqual(ids.filter(id => cached.includes(id)).map(id => urls.get(id)));
+      };
+      const ids = ['A', 'B', 'C'];
+      const follower = leader === 'A' ? 'B' : 'A';
+      for (const [index, id] of [leader, follower].entries()) {
+        if (index) {
+          allowBoth = true;
+          saveDraft(pressure, { text, attachments: [{ ...inline[0]!, name: 'pressure.png' }] });
+        }
+        await vi.waitFor(() => expect(flights.has(id)).toBe(true));
+        const cached = index ? ids : [leader, 'C'];
+        const revision = 4 + index * 3;
+        push(revision - 1, [...host], 'setText');
+        check(ids, cached);
+        const flight = flights.get(id)!;
+        flight.append();
+        const ack = async () => {
+          flight.ack(revision);
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+        };
+        if (delivery === 'RPC first') await ack();
+        push(revision, [...host], 'addAttachment');
+        check(ids, cached);
+        if (delivery === 'broadcast first') await ack();
+        push(revision + 1, [...host], 'setText');
+        check(ids, cached);
+      }
+      const external = { ...anchor, id: 'D', name: 'D.png' };
+      urls.set('D', external.mediaUrl);
+      push(9, [...host, external]);
+      check([...ids, 'D'], [...ids, 'D']);
+      const reordered = [host[2]!, external, anchor, host[1]!];
+      push(10, reordered, 'setText');
+      check(reordered.map(item => item.id), [...ids, 'D']);
+      push(11, [external, anchor], 'removeAttachment');
+      push(8, [...host]);
+      check(['D', 'C'], ['D', 'C']);
+      clearDraft(pressure);
+    });
+
+    it('requires a fresh local add after clearing and reusing the same URL and ID', async () => {
+      const flights: (() => void)[] = [];
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op !== 'addAttachment') return { applied: true, revision: 1, draft: null };
+        const revision = flights.length ? 9 : 4;
+        await new Promise<void>(resolve => { flights.push(resolve); });
+        return { applied: true, revision, draft: null, attachment: { ...first, mediaUrl: firstUrl } };
+      });
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      const files = [{ ...first, path: firstUrl, url: firstUrl }];
+      saveDraft(sessionKey, { text, attachments: files });
+      clearDraft(sessionKey);
+      saveDraft(sessionKey, { text, attachments: files });
+      expect(flights).toHaveLength(2);
+      flights[0]!();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      push(5, [], 'setText');
+      expectImageUrls([firstUrl]);
+      flights[1]!();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      push(10, [], 'removeAttachment');
+      expect(getDraft(sessionKey)?.attachments).toEqual([]);
+    });
+
+    it.each(['observed image', 'neighbor', 'same-ID replacement'])('honors a pre-spill path observation only for its own image: %s', async removal => {
+      const finish = holdImageAdds();
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      const unmount = registerDraftFlush(sessionKey, () => {});
+      Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url: firstUrl }) });
+      const inline = { ...first, path: first.stagedPath, base64: 'YWFh'.repeat(3 * 1024 * 1024) };
+      saveDraft(sessionKey, { text, attachments: [inline] });
+      push(2, removal === 'observed image' ? [first] : [first, second], 'setText');
+      expect(getDraft(sessionKey)?.attachments[0]?.base64 === inline.base64).toBe(true);
+      if (removal === 'same-ID replacement') saveDraft(sessionKey, { text, attachments: [{ ...inline, base64: 'YmJi'.repeat(3 * 1024 * 1024) }, getDraft(sessionKey)!.attachments[1]!] });
+      unmount();
+      await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments[0]?.url).toBe(firstUrl));
+      push(6, removal === 'observed image' ? [] : removal === 'neighbor' ? [first] : [second], 'removeAttachment');
+      const check = () => {
+        if (removal !== 'observed image') return expectImageUrls(removal === 'neighbor' ? [firstUrl] : [firstUrl, secondUrl]);
+        const files = getDraft(sessionKey)!.attachments;
+        expect(files).toEqual([]);
+        expect(buildUserMessageAttachmentPayload(files).imageAttachments ?? []).toEqual([]);
+      };
+      check();
+      await finish(sessionKey);
+      check();
+    });
+
+    it('keeps editable strokes through a missing-image text snapshot until the exact spill is acknowledged', async () => {
+      let finish!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) {
+          await new Promise<void>((resolve) => { finish = resolve; });
+          return { applied: true, revision: 6, draft: null, attachment: { ...first, mediaUrl: firstUrl } };
+        }
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      const strokes = [{ points: [{ x: 1, y: 2 }] }];
+      const draft = getDraft(sessionKey)!;
+      saveDraft(sessionKey, { ...draft, attachments: draft.attachments.map(file => file.id === first.id
+        ? { ...file, annotationSourceUrl: firstUrl, annotationStrokes: strokes } : file) });
+      try {
+        push(4, [second], 'setText');
+        expectImageUrls([firstUrl, secondUrl]);
+        push(5, [{ ...first, mediaUrl: secondUrl }, second], 'setText');
+        expectImageUrls([firstUrl, secondUrl]);
+        expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+      } finally { finish(); }
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      push(7, [second], 'removeAttachment');
+      expectImageUrls([secondUrl]);
+    });
+
+    it.each(['clear', 'owner', 'replace'])('ignores the old spill acknowledgment after %s', async action => {
+      let finish!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) {
+          await new Promise<void>(resolve => { finish = resolve; });
+          return { applied: true, revision: 6, draft: null, attachment: { ...first, mediaUrl: firstUrl } };
+        }
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      if (action === 'clear') clearDraft(sessionKey);
+      else {
+        if (action === 'owner') {
+          setComposerDraftOwner('other-owner');
+          await waitForComposerDraftHydration();
+        }
+        Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url: secondUrl }) });
+        saveDraft(sessionKey, { text, attachments: [{ ...first, path: first.stagedPath, base64: 'YmJi'.repeat(3 * 1024 * 1024) }] });
+        await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments[0]?.url).toBe(secondUrl));
+      }
+      finish();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (action === 'clear') expect(getDraft(sessionKey)).toBeUndefined();
+      else {
+        push(7, [], 'setText');
+        expectImageUrls([secondUrl]);
+      }
+      if (action === 'owner') {
+        clearDraft(sessionKey);
+        setComposerDraftOwner(ownerId);
+      }
+    });
+
+    it('keeps an unconfirmed spill when a late path acknowledgment precedes removal of its confirmed neighbor', async () => {
+      let finishPath!: () => void;
+      let finishUrl!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.id === first.id) {
+          await new Promise<void>((resolve) => {
+            if (mutation.attachment.mediaUrl) finishUrl = resolve;
+            else finishPath = resolve;
+          });
+        }
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      await vi.waitFor(() => expect(finishUrl).toBeTypeOf('function'));
+      try {
+        push(4, [second]);
+        expectImageUrls([firstUrl, secondUrl]);
+        finishPath();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        push(5, [], 'removeAttachment');
+        expectImageUrls([firstUrl]);
+      } finally { finishUrl(); }
+    });
+
+    it('retains preview and send URLs across a same-ID staged-path echo and an applied but path-only acknowledgment', async () => {
+      localMutate.mockResolvedValue({ applied: true, revision: 3, draft: null, attachment: first });
+      await spillFirst();
+      push(4, [first, second]);
+      expectImageUrls([firstUrl, secondUrl]);
+      push(5, [second], 'removeAttachment');
+      expectImageUrls([secondUrl]);
+    });
+
+    it('restores and sends an omitted pending image before its confirmed neighbor without resurrecting a removal', async () => {
+      let finish!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) await new Promise<void>((resolve) => { finish = resolve; });
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      try {
+        push(4, [second]);
+        expectImageUrls([firstUrl, secondUrl]);
+        saveDraft(sessionKey, { text, attachments: getDraft(sessionKey)!.attachments.filter((file) => file.id !== first.id) });
+        push(5, [second, { ...first, mediaUrl: firstUrl }]);
+        expectImageUrls([secondUrl]);
+      } finally { finish(); }
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'removeAttachment', attachmentId: first.id })));
+    });
   });
 
   it('compensates with removeAttachment and suppresses resurrection when an attachment is removed while its addAttachment is in flight', async () => {

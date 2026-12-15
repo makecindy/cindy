@@ -196,7 +196,7 @@ export function deliverSessionEvent(
     deps.notifyBackgroundTasksChanged?.(session.id);
   }
   if (event.type === 'done' && !isContinuationBoundary) {
-    void deps.gitSnapshotCoordinator?.onTurnEnd(session.id);
+    void deps.gitSnapshotCoordinator?.onTurnEnd(session.id, session, event.sessionTurnGeneration);
   }
   if (
     (event.type === 'done' && !isContinuationBoundary) ||

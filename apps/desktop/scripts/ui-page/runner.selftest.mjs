@@ -9,7 +9,14 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { browserPath, chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
+import {
+  browserPath,
+  chunkOverviewRows,
+  createPreviewCapture,
+  overviewHtml,
+  runPlan,
+  sweepScratch,
+} from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -248,6 +255,7 @@ mountPage({
     'throws',
   ]);
   assert.equal(byCase.ok.status, 'passed');
+  assert.equal(byCase.ok.screenshots[0], `${byCase.ok.id}/initial.png`);
   assert.ok(existsSync(path.join(summary.evidence, byCase.ok.screenshots[0])));
   assert.match(byCase.throws.errors.join('\n'), /selftest render failure/);
   assert.match(byCase.network.errors.join('\n'), /example\.com/);
@@ -257,6 +265,58 @@ mountPage({
   assert.match(byCase['raw-key'].errors.join('\n'), /bots\.list\.startChat, bots\.send$/m);
   assert.ok(existsSync(path.join(summary.evidence, 'summary.json')));
   assert.match(await readFile(summary.pr, 'utf8'), /未通过：`entry\.throws\./);
+});
+
+test('ad-hoc case discovery keeps a later default paired with its rendered content and captures', async () => {
+  const file = await entry(
+    'mounted-default',
+    `mountPage({
+      cases: ['plain', 'default'],
+      render: (ctx) => <div data-case={ctx.case}>{ctx.case}</div>,
+    });`,
+  );
+  const options = parseOptions([
+    '--entry', file, '--case', 'all', '--theme', 'all', '--focus', '[data-case]', '--output', dir,
+  ]);
+  const definition = adhocPage(file);
+  definition.check = async (page, ui) => {
+    assert.equal(await page.locator('[data-case]').textContent(), ui.case);
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.deepEqual(
+    summary.variants.map((v) => [v.case, v.theme]),
+    [['default', 'light'], ['default', 'dark'], ['plain', 'light'], ['plain', 'dark']],
+  );
+  for (const variant of summary.variants) {
+    assert.equal(variant.screenshots[0], `${variant.id}/initial.png`);
+    assert.equal(variant.focus[0]?.file, `${variant.id}/initial.focus.png`);
+  }
+});
+
+test('late ad-hoc case discovery preserves the theme after a failed start', async () => {
+  const file = await entry(
+    'late-discovery',
+    "mountPage({ cases: ['default'], render: (ctx) => <div data-theme-name>{ctx.theme}</div> });",
+  );
+  const options = parseOptions(['--entry', file, '--case', 'all', '--theme', 'all', '--output', dir]);
+  const definition = adhocPage(file);
+  definition.ready = async (page) => {
+    if ((await page.locator('[data-theme-name]').textContent()) === 'light')
+      throw new Error('light startup failed');
+  };
+  const variants = variantsFor(definition, options);
+  const [light, dark] = variants.map((variant) => variant.id);
+  const summary = await runPlan({ pages: [{ definition, variants }] }, options);
+  assert.deepEqual(
+    summary.variants.map((v) => [v.id, v.theme, v.status]),
+    [[light, 'light', 'failed'], [dark, 'dark', 'passed']],
+  );
+  assert.match(summary.variants[0].errors.join('\n'), /light startup failed/);
+  assert.equal(summary.variants[1].screenshots[0], `${dark}/initial.png`);
 });
 
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
@@ -448,6 +508,47 @@ test('captures leave out scenario controls that the check still uses', async () 
   assert.ok(plain.equals(control));
 });
 
+test('platform lists produce distinct variants, evidence groups and a single-platform preview', async () => {
+  const file = await entry('matrix', 'mountPage({ render: () => <main>Ready</main> });');
+  const definition = adhocPage(file);
+  const variants = (...args) => variantsFor(definition, parseOptions(['--entry', file, ...args]));
+  const [single] = variants('--platform', 'linux');
+  assert.equal(single.platform, 'linux');
+  assert.equal(single.id, variants()[0].id);
+  assert.deepEqual(variants('--platform=linux,linux'), [single]);
+  assert.throws(() => variants('--preview', '--platform', 'linux,darwin'), /single.*platform/);
+  assert.throws(() => variants('--platform', 'linux,other'), /--platform/);
+  const all = variants('--theme', 'all', '--platform', 'all');
+  assert.deepEqual(all.map((v) => v.platform), ['darwin', 'win32', 'linux', 'darwin', 'win32', 'linux']);
+  assert.equal(new Set(all.map((v) => v.id)).size, 6);
+  const rows = await prShots({
+    variants: all.map((v) => ({ ...v, role: 'after', screenshots: [v.id + '/final.png'] })),
+  }, dir);
+  assert.equal(rows.length, 3);
+  assert.equal(new Set(rows.map((row) => row.subtitle)).size, 3);
+  for (const row of rows) assert.deepEqual(row.columns.map((column) => column.theme), ['light', 'dark']);
+});
+
+test('explicit platform selections reach the page even when the fixture sets a host default', async () => {
+  const file = await entry('platforms', `mountPage({
+    host: { platform: 'darwin' },
+    render: () => <main>{window.electronAPI.platform}</main>,
+  });`);
+  const options = parseOptions(['--entry', file, '--platform', 'win32,linux']);
+  const definition = adhocPage(file);
+  definition.check = async (page, ui) => {
+    assert.equal(await page.getByRole('main').innerText(), ui.platform);
+    assert.equal(await page.locator('html').getAttribute('data-platform'), ui.platform);
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.deepEqual(summary.variants.map((v) => v.platform), ['win32', 'linux']);
+  assert.equal(new Set(summary.variants.flatMap((v) => v.screenshots)).size, 4);
+});
+
 test('PR screenshots keep only changed captures as before/after pairs', async () => {
   const evidence = await mkdtemp(path.join(dir, 'pr-shots-'));
   const variants = [];
@@ -566,6 +667,55 @@ test(
     assert.equal(leftoverRunners(), '');
   },
 );
+
+test('preview keeps the last five successful reload screenshots within one run', async (t) => {
+  const evidence = await mkdtemp(path.join(dir, 'preview-'));
+  const other = await mkdtemp(path.join(dir, 'preview-'));
+  const page = { screenshot: async () => Buffer.from('shot') };
+  const capture = createPreviewCapture(page, evidence);
+  await createPreviewCapture(page, other)(1);
+  const untouched = ['initial.png', 'notes.txt', 'reload-7.png'];
+  for (const name of untouched) await writeFile(path.join(evidence, name), 'keep');
+  const check = async (...numbers) => {
+    const expected = [...untouched, ...numbers.map((n) => `reload-${n}.png`)];
+    assert.deepEqual((await readdir(evidence)).sort(), expected.sort());
+  };
+  for (let n = 1; n <= 5; n++) await capture(n);
+  await check(1, 2, 3, 4, 5);
+  t.mock.method(page, 'screenshot', async () => {
+    throw new Error('capture failed');
+  }, { times: 1 });
+  await assert.rejects(capture(6), /capture failed/);
+  await assert.rejects(capture(7), { code: 'EEXIST' });
+  await check(1, 2, 3, 4, 5);
+  await capture(8);
+  await check(2, 3, 4, 5, 8);
+  for (let n = 9; n <= 13; n++) await capture(n);
+  await check(9, 10, 11, 12, 13);
+  for (const name of untouched)
+    assert.equal(await readFile(path.join(evidence, name), 'utf8'), 'keep');
+  assert.equal(await readFile(path.join(other, 'reload-1.png'), 'utf8'), 'shot');
+});
+
+test('missing or blocked old screenshots do not stop preview rotation', async (t) => {
+  const evidence = await mkdtemp(path.join(dir, 'preview-'));
+  const capture = createPreviewCapture({ screenshot: async () => Buffer.from('shot') }, evidence);
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (let n = 1; n <= 5; n++) await capture(n);
+  for (let n = 1; n <= 3; n++) {
+    const file = path.join(evidence, `reload-${n}.png`);
+    await rm(file);
+    if (n > 1) await mkdir(file);
+  }
+  await capture(6);
+  assert.equal(warn.mock.callCount(), 0);
+  for (let n = 7; n <= 9; n++) await capture(n);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.deepEqual(
+    (await readdir(evidence)).sort(),
+    [2, 3, 5, 6, 7, 8, 9].map((n) => `reload-${n}.png`),
+  );
+});
 
 test('scratch sweep preserves legacy previews and live runners', async () => {
   const tmp = await mkdtemp(path.join(dir, 'scratch-sweep-'));

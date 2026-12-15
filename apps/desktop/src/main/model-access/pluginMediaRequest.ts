@@ -11,7 +11,9 @@ import {
 import type { MediaAsyncPollGuide, ResolvedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
-import type { GatewayMediaBillingRecorder } from '../usage/gatewayMediaBilling.js';
+import type { GatewayMediaBillingRecorder, GatewayVideoBillingTarget, prepareGatewayMediaBilling } from '../usage/gatewayMediaBilling.js';
+import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
+import { videoSettlementBinding, videoSettlementTask, type VideoSettlementTask, type VideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 
 const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
 const MAX_REQUEST_MS = 180_000;
@@ -29,7 +31,9 @@ interface Dependencies {
   getConnection(): { baseUrl: string; apiKey: string; onUnauthorized(): void };
   allowsModel(model: string, operation: GhostDirectMediaOperation): boolean;
   getGuide(model: string): Promise<ResolvedMediaInvocationGuide>;
-  prepareBilling(input: { model: string; sessionId?: string }): Promise<GatewayMediaBillingRecorder>;
+  prepareBilling(input: Parameters<typeof prepareGatewayMediaBilling>[0]): Promise<GatewayMediaBillingRecorder>;
+  settlementObserver?: VideoSettlementObserver;
+  getSettlementObserver?(): VideoSettlementObserver | undefined;
   send(url: string, init: RequestInit): Promise<Response>;
 }
 
@@ -41,6 +45,7 @@ interface VideoReference {
   taskId: string;
   poll: MediaAsyncPollGuide;
   expiresAt: number;
+  settlementTask?: VideoSettlementTask;
 }
 
 function failure(errorCode: string, message: string) {
@@ -134,6 +139,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
   const videoReferences = new Map<string, VideoReference>();
 
   return async (input: unknown, context: PluginMediaRequestContext) => {
+    const settlementObserver = deps.getSettlementObserver?.() ?? deps.settlementObserver;
     const request = record(input);
     const model = request?.model;
     const operation = GHOST_DIRECT_MEDIA_OPERATIONS.find(value => value === request?.operation);
@@ -158,6 +164,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
     let taskIdPath: string[] | undefined;
     let pollGuide: MediaAsyncPollGuide | undefined;
     let wireBody: BodyInit | undefined;
+    let settlementTask: VideoSettlementTask | undefined;
 
     try {
       if (operation === 'video.poll' || operation === 'video.content') {
@@ -166,6 +173,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
           || job.instance !== context.instance || job.model !== model || job.endpoint !== connection.baseUrl) {
           return failure('JOB_UNAVAILABLE', '视频任务引用无效或已过期');
         }
+        settlementTask = job.settlementTask;
         const poll = job.poll;
         if (operation === 'video.content' && !poll.contentPath) {
           return failure('UNAVAILABLE', '此模型没有独立的视频内容接口');
@@ -229,10 +237,18 @@ export function createPluginMediaRequester(deps: Dependencies) {
     const url = new URL(path.replaceAll('{model}', encodeURIComponent(model)), base.origin);
     if (url.origin !== base.origin) return denied();
     let billing: GatewayMediaBillingRecorder | undefined;
+    const finalBilling: { projection?: GatewayVideoBillingProjection; target?: GatewayVideoBillingTarget } = {};
     try {
       if (operation === 'image.generate' || operation === 'video.generate') {
         if (!context.isCurrent() || !deps.allowsModel(model, operation)) return denied();
-        billing = await deps.prepareBilling({ model, sessionId: context.sessionId });
+        billing = await deps.prepareBilling({ model, sessionId: context.sessionId,
+          ...(settlementObserver && operation === 'video.generate' && pollGuide ? {
+            onVideoFinal: async (projection, target) => {
+              finalBilling.projection = projection;
+              finalBilling.target = target;
+            },
+          } : {}),
+        });
       }
     } catch {
       return context.isCurrent() ? failure('UNAVAILABLE', '无法准备媒体计费') : denied();
@@ -262,7 +278,11 @@ export function createPluginMediaRequester(deps: Dependencies) {
         signal: controller.signal,
       });
       if (response.status === 401) connection.onUnauthorized();
-      const recording = response.ok ? billing?.(response) : undefined;
+      const recording = response.ok || (settlementObserver && operation === 'video.generate')
+        ? billing?.(response) : undefined;
+      if (settlementTask && settlementObserver && context.isCurrent()) {
+        await settlementObserver.observe(settlementTask, readGatewayVideoBilling(response)).catch(() => undefined);
+      }
       let bytes: Buffer | undefined;
       try {
         bytes = await readResponse(response, maxResponseBytes);
@@ -293,10 +313,21 @@ export function createPluginMediaRequester(deps: Dependencies) {
             const oldest = videoReferences.keys().next().value;
             if (oldest) videoReferences.delete(oldest);
           }
+          if (settlementObserver && finalBilling.projection && finalBilling.target) {
+            const task = videoSettlementTask({ owner: finalBilling.target.dbOwnerId, baseUrl: connection.baseUrl,
+              path: pollGuide.path, method: pollGuide.method, taskId, model });
+            const binding = task && videoSettlementBinding(task, finalBilling.target);
+            if (binding && context.isCurrent()) {
+              const registered = await settlementObserver.register(binding, finalBilling.projection).catch(() => false);
+              if (!context.isCurrent()) return denied();
+              if (registered) settlementTask = task ?? undefined;
+            }
+          }
           result.jobRef = randomUUID();
           videoReferences.set(result.jobRef, {
             owner: context.owner, instance: context.instance, model, endpoint: connection.baseUrl,
             taskId, poll: pollGuide, expiresAt: now + GHOST_CINDY_JOB_TTL_MS,
+            ...(settlementTask ? { settlementTask } : {}),
           });
         }
       }

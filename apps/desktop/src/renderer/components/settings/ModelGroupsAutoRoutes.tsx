@@ -1,4 +1,5 @@
-import { sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { useRoutingPrivacy } from './routingPrivacy';
+import { sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -23,6 +24,8 @@ import {
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import type { StandaloneProvider } from '@/features/model-groups/relationGraph';
+import { remoteAccountPoolKey, useRemoteProviderAccountPools } from '@/features/model-groups/providerAccountPools';
+import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 import type { useProviders } from '@/hooks/useProviders';
@@ -54,6 +57,7 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupSourceKey,
+  modelGroupUsesAlignment,
   modelGroupWeight,
   sourceRouteModelShown,
   type ModelGroupException,
@@ -90,10 +94,10 @@ import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelec
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
-import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
 import { useProvidersPageApi } from './providersPageApi';
+import { ModelGroupAlignment } from './ModelGroupAlignment';
 import { useProviderTaskHeader } from './ProviderTasksInUse';
-import { providerTaskKey, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 import { useRouteProviderTasks } from './useProviderTasksInUse';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
@@ -210,6 +214,7 @@ function AllocationSummary({ providerId, group, pooled, children }: {
 function ProviderAllocationRow({ providerId, name, lead, group, pooled }: {
   providerId: string; name: string; lead: ReactNode; group: ProviderGroupConfig | undefined; pooled: boolean;
 }) {
+  const privacy = useRoutingPrivacy();
   const summary = useAllocationSummary(providerId, group, pooled);
   const open = useProviderOpen({ providerId });
   if (!summary) return null;
@@ -219,8 +224,8 @@ function ProviderAllocationRow({ providerId, name, lead, group, pooled }: {
       data-auto-route={`${group ? 'computers' : 'accounts'}:${providerId}`}
       data-route-provider={providerId}
       data-settings-search-action="Opens one provider's page in Model providers, where its accounts and how they are picked are set"
-      lead={lead}
-      title={name}
+      lead={privacy ? undefined : lead}
+      title={privacy?.source({ providerId }) ?? name}
       hint={summary}
       {...(open ? { chevron: true, onClick: open } : {})}
     />
@@ -241,6 +246,7 @@ export interface SourceOption {
   usable: boolean;
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
+  remotePool?: SubscriptionPoolView;
   keyChecks?: LocalProviderKeyChecks['checks'];
   retained?: boolean;
   visibility?: Record<string, boolean>;
@@ -253,7 +259,10 @@ const usableLocalPluginEngine = (engine: PluginEngineView) =>
 const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
-export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
+export function useSourceOptions(
+  rememberedDeviceIds: readonly (string | null | undefined)[] = [],
+  configuredSources: readonly Pick<ModelGroupSource, 'providerId' | 'agentDeviceId'>[] = [],
+) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const target = useModelGroupsTarget();
@@ -262,6 +271,14 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
   const { devices } = useRouteDevices();
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
   const catalogs = useRouteDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
+  const remotePoolTargets = useMemo(() => configuredSources.flatMap(({ agentDeviceId, providerId }) => {
+    if (!agentDeviceId) return [];
+    const provider = catalogs.get(agentDeviceId)?.providers.find(item => item.id === providerId);
+    return provider && !provider.removed && provider.remoteInvocationEnabled !== false
+      && isSameAccountRemoteOpenAiSubscription(agentDeviceId, provider)
+      ? [{ deviceId: agentDeviceId, providerId }] : [];
+  }), [configuredSources, catalogs]);
+  const remotePools = useRemoteProviderAccountPools(remotePoolTargets);
   const localPluginEngines = useRoutePluginEngines(true);
   const { devices: selectableDevices } = useSelectableDevices();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices(rememberedDeviceIds);
@@ -538,6 +555,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
           ...remoteDisplay,
           provider,
+          remotePool: remotePools.get(remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id })),
         };
       })),
     ...pluginDeviceList.flatMap((device) => {
@@ -563,7 +581,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
         label: device.name ? `${baseName} · ${device.name}` : baseName,
       }];
     }),
-  ], [providers, poolViews, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
+  ], [providers, poolViews, remotePools, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
   return { options, localProvidersLoaded: loading === false && !loadFailed && !error };
 }
 
@@ -573,13 +591,13 @@ export interface StandaloneSharedPluginEngine extends StandaloneProvider {
   pluginEngine?: PluginEngineView;
 }
 
-export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): StandaloneSharedPluginEngine[] {
+export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig, active = true): StandaloneSharedPluginEngine[] {
   const target = useModelGroupsTarget();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
   const { received: receivedShares } = useRouteReceivedShares();
   const shareDeviceIds = useMemo(
-    () => (target ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
-    [target, sharedPluginEngineDevices],
+    () => (target || !active ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
+    [target, active, sharedPluginEngineDevices],
   );
   const { catalogues, read } = useDevicesPluginEngines(shareDeviceIds, true);
   useEffect(() => {
@@ -628,6 +646,7 @@ export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): Sta
 }
 
 function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine }) {
+  const privacy = useRoutingPrivacy();
   const open = useProviderOpen({ providerId: item.providerId, agentDeviceId: item.agentDeviceId });
   return (
     <SettingsRow
@@ -640,8 +659,8 @@ function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine })
           <PluginEngineIcon size={16} iconDataUrl={item.iconDataUrl} />
         </SettingsRowIcon>
       }
-      title={item.name}
-      hint={item.location}
+      title={privacy?.source(item) ?? item.name}
+      hint={privacy ? undefined : item.location}
       {...(open ? { chevron: true, onClick: open } : {})}
     />
   );
@@ -700,6 +719,7 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
   route: ModelGroupSourceRoute; config: ModelGroupsConfig; options: readonly SourceOption[]; onOpen(): void;
 }) {
   const { t } = useTranslation();
+  const privacy = useRoutingPrivacy();
   const activeSources = route.sources.filter((source) => !source.off);
   const first = [...route.sources.filter(isMergedRouteSource), ...activeSources, ...route.sources]
     .map((source) => options.find((option) => option.key === optionKey(source)))
@@ -710,8 +730,8 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
     <SettingsRow
       media
       data-source-route={route.id}
-      lead={first ? <ProviderLead provider={first.provider} pluginEngine={first.pluginEngine} /> : <SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
-      title={route.name}
+      lead={!privacy && first ? <ProviderLead provider={first.provider} pluginEngine={first.pluginEngine} /> : <SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
+      title={privacy?.route(route.id) ?? route.name}
       tag={route.hidden ? t('modelGroups.auto.hiddenTag') : route.auto ? t('modelGroups.sources.autoTag') : undefined}
       hint={[
         t('modelGroups.sourceCount', { count: activeSources.length }),
@@ -770,30 +790,36 @@ interface SourceRouteDetailProps {
 }
 
 export function SourceRouteDetail(props: SourceRouteDetailProps) {
-  return props.route.auto && props.taskRouteIndex
+  return props.taskRouteIndex
     ? <SourceRouteDetailWithTasks {...props} taskRouteIndex={props.taskRouteIndex} />
     : <SourceRouteDetailBody {...props} />;
 }
 
 function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
-  const tasksByProvider = useRouteProviderTasks(props.route.id, props.taskRouteIndex);
-  return <SourceRouteDetailBody {...props} tasksByProvider={tasksByProvider} />;
+  const { options, taskRouteIndex } = props;
+  const index = useMemo(() => ({
+    ...taskRouteIndex, sourceLabels: new Map(options.map(option => [option.key, option.label])),
+  }), [options, taskRouteIndex]);
+  const { usages, total } = useRouteProviderTasks(props.route, index);
+  return <SourceRouteDetailBody {...props} tasksBySource={usages} routeTasks={total} />;
 }
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
 
-function SourceRouteProviderTasks({ name, usage }: {
+function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
   name: string;
   usage?: ProviderTaskUsage;
+  sourceGroups?: ReadonlyMap<string, string>;
 }) {
   const { rootRef, usageStatus, dialog } = useProviderTaskHeader(usage ?? EMPTY_PROVIDER_TASK_USAGE, {
-    providerName: name, routeScoped: true,
+    providerName: name, routeScoped: true, sourceGroups,
   });
-  return <div ref={rootRef} className="contents">{usageStatus}{dialog}</div>;
+  return <span ref={rootRef} className="contents" data-route-tasks-total={sourceGroups ? true : undefined}>{usageStatus}{dialog}</span>;
 }
 
-function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksByProvider, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
-  tasksByProvider?: ReadonlyMap<string, ProviderTaskUsage>;
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+  tasksBySource?: ReadonlyMap<string, ProviderTaskUsage>;
+  routeTasks?: ProviderTaskUsage;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -880,6 +906,10 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
+  const sourceGroups = routeTasks && new Map<string, string>([
+    ...route.sources.map(source => [optionKey(source), sourceLabel(source)] as const),
+    [OTHER_ROUTE_TASK_SOURCE, t('settings.providers.tasksInUse.otherRouteSources')],
+  ]);
   const moveSource = (key: string, delta: number) => setSources((sources) => {
     const index = sources.findIndex((item) => optionKey(item) === key);
     const to = index + delta;
@@ -903,6 +933,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
               onCommit={setName}
             />
           }
+          adornment={sourceGroups && <SourceRouteProviderTasks name={route.name} usage={routeTasks} sourceGroups={sourceGroups} />}
           description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
           action={route.auto && route.customName ? (
             <Button
@@ -968,6 +999,9 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
+            wrapHeader={modelGroupUsesAlignment(route.strategy)}
+            action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
+              sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
               : route.strategy === 'expiring'
@@ -996,21 +1030,17 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                   option?.displayDetail,
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
-                const credits = sourceCreditsStatus(options, source);
-                const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
-                const offHint = !route.auto ? null
-                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
+                const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
+                const poolUsesCredits = sourceUsesPoolCredits(options, source);
+                const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
+                  ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceQuotaStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))
                     ? t('modelGroups.settings.sourceOffHint')
                     : t('modelGroups.settings.sourceOffHintNoAlternative');
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
-                const taskKey = providerTaskKey(source.agentDeviceId ?? null, source.providerId);
-                const showTasks = !source.accountId && !option?.pluginEngine
-                  && !pluginEngineKeyFromProviderId(source.providerId)
-                  && !taskRouteIndex?.groupMembers.has(taskKey) && !localGroup
-                  && !(source.agentDeviceId && option?.provider && remoteProviderGroupOf(option.provider));
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
                   : null;
@@ -1036,12 +1066,12 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     hint={(() => {
                       const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
-                      if (!credits && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      if (!quota && !poolUsesCredits) return sourceRowHint(detail, reason);
                       return <>
                         {sourceRowHint(detail, reason)}
-                        {credits && <>
+                        {quota && <>
                           {(detail || reason) && ' · '}
-                          <SourceCreditsControl status={credits} checked={source.allowCredits === true}
+                          <SourceCreditsControl status={{ ...quota, usingCredits: quota.usingCredits && !reason && !source.off }} checked={source.allowCredits === true}
                             onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
                               ...item, allowCredits: checked ? true : undefined,
                             }))} />
@@ -1050,11 +1080,11 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                       </>;
                     })()}
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
-                    className={sourceRowClassName(source.off, !!reason || credits?.blocked === true)}
+                    className={sourceRowClassName(source.off, !!reason || quota?.blocked === true)}
                     trailing={
                       <div className="flex shrink-0 items-center gap-1">
-                        {tasksByProvider && showTasks && (
-                          <SourceRouteProviderTasks name={rowTitle} usage={tasksByProvider.get(taskKey)} />
+                        {tasksBySource && (
+                          <SourceRouteProviderTasks name={rowTitle} usage={tasksBySource.get(key)} />
                         )}
                         {route.strategy === 'expiring' && (
                           <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>

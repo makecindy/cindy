@@ -13,9 +13,10 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
-import { hookTaskCardHeading, ImIcon } from './HookTaskCard';
+import { hookTaskCardHeading, ImIcon, usePluginRelayPlatform } from './HookTaskCard';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { MessageSourceLabels, QueueSourceDeviceTag } from './MessageSourceLabels';
 import { cn } from '@/lib/utils';
@@ -63,12 +64,15 @@ export interface MessageNavRailProps {
   onNavCoverageChange?: (covers: boolean) => void;
   resetKey?: string;
   sessionId?: string;
+  viewerAccountId?: string | null;
+  remoteDeviceId?: string;
 }
 
 function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?: string }) {
   const { t } = useTranslation();
   const { sourceDevice, sourcePlugin, automationOrigin, sharedAuthorName, hookSource, createdAt } = entry.sender;
   const authorName = entry.responderName ?? sharedAuthorName;
+  const { name: relayPlatformName } = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const time = formatAbsolute(createdAt);
   let author;
   if (entry.isOwn) {
@@ -84,7 +88,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
         {entry.orcaSource ? (
           <>{labels(automationOrigin)}<OrcaMessageHeading source={entry.orcaSource} origin={automationOrigin} /></>
         ) : hookSource ? (
-          <>{labels()}<ImIcon im={hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t).label}</span></>
+          <>{labels()}<ImIcon im={relayPlatformName ? '' : hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t, relayPlatformName).label}</span></>
         ) : labels(automationOrigin)}
       </>
     );
@@ -98,13 +102,20 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
   );
 }
 
-function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false }: {
+function NavRailPreview({ entry, preview, sessionId, viewerAccountId, remoteDeviceId, preserveDuringScrub = false }: {
   entry: NavRailEntry;
   preview: string;
   sessionId?: string;
+  viewerAccountId?: string | null;
+  remoteDeviceId?: string;
   preserveDuringScrub?: boolean;
 }) {
   if (!preview) return null;
+  const ownBubble = !entry.isAnswer && !entry.orcaSource && isDesktopOwnUserBubble(entry.sender, {
+    accountId: viewerAccountId ?? null,
+    remoteDeviceId,
+  });
+  const showBubbleFrame = entry.isOwn || ownBubble;
   return (
     <Tooltip.Content
       side="right"
@@ -120,10 +131,13 @@ function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false
     >
       <div className="flex max-w-[344px] flex-col gap-1">
         <PreviewHeading entry={entry} sessionId={sessionId} />
-        <span className={cn('text-13', entry.isOwn
-          ? 'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
+        <span className={cn('text-13', showBubbleFrame
+          ? cn(
+            ownBubble && 'chat-own-bubble',
+            'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]',
+          )
           : 'truncate text-[var(--text-secondary)]')}>
-          {entry.isOwn ? <span className="line-clamp-2 whitespace-normal break-words">{preview}</span> : preview}
+          {showBubbleFrame ? <span className="line-clamp-2 whitespace-normal break-words">{preview}</span> : preview}
         </span>
         {entry.answerExcerpt ? (
           <span className="line-clamp-3 whitespace-normal break-normal text-13 leading-relaxed text-[var(--text-tertiary)]">
@@ -145,6 +159,8 @@ export const MessageNavRail = memo(function MessageNavRail({
   onNavCoverageChange,
   resetKey,
   sessionId,
+  viewerAccountId,
+  remoteDeviceId,
 }: MessageNavRailProps) {
   const { t } = useTranslation();
   const previewDescriptionPrefix = useId();
@@ -783,7 +799,6 @@ export const MessageNavRail = memo(function MessageNavRail({
               distance: interactionDistance,
               isActive,
               inView,
-              isAutomation: entry.isAutomation,
             });
             const tickOpacity = dimmed ? NAV_RAIL_TICK_OPACITY * NAV_RAIL_IDLE_OPACITY
               : interactionDistance === 0 ? 1
@@ -805,7 +820,6 @@ export const MessageNavRail = memo(function MessageNavRail({
                 tabIndex={dimmed ? -1 : undefined}
                 aria-hidden={dimmed || undefined}
                 aria-current={isActive ? 'true' : undefined}
-                data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
                 data-message-nav-index={fullIdx}
                 onClick={() => {
                   const target = entries[resolveTargetIndex(fullIdx)];
@@ -858,7 +872,7 @@ export const MessageNavRail = memo(function MessageNavRail({
             return filtered ? <Fragment key={entry.id}>{tick}</Fragment> : (
               <Tooltip.Root key={entry.id}>
                 <Tooltip.Trigger asChild>{tick}</Tooltip.Trigger>
-                <NavRailPreview entry={entry} preview={preview} sessionId={sessionId} />
+                <NavRailPreview entry={entry} preview={preview} sessionId={sessionId} viewerAccountId={viewerAccountId} remoteDeviceId={remoteDeviceId} />
               </Tooltip.Root>
             );
           })}
@@ -869,7 +883,7 @@ export const MessageNavRail = memo(function MessageNavRail({
                 <span aria-hidden="true" className="pointer-events-none absolute left-0 w-full"
                   style={{ top: FILTER_SLOT_PX + (previewIndex - plan.startIndex + (plan.hiddenBefore ? 1 : 0)) * plan.pitchPx, height: plan.pitchPx }} />
               </Tooltip.Trigger>
-              {hasFilteredPreview && <NavRailPreview entry={entries[interactionIndex]} preview={previewForEntry(entries[interactionIndex])} sessionId={sessionId} preserveDuringScrub />}
+              {hasFilteredPreview && <NavRailPreview entry={entries[interactionIndex]} preview={previewForEntry(entries[interactionIndex])} sessionId={sessionId} viewerAccountId={viewerAccountId} remoteDeviceId={remoteDeviceId} preserveDuringScrub />}
             </Tooltip.Root>
           )}
         </div>

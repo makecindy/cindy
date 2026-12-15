@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { promisify } from 'node:util';
+import v8 from 'node:v8';
 
 const execFileAsync = promisify(execFile);
 const GIB = 1024 * 1024 * 1024;
@@ -14,6 +15,8 @@ export interface HostMemorySnapshot {
   availableBytes: number;
   pressureLevel?: HostMemoryPressureLevel;
   compressedBytes?: number;
+  v8HeapUsedBytes?: number;
+  v8HeapLimitBytes?: number;
 }
 
 export type HostMemoryReader = () => HostMemorySnapshot | null | Promise<HostMemorySnapshot | null>;
@@ -30,6 +33,8 @@ export interface IdleResidentReclaimPolicy {
   memoryDangerExitMaxBytes: number;
   memoryCompressedEnterRatio: number;
   memoryCompressedExitRatio: number;
+  v8HeapDangerEnterRatio: number;
+  v8HeapDangerExitRatio: number;
   memoryPressureMinIdleMs: number;
   memoryPressureEvictBatch: number;
   memoryPressureCooldownMs: number;
@@ -49,6 +54,8 @@ export const DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY: Readonly<IdleResidentReclaimP
   memoryDangerExitMaxBytes: 6 * GIB,
   memoryCompressedEnterRatio: 0.25,
   memoryCompressedExitRatio: 0.15,
+  v8HeapDangerEnterRatio: 0.55,
+  v8HeapDangerExitRatio: 0.40,
   memoryPressureMinIdleMs: 5 * 60_000,
   memoryPressureEvictBatch: 2,
   memoryPressureCooldownMs: 15_000,
@@ -123,6 +130,18 @@ export function resolveIdleResidentReclaimPolicy(
     0,
     memoryCompressedEnterRatio,
   );
+  const v8HeapDangerEnterRatio = clampFinite(
+    merged.v8HeapDangerEnterRatio,
+    DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio,
+    0,
+    1,
+  );
+  const v8HeapDangerExitRatio = clampFinite(
+    merged.v8HeapDangerExitRatio,
+    DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio,
+    0,
+    v8HeapDangerEnterRatio,
+  );
   return {
     maxIdleResident,
     targetIdleResident,
@@ -135,6 +154,8 @@ export function resolveIdleResidentReclaimPolicy(
     memoryDangerExitMaxBytes,
     memoryCompressedEnterRatio,
     memoryCompressedExitRatio,
+    v8HeapDangerEnterRatio,
+    v8HeapDangerExitRatio,
     memoryPressureMinIdleMs: clampFinite(merged.memoryPressureMinIdleMs, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureMinIdleMs, 0),
     memoryPressureEvictBatch: Math.floor(clampFinite(merged.memoryPressureEvictBatch, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureEvictBatch, 1)),
     memoryPressureCooldownMs: clampFinite(merged.memoryPressureCooldownMs, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureCooldownMs, 0),
@@ -161,6 +182,38 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
+export function evaluateV8HeapPressure(
+  snapshot: Pick<HostMemorySnapshot, 'v8HeapUsedBytes' | 'v8HeapLimitBytes'>,
+  currentlyActive: boolean,
+  policy: Partial<Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio' | 'v8HeapDangerExitRatio'>> = DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+): boolean {
+  const enterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
+  const exitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
+  if (
+    enterRatio <= 0
+    || snapshot.v8HeapUsedBytes === undefined
+    || snapshot.v8HeapLimitBytes === undefined
+    || snapshot.v8HeapLimitBytes <= 0
+  ) {
+    return false;
+  }
+  const ratio = snapshot.v8HeapUsedBytes / snapshot.v8HeapLimitBytes;
+  if (ratio >= enterRatio) return true;
+  if (ratio <= exitRatio) return false;
+  return currentlyActive;
+}
+
+export function readProcessV8HeapSnapshot(): Pick<HostMemorySnapshot, 'v8HeapUsedBytes' | 'v8HeapLimitBytes'> | null {
+  const stats = v8.getHeapStatistics();
+  if (!Number.isFinite(stats.used_heap_size) || !Number.isFinite(stats.heap_size_limit) || stats.heap_size_limit <= 0) {
+    return null;
+  }
+  return {
+    v8HeapUsedBytes: stats.used_heap_size,
+    v8HeapLimitBytes: stats.heap_size_limit,
+  };
+}
+
 export function evaluateMemoryPressure(
   snapshot: HostMemorySnapshot,
   currentlyActive: boolean,
@@ -172,26 +225,36 @@ export function evaluateMemoryPressure(
     | 'memoryDangerExitMaxBytes'
     | 'memoryCompressedEnterRatio'
     | 'memoryCompressedExitRatio'
-  >,
+  > & Partial<Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio' | 'v8HeapDangerExitRatio'>>,
 ): { active: boolean; enterBytes: number; exitBytes: number } {
   const { enterBytes, exitBytes } = memoryDangerThresholds(snapshot.totalBytes, policy);
   const compressedEnabled = policy.memoryCompressedEnterRatio > 0 && snapshot.compressedBytes !== undefined;
   const compressedEnterBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedEnterRatio);
   const compressedExitBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedExitRatio);
+  const v8HeapActive = evaluateV8HeapPressure(snapshot, currentlyActive, policy);
+  const v8EnterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
+  const v8ExitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
+  const v8HeapEnabled = v8EnterRatio > 0
+    && snapshot.v8HeapUsedBytes !== undefined
+    && snapshot.v8HeapLimitBytes !== undefined
+    && snapshot.v8HeapLimitBytes > 0;
+  const v8HeapRatio = v8HeapEnabled ? snapshot.v8HeapUsedBytes! / snapshot.v8HeapLimitBytes! : 0;
   const entering = snapshot.availableBytes < enterBytes
     || snapshot.pressureLevel === 'warn'
     || snapshot.pressureLevel === 'critical'
-    || (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes);
+    || (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes)
+    || (v8HeapEnabled && v8HeapRatio >= v8EnterRatio);
   if (entering) return { active: true, enterBytes, exitBytes };
   const recovered = snapshot.availableBytes >= exitBytes
     && (snapshot.pressureLevel === undefined || snapshot.pressureLevel === 'normal')
-    && (!compressedEnabled || snapshot.compressedBytes! <= compressedExitBytes);
-  return { active: recovered ? false : currentlyActive, enterBytes, exitBytes };
+    && (!compressedEnabled || snapshot.compressedBytes! <= compressedExitBytes)
+    && (!v8HeapEnabled || v8HeapRatio <= v8ExitRatio);
+  return { active: recovered ? false : (currentlyActive || v8HeapActive), enterBytes, exitBytes };
 }
 
 export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | undefined): HostMemorySnapshot | null {
   if (!sample) return null;
-  const { totalBytes, availableBytes, pressureLevel, compressedBytes } = sample;
+  const { totalBytes, availableBytes, pressureLevel, compressedBytes, v8HeapUsedBytes, v8HeapLimitBytes } = sample;
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (!Number.isFinite(availableBytes) || availableBytes < 0 || availableBytes > totalBytes) return null;
   const validPressure = pressureLevel === 'normal' || pressureLevel === 'warn' || pressureLevel === 'critical'
@@ -203,11 +266,20 @@ export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | unde
     && compressedBytes <= totalBytes
     ? compressedBytes
     : undefined;
+  const validV8Heap = v8HeapUsedBytes !== undefined
+    && v8HeapLimitBytes !== undefined
+    && Number.isFinite(v8HeapUsedBytes)
+    && Number.isFinite(v8HeapLimitBytes)
+    && v8HeapUsedBytes >= 0
+    && v8HeapLimitBytes > 0
+    ? { v8HeapUsedBytes, v8HeapLimitBytes }
+    : undefined;
   return {
     totalBytes,
     availableBytes,
     ...(validPressure !== undefined ? { pressureLevel: validPressure } : {}),
     ...(validCompressed !== undefined ? { compressedBytes: validCompressed } : {}),
+    ...(validV8Heap ?? {}),
   };
 }
 
@@ -266,11 +338,17 @@ export function parseLinuxMemInfoAvailableBytes(content: string): number | null 
   return Number.isFinite(sum) ? sum : null;
 }
 
+function withProcessV8Heap(snapshot: HostMemorySnapshot | null): HostMemorySnapshot | null {
+  if (!snapshot) return null;
+  const v8Heap = readProcessV8HeapSnapshot();
+  return v8Heap ? normalizeMemorySnapshot({ ...snapshot, ...v8Heap }) : snapshot;
+}
+
 export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<HostMemorySnapshot | null> {
   const totalBytes = os.totalmem();
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (process.platform === 'win32') {
-    return normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() });
+    return withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() }));
   }
   if (process.platform === 'darwin') {
     return Promise.allSettled([
@@ -281,18 +359,18 @@ export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<Hos
       const pressureLevel = pressureResult.status === 'fulfilled'
         ? parseDarwinMemoryPressureLevel(pressureResult.value.stdout)
         : undefined;
-      return parseDarwinVmStatSnapshot(vmStatResult.value.stdout, totalBytes, pressureLevel);
+      return withProcessV8Heap(parseDarwinVmStatSnapshot(vmStatResult.value.stdout, totalBytes, pressureLevel));
     });
   }
   if (process.platform === 'linux') {
     return fsp.readFile('/proc/meminfo', 'utf8')
       .then((content) => {
         const availableBytes = parseLinuxMemInfoAvailableBytes(content) ?? os.freemem();
-        return normalizeMemorySnapshot({ totalBytes, availableBytes });
+        return withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes }));
       })
-      .catch(() => normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() }));
+      .catch(() => withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() })));
   }
-  return normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() });
+  return withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() }));
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -305,10 +383,10 @@ export function createHostMemorySampler(
 ) {
   let disposed = false;
   let asyncMode = false;
-  let inFlight = false;
+  let inFlight: Promise<void> | null = null;
   let generation = 0;
   let lastAttemptAt = -Infinity;
-  let cached: { sample: HostMemorySnapshot; at: number } | null = null;
+  let cached: { sample: HostMemorySnapshot; at: number; startedAt: number } | null = null;
 
   const readCached = (at: number): HostMemorySnapshot | null => {
     if (!cached) return null;
@@ -321,17 +399,16 @@ export function createHostMemorySampler(
 
   const trackAsync = (pending: Promise<HostMemorySnapshot | null>, at: number): void => {
     const sampleGeneration = generation;
-    inFlight = true;
     lastAttemptAt = at;
-    void pending
+    inFlight = pending
       .then((raw) => {
         if (disposed || sampleGeneration !== generation) return;
         const normalized = normalizeMemorySnapshot(raw);
-        if (normalized) cached = { sample: normalized, at: options.now() };
+        if (normalized) cached = { sample: normalized, at: options.now(), startedAt: at };
       })
       .catch(() => undefined)
       .finally(() => {
-        if (sampleGeneration === generation) inFlight = false;
+        if (sampleGeneration === generation) inFlight = null;
       });
   };
 
@@ -343,7 +420,7 @@ export function createHostMemorySampler(
           try {
             trackAsync(Promise.resolve(reader()), at);
           } catch {
-            inFlight = false;
+            lastAttemptAt = at;
           }
         }
         return readCached(at);
@@ -361,16 +438,42 @@ export function createHostMemorySampler(
       }
       return normalizeMemorySnapshot(result);
     },
+    async sampleFresh(at: number, timeoutMs: number): Promise<HostMemorySnapshot | null> {
+      const sample = this.sample(at);
+      if (!asyncMode) return sample;
+      const sampleGeneration = generation;
+      const startedAt = lastAttemptAt;
+      if (inFlight) {
+        const remaining = timeoutMs - (at - startedAt);
+        if (remaining <= 0) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([inFlight, new Promise<void>(resolve => {
+            timer = setTimeout(resolve, remaining);
+            timer.unref?.();
+          })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (sampleGeneration !== generation || inFlight || !cached || cached.startedAt !== startedAt
+        || cached.at < startedAt || cached.at - startedAt > timeoutMs) return null;
+      return readCached(options.now());
+    },
+    isCurrent(sample: HostMemorySnapshot, at: number): boolean {
+      if (disposed || inFlight) return false;
+      return !asyncMode || (cached?.startedAt === lastAttemptAt && readCached(at) === sample);
+    },
     invalidate(): void {
       generation += 1;
-      inFlight = false;
+      inFlight = null;
       cached = null;
       lastAttemptAt = -Infinity;
     },
     dispose(): void {
       disposed = true;
       generation += 1;
-      inFlight = false;
+      inFlight = null;
       cached = null;
     },
   };

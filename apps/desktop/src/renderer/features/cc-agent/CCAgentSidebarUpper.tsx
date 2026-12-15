@@ -1,9 +1,7 @@
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
-import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
-import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
@@ -55,7 +53,8 @@ import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
 import { toast } from '@/lib/toast';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useSyncActiveSessionList } from './hooks/useSyncActiveSessionList';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
@@ -148,11 +147,7 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
-import {
-  consumePendingProjectFocus,
-  markProjectLocated,
-  usePendingProjectFocus,
-} from '@/state/pendingProjectFocus';
+import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
 import {
   requestConversationSearch,
   useConversationSearchRequest,
@@ -170,7 +165,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
+import { useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
 import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
@@ -187,8 +182,7 @@ import {
   projectIdentityKeyForSession,
   projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
-  persistentProjectMatchesVendor,
-  withProjectSessions,
+  filterSidebarProjectNodes,
   type PersistentLocalProject,
   type ProjectNode,
 } from './lib/projectGrouping';
@@ -217,8 +211,8 @@ import {
 import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
-  findProjectRepresentativeKey,
   isProjectHidden,
+  mergeSidebarFocusProjects,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
   visibleSidebarProjects,
@@ -240,7 +234,7 @@ import {
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteSidebarWaitingRows, useSidebarRunningActivity } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -332,7 +326,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
-  sidebarContentFilterCount,
+  canHideEmptyProjects,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   buildManualPinnedReorder,
@@ -345,6 +339,7 @@ import {
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -366,11 +361,9 @@ import {
   useRemoteDevices,
   useRemoteProjectSessions,
   useRemoteRecentWorkdirs,
-  useInitialRemoteRecentWorkdirsLoading,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   selectVisibleSessions,
-  setSelectedMachineIdTransient,
   MACHINE_ALL,
   MACHINE_LOCAL,
 } from '@/features/device-link/selectedMachineStore';
@@ -1172,6 +1165,14 @@ function ExpandedView({
 
   const pendingRunCleanupsRef = useRef<Map<string, () => void>>(new Map());
   const pendingRunNowIdsRef = useRef<Set<string>>(new Set());
+  const [scheduleRunRetry] = useState(createScheduleRunRetryConfirmation);
+  useLayoutEffect(() => {
+    const unsubscribe = subscribeDataOwnerGeneration(scheduleRunRetry.clear);
+    return () => {
+      unsubscribe();
+      scheduleRunRetry.clear();
+    };
+  }, [scheduleRunRetry]);
   useEffect(() => {
     return () => {
       pendingRunCleanupsRef.current.forEach((c) => c());
@@ -1214,13 +1215,29 @@ function ExpandedView({
             scheduleId,
           ]);
         } catch (e) {
-          toast.error(
-            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-          );
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+            );
+          }
         } finally {
           pendingRunNowIdsRef.current.delete(busyKey);
         }
         return;
+      }
+
+      const retryOwner = getDataOwnerGeneration();
+      let retryApproval: Awaited<ReturnType<typeof scheduleRunRetry.confirm>> = null;
+      if (action === 'run' && scheduleRunRetry.needsConfirmation(scheduleId)) {
+        if (pendingRunNowIdsRef.current.has(scheduleId)) return;
+        retryApproval = await scheduleRunRetry.confirm(scheduleId, (signal) => confirmDialog({
+          title: scheduleName,
+          description: t('scheduler.toast.runOutcomeUnknown'),
+          confirmText: t('scheduler.button.runNow'),
+        }, signal));
+        if (!retryApproval?.isCurrent() || !isDataOwnerGenerationCurrent(retryOwner)) return;
       }
 
       if (action === 'run') {
@@ -1269,13 +1286,17 @@ function ExpandedView({
         } catch (e) {
           cleanup();
           if (isUnknownRunNowOutcome(e)) {
+            if (!isDataOwnerGenerationCurrent(retryOwner)) return;
+            scheduleRunRetry.markUnknown(scheduleId);
             toast.info(t('scheduler.toast.runOutcomeUnknown'));
-          } else {
+          } else if (isDataOwnerGenerationCurrent(retryOwner)) {
             toast.error(
               t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
             );
           }
+          return;
         }
+        if (isDataOwnerGenerationCurrent(retryOwner)) retryApproval?.markResolved();
         return;
       }
 
@@ -1748,9 +1769,12 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
-  const includeEmptyRemoteProjects = !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
-
   const { mode: taskListMode } = useTaskListMode();
+  const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
+  const includeEmptyLocalProjects = !hideEmptyProjectRows;
+  const includeEmptyRemoteProjects =
+    !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
+
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -1776,35 +1800,38 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
   );
+  const canReuseAllGroups = activityFilteredSessions === sidebarSessions &&
+    activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+    (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
+    (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0);
   const groups = useProjectGroups(
     activityFilteredSessions,
     projectAliases.aliases,
     false,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allGroups
-      : undefined,
+    canReuseAllGroups ? allGroups : undefined,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    includeEmptyLocalProjects,
   );
+  const inboxProjectSessions = useMemo(
+    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
+  );
+  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
-    activityFilteredSessions,
+    inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
     true,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allProjectGroups
-      : undefined,
+    inboxProjectSessions ? undefined : reusableProjectGroups,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    includeEmptyLocalProjects,
   );
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
@@ -1846,59 +1873,7 @@ function ExpandedView({
     [projectUniverse.projects],
   );
 
-  const pendingFocus = usePendingProjectFocus();
-  const initialRemoteCatalogsLoading = useInitialRemoteRecentWorkdirsLoading();
-  const selfDeviceId = useOptionalAuthDeviceId();
-  const isLoadingSessions = sessionsHook.isLoading;
-  useEffect(() => {
-    if (!pendingFocus) return;
-    if (isLoadingSessions) return;
-    const targetDir = pendingFocus.workingDir;
-    const opensSession = Boolean(pendingFocus.sessionId);
-    const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
-    const representativeKey = findProjectRepresentativeKey(
-      groupsWithPinnedProjects.projects,
-      targetKey,
-      projectKeyScope,
-    );
-    if (representativeKey) {
-      collapse.expand(representativeKey);
-      if (!opensSession) {
-        requestAnimationFrame(() => {
-          scrollProjectGroupIntoView(
-            sidebarScrollRef.current,
-            document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
-          );
-          markProjectLocated(representativeKey);
-        });
-      }
-    } else if (opensSession) {
-    } else if (selectedMachineId !== MACHINE_ALL) {
-      setSelectedMachineIdTransient(MACHINE_ALL);
-      return;
-    } else if (
-      targetKey.startsWith('device:') &&
-      (isLoadingSidebarSessions || [...initialRemoteCatalogsLoading.keys()].some(
-        (deviceId) => targetKey.startsWith(deviceLinkProjectKey(deviceId, '')),
-      ))
-    ) {
-      return;
-    } else {
-      toast.warning(t('ccAgent.sidebar.deepLink.projectNotFound'));
-    }
-    consumePendingProjectFocus();
-  }, [
-    pendingFocus,
-    selfDeviceId,
-    isLoadingSidebarSessions,
-    initialRemoteCatalogsLoading,
-    groupsWithPinnedProjects.projects,
-    collapse,
-    isLoadingSessions,
-    projectKeyScope,
-    selectedMachineId,
-    t,
-  ]);
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(
     () =>
@@ -1972,12 +1947,8 @@ function ExpandedView({
       )
         return [];
 
-      return [
-        {
-          project,
-          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
-        },
-      ];
+      const row = pinnedProjectRow(project, taskListMode, hideEmptyProjectRows);
+      return row ? [row] : [];
     });
   }, [
     allProjectGroups.projects,
@@ -1985,7 +1956,27 @@ function ExpandedView({
     projectKeyScope,
     pinnedProjectComparisonKeys,
     taskListMode,
+    hideEmptyProjectRows,
   ]);
+
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        groupsWithPinnedProjects.projects,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [
@@ -2033,11 +2024,6 @@ function ExpandedView({
     return sortSessionsForSidebar(sessions, filter.sortBy);
   }, [groups.unclassified, vendorPredicate, filter.sortBy]);
 
-  const railUnclassified = useMemo(
-    () => (filter.projects === 'all' ? visibleUnclassified : EMPTY_SESSION_LIST),
-    [filter.projects, visibleUnclassified],
-  );
-
   const visibleDialogues = useMemo(() => {
     const sessions = vendorPredicate ? groups.dialogues.filter(vendorPredicate) : groups.dialogues;
     if (filter.projectsAsSet === null) return sessions;
@@ -2070,10 +2056,6 @@ function ExpandedView({
   }, [harnessOptionSessions, filter.vendor]);
 
   const [dialogueSortBy, setDialogueSortBy] = useState<DialogueSortBy>('recency');
-  const railDialogues = useMemo(
-    () => visibleDialogues.slice().sort((a, b) => compareDialogueSessions(a, b, dialogueSortBy)),
-    [visibleDialogues, dialogueSortBy],
-  );
 
   const hostProjectSort = useMemo(() => {
     const scope = projectOrderWriteScopeForSelection(selectedMachineId);
@@ -2104,6 +2086,12 @@ function ExpandedView({
     selectedMachineId,
   ]);
 
+  const trackRunningRecency =
+    filter.sortBy !== 'created' ||
+    taskListMode === 'inbox' ||
+    (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
+
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -2111,6 +2099,7 @@ function ExpandedView({
     }
     const base = {
       runningSessionIds: displayRunningSessionIds,
+      runningActivityAtByRow,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
       remoteUnreadScheduleRows,
@@ -2148,6 +2137,7 @@ function ExpandedView({
     activeSessionId,
     attentionKinds,
     displayRunningSessionIds,
+    runningActivityAtByRow,
     remoteActivityRevision,
     remoteUnreadScheduleRows,
     remoteWaitingRows,
@@ -2159,7 +2149,32 @@ function ExpandedView({
     visibleUnclassified,
   ]);
   const projectPriorityContext = projectPriorityProjection.context;
-  const pinnedSortContext = filter.sortBy === 'priority' ? projectPriorityContext : undefined;
+  const railDialogues = useMemo(
+    () =>
+      visibleDialogues
+        .slice()
+        .sort((a, b) =>
+          compareDialogueSessions(
+            a,
+            b,
+            dialogueSortBy,
+            dialogueSortBy === 'recency' ? projectPriorityContext : undefined,
+          ),
+        ),
+    [visibleDialogues, dialogueSortBy, projectPriorityContext],
+  );
+  const railUnclassified = useMemo(
+    () =>
+      filter.projects === 'all' && visibleUnclassified.length > 0
+        ? sortSessionsForMainList(visibleUnclassified, filter.sortBy, projectPriorityContext)
+        : EMPTY_SESSION_LIST,
+    [filter.projects, filter.sortBy, visibleUnclassified, projectPriorityContext],
+  );
+  const pinnedSortContext =
+    filter.sortBy === 'priority' ||
+    (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
+      ? projectPriorityContext
+      : undefined;
   const sortedPinnedEntries = useMemo(
     () => sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) =>
       entry.kind === 'project'
@@ -2181,19 +2196,9 @@ function ExpandedView({
       (project) =>
         !projectKeyComparisonSetHas(pinnedProjectComparisonKeys, project.projectKey, projectKeyScope),
     );
-    const projects = unpinnedProjects.flatMap((project) => {
-      const matchingSessions = vendorPredicate
-        ? project.sessions.filter(vendorPredicate)
-        : project.sessions;
-      if (
-        matchingSessions.length === 0 &&
-        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
-      )
-        return [];
-      return [
-        withProjectSessions(project, matchingSessions.filter((session) => session.pinnedAt == null)),
-      ];
+    const projects = filterSidebarProjectNodes(unpinnedProjects, {
+      vendorPredicate,
+      hideEmptyProjects: hideEmptyProjectRows,
     });
     return sortProjectsForSidebar(
       projects,
@@ -2208,6 +2213,7 @@ function ExpandedView({
     pinnedProjectComparisonKeys,
     projectKeyScope,
     vendorPredicate,
+    hideEmptyProjectRows,
     hostProjectSort,
     projectPriorityContext,
   ]);
@@ -2282,22 +2288,9 @@ function ExpandedView({
   }, [reportUnread, hasUnread]);
 
   const visibleRailProjectsWithVendor = useMemo(() => {
-    const projects = visibleProjects.flatMap((project) => {
-      const matchingSessions = vendorPredicate
-        ? project.sessions.filter(vendorPredicate)
-        : project.sessions;
-      if (
-        matchingSessions.length === 0 &&
-        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
-      )
-        return [];
-      return [
-        {
-          ...project,
-          sessions: matchingSessions.filter((session) => session.pinnedAt == null),
-        },
-      ];
+    const projects = filterSidebarProjectNodes(visibleProjects, {
+      vendorPredicate,
+      hideEmptyProjects: hideEmptyProjectRows,
     });
     return sortProjectsForSidebar(
       projects,
@@ -2307,7 +2300,14 @@ function ExpandedView({
       projectKeyScope,
       projectPriorityContext,
     );
-  }, [visibleProjects, vendorPredicate, hostProjectSort, projectKeyScope, projectPriorityContext]);
+  }, [
+    visibleProjects,
+    vendorPredicate,
+    hideEmptyProjectRows,
+    hostProjectSort,
+    projectKeyScope,
+    projectPriorityContext,
+  ]);
 
   const handlePinnedReorder = useStableCallback((visibleNewOrder: string[]) => {
       const pinnedSessionIds = pinnedSessionIdsInDisplayOrder([
@@ -2377,7 +2377,6 @@ function ExpandedView({
   const selectionAnchorSessionIdRef = useRef(selectionAnchorSessionId);
   selectionAnchorSessionIdRef.current = selectionAnchorSessionId;
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
-  const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent) => {
     event.preventDefault();
@@ -2958,6 +2957,10 @@ function ExpandedView({
       const ownerKeyAtStart = remoteImportsOwnerKey;
       void refreshProjectImports(deviceId).then((loaded) => {
         if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
+      }).catch(() => {
+        if (hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
           hydratedRemoteImportsRef.current.delete(deviceId);
         }
       });
@@ -3709,6 +3712,7 @@ function ExpandedView({
       {creatingProject && (
         <ProjectSettingsDialog
           create
+          navigate={navigate}
           project={{
             projectKey: 'local:',
             scope: 'local',
@@ -4058,6 +4062,7 @@ function ExpandedView({
                   onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}
                   unclassified={visibleUnclassified}
                   projects={visibleProjectsWithVendor}
+                  allProjectSessions={projectAliasMembers}
                   dialogues={visibleDialogues}
                   dialogueActionSessions={dialogueActionSessions}
                   allKnownProjects={visibleProjectUniverse}
@@ -4070,6 +4075,7 @@ function ExpandedView({
                   isAllCollapsed={collapse.isAllCollapsed}
                   activeSessionId={activeSessionId}
                   viewedSessionId={viewedSessionId}
+                  viewedSessionDeviceId={viewedSessionDeviceId}
                   priorityContext={projectPriorityContext}
                   priorityHold={projectPriorityProjection.hold}
                   runningSessionIds={displayRunningSessionIds}
@@ -4172,6 +4178,7 @@ function ExpandedView({
       )}
       <RailPanels
         projects={visibleRailProjectsWithVendor}
+        hideEmptyProjects={hideEmptyProjectRows}
         sortBy={filter.sortBy}
         unclassified={railUnclassified}
         dialogues={railDialogues}
@@ -4432,6 +4439,7 @@ export function RailPanelShell({
 interface RailPanelsProps {
   sortBy: Parameters<typeof sortSessionsForMainList>[1];
   projects: ProjectNode[];
+  hideEmptyProjects?: boolean;
   unclassified: Session[];
   dialogues: Session[];
   activeSessionId: string | undefined;
@@ -4456,6 +4464,7 @@ interface RailPanelsProps {
 
 function RailPanels({
   projects: inputProjects,
+  hideEmptyProjects = false,
   unclassified: inputUnclassified,
   dialogues: inputDialogues,
   sortBy,
@@ -4479,15 +4488,18 @@ function RailPanels({
   onSettings,
 }: RailPanelsProps) {
   const { t } = useTranslation();
-  const { projects, dialogues, unclassified, cindyMake } = useMemo(
-    () =>
-      partitionCindyMakeSessions({
-        projects: inputProjects,
-        dialogues: inputDialogues,
-        unclassified: inputUnclassified,
-      }),
-    [inputProjects, inputDialogues, inputUnclassified],
-  );
+  const { projects, dialogues, unclassified, cindyMake } = useMemo(() => {
+    const partitioned = partitionCindyMakeSessions({
+      projects: inputProjects,
+      dialogues: inputDialogues,
+      unclassified: inputUnclassified,
+    });
+    if (!hideEmptyProjects) return partitioned;
+    return {
+      ...partitioned,
+      projects: partitioned.projects.filter((project) => project.sessions.length > 0),
+    };
+  }, [inputProjects, inputDialogues, inputUnclassified, hideEmptyProjects]);
   const [cindyMakeCollapsed, setCindyMakeCollapsed] = useState(false);
   const panelState = useSyncExternalStore(railPanelStore.subscribe, railPanelStore.getSnapshot);
   const [projectMenu, setProjectMenu] = useState<{
@@ -4644,22 +4656,29 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const railRunningActivityAtByRow = useSidebarRunningActivity(sortBy !== 'created');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
+    const remoteRunningRows = new Set<string>();
     const attention = new Set(notifications);
     const waiting = new Set(urgentSet);
     for (const session of cindyMake) {
       const remote = remoteLampOf(session.id, session.deviceLinkDeviceId);
-      if (remote?.running) running.add(session.id);
+      if (remote?.running) {
+        running.add(session.id);
+        if (session.deviceLinkDeviceId) remoteRunningRows.add(sessionRowKey(session));
+      }
       if (remote?.tone) attention.add(session.id);
       if (remote?.tone === 'error' || remote?.tone === 'awaiting') waiting.add(session.id);
     }
     return sortSessionsForMainList(cindyMake, sortBy, {
       runningSessionIds: running,
+      remoteRunningRows,
+      runningActivityAtByRow: railRunningActivityAtByRow,
       attentionSessionIds: attention,
       waitingSessionIds: waiting,
     });
-  }, [cindyMake, sortBy, runningSessionIds, notifications, urgentSet, remoteActivityRevision]);
+  }, [cindyMake, sortBy, runningSessionIds, railRunningActivityAtByRow, notifications, urgentSet, remoteActivityRevision]);
 
   const visibilityActiveId = activeSessionId ?? viewedSessionId;
 

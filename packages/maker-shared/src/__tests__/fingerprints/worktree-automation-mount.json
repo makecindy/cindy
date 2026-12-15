@@ -1,0 +1,12 @@
+{
+  "git-review:commit": "bcdd43b5872605c2",
+  "git-review:stage-all": "1c696934da046046",
+  "git-review:stage-file": "a31ba3aaa49648a9",
+  "git-review:stage-hunk": "c508edab663ac629",
+  "git-review:unstage-all": "413976195059800f",
+  "git-review:unstage-file": "70793ff1b6cc30c2",
+  "git-review:unstage-hunk": "934d5783699bb794",
+  "remote-precreated-worktree-ledger:forget": "d1e28aa15975db5c",
+  "remote-precreated-worktree-ledger:list": "556dea2502d477df",
+  "remote-precreated-worktree-ledger:register": "4270b81047d73e88"
+}

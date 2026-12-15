@@ -3,6 +3,8 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getRemoteDesktopProbeHub, type RemoteDesktopProbeApi } from '../remoteDesktopProbeCache';
 import i18n from '@/i18n';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
@@ -810,4 +812,100 @@ it('suspends automatic probes on peer link reset and presence offline, then reco
   });
   await act(async () => {});
   expect(invoke).toHaveBeenCalledTimes(4);
+});
+
+it('bounds nine failed probes across eleven relay reconnects without extending their TTL', async () => {
+  vi.useFakeTimers();
+  try {
+    let status!: (event: { status: 'connecting' | 'online' | 'stopped' }) => void;
+    const api: RemoteDesktopProbeApi = {
+      invoke,
+      getState: async () => ({ linkStatus: 'connecting' }),
+      onStatusChanged: (cb) => { status = cb; return () => {}; },
+    };
+    Object.assign(window.electronAPI, { deviceLink: api });
+    invoke.mockRejectedValue(new Error('[IPC_ERROR] desktop probe failed'));
+    const peers = Array.from({ length: 9 }, (_, i) => ({ ...device(), deviceId: `peer-${i}` }));
+    fixture.devices = peers;
+    const buttons = () => peers.map(({ deviceId }) => (
+      <TaskRemoteDesktopButton key={deviceId} deviceId={deviceId} />
+    ));
+    const view = render(<>{buttons()}</>);
+    await act(async () => {});
+    expect(invoke).not.toHaveBeenCalled();
+    for (let i = 0; i < 11; i++) {
+      await act(async () => status({ status: 'connecting' }));
+      const count = invoke.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(invoke).toHaveBeenCalledTimes(count);
+      await act(async () => status({ status: 'online' }));
+    }
+    expect(invoke).toHaveBeenCalledTimes(9);
+    expect(new Set(invoke.mock.calls.map(([id]) => id)).size).toBe(9);
+    fixture.devices = null;
+    await act(async () => status({ status: 'stopped' }));
+    const hub = getRemoteDesktopProbeHub(api)!;
+    expect(hub.getDeviceReachability('peer-0')).toBe('stopped');
+    await hub.probeCapabilities('peer-0', 'other', { force: true });
+    await expect(hub.readScreens('peer-0')).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    await act(async () => vi.advanceTimersByTimeAsync(289_999));
+    fixture.devices = peers;
+    await act(async () => status({ status: 'online' }));
+    expect(invoke).toHaveBeenCalledTimes(9);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    view.rerender(<>{buttons()}</>);
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledTimes(18);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retains a refusal on peer reconnect but expires it on explicit recovery or identity changes', async () => {
+  const owner = getDataOwnerGeneration();
+  let reset!: (event: { deviceId: string }) => void;
+  let reopen!: typeof reset;
+  let invalidate!: () => void;
+  let control!: (event: { deviceId: string; enabled: boolean }) => void;
+  let presence!: (event: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void;
+  const api: RemoteDesktopProbeApi = {
+    invoke,
+    onPeerLinkReset: (cb) => { reset = cb; return () => {}; },
+    onPeerLinkReopened: (cb) => { reopen = cb; return () => {}; },
+    onControlTargetChanged: (cb) => { control = cb; return () => {}; },
+    onPresenceChanged: (cb) => { presence = cb; return () => {}; },
+    onDeviceDirectoryInvalidated: (cb) => { invalidate = cb; return () => {}; },
+  };
+  Object.assign(window.electronAPI, { deviceLink: api });
+  invoke.mockRejectedValue(new Error('[CHANNEL_NOT_ALLOWED] unavailable'));
+  const peer = { deviceId: 'remote' };
+  const view = render(<TaskRemoteDesktopButton {...peer} />);
+  try {
+    await act(async () => {});
+    const hub = getRemoteDesktopProbeHub(api)!;
+    await act(async () => reset(peer));
+    expect(hub.getDeviceReachability(peer.deviceId)).toBe('peer-reset');
+    await act(async () => reopen(peer));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => hub.invalidateDevice(peer.deviceId));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => invalidate());
+    expect(invoke).toHaveBeenCalledTimes(3);
+    fixture.devices = [{ ...device(), appVersion: '2' }];
+    view.rerender(<TaskRemoteDesktopButton {...peer} />);
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledTimes(4);
+    await act(async () => control({ ...peer, enabled: true }));
+    expect(invoke).toHaveBeenCalledTimes(5);
+    await act(async () => presence({ ...peer, online: false, remoteControlEnabled: true }));
+    expect(invoke).toHaveBeenCalledTimes(5);
+    await act(async () => presence({ ...peer, online: true, remoteControlEnabled: true }));
+    expect(invoke).toHaveBeenCalledTimes(6);
+    await act(async () => setDataOwnerGeneration('another-account'));
+    expect(hub.getCachedCapabilities(peer.deviceId)).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(7);
+  } finally {
+    view.unmount();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+  }
 });

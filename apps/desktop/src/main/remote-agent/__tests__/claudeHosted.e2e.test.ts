@@ -1,4 +1,4 @@
-import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem } from '@cindy/device-link';
+import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
 import { AsyncResource } from 'node:async_hooks';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { commitSessionPermissionModeWith, createSetSessionPlanMode } from '../../maker-ipc/sessionPermissionSettings';
@@ -43,7 +43,9 @@ import { subscriptionRouteAllowsModel } from '../../subscription-accounts/legacy
 import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession } from '../../appSessionState';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath';
 import { setRemoteProviderInvocationEnabled } from '../../maker-host/remote-provider-access-store';
-import { createProviderGroupGuestSwitch } from '../../provider-group/guestSwitch';
+import { createProviderGroupGuestSwitch, PROVIDER_GROUP_SWITCH_OFFER_TTL_MS } from '../../provider-group/guestSwitch';
+import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
+import { createLinkedShareUpgradeController, LINKED_UPGRADE_STABILITY_LADDER_MS } from '../../device-link/linkedShareUpgrade';
 import { RELAY_SWITCH_LOG_EVENT } from '../relaySwitchLogging';
 import { createProviderGroupExternalLoad } from '../../provider-group/externalLoad';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
@@ -79,7 +81,7 @@ import { captureRelaySubscriptionIpc, createRelayColdHarness } from './relayCold
 import { remoteAgentEventMapper } from '../controller/eventMap';
 import { cancelPendingRemoteStart, startRemoteAgentSession } from '../controller/startRemote';
 import { RemoteAgentPoller } from '../controller/runClient';
-import { createRemoteAgentHost, type RemoteAgentGroupRelayDeps } from '../host/runHost';
+import { createRemoteAgentHost, GROUP_SWITCH_TOKEN_TTL_MS, type RemoteAgentGroupRelayDeps } from '../host/runHost';
 import { hostedStartOptions } from '../host/service';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner';
 import { terminalErrorText } from '../../im/shared/turnRetryNotice.js';
@@ -589,6 +591,48 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
   });
 });
 
+function queuedShareUpgrade(peer: string) {
+  let switching = false;
+  let time = 0;
+  let onSession = false;
+  const openLink = vi.fn(async () => { onSession = true; });
+  const isDrained = vi.fn(() => !switching);
+  const upgrade = createLinkedShareUpgradeController({
+    isEligiblePeer: () => true, isOnSession: () => onSession, isSessionAvailable: () => true,
+    hasOldDeviceLink: () => true, isOldDeviceLinkDrained: isDrained, getCloseEpoch: () => 0,
+    prepareSession: async () => {}, openLink, now: () => time,
+  });
+  return {
+    retain() {
+      switching = true;
+      return () => {
+        switching = false;
+        upgrade.notePeerDrained(peer);
+      };
+    },
+    isSwitching: () => switching,
+    async runTimerDuringRecovery() {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        upgrade.noteSocketReady(peer);
+        time += LINKED_UPGRADE_STABILITY_LADDER_MS[0];
+        await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
+        expect(isDrained).toHaveLastReturnedWith(false);
+        expect(openLink).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    async expectUpgrade() {
+      expect(switching).toBe(false);
+      await vi.waitFor(() => expect(openLink).toHaveBeenCalledExactlyOnceWith(peer));
+    },
+    dispose() {
+      upgrade.dispose();
+    },
+  };
+}
+
 describe.skipIf(!available || process.platform === 'win32')('shared account handoff with a real Claude CLI', () => {
   let root = '';
   let priorData = '';
@@ -622,7 +666,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel }: {
+      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel, reopenQuotaInput }: {
+        reopenQuotaInput?: 'ui' | 'report' | 'report-race' | 'no-replacement' | 'paused' | 'revoked' | 'unknown-send' | 'ordinary'
+          | 'daemon' | 'agent-net' | 'report-race-agent-net' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
+          | 'offer-near-expiry' | 'offer-expires-after-write' | 'expired-in-flight' | 'expired-in-flight-no-account'
+          | 'upgrade-send' | 'upgrade-stop' | 'upgrade-error' | 'upgrade-without-result';
         relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
         relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
@@ -655,6 +703,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       } = {}) {
     const reconnect = failure.endsWith('reconnect');
     const liveQuota = failure === 'live-quota-reconnect';
+    const blocksGuardedWrite = reopenQuotaInput === 'agent-net' || reopenQuotaInput === 'report-race-agent-net';
+    const reclaimAfterCapture = reopenQuotaInput === 'report-race' || reopenQuotaInput === 'report-race-agent-net';
     const orcaRole = orcaInput ? (orcaInput === 'report' || orcaInput.endsWith('-lead') ? 'lead' : 'worker')
       : liveQuotaInput === 'report' || inputBeforeQuotaReply ? 'lead' : null;
     const switchViaIpc = stopRecoveryAt === 'route-changed' || stopRecoveryAt === 'engine-changed';
@@ -664,7 +714,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const oldRequestsWithContinuation = () => observations.filter(request =>
       request.nativeId === oldNative && request.body.includes(continuation)).length;
     commitVolatileAppSession('local', undefined, true);
-    poolCli.reportWeeklyQuota = relayCold !== undefined;
+    poolCli.reportWeeklyQuota = relayCold !== undefined || reopenQuotaInput !== undefined;
     poolCli.limited.clear();
     poolCli.weeklyLimited.clear();
     poolCli.signedOut.clear();
@@ -678,6 +728,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const remaining = path.join(project, 'remaining-step.txt');
     const task = randomUUID();
     const shareRoute = `share:${randomUUID()}`;
+    const sharePeer = providerShareHostPeer(shareRoute.slice('share:'.length), 'fixture-host');
     const guest = `share-guest-${randomUUID()}`;
     const accounts = Object.fromEntries((relayCold ? ['a', 'b', 'c'] : ['a', 'b']).map(id => [id, `cindy-${accountOwnerPrefix()}-${randomUUID()}`]));
     const replacement = relayCold === 'other-device' ? 'c' : original === 'a' ? 'b' : 'a';
@@ -723,6 +774,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     } as unknown as MessagePersistencePorts);
     persistence.noteSessionAgentKind(task, 'cc');
     const observations: Array<{ nativeId: string; body: string }> = [];
+    const continuationInputRequests = () => observations.filter(({ body }) => {
+      const request = JSON.parse(body) as { messages?: Array<{ role: string; content: unknown }> };
+      const tail = request.messages?.at(-1);
+      return tail?.role === 'user' && JSON.stringify(tail.content)?.includes(continuation);
+    });
     let oldNative = '';
     let failOriginal = false;
     const reportText = 'Review the completed implementation and continue the handoff.';
@@ -836,6 +892,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       return handle;
     } } as unknown as BaseAgent);
     const guestSwitch = createProviderGroupGuestSwitch();
+    const pendingUpgrade = reopenQuotaInput === 'report-race' || reopenQuotaInput?.startsWith('upgrade-')
+      ? queuedShareUpgrade(sharePeer)
+      : undefined;
+    const guardedRoute = reclaimAfterCapture || blocksGuardedWrite ? routeSessionPeers({
+      onPresenceChanged: () => {}, isLinkReady: () => true, needsLinkRecovery: () => false,
+    } as unknown as DeviceLinkClient, {
+      ownsOutbound: () => blocksGuardedWrite, available: () => true, isLinkReady: () => true,
+    } as unknown as AgentNetSessionLinks, undefined, {
+      isHandoffBlocked: peer => peer === sharePeer && pendingUpgrade?.isSwitching() === true,
+    }) : undefined;
     const order: string[] = [];
     const otherDevice = 'fixture-second-computer';
     const fixtureGroup: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [
@@ -974,6 +1040,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let releaseReplacementClose: (() => void) | undefined;
     const opens: Array<{ groupSwitchToken?: string; options: StartSessionOptions }> = [];
     let replacementShareRunId: string | undefined;
+    let withheldReplacementCallId: string | undefined;
+    let switchHeldAfterStop: boolean | undefined;
+    const replacementResultWithheld = vi.fn();
+    const replacementInvokeAcknowledged = vi.fn();
     let sends = 0;
     let reclaimed = false;
     const unrelatedSenderContext = new AsyncResource('independent MCP invocation');
@@ -992,6 +1062,26 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           providerId: row.providerId, permissionMode: 'bypassPermissions', ...(resume ? { resumeSessionId: resume } : {}) }, {
           invoke: async (args, invokeOptions) => {
             const request = JSON.parse(JSON.stringify(args[0]));
+            const quotaReplacementOpen = request.op === 'open' && opens.length === 2 && !!reopenQuotaInput;
+            const checkBeforeWrite = () => {
+              invokeOptions?.preSend?.();
+              if (request.op === 'open') invokeOptions?.beforeDispatch?.();
+            };
+            const arrivalTime = Date.now() + PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+            if (quotaReplacementOpen && (reopenQuotaInput === 'offer-near-expiry' || reopenQuotaInput === 'offer-expires-after-write')) {
+              const remaining = reopenQuotaInput === 'offer-near-expiry' ? 5_000 : 15_500;
+              const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime - remaining);
+              try { checkBeforeWrite(); } finally { clock.mockRestore(); }
+            } else checkBeforeWrite();
+            if (request.op === 'open') invokeOptions?.onRequestWritten?.();
+            if (quotaReplacementOpen && (reopenQuotaInput === 'expired-in-flight' || reopenQuotaInput === 'expired-in-flight-no-account')) {
+              expect(executingHost).toBe(host);
+              expect(request.payload.json.groupSwitchToken).toBeTruthy();
+              hostNow += GROUP_SWITCH_TOKEN_TTL_MS + 1;
+              if (reopenQuotaInput === 'expired-in-flight-no-account') {
+                await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: true })) }));
+              }
+            }
             if (request.op === 'open') {
               opens.push(request.payload.json);
               if (opens.length === 3 && (relayCold === 'revoked' || relayCold === 'removed')) {
@@ -1006,7 +1096,22 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 rosterWorkerLabel = 'Worker after probe';
               }
             }
-            invokeOptions?.beforeDispatch?.();
+            const quotaReplacementSend = request.op === 'call' && request.method === 'send' && opens.length === 3 && !!reopenQuotaInput;
+            if (quotaReplacementSend && pendingUpgrade) {
+              await pendingUpgrade.runTimerDuringRecovery();
+              if (reopenQuotaInput === 'upgrade-error') throw new Error('fixture link failed before the first write');
+            }
+            if (quotaReplacementSend && (reopenQuotaInput === 'stop-before-write' || reopenQuotaInput === 'upgrade-stop')) {
+              orcaCoordinator!.stop(task);
+              switchHeldAfterStop = pendingUpgrade?.isSwitching();
+            }
+            if (quotaReplacementSend && reopenQuotaInput === 'daemon-before-write') {
+              if (invokeOptions?.cancelBeforeWrite) throw new Error('fixture cannot use a guarded invoke through the independent daemon');
+            } else if (request.op !== 'open') invokeOptions?.beforeDispatch?.();
+            if (quotaReplacementSend) {
+              invokeOptions?.onRequestWritten?.();
+              if (reopenQuotaInput === 'upgrade-without-result') withheldReplacementCallId = request.callId;
+            }
             if (quotaInputStage === 'upload' && request.op === 'upload' && sends === 1) {
               quotaUploadChunks++;
               deliverBeforeQuotaReply();
@@ -1034,8 +1139,42 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               if (reviewNew === 'mcp-transport-error') throw new Error('fixture connection dropped after Host accepted');
               throw new TurnDispatchUnconfirmedError('fixture ACK lost after Host accepted');
             }
+            if (reopenQuotaInput === 'unknown-send' && request.op === 'call' && request.method === 'send' && sends === 2) {
+              await executingHost.handle(guest, request);
+              await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBe(1));
+              throw new Error('fixture ACK lost after Host accepted');
+            }
+            if (quotaReplacementSend && reopenQuotaInput === 'replacement-unknown') {
+              await executingHost.handle(guest, request);
+              await vi.waitFor(() => expect(continuationInputRequests().filter(r => r.nativeId !== oldNative)).toHaveLength(1));
+              throw new Error('fixture ACK lost after replacement accepted');
+            }
             const reply = await executingHost.handle(guest, request);
+            if (request.op === 'call' && request.callId === withheldReplacementCallId) {
+              replacementInvokeAcknowledged();
+            }
+            if (quotaReplacementOpen && reopenQuotaInput === 'offer-expires-after-write') {
+              const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime + 1);
+              try {
+                invokeOptions?.beforeDispatch?.();
+                invokeOptions?.preSend?.();
+              } finally { clock.mockRestore(); }
+            }
             if (request.op === 'poll') relayHarness?.recordGuestPoll(request.runs, reply);
+            if (request.op === 'poll' && withheldReplacementCallId) {
+              const callId = withheldReplacementCallId;
+              const polled = parseRemoteAgentPollResult(reply);
+              for (const run of polled.runs) {
+                if (!run.data) continue;
+                const lines = Buffer.from(run.data, 'base64').toString('utf8').split('\n');
+                const index = lines.findIndex(line => line.startsWith('{"t":"result",') && line.includes(callId));
+                if (index < 0) continue;
+                lines[index] = '{}'.padEnd(Buffer.byteLength(lines[index]!));
+                run.data = Buffer.from(lines.join('\n')).toString('base64');
+                replacementResultWithheld();
+              }
+              return polled;
+            }
             return JSON.parse(JSON.stringify(reply ?? null));
           },
           ...(reviewNew === 'direct-no-offer' && opens.length < 2 ? { groupAssigned: true } : {}),
@@ -1133,7 +1272,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       readSessionRow: async () => ({ ...row, agentDeviceId: row.agentDeviceId ?? null, agentKind: 'claude-code' }), resolveImplicitProvider: async () => published,
       persistRoute: async () => {}, hasAssistantHistory: async () => true, isFailoverEligible: async () => true,
       leaseRecovery: (id, token) => orcaCoordinator ? orcaCoordinator.leaseUsageLimitRecovery(id, token) : {},
-      isLeaseCurrent: (id, lease) => orcaCoordinator?.isUsageLimitRecoveryLeaseCurrent(id, lease) ?? true,
+      isLeaseCurrent: (id, lease) => orcaCoordinator?.isRecoveryLeaseCurrent(id, lease) ?? true,
       rearmContinue: (id, lease, at) => orcaCoordinator ? orcaCoordinator.rearmUsageLimitWait(id, lease, at) : 2,
       cancelContinue: (id, token) => { orcaCoordinator?.cancelUsageLimitWait(id, token); },
       commitExternalAutomaticRecovery: id => { budget.commitExternalAutomaticRecovery(id); },
@@ -1245,6 +1384,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
         });
         const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, message, opts, sendOpts) =>
             (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome,
           steerToAgent: async () => {}, abortSession: async () => {},
@@ -1426,6 +1566,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (id, message, opts, sendOpts) =>
           (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome);
         const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
           isTurnRunning: () => live?.isTurnRunning() === true,
           getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
@@ -1538,13 +1679,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         if (liveQuota) {
           expect(host.limitUsage().total).toBe(1);
           expect(live?.isTurnRunning()).toBe(false);
-        } else {
+        } else if (!reclaimAfterCapture && reopenQuotaInput !== 'unknown-send') {
           hostNow += 61_000;
           await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
           expect(host.limitUsage().total).toBe(0);
         }
         expect(live?.getStatus()).toBe('active');
-        hostNow += 13 * 60 * 60_000;
+        if (!reclaimAfterCapture && reopenQuotaInput !== 'unknown-send') hostNow += 13 * 60 * 60_000;
         if (liveQuotaBoundary === 'runtime-quota') {
           failOriginal = true;
         } else if (liveQuotaBoundary === 'login-no-replacement' || relayLiveFailure === 'login') {
@@ -1562,7 +1703,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, paused: true } : account) }));
         } else {
-          if (!ordinarySend) poolCli.limited.add(originalDir);
+          if (reopenQuotaInput && reopenQuotaInput !== 'unknown-send' && reopenQuotaInput !== 'ordinary') {
+            poolCli.weeklyLimited.add(originalDir);
+            if (reopenQuotaInput === 'no-replacement') {
+              await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === accounts[original]) }));
+            }
+          } else if (!ordinarySend && !reopenQuotaInput) poolCli.limited.add(originalDir);
         }
         await refreshSubscriptionPool(relayLiveFailure ? donor : published, true);
         const clientId = randomUUID();
@@ -1633,7 +1779,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             },
             settled: published => { boundaryPublished = published; },
           }));
+        const retainGuardedProviderShareInvoke = vi.fn((shareId: string) => {
+          expect(shareRoute).toBe('share:' + shareId);
+          if (guardedRoute) {
+            expect(guardedRoute.isLinkReady(sharePeer)).toBe(true);
+            if (!guardedRoute.canCancelInvokeBeforeWrite?.(sharePeer)) return undefined;
+          }
+          if (reopenQuotaInput === 'daemon') return undefined;
+          return pendingUpgrade?.retain() ?? (() => {});
+        });
         const wiring = sharedAccountRegisterWiring({
+          retainGuardedProviderShareInvoke,
           maker: {
             getSession: () => live,
             getSessionMeta: async () => ({ ...row, agentKind: 'claude-code', workDir: project }),
@@ -1666,7 +1822,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 poolCli.limited.delete(originalDir);
                 await refreshSubscriptionPool(published, true);
               }
-              if (stopRecoveryAt === 'stale') shareIsActive = false;
+              if (stopRecoveryAt === 'stale' || reopenQuotaInput === 'paused' || reopenQuotaInput === 'revoked') shareIsActive = false;
               if (stopRecoveryAt === 'new-input') {
                 coordinator.setInteractionLock(task, 'fixture-delay-new-input', true);
                 coordinator.enqueue(task, {
@@ -1686,7 +1842,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             },
           },
           getSessionRuntimeControlSnapshot,
-          findReceivedShare: () => ({ status: shareIsActive ? 'active' : 'unknown' }),
+          findReceivedShare: () => shareIsActive ? { status: 'active' }
+            : reopenQuotaInput === 'revoked' ? undefined : { status: reopenQuotaInput === 'paused' ? 'paused' : 'unknown' },
           inputCoordinator: {
             getInputAbortSignal: (id: string) => coordinator.getInputAbortSignal(id),
             runLiveQuotaRetry: (...args: Parameters<AgentInputCoordinator['runLiveQuotaRetry']>) => coordinator.runLiveQuotaRetry(...args),
@@ -1827,6 +1984,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             reconnectRecovery: { ...reconnectRecovery, signal: AbortSignal.any([reconnectRecovery.signal, cancelledInput.signal]) },
           } : options;
           try {
+            if (reclaimAfterCapture && !reclaimed) {
+              expect(reconnectRecovery?.liveQuota?.session).toBe(live);
+              hostNow += 61_000;
+              await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
+              expect(live?.hasReclaimedSharedRun()).toBe(true);
+              hostNow += 13 * 60 * 60_000;
+            }
             const { outcome } = await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, createOpts, sendOpts));
             await accepted.settle(id, options, outcome);
             return outcome;
@@ -1840,6 +2004,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const persistTerminalSendError = vi.fn();
         const onAutomaticEnqueue = vi.fn(wiring.onAutomaticEnqueue);
         coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           persistTerminalSendError,
           onAutomaticEnqueue: inputBeforeQuotaReply ? onAutomaticEnqueue : undefined,
           beforeDispatchUserTurn: async () => {
@@ -1869,7 +2034,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             if (relayLiveFailure && projection.error && !projection.autoResumePending) visibleErrors.push(projection.error);
           },
         }, () => {
-          if (!liveQuota || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
+          if ((!liveQuota && !reclaimAfterCapture && reopenQuotaInput !== 'unknown-send')
+            || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
           const recovery = wiring.captureSharedReconnectRecovery?.(live);
           return recovery ? { session: live, nativeId: live.sdkSessionId, recovery } : undefined;
         });
@@ -1882,7 +2048,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             permissionMode: 'bypassPermissions' as const, planMode: false },
           chatMessage: { clientId, role: 'user' as const, content: continuation, isStreaming: false, createdAt: new Date().toISOString() },
         };
-        if (liveQuota) orcaCoordinator = coordinator;
+        if (liveQuota || reopenQuotaInput === 'stop-before-write' || reopenQuotaInput === 'upgrade-stop') orcaCoordinator = coordinator;
         if (relayLiveFailure) {
           expect(opens).toHaveLength(1);
           expect(relayHarness!.opens).toHaveLength(1);
@@ -2044,7 +2210,111 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             });
           }
         };
-        if (failure === 'scheduled-reconnect' || liveQuotaInput === 'scheduler') {
+        if (reopenQuotaInput) {
+          const report = reopenQuotaInput === 'report' || reclaimAfterCapture;
+          coordinator.enqueue(task, report ? { ...input,
+            origin: { kind: 'orca', senderLabel: 'Orca fixture' },
+            orcaReportDelivery: { workerId: 'fixture-worker' },
+          } : input, { manualUiSend: !report });
+          await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+          if (blocksGuardedWrite || ['no-replacement', 'paused', 'revoked', 'daemon', 'offer-near-expiry'].includes(reopenQuotaInput)) {
+            await expect(send.mock.results[0].value).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(opens).toHaveLength(2);
+            expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(sends).toBe(1);
+            if (reopenQuotaInput === 'daemon' || blocksGuardedWrite) {
+              expect(live).toBe(originalSession);
+              expect(retainGuardedProviderShareInvoke).toHaveBeenCalledExactlyOnceWith(shareRoute.slice('share:'.length));
+            }
+            return;
+          }
+          if (reopenQuotaInput === 'daemon-before-write' || reopenQuotaInput === 'stop-before-write'
+            || reopenQuotaInput === 'expired-in-flight-no-account' || reopenQuotaInput === 'upgrade-stop'
+            || reopenQuotaInput === 'upgrade-error') {
+            await expect(send.mock.results[0].value).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(opens).toHaveLength(3);
+            expect(observations.filter(request => request.body.includes(continuation))).toHaveLength(0);
+            expect(sends).toBe(1);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(row.agentDeviceId).toBe(shareRoute);
+            expect(send).toHaveBeenCalledOnce();
+            if (reopenQuotaInput === 'upgrade-stop') expect(switchHeldAfterStop).toBe(false);
+            await pendingUpgrade?.expectUpgrade();
+            return;
+          }
+          if (reopenQuotaInput === 'upgrade-without-result') {
+            const settled = vi.fn();
+            void send.mock.results[0].value.then(settled, settled);
+            await vi.waitFor(() => {
+              expect(replacementInvokeAcknowledged).toHaveBeenCalledOnce();
+              expect(replacementResultWithheld).toHaveBeenCalled();
+            });
+            await pendingUpgrade!.expectUpgrade();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(sends).toBe(2);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(settled).not.toHaveBeenCalled();
+            return;
+          }
+          if (reopenQuotaInput === 'replacement-unknown' || reopenQuotaInput === 'expired-in-flight'
+            || reopenQuotaInput === 'offer-expires-after-write' || reopenQuotaInput === 'upgrade-send') {
+            if (reopenQuotaInput === 'replacement-unknown') {
+              await expect(send.mock.results[0].value).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
+            } else {
+              await expect(send.mock.results[0].value).resolves.toMatchObject({ dispatched: true });
+              await vi.waitFor(() => expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] }));
+              if (reopenQuotaInput === 'expired-in-flight') {
+                expect(switchRows).not.toContainEqual(expect.objectContaining({ role: 'host', stage: 'redemption', outcome: 'accepted' }));
+              }
+            }
+            expect(opens).toHaveLength(3);
+            expect(opens.at(-1)?.options.resumeSessionId).toBeUndefined();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(sends).toBe(2);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(row.agentDeviceId).toBe(shareRoute);
+            await pendingUpgrade?.expectUpgrade();
+            if (reopenQuotaInput === 'offer-expires-after-write') {
+              expect(host.limitUsage().total).toBe(1);
+              expect(live?.sdkSessionId).toBeTruthy();
+              await live?.close();
+              await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
+            }
+            return;
+          }
+          if (reopenQuotaInput === 'unknown-send') {
+            await expect(send.mock.results[0].value).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
+            expect(opens).toHaveLength(1);
+            expect(oldRequestsWithContinuation()).toBe(1);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(sends).toBe(2);
+            return;
+          }
+          await expect(send.mock.results[0].value).resolves.toMatchObject({ dispatched: true });
+          await vi.waitFor(() => expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] }));
+          expect(send.mock.calls[0][3].reconnectRecovery?.reopenQuota).toBe(true);
+          if (reclaimAfterCapture) {
+            expect(retainGuardedProviderShareInvoke).toHaveBeenCalledExactlyOnceWith(shareRoute.slice('share:'.length));
+            await pendingUpgrade!.expectUpgrade();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+          }
+          if (reopenQuotaInput === 'ordinary') {
+            await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBeGreaterThan(0));
+            expect(opens).toHaveLength(2);
+            expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
+            expect(opens.at(-1)?.groupSwitchToken).toBeUndefined();
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(sends).toBe(2);
+            return;
+          }
+        } else if (failure === 'scheduled-reconnect' || liveQuotaInput === 'scheduler') {
           const modes = { permissionMode: 'bypassPermissions' as const, planModeEnabled: false };
           const getSessionRowSnapshot: SchedulerRunnerRuntime['getSessionRowSnapshot'] = async () => ({
             ...modes, status: 'active', agentKind: row.agentKind, model: row.model, sdkSessionId: row.sdkSessionId,
@@ -2714,6 +2984,19 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(firstUser).not.toContain('guest-private-files');
       }
       expect(freshRequests[0].body.match(/Continue the remaining work\./g)).toHaveLength(1);
+      if (reopenQuotaInput) {
+        const started = switchRows.find(event => event.role === 'visitor' && event.stage === 'startup' && event.outcome === 'started');
+        const rejection = switchRows.find(event => event.role === 'visitor' && event.stage === 'rejection'
+          && event.runRef === started?.previousRunRef && event.reason === 'quota');
+        expect(started).toBeDefined();
+        expect(rejection).toBeDefined();
+        const recoveryMs = Number(started?.elapsedMs) - Number(rejection?.elapsedMs);
+        expect(recoveryMs).toBeGreaterThanOrEqual(0);
+        assertSafeSwitchLogs();
+        if (process.env.CINDY_TEST_RELAY_SWITCH_TIMELINE === '1') {
+          process.stdout.write(JSON.stringify({ scenario: reopenQuotaInput, rejectionToStartedMs: recoveryMs }) + '\n');
+        }
+      }
       if (roster) {
         expect(freshRequests[0].body).toContain(rosterWorkerLabel);
         expect(freshRequests[0].body).not.toContain('Worker before probe');
@@ -2743,6 +3026,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(sends).toBe(5);
       }
     } finally {
+      pendingUpgrade?.dispose();
       reviewReplyRelease.resolve();
       if (roster) clearOrcaMcpHydrated(task);
       clearSessionRuntimeControlState(task);
@@ -2870,6 +3154,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it('continues the original input once after an idle shared run is reclaimed', { timeout: 90_000 }, async () => {
     await exercise('a', 'reconnect');
   });
+  it.each(['ui', 'report', 'report-race', 'no-replacement', 'paused', 'revoked', 'unknown-send', 'ordinary',
+    'daemon', 'agent-net', 'report-race-agent-net', 'daemon-before-write', 'stop-before-write', 'replacement-unknown', 'offer-near-expiry',
+    'offer-expires-after-write', 'expired-in-flight', 'expired-in-flight-no-account',
+    'upgrade-send', 'upgrade-stop', 'upgrade-error', 'upgrade-without-result'] as const)(
+    'settles a quota rejection while reopening an idle shared Claude run (%s)', { timeout: 90_000 },
+    async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
   it.each(['new-input', 'stopped-before-open', 'model-changed'] as const)(
     'abandons a manual shared reconnect on %s', { timeout: 90_000 },
     async stopRecoveryAt => exercise('a', 'reconnect', { stopRecoveryAt }),

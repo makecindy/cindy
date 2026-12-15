@@ -3,12 +3,13 @@ import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 
 const SCHEME = 'xdt-video';
 
 const RESERVED_HOSTS: Record<string, () => string> = {
   'lizi-art-media-videos': () =>
-    path.join(app.getPath('userData'), 'cc-agent', 'lizi-art-media', 'videos'),
+    path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'cc-agent', 'lizi-art-media', 'videos'),
 };
 
 const MIME_BY_EXT: Record<string, string> = {
