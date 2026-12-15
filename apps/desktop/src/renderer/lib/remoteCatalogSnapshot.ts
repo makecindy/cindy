@@ -172,8 +172,8 @@ export function refreshDiscoveredCatalogRoutes(taskDeviceId: string, recovered?:
 }
 
 export function invalidateRemoteCatalogSnapshots(): void {
-  evictAllDeviceProviders();
-  evictAllRemoteCapabilities();
+  evictAllDeviceProviders({ keepIdle: true });
+  evictAllRemoteCapabilities({ keepIdle: true });
   refreshes.clear();
   shareCatalogRetries.clear();
   shareCatalogRecoverySequences.clear();
@@ -190,8 +190,9 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     ...getInterestedDeviceCapabilityTargets(deviceId),
   ])].filter(key => key !== deviceId).map(key => ({ key, previous: getCurrentRefresh(key) }));
   const previous = getCurrentRefresh(deviceId);
-  const generation = evictDeviceProviders(deviceId, { retainDisplaySnapshot });
-  evictDeviceCapabilities(deviceId, { retainDisplaySnapshot });
+  const evictOptions = retireOnly ? { retainDisplaySnapshot, keepIdle: true } : { retainDisplaySnapshot };
+  const generation = evictDeviceProviders(deviceId, evictOptions);
+  evictDeviceCapabilities(deviceId, evictOptions);
   if (retireOnly) {
     refreshes.delete(deviceId);
     return;

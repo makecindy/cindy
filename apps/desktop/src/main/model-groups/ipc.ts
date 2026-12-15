@@ -61,7 +61,8 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   isDeviceLink: () => isDeviceLinkInvoke(),
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-  readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+    readDesktopModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
   withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),

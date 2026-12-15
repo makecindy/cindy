@@ -396,6 +396,33 @@ static void testExcludedWindowSelection(void) {
   puts("PASS excluded window selection: all matched, same-display/offscreen fail-closed, cross-display disjoint allowed");
 }
 
+static void testWindowPhotoProtocol(void) {
+  uint64_t reqId = 0;
+  CGWindowID windowId = 0;
+  assert(parseWindowPhotoCommand(" 1 4242", &reqId, &windowId) && reqId == 1 && windowId == 4242);
+  assert(parseWindowPhotoCommand(" 9999999999999999 4294967295", &reqId, &windowId) &&
+         reqId == 9999999999999999ULL && windowId == UINT32_MAX);
+  assert(!parseWindowPhotoCommand("", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand("1 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 0 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 0", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 4294967296", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 12345678901234567 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 4242 extra", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" -1 4242", &reqId, &windowId));
+  assert(!parseWindowPhotoCommand(" 1 -5", &reqId, &windowId));
+
+  NSData *okReply = formatWindowPhotoReply(7, [NSData dataWithBytes:"abc" length:3]);
+  NSString *okText = [[NSString alloc] initWithData:okReply encoding:NSUTF8StringEncoding];
+  assert([okText isEqualToString:@"{\"photo\":7,\"jpeg\":\"YWJj\"}\n"]);
+
+  NSData *nilReply = formatWindowPhotoReply(8, nil);
+  NSString *nilText = [[NSString alloc] initWithData:nilReply encoding:NSUTF8StringEncoding];
+  assert([nilText isEqualToString:@"{\"photo\":8,\"jpeg\":null}\n"]);
+
+  puts("PASS window photo protocol: strict command parsing and tagged JSON replies");
+}
+
 static NSCursor *testCursor(uint8_t shade, NSPoint hotSpot) {
   NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:16 pixelsHigh:16
     bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
@@ -537,6 +564,7 @@ int main(int argc, const char *argv[]) {
     testFrameVersions();
     testCaptureModeParsing();
     testExcludedWindowSelection();
+    testWindowPhotoProtocol();
     if (@available(macOS 12.3, *)) testFilteredCaptureTransitions();
     testCursorImageCache();
     testHand = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(16, 16)]

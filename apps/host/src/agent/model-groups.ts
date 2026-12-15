@@ -184,6 +184,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
       contextTokens: sessions.contextTokens,
+      scheduledModelBaseline: sessions.scheduledModelBaseline,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -196,6 +197,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
       contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
     };
   }
 
@@ -307,7 +309,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       });
     },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
     hasLiveSession: id => ports.hasLiveSession(id),
     rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
     pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>

@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
+import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
@@ -67,6 +68,20 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   const [historical] = normalizeRemoteMessages([row(message)]);
   expect(historical.body).toBe(i18n.t('session.tail.replyFailed'));
   expect(historical.rawError).toBe(message);
+});
+
+it('shows Claude sign-in recovery in both history and the live queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const reason = 'claude-session-login-mismatch';
+  const message = 'Claude Code cannot resume this session with the current sign-in.';
+  const summary = '当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。';
+  const [historical] = normalizeRemoteMessages([{ ...row(message), content: JSON.stringify({ message, reason }) }]);
+  expect(historical.body).toBe(summary);
+  expect(localizeAgentError(undefined, null, message)).not.toBe(summary);
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
 });
 
 it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
@@ -801,4 +816,29 @@ it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s s
   expect(unlockedRetry).not.toBeNull();
   await act(async () => { (unlockedRetry as HTMLButtonElement).click(); });
   expect(retry).toHaveBeenCalledOnce();
+});
+
+
+it('guides plugin-managed sign-in to the task computer without showing plugin details', async () => {
+  await i18n.changeLanguage('en');
+  const providerId = 'acp-plugin:fixture:droid@byok-fixture';
+  const [engine] = boundByokPickerEngines('computer', { version: 1, routes: [{
+    providerId: 'byok-fixture', routeProviderId: providerId, modelId: 'example', modelName: 'Example',
+    engineName: 'Fixture Engine', efforts: [], defaultEffort: null, permissionModes: [],
+    defaultPermissionMode: 'ask', pluginOwnLogin: true,
+  }] });
+  const message = 'Fixture plugin diagnostic should be hidden';
+  const projection = { error: message, errorReason: 'acp-auth-required' } as InputProjection;
+  const actions = { onResume: vi.fn(), onRetryError: vi.fn(), onClearError: vi.fn(), onDiagnose: vi.fn() };
+  const render = (routeProviderId: string) => root.render(
+    <InlineQueueSection {...actions} projection={projection} providerId={routeProviderId} boundByokLoginEngine={engine} />,
+  );
+
+  await act(async () => render(providerId));
+  expect(host.textContent).toContain('On the computer running Fixture Engine, open its settings and sign in. Then try again.');
+  expect(host.textContent).not.toContain(message);
+  expect(host.querySelector('[aria-expanded]')).toBeNull();
+
+  await act(async () => render('acp-plugin:ordinary:droid'));
+  expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
 });

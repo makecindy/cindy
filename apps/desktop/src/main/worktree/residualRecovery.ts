@@ -73,6 +73,7 @@ async function residualFilesAllowed(
   discardable: readonly string[] | null,
   fsOps: typeof nodeFs,
   ignoredPaths?: readonly string[],
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const ignored = new Set(ignoredPaths);
   const discarded = (relative: string): boolean =>
@@ -83,6 +84,7 @@ async function residualFilesAllowed(
   const rootReal = await fsOps.realpath(root).catch(() => null);
   const activeDirs = new Set<string>(rootReal ? [rootReal] : []);
   const walk = async (directory: string, prefix: string, ignoredParent = false): Promise<boolean> => {
+    signal?.throwIfAborted();
     let entries;
     try {
       entries = await fsOps.readdir(directory, { withFileTypes: true });
@@ -91,6 +93,7 @@ async function residualFilesAllowed(
       throw error;
     }
     for (const entry of entries) {
+      signal?.throwIfAborted();
       const relative = `${prefix}${entry.name}`;
       const entryPath = path.join(directory, entry.name);
       if (relative === '.git') continue;
@@ -144,6 +147,7 @@ export async function residualFilesCovered(
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
   fsOps: typeof nodeFs = nodeFs,
   archiveVerifier: ResidualArchiveVerifier | null = configuredArchiveVerifier,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   if (record.archive) {
     if (!archiveVerifier) return false;
@@ -153,7 +157,7 @@ export async function residualFilesCovered(
     if (typeof since !== 'number' || !Number.isFinite(since)) return false;
     const discardable = Array.isArray(record.removalDiscardable) ? record.removalDiscardable : null;
     const saved = discardable ? await snapshotTreePaths(meta.baseRepo, snapshot.tree) : null;
-    if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored))) return false;
+    if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored, signal))) return false;
   }
   if (!(await gitMetadataUsable(meta.path))) return true;
   await assertWorktreeGitIdentity(meta);
@@ -165,12 +169,13 @@ export async function residualFilesCoveredForUnmergedDiscard(
   record: WorktreeRecycleRecord,
   baseline: NonNullable<WorktreeRecycleRecord['discardUnmerged']>,
   fsOps: typeof nodeFs = nodeFs,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const since = record.removingSince;
   if (typeof since !== 'number' || !Number.isFinite(since)) return false;
   const discardable = Array.isArray(record.removalDiscardable) ? record.removalDiscardable : null;
   const saved = discardable ? await snapshotTreePaths(meta.baseRepo, baseline.tree) : null;
-  if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored))) return false;
+  if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored, signal))) return false;
   if (!(await gitMetadataUsable(meta.path))) return true;
   await assertWorktreeGitIdentity(meta);
   return unmergedDiscardHeadAndIndexMatches(meta.path, baseline);
@@ -181,7 +186,9 @@ export async function verifyFailedRecycleResidual(
   physicalRepo: string,
   preloadedRecord?: WorktreeRecycleRecord | null,
   fsOps: typeof nodeFs = nodeFs,
+  signal?: AbortSignal,
 ): Promise<ResidualRecoveryCheck> {
+  signal?.throwIfAborted();
   const identity = await readDirectoryIdentity(worktreePath, fsOps).catch(() => null);
   if (!identity) return { covered: false, identity: null };
   try {
@@ -206,6 +213,7 @@ export async function verifyFailedRecycleResidual(
     if (expectedKey !== actualKey || expectedRepoKey !== actualRepoKey) {
       return { covered: false, identity };
     }
+    signal?.throwIfAborted();
     const metaForCheck: WorktreeMeta = {
       ...record.meta,
       path: worktreePath,
@@ -218,11 +226,12 @@ export async function verifyFailedRecycleResidual(
         record,
         record.discardUnmerged!,
         fsOps,
+        signal,
       );
       return { covered, identity };
     }
     if (!record.snapshot) return { covered: false, identity };
-    const covered = await residualFilesCovered(metaForCheck, record, record.snapshot, fsOps);
+    const covered = await residualFilesCovered(metaForCheck, record, record.snapshot, fsOps, configuredArchiveVerifier, signal);
     return { covered, identity };
   } catch {
     return { covered: false, identity };

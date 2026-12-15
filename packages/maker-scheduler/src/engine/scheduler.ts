@@ -40,7 +40,7 @@ import {
   type PersistentPrecheckFailureCategory,
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
-import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import type { InterruptedRunClaim, ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
@@ -345,6 +345,7 @@ export interface SchedulerOptions {
   runStallMs?: number;
   runStallAbortGraceMs?: number;
   suspendGapMs?: number;
+  didSystemSuspendSince?: (sinceMs: number) => boolean | undefined;
   notifyForcedFailure?: (input: {
     scheduleId: string;
     runId: string;
@@ -473,6 +474,7 @@ interface ReplanWriteReceipt {
 }
 
 interface InflightAttempt extends SchedulerInflightRun {
+  recoveredStandaloneSessionId?: string;
   precheckOnly?: boolean;
   bypassExecutionSlotGate?: boolean;
   scheduleAttributed?: boolean;
@@ -588,6 +590,7 @@ export class Scheduler extends EventEmitter {
   private readonly runStallMs: number;
   private readonly runStallAbortGraceMs: number;
   private readonly suspendGapMs: number;
+  private readonly didSystemSuspendSince?: (sinceMs: number) => boolean | undefined;
   private readonly schedulerInstanceId: string;
   private readonly processId?: number;
   private readonly preGateStorageTimeoutMs: number;
@@ -657,6 +660,7 @@ export class Scheduler extends EventEmitter {
       opts.runStallAbortGraceMs ?? RUN_STALL_ABORT_GRACE_MS,
     );
     this.suspendGapMs = Math.max(0, opts.suspendGapMs ?? SUSPEND_GAP_MS);
+    this.didSystemSuspendSince = opts.didSystemSuspendSince;
     this.schedulerInstanceId = opts.instanceId ?? `scheduler-${defaultGenerateId()}`;
     this.processId = opts.processId;
     this.preGateStorageTimeoutMs =
@@ -2251,7 +2255,7 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null, onDetached?: () => void): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
+  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: InterruptedRunClaim, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null, onDetached?: () => void): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     let continuationAccepted = false;
     try {
     const schedule = loaded === undefined ? await this.storage.get(id) : loaded;
@@ -2267,6 +2271,10 @@ export class Scheduler extends EventEmitter {
     const attempt = this.inflightAttempts.get(runId);
     if (enterPrecheck && attempt) attempt.precheckOnly = true;
     this.updateInflightAttempt(runId, 'persisting', schedule, recovery?.sessionId);
+    if (attempt && recovery?.standaloneSessionId && recovery.standaloneSessionId === recovery.sessionId &&
+        !schedule.targetSessionId && !schedule.persistentSession) {
+      attempt.recoveredStandaloneSessionId = recovery.standaloneSessionId;
+    }
     const firedAt = recovery?.firedAt ?? this.clock.now();
     if (!recovery) {
       const triggerSource = options?.webhook ? 'webhook' : options?.trigger?.source === 'pr-status' ? 'pr-status' : undefined;
@@ -3487,7 +3495,7 @@ export class Scheduler extends EventEmitter {
   isActiveStandaloneRun(scheduleId: string, runId: string, sessionId: string): boolean {
     const attempt = this.inflightAttempts.get(runId);
     return attempt?.scheduleId === scheduleId && attempt.scheduleAttributed === true &&
-      attempt.phase === 'running' && attempt.targetSessionId === undefined &&
+      attempt.phase === 'running' && (attempt.targetSessionId === undefined || attempt.recoveredStandaloneSessionId === sessionId) &&
       this.inflightControllers.get(runId)?.signal.aborted === false &&
       this.runIdToBoundSessionId.get(runId) === sessionId &&
       this.sessionIdToRunId.get(sessionId) === runId && this.runIdToSessionId.get(runId) === sessionId;
@@ -3985,12 +3993,19 @@ export class Scheduler extends EventEmitter {
       attempt.startedAt += gap;
       shifted += 1;
     }
-    this.logger?.info?.('scheduler: absorbed system-suspend gap into stall accounting', {
+    const cause = this.didSystemSuspendSince?.(last) === false ? 'event-loop-stall' : 'system-suspend';
+    const meta = {
       schedulerInstanceId: this.schedulerInstanceId,
       processId: this.processId,
       gapMs: gap,
       shiftedRuns: shifted,
-    });
+      cause,
+    };
+    if (cause === 'event-loop-stall') {
+      this.logger?.warn?.('scheduler: absorbed event-loop stall gap into stall accounting', meta);
+    } else {
+      this.logger?.info?.('scheduler: absorbed system-suspend gap into stall accounting', meta);
+    }
   }
 
   private countSlotsInUse(): number {

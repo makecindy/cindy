@@ -6,6 +6,7 @@ import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfi
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
+import { readModelGroupsConfigForSelected } from '../store.js';
 import {
   bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, projectModelGroupSessionBinding,
   readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
@@ -17,7 +18,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 }));
 vi.mock('../store.js', async importOriginal => ({
   ...await importOriginal<typeof import('../store.js')>(),
-  readModelGroupsConfigForSelected: () => config,
+  readModelGroupsConfigForSelected: vi.fn(() => config),
 }));
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => 'fixture-owner',
@@ -111,6 +112,39 @@ describe('persisted alignment', () => {
     }), expect.any(String));
   });
 
+  it('keeps a merged source in the distribution when only its last member is off', async () => {
+    const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
+    const parent = { id: 'combined', name: 'Combined', model: from.model };
+    const disabledMember = { ...from, providerId: 'disabled-member', off: true };
+    const merged = { ...from, merged: { id: parent.id, model: parent.model } };
+    vi.mocked(readModelGroupsConfigForSelected).mockReturnValueOnce({
+      routes: [
+        { id: selection.id, name: 'Group', strategy: 'rotate', candidates: [merged, to] },
+        { id: 'child', name: 'Child', parent, strategy: 'order', candidates: [from, disabledMember] },
+      ],
+      sourceRoutes: [{ ...parent, strategy: 'order', sources: [{ providerId: from.providerId }, { providerId: disabledMember.providerId, off: true }] }],
+    });
+    const tasks = [{ id: 'merged-task', candidate: from }, { id: 'standalone-task', candidate: to }];
+    owner.rows = tasks.map(({ id, candidate }) => {
+      expect(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidate), now - 10)).toBe(true);
+      return {
+        ...row, ...candidate, id, title: id, lastActivityAt: now, activeTurnStartedAt: null,
+        contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null, scheduledBaseline: null,
+      };
+    });
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan.moves).toEqual([]);
+    expect(plan.details.retiringSources).toEqual([]);
+    expect(plan.sources.map(source => [source.actual, source.target])).toEqual([[1, 1], [1, 1]]);
+  });
+
   it('expires old pending moves, preserves recent moves and counts recent tasks on other computers separately', async () => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const { MODEL_GROUP_ALIGNMENT_WINDOW_MS } = await import('../alignmentCore.js');
@@ -142,6 +176,49 @@ describe('persisted alignment', () => {
     const current = await import('../sessionBindings.js');
     expect(await current.readModelGroupBindingForDispatch('expired')).toMatchObject({ undoneAlignmentId: alignment.id });
     expect(await current.readModelGroupBindingForDispatch('recent')).toMatchObject({ alignment });
+  });
+
+  it.each(['1', '3', '7'] as const)('uses the %s-day activity range and keeps applied moves until their own expiry', async activityWindow => {
+    const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
+    const { MODEL_GROUP_ALIGNMENT_WINDOW_MS: day } = await import('../alignmentCore.js');
+    let time = now;
+    owner.rows = [0.25, 0.5, 2, 5, 8].map((age, index) => {
+      const id = `age-${age}`;
+      bindModelGroupSession(id, selection, fromKey, now - age * day);
+      return {
+        ...row, id, title: id, lastActivityAt: now - age * day, lastTurnEndedAt: null,
+        activeTurnStartedAt: null, contextTokens: 100 - index, contextWindow: 128_000,
+        remoteHostId: null, pendingChoice: null, scheduledBaseline: null,
+      };
+    });
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => time, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const one = await runtime.plan(selection.id);
+    const three = await runtime.plan(selection.id, '3');
+    const seven = await runtime.plan(selection.id, '7');
+    expect(await runtime.plan(selection.id, '1')).toEqual(one);
+    expect([one, three, seven].map(plan => [plan.total, plan.moves.length, plan.details.older])).toEqual([
+      [2, 1, 3], [3, 2, 2], [4, 3, 1],
+    ]);
+    const plan = { '1': one, '3': three, '7': seven }[activityWindow];
+    const ids = { '1': ['age-0.5'], '3': ['age-2', 'age-0.5'], '7': ['age-5', 'age-2', 'age-0.5'] }[activityWindow];
+    expect(plan.moves.map(move => move.sessionId)).toEqual(ids);
+    await expect(runtime.apply(selection.id, plan.planId, activityWindow === '7' ? '3' : '7')).rejects.toThrow('Alignment plan changed');
+    await expect(runtime.apply(selection.id, plan.planId, activityWindow)).resolves.toEqual({ planId: plan.planId, pending: ids.length });
+    const expiry = now + Number(activityWindow) * day;
+    const withPending = await runtime.plan(selection.id);
+    expect(withPending.details.pending.map(task => task.sessionId).sort()).toEqual(ids.toSorted());
+    expect(readModelGroupSessionBinding(ids[0])?.alignment).toMatchObject({ expiresAt: expiry });
+    time = expiry - 1;
+    expect(await runtime.pending(selection.id)).toHaveLength(ids.length);
+    time = expiry;
+    expect((await runtime.plan(selection.id, '7')).details.pending).toEqual([]);
+    expect(readModelGroupSessionBinding(ids[0])?.alignment).toBeUndefined();
   });
 
   it.each(['limited', 'apply-failed'] as const)('clears the pending target and sends normally if it cannot switch (%s)', async reason => {

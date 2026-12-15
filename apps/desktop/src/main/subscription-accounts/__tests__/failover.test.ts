@@ -18,6 +18,10 @@ const h = vi.hoisted(() => ({
   usage: vi.fn(),
   read: vi.fn(),
   routedAccount: null as string | null,
+  routeAllowed: true,
+  autoSwitch: true,
+  mixed: false,
+  boundaryPending: false,
   readBlockReasonSpy: vi.fn(),
   acquireSpy: vi.fn(),
 }));
@@ -27,7 +31,7 @@ vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
   getActiveAppSession: () => ({ dataOwnerId: h.owner }),
   getDataOwnerLifetime: () => 1,
-  isAppSessionBoundaryPending: () => false,
+  isAppSessionBoundaryPending: () => h.boundaryPending,
 }));
 
 vi.mock('../../maker-host/nativeProviderAuthBinding.js', () => ({
@@ -86,16 +90,16 @@ vi.mock('../nativeCli.js', () => ({
 vi.mock('../legacyAccountAccess.js', () => ({
   legacyCodexAccountCanRun: () => true,
   openAiRouteAllowsModel: () => true,
-  subscriptionRouteAllowsModel: () => true,
+  subscriptionRouteAllowsModel: () => h.routeAllowed,
   setLegacyCodexAccountPaused: vi.fn(),
 }));
 
 vi.mock('../apiKeyMembers.js', () => ({
   apiKeyMemberForConnection: () => undefined,
   apiKeyPoolMember: () => undefined,
-  apiKeyPoolMembers: () => [],
+  apiKeyPoolMembers: () => h.mixed ? [{ id: 'api' }] : [],
   hasApiKeyPoolWithMultipleMembers: () => false,
-  apiKeyPoolAllowsAutoSwitch: () => true,
+  apiKeyPoolAllowsAutoSwitch: () => h.autoSwitch,
   legacyApiKeyPoolBinding: () => undefined,
   poolDispatchOrder: (_provider: string, accounts: { id: string }[]) => accounts,
 }));
@@ -200,6 +204,7 @@ vi.mock('../runtime.js', async (importOriginal) => {
 import { withSubscriptionAccounts } from '../agent.js';
 import {
   isLocalSubscriptionMultiAccountTurn,
+  maySwitchOrphanedCodexAccount,
   prepareSubscriptionAccountFailover,
   readSubscriptionAccountSwitch,
   type AccountFailoverSession,
@@ -214,6 +219,8 @@ import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '.
 import { createProviderGroupService } from '../../provider-group/service.js';
 import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.js';
+import { createSessionBindingLifecycle } from '../../maker-ipc/sessionBindingLifecycle.js';
+import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 
 const account = (id: string) => ({ id, paused: false, limit: 4, weight: 1 });
 const MODEL = 'claude-sonnet-5-5';
@@ -229,6 +236,10 @@ beforeEach(() => {
   h.cooling = {};
   h.storedUsage.clear();
   h.routedAccount = null;
+  h.routeAllowed = true;
+  h.autoSwitch = true;
+  h.mixed = false;
+  h.boundaryPending = false;
   h.read.mockReset().mockImplementation(async (_provider: string, dir: string) => ({
     authenticated: true,
     identity: `${dir.split('/').pop()}@example.test`,
@@ -236,6 +247,153 @@ beforeEach(() => {
   h.usage.mockReset().mockResolvedValue({});
   h.readBlockReasonSpy.mockReset();
   h.acquireSpy.mockReset();
+});
+
+describe('orphaned local Codex failover', () => {
+  const row = { status: 'active', agentKind: 'codex', providerId: 'openai', model: 'gpt-6', sdkSessionId: 'legacy' };
+  it.each(['available', 'unknown-home', 'bound'] as const)('routes a direct Codex Worker usage limit through the coordinator (%s)', async mode => {
+    const id = 'direct-worker';
+    h.pools.openai!.accounts = [account('second')];
+    if (mode === 'bound') h.bindings.set(`task:${id}`, { providerId: 'openai', accountId: 'second' });
+    const live = {
+      ...row, id, agentKind: 'codex' as const, agentDeviceId: null, remoteHostId: null, instanceId: 'runtime',
+      onStatusChange: vi.fn(), setInteractionListener: vi.fn(),
+    };
+    const bindings = createSessionBindingLifecycle<typeof live, void>({
+      log: { warn: vi.fn() }, beforeReplace: vi.fn(), onBind: vi.fn(), restoreInteractionListener: vi.fn(),
+      broadcastStatus: vi.fn(), captureCloseContext: vi.fn(), beforeCloseTeardown: vi.fn(),
+      cleanupClosedSession: vi.fn(), finalizeClosedSession: vi.fn(),
+    });
+    bindings.beginBinding(live);
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [], localDeviceName: () => 'local', listDevices: async () => [],
+      readDeviceProviders: async () => [], listReceivedShares: () => [], isMobilePlatform: () => false, now: Date.now,
+    });
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => null, listBindings: () => ({}), isTurnRunning: () => false, now: Date.now,
+      coolingStore: { read: () => ({}), write: vi.fn() },
+    });
+    const resolve = vi.fn(async () => mode === 'unknown-home' ? '/private/custom' : '/existing-cindy/codex-home');
+    const fallback = vi.fn();
+    const release = vi.fn();
+    const commit = vi.fn();
+    const continueSession = vi.fn(async () => 'resumed' as const);
+    let coordinator!: AgentInputCoordinator;
+    let handling: Promise<void> | undefined;
+    const service = createProviderGroupService({
+      router, directory, readBinding: () => null, readGroup: () => null, readSessionRow: async () => live,
+      writeBinding: vi.fn(), isReleased: () => false, markReleased: vi.fn(), resolveImplicitProvider: vi.fn(),
+      persistRoute: vi.fn(), hasAssistantHistory: async () => false, cancelContinue: vi.fn(),
+      switchAgentLocation: vi.fn(), isTurnRunning: () => false, readResetAt: () => null,
+      isLocalAccountPoolTurn, isLocalSubscriptionMultiAccountTurn,
+      maySwitchOrphanedCodexAccount: sid => maySwitchOrphanedCodexAccount(sid, bindings.getSession(sid)),
+      readAccountSwitch: (sid, orphanOnly) => readSubscriptionAccountSwitch(sid, async () => live, undefined, resolve, orphanOnly),
+      isFailoverEligible: async () => true,
+      leaseRecovery: (...args) => coordinator.leaseUsageLimitRecovery(...args),
+      isLeaseCurrent: (...args) => coordinator.isRecoveryLeaseCurrent(...args),
+      rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
+      releaseExternalAutomaticRecovery: release, commitExternalAutomaticRecovery: commit,
+      continueSession, fallback, now: Date.now, log: { info: vi.fn(), warn: vi.fn() },
+    });
+    coordinator = new AgentInputCoordinator({
+      sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), closeSessionForRebuild: vi.fn(),
+      getSdkSessionId: async () => live.sdkSessionId, createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+      getAgentKind: () => 'codex', getTurnSessionIdentity: () => live, getTurnGeneration: () => 1,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, emitProjection: () => {},
+      providerGroupSwitchCandidate: (sid, signals) =>
+        service.mayHandleTurnError(sid, signals) ? providerGroupSwitchCause(signals, 'run') : null,
+      onUsageLimitedTurnError: (sid, signals, _item, token) => {
+        const releaseHold = () => coordinator.releaseProviderGroupSwitchHold(sid);
+        handling = service.onTurnError(sid, signals, token, { beforeFallback: releaseHold, resumed: releaseHold });
+      },
+    });
+    setSessionProvider(id, 'openai');
+    try {
+      coordinator.rememberDirectWorkerInput(live, 1, {
+        clientId: 'assignment', text: 'finish the draft', model: row.model, workingDir: '/repo',
+        persistedContent: 'finish the draft', effort: 'medium', permissionMode: 'default',
+        chatMessage: { clientId: 'assignment', role: 'user', content: 'finish the draft' },
+        createOpts: { agentKind: 'codex', orcaRole: 'worker', model: row.model, providerId: 'openai', workingDir: '/repo' },
+      }, coordinator.getInputAbortSignal(id));
+      coordinator.onTurnEvent(id, 'error', 'Usage limit reached', { codexErrorInfo: 'usageLimitExceeded' },
+        { sessionInstanceId: live.instanceId, sessionTurnGeneration: 1 });
+      await handling;
+      expect(resolve).toHaveBeenCalledTimes(mode === 'bound' ? 0 : 1);
+      expect(continueSession).toHaveBeenCalledTimes(mode === 'available' ? 1 : 0);
+      expect(commit).toHaveBeenCalledTimes(mode === 'available' ? 1 : 0);
+      expect(fallback).toHaveBeenCalledTimes(mode === 'unknown-home' ? 1 : 0);
+      expect(release).toHaveBeenCalledTimes(mode === 'unknown-home' ? 1 : 0);
+      expect(coordinator.getProviderGroupSwitchHoldId(id)).toBeNull();
+    } finally {
+      coordinator.onSessionClosed(id);
+      bindings.releaseForOwnerBoundary();
+      clearSessionProvider(id);
+    }
+  });
+  it.each(['ssh', 'device', 'engine', 'provider', 'missing-provider', 'no-thread', 'mixed', 'off',
+    'conflict', 'paused-target', 'healthy', 'boundary'] as const)('declines a synchronous Worker candidate for %s', mode => {
+    const id = 'direct-worker';
+    h.pools.openai!.accounts = [{ ...account('second'), paused: mode === 'paused-target' }];
+    h.mixed = mode === 'mixed';
+    h.autoSwitch = mode !== 'off';
+    h.boundaryPending = mode === 'boundary';
+    if (mode === 'healthy') h.pools.openai!.accounts.push(account('default'));
+    if (mode === 'conflict') {
+      h.bindings.set(`task:${id}`, { providerId: 'openai', accountId: 'default' });
+      h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'second' });
+    }
+    if (mode !== 'missing-provider') setSessionProvider(id, mode === 'provider' ? 'custom' : 'openai');
+    try {
+      expect(maySwitchOrphanedCodexAccount(id, {
+        ...row, remoteHostId: mode === 'ssh' ? 'ssh' : null, agentDeviceId: mode === 'device' ? 'remote' : null,
+        agentKind: mode === 'engine' ? 'pi' : 'codex', sdkSessionId: mode === 'no-thread' ? null : row.sdkSessionId,
+      })).toBe(false);
+      expect(h.acquireSpy).not.toHaveBeenCalled();
+    } finally {
+      clearSessionProvider(id);
+    }
+  });
+  it.each(['removed', 'paused', 'unbound'] as const)('previews a single replacement for %s history without rebinding it', async source => {
+    h.pools.anthropic = undefined;
+    h.pools.openai!.accounts = [account('second')];
+    if (source === 'paused') h.pools.openai!.accounts.push({ ...account('default'), paused: true });
+    if (source !== 'unbound') h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'default' });
+    const before = new Map(h.bindings);
+    const resolve = vi.fn(async () => '/existing-cindy/codex-home');
+    expect(await readSubscriptionAccountSwitch('s', async () => row, undefined, resolve)).toBe('local#openai:default');
+    expect(resolve).toHaveBeenCalledTimes(source === 'unbound' ? 1 : 0);
+    expect(h.acquireSpy).toHaveBeenCalledWith('openai', 'gpt-6', [], false,
+      expect.objectContaining({ exclude: new Set(['default']), dryRun: true, agent: 'codex' }));
+    expect(h.bindings).toEqual(before);
+  });
+  it('declines a disabled model before probing a replacement', async () => {
+    h.routeAllowed = false;
+    h.pools.openai!.accounts = [account('second')];
+    expect(await readSubscriptionAccountSwitch('s', async () => row, undefined,
+      async () => '/existing-cindy/codex-home', true)).toBeNull();
+    expect(h.acquireSpy).not.toHaveBeenCalled();
+  });
+  it.each(['same', 'private', 'paused-target', 'owner', 'route', 'routed', 'disconnected', 'ssh', 'rebound', 'conflict', 'signed-out'] as const)(
+    'declines a legacy switch for %s', async state => {
+      h.pools.anthropic = undefined;
+      h.pools.openai!.accounts = [{ ...account('second'), paused: state === 'paused-target' }];
+      if (state === 'conflict') {
+        h.bindings.set('task:s', { providerId: 'openai', accountId: 'default' });
+        h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'second' });
+      }
+      if (state === 'signed-out') h.read.mockResolvedValue({ authenticated: false });
+      if (state === 'same') h.bindings.set('task:s', { providerId: 'openai', accountId: 'second' });
+      if (state === 'routed') h.routedAccount = 'second';
+      if (state === 'disconnected') h.pools.openai!.disconnected = true;
+      const current = { ...row, remoteHostId: state === 'ssh' ? 'server' : null };
+      const resolve = async () => {
+        if (state === 'owner') h.owner += '-changed';
+        if (state === 'route') current.model = 'other';
+        if (state === 'rebound') h.bindings.set('task:s', { providerId: 'openai', accountId: 'second' });
+        return state === 'private' ? '/unknown' : '/existing-cindy/codex-home';
+      };
+      expect(await readSubscriptionAccountSwitch('s', async () => current, undefined, resolve)).toBeNull();
+    });
 });
 
 describe('subscription account failover agent kind propagation', () => {

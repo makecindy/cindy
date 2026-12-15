@@ -2,7 +2,7 @@ import { randomBytes, verify } from 'node:crypto';
 import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
-import { runRegionalControl } from './ipc/document-lifetime.ts';
+import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
 import { REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
@@ -28,6 +28,8 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
@@ -91,7 +93,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
   const approved = new WeakMap();
   let generation;
   return {
-    windowSignal,
+    windowSignal, windowKey: key,
     authorizeOpen(document, { windowBinding, owner, born }) {
       if (!challenge || windowSignal.aborted || !windowBinding || !owner || typeof document !== 'string') return false;
       const { version, windowRole, connectionGeneration, ownerStamp, proof } = windowBinding;
@@ -385,16 +387,27 @@ export function createHostServer(input) {
         if (!endpoint) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
         const controller = new AbortController();
         response.once('close', () => controller.abort());
-        const body = await readJson(request, 8192);
+        let body;
+        try { body = await readJson(request, 8192); } catch {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
         const current = () => deps.regionalHandover() === endpoint;
         const life = !response.destroyed && nativeDocument() && documentStream.current(body?.owner)
           && deps.ipcRoute?.authenticatedDocument(streamId, document, body.owner);
         if (!life) { send(response, 403, { error: 'PERMISSION_DENIED' }); return; }
         try {
+          if (endpoint.controlV2 !== undefined) {
+            const key = documentStream.windowKey;
+            await runSignedRegionalControl(endpoint, expectedInstance, documentStream, life, key, body, controller.signal,
+              () => current() && key === deps.nativeWindowPublicKey, result => send(response, 200, result));
+            return;
+          }
           await runRegionalControl(endpoint, expectedInstance, documentStream, life, body, controller.signal, current,
             result => send(response, 200, { instance: expectedInstance, document, operationId: body.operationId, result }));
-        } catch {
-          if (!response.destroyed) send(response, 409, { error: 'PRECONDITION_FAILED' });
+        } catch (error) {
+          if (response.destroyed) return;
+          if (error?.code === 'PERMISSION_DENIED') send(response, 403, { error: 'PERMISSION_DENIED' });
+          else send(response, 409, { error: 'PRECONDITION_FAILED' });
         }
         return;
       }
@@ -994,6 +1007,8 @@ export function createHostServer(input) {
       if (!activeRequests) finishRequestDrain?.();
     }
   });
+  server.keepAliveTimeout = HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HOST_SERVER_HEADERS_TIMEOUT_MS;
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     if (request.headers[migration.header] !== undefined || request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight

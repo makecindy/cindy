@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { WorktreeRecycleCard } from '../WorktreeRecycleCard';
 import { toast } from '@/lib/toast';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { formatPrecreatedWorktreePreservedMessage } from '../../../../shared/remotePrecreatedWorktreeLedger';
 import type { PendingRemotePrecreatedWorktree } from '../../../../shared/remotePrecreatedWorktreeLedger';
 
@@ -13,6 +14,7 @@ const useOptionalConfirmDialogMock = vi.hoisted(() =>
 );
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/hooks/useRecentWorkdirs', () => ({ useRecentWorkdirs: vi.fn(() => ({ entries: [], isLoading: false, error: null, refresh: vi.fn() })) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useOptionalConfirmDialog: () => useOptionalConfirmDialogMock(),
@@ -255,41 +257,38 @@ describe('worktree storage governance (P2)', () => {
     expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
   });
 
-  it('reads pending overview results from cache after rescan and stops on unmount', async () => {
+  it('keeps the visible overview bounded to explicit reads and cancels its demand on unmount', async () => {
     vi.useFakeTimers();
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({ entries: [{ path: '/projects/cindy', exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]], isLoading: false, error: null, refresh: vi.fn() });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
     onTestFinished(() => { vi.useRealTimers(); });
-    const initial = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false, probesPending: true };
+    const initial = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
     const measured = {
-      ...initial,
-      totalIdleBytes: 4096,
-      safeReclaimableBytes: 4096,
+      ...initial, totalIdleBytes: 4096, safeReclaimableBytes: 4096,
       repos: [{ baseRepo: '/projects/cindy', name: 'cindy', idleCount: 1, safeCount: 1, activeCount: 0,
-        totalIdleBytes: 4096, safeReclaimableBytes: 4096, safePaths: ['/projects/cindy/.cindy-worktrees/old'] }],
-      probesPending: false,
+        totalIdleBytes: 4096, safeReclaimableBytes: 4096, safePaths: ['/projects/cindy/.cindy-worktrees/old'],
+        measuredCount: 1, candidateCount: 1300 }],
     };
-    const overview = vi.fn().mockResolvedValue(initial);
-    overview.mockImplementation(async (_manual: boolean, cacheOnly?: boolean) => cacheOnly ? measured : initial);
+    const overview = vi.fn(async (manual: boolean) => manual ? measured : initial);
     Object.defineProperty(window, 'electronAPI', {
       value: {
         worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
         worktreeStorageOverview: vi.fn(),
-        worktreeStorageOverviewV2: overview,
+        worktreeStorageOverviewV3: overview,
       },
       configurable: true,
     });
     const view = render(<WorktreeRecycleCard />);
-    await act(async () => {});
-    expect(overview).toHaveBeenCalledExactlyOnceWith(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(overview).toHaveBeenCalledExactlyOnceWith(false, false, expect.any(String), '/projects/cindy', expect.objectContaining({ forceRefresh: false }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(overview).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })); });
-    expect(overview).toHaveBeenLastCalledWith(true);
-    expect(screen.queryByText('cindy')).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(overview).toHaveBeenLastCalledWith(false, true);
-    expect(screen.getByText('cindy')).toBeTruthy();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })); });
+    expect(overview).toHaveBeenLastCalledWith(true, false, expect.any(String), '/projects/cindy', expect.objectContaining({ forceRefresh: true }));
+    expect(screen.getByText('ccAgent.worktreeStorage.measurementProgress')).toBeTruthy();
     view.unmount();
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(overview.mock.calls).toEqual([[false], [true], [false, true], [true]]);
+    expect(overview).toHaveBeenLastCalledWith(false, true, expect.any(String));
   });
 
   it('loads and saves auto-cleanup policy and cleans safe idle worktrees across projects', async () => {

@@ -1762,6 +1762,335 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(otherOwner).toMatchObject({ ok: true, target_session_id: 'recovered-5' });
     expect(sendToSession).toHaveBeenCalledTimes(5);
   });
+
+  it('retains the in-flight create slot after full abort until execution settles and reuses late success or recovery receipts', async () => {
+    let resolveLateSuccess!: (result: SendResult) => void;
+    let resolveLateRecovery!: (result: SendResult) => void;
+    let callCount = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<SendResult>((resolve) => {
+          resolveLateSuccess = resolve;
+        });
+      }
+      return new Promise<SendResult>((resolve) => {
+        resolveLateRecovery = resolve;
+      });
+    });
+
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-late', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+      sessionUrl: (id) => `cindy://session/${id}`,
+    });
+
+    const c1 = new AbortController();
+    const p1 = registry.call('send_to_session', { message: 'deploy', idempotency_key: 'idem-late-ok' }, c1.signal);
+    await Promise.resolve();
+    c1.abort();
+    expect(parse(await p1)).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+
+    const p2 = registry.call('send_to_session', { message: 'deploy', idempotency_key: 'idem-late-ok' });
+    await Promise.resolve();
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    resolveLateSuccess({
+      ok: true,
+      targetSessionId: 'late-task-1',
+      agentKind: 'codex',
+      wakeKind: 'created',
+      targetTitle: 'deploy',
+      targetLastUserSendAt: null,
+    });
+    expect(parse(await p2)).toMatchObject({ ok: true, target_session_id: 'late-task-1' });
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    const p3 = parse(await registry.call('send_to_session', { message: 'deploy', idempotency_key: 'idem-late-ok' }));
+    expect(p3).toMatchObject({ ok: true, target_session_id: 'late-task-1' });
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    const c2 = new AbortController();
+    const r1 = registry.call('send_to_session', { message: 'remote deploy', device: 'desk-b', idempotency_key: 'idem-late-rec' }, c2.signal);
+    await Promise.resolve();
+    c2.abort();
+    expect(parse(await r1)).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+
+    const r2 = registry.call('send_to_session', { message: 'remote deploy', device: 'desk-b', idempotency_key: 'idem-late-rec' });
+    await Promise.resolve();
+    expect(sendToSession).toHaveBeenCalledTimes(2);
+
+    resolveLateRecovery({
+      ok: false,
+      errorCode: 'CREATED_NOT_DELIVERED',
+      message: 'created but initial message lost',
+      recoverySessionId: 'desk-b::late-rec-1',
+    });
+    expect(parse(await r2)).toMatchObject({
+      ok: false,
+      errorCode: 'CREATED_NOT_DELIVERED',
+      data: { target_session_id: 'desk-b::late-rec-1', sessionUrl: 'cindy://session/desk-b::late-rec-1' },
+    });
+    expect(sendToSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces waiting retries into a single fresh execution after an aborted attempt settles as cancelled or rejected', async () => {
+    let resolveAborted!: (result: SendResult) => void;
+    let rejectAborted!: (error: Error) => void;
+    let attempt = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise<SendResult>((resolve) => {
+          resolveAborted = resolve;
+        });
+      }
+      if (attempt === 2) {
+        return {
+          ok: true,
+          targetSessionId: 'fresh-after-cancel',
+          agentKind: 'codex',
+          wakeKind: 'created',
+          targetTitle: 'fresh',
+          targetLastUserSendAt: null,
+        };
+      }
+      if (attempt === 3) {
+        return new Promise<SendResult>((_resolve, reject) => {
+          rejectAborted = reject;
+        });
+      }
+      return {
+        ok: true,
+        targetSessionId: 'fresh-after-reject',
+        agentKind: 'codex',
+        wakeKind: 'created',
+        targetTitle: 'fresh 2',
+        targetLastUserSendAt: null,
+      };
+    });
+
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-retry', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+    });
+
+    const c1 = new AbortController();
+    const p1 = registry.call('send_to_session', { message: 'task 1', idempotency_key: 'idem-cancel-retry' }, c1.signal);
+    await Promise.resolve();
+    c1.abort();
+    expect(parse(await p1)).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+
+    const w2 = registry.call('send_to_session', { message: 'task 1', idempotency_key: 'idem-cancel-retry' });
+    const w3 = registry.call('send_to_session', { message: 'task 1', idempotency_key: 'idem-cancel-retry' });
+    await Promise.resolve();
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    resolveAborted({ ok: false, errorCode: 'REQUEST_CANCELLED', message: 'cancelled' });
+    const [res2, res3] = await Promise.all([w2, w3]);
+    expect(parse(res2)).toMatchObject({ ok: true, target_session_id: 'fresh-after-cancel' });
+    expect(parse(res3)).toMatchObject({ ok: true, target_session_id: 'fresh-after-cancel' });
+    expect(sendToSession).toHaveBeenCalledTimes(2);
+
+    const c2 = new AbortController();
+    const r1 = registry.call('send_to_session', { message: 'task 2', idempotency_key: 'idem-reject-retry' }, c2.signal);
+    await Promise.resolve();
+    c2.abort();
+    expect(parse(await r1)).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+
+    const r2 = registry.call('send_to_session', { message: 'task 2', idempotency_key: 'idem-reject-retry' });
+    await Promise.resolve();
+    rejectAborted(new Error('AbortError'));
+    expect(parse(await r2)).toMatchObject({ ok: true, target_session_id: 'fresh-after-reject' });
+    expect(sendToSession).toHaveBeenCalledTimes(4);
+  });
+
+  it('caches uncertain delivery and recovery-session receipts while keeping pre-creation failures retryable', async () => {
+    const cacheableCases: Array<{ key: string; result: SendResult; expectedSessionId?: string }> = [
+      {
+        key: 'idem-created-not-delivered',
+        result: { ok: false, errorCode: 'CREATED_NOT_DELIVERED', message: 'created', recoverySessionId: 'desk-b::rec-1' },
+        expectedSessionId: 'desk-b::rec-1',
+      },
+      {
+        key: 'idem-delivery-unknown-rec',
+        result: { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'unknown', recoverySessionId: 'desk-b::rec-2' },
+        expectedSessionId: 'desk-b::rec-2',
+      },
+      {
+        key: 'idem-permission-denied-rec',
+        result: { ok: false, errorCode: 'PERMISSION_DENIED', message: 'created then denied', recoverySessionId: 'local-rec-3' },
+        expectedSessionId: 'local-rec-3',
+      },
+      {
+        key: 'idem-delivery-unknown-bare',
+        result: { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'unknown without id' },
+      },
+      {
+        key: 'idem-created-not-delivered-bare',
+        result: { ok: false, errorCode: 'CREATED_NOT_DELIVERED', message: 'created without id' },
+      },
+    ];
+
+    for (const testCase of cacheableCases) {
+      const sendToSession = vi.fn<SendToSessionCallback>(async () => testCase.result);
+      const registry = new XdtHelperToolRegistry();
+      registerSendToSessionTool(registry, {
+        getSessionContext: () => ({ sessionId: 'disp-cache', agentKind: 'codex', workingDir: '/repo' }),
+        sendToSession,
+        sessionUrl: (id) => `cindy://session/${id}`,
+      });
+
+      const first = parse(await registry.call('send_to_session', { message: 'run', device: 'desk-b', idempotency_key: testCase.key }));
+      const second = parse(await registry.call('send_to_session', { message: 'run', device: 'desk-b', idempotency_key: testCase.key }));
+      expect(sendToSession).toHaveBeenCalledTimes(1);
+      expect(second).toEqual(first);
+      expect(second.errorCode).toBe(testCase.result.ok ? undefined : testCase.result.errorCode);
+      if (testCase.expectedSessionId) {
+        expect(second.data).toMatchObject({
+          target_session_id: testCase.expectedSessionId,
+          sessionUrl: `cindy://session/${testCase.expectedSessionId}`,
+        });
+      }
+    }
+
+    const retryableCodes = [
+      'HOST_NOT_READY',
+      'REMOTE_UNAVAILABLE',
+      'PROVIDER_ROUTE_UNAVAILABLE',
+      'INVALID_ARGS',
+      'WORKTREE_UNAVAILABLE',
+      'PERMISSION_DENIED',
+      'REQUEST_CANCELLED',
+    ] as const;
+
+    for (const errorCode of retryableCodes) {
+      let attempt = 0;
+      const sendToSession = vi.fn<SendToSessionCallback>(async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return { ok: false, errorCode, message: `failed ${errorCode}` };
+        }
+        return {
+          ok: true,
+          targetSessionId: `ok-after-${errorCode}`,
+          agentKind: 'codex',
+          wakeKind: 'created',
+          targetTitle: 'recovered',
+          targetLastUserSendAt: null,
+        };
+      });
+      const registry = new XdtHelperToolRegistry();
+      registerSendToSessionTool(registry, {
+        getSessionContext: () => ({ sessionId: 'disp-retryable', agentKind: 'codex', workingDir: '/repo' }),
+        sendToSession,
+      });
+
+      const first = parse(await registry.call('send_to_session', { message: 'run', idempotency_key: `idem-${errorCode}` }));
+      expect(first).toMatchObject({ ok: false, errorCode });
+      const second = parse(await registry.call('send_to_session', { message: 'run', idempotency_key: `idem-${errorCode}` }));
+      expect(second).toMatchObject({ ok: true, target_session_id: `ok-after-${errorCode}` });
+      expect(sendToSession).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('isolates clear() generations, detaches abort listeners on hung creates, guards same-tick aborts, and handles NaN limits', async () => {
+    type SimpleResult = { ok: boolean; id?: string };
+    const dedup = createSendToSessionCreateDeduplicator({ ttlMs: Number.NaN, maxEntries: Number.NaN });
+    let resolveFirst!: (value: SimpleResult) => void;
+    let resolveSecond!: (value: SimpleResult) => void;
+
+    const p1 = dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-gen',
+      execute: () => new Promise<SimpleResult>((resolve) => { resolveFirst = resolve; }),
+      cancelledResult: () => ({ ok: false }),
+    });
+    await Promise.resolve();
+
+    dedup.clear();
+
+    const p2 = dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-gen',
+      execute: () => new Promise<SimpleResult>((resolve) => { resolveSecond = resolve; }),
+      cancelledResult: () => ({ ok: false }),
+    });
+    await Promise.resolve();
+
+    resolveFirst({ ok: true, id: 'stale-1' });
+    expect(await p1).toEqual({ ok: true, id: 'stale-1' });
+
+    const p2Coalesced = dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-gen',
+      execute: async () => ({ ok: true, id: 'unexpected-3' }),
+      cancelledResult: () => ({ ok: false }),
+    });
+    resolveSecond({ ok: true, id: 'fresh-2' });
+    expect(await p2).toEqual({ ok: true, id: 'fresh-2' });
+    expect(await p2Coalesced).toEqual({ ok: true, id: 'fresh-2' });
+
+    const cached = await dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-gen',
+      execute: async () => ({ ok: true, id: 'unexpected-4' }),
+      cancelledResult: () => ({ ok: false }),
+    });
+    expect(cached).toEqual({ ok: true, id: 'fresh-2' });
+
+    const sameTickCtrl = new AbortController();
+    const sameTickExec = vi.fn(async (): Promise<SimpleResult> => ({ ok: true, id: 'never' }));
+    const sameTickPromise = dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-same-tick',
+      signal: sameTickCtrl.signal,
+      execute: sameTickExec,
+      cancelledResult: () => ({ ok: false }),
+    });
+    sameTickCtrl.abort();
+    expect(await sameTickPromise).toEqual({ ok: false });
+    await Promise.resolve();
+    expect(sameTickExec).not.toHaveBeenCalled();
+
+    const hungCtrl1 = new AbortController();
+    const hungP1 = dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-hung',
+      signal: hungCtrl1.signal,
+      execute: () => new Promise<SimpleResult>(() => undefined),
+      cancelledResult: () => ({ ok: false }),
+    });
+    await Promise.resolve();
+    hungCtrl1.abort();
+    expect(await hungP1).toEqual({ ok: false });
+
+    const hungCtrl2 = new AbortController();
+    const hungP2 = dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-hung',
+      signal: hungCtrl2.signal,
+      execute: async () => ({ ok: true, id: 'never' }),
+      cancelledResult: () => ({ ok: false }),
+    });
+    hungCtrl2.abort();
+    expect(await hungP2).toEqual({ ok: false });
+
+    const settleCtrl = new AbortController();
+    const removeSpy = vi.spyOn(settleCtrl.signal, 'removeEventListener');
+    const settled = await dedup.run<SimpleResult>({
+      callerKey: 'c1',
+      idempotencyKey: 'k-listener-cleanup',
+      signal: settleCtrl.signal,
+      execute: async () => ({ ok: true, id: 'clean-1' }),
+      cancelledResult: () => ({ ok: false }),
+    });
+    expect(settled).toEqual({ ok: true, id: 'clean-1' });
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    dedup.clear();
+  });
 });
 
 describe('silence_current_turn & notify_current_turn', () => {

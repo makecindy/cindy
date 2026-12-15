@@ -1,5 +1,7 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
 export const MODEL_GROUPS_IPC = {
@@ -87,6 +89,8 @@ export interface ModelGroupSessionListBindingView {
   } | null;
 }
 
+export type ModelGroupAlignmentActivityWindow = '1' | '3' | '7';
+
 export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
@@ -117,6 +121,7 @@ export interface ModelGroupAlignmentTaskView {
 export interface ModelGroupAlignmentDetails {
   older: number;
   otherComputers?: number;
+  retiringSources?: { key: string; count: number }[];
   actualRatio: number[];
   targetRatio: number[];
   pending: (ModelGroupAlignmentTaskView & { planId: string })[];
@@ -584,6 +589,10 @@ function agentKind(value: unknown): ModelGroupAgentKind | null {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp' ? value : null;
 }
 
+function canConfigureSourceCredits(deviceId: string | undefined): boolean {
+  return !isProviderShareAgentDeviceId(deviceId) && !isSharedTaskPeer(deviceId);
+}
+
 function candidate(raw: unknown): ModelGroupCandidate | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -618,7 +627,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     ...(weight !== 1 ? { weight } : {}),
     ...(tier ? { tier } : {}),
     ...(effort ? { effort } : {}),
-    ...(!agentDeviceId && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
+    ...(canConfigureSourceCredits(agentDeviceId) && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
   };
 }
 
@@ -731,6 +740,10 @@ export function resolveModelGroupCandidateEffort(
   }
   return modelGroupEffortChain(route, candidate, context)
     .find((value) => supportedEfforts.includes(value));
+}
+
+export function modelGroupUsesAlignment(strategy: ModelGroupStrategy): boolean {
+  return strategy === 'weighted' || strategy === 'rotate';
 }
 
 export function modelGroupWeight(value: unknown): number {
@@ -875,7 +888,7 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
       ...(tier ? { tier } : {}),
-      ...(!location && entry.allowCredits === true ? { allowCredits: true as const } : {}),
+      ...(canConfigureSourceCredits(location) && entry.allowCredits === true ? { allowCredits: true as const } : {}),
       ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);

@@ -17,6 +17,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
     isWayland: boolean;
     portalAvailable: boolean;
     unavailableReason?: WaylandPortalUnavailableReason;
+    isHyprland?: boolean;
   };
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {

@@ -22,6 +22,7 @@ function pointer(type: string, x: number, y: number) {
 }
 
 beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
   vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -163,6 +164,27 @@ describe('WinterMascot', () => {
     expect(document.body.textContent).toContain('settings.appearance.limitedAppearance.menu.hideMascot');
     expect(document.body.textContent).toContain('settings.appearance.limitedAppearance.menu.closeAll');
     expect(document.body.textContent).toContain('settings.appearance.limitedAppearance.menu.openSettings');
+  });
+
+  it('keeps the cat static when mounted without focus and suspends idle work on blur', () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    const { container } = render(<div><WinterMascot busy={false} /></div>);
+    const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
+    expect(cat.hasAttribute('data-motion-paused')).toBe(true);
+    vi.advanceTimersByTime(12_000);
+    expect(cat.hasAttribute('data-napping')).toBe(false);
+
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    window.dispatchEvent(new Event('focus'));
+    expect(cat.hasAttribute('data-motion-paused')).toBe(false);
+    vi.advanceTimersByTime(5_000);
+    expect(cat.hasAttribute('data-bored')).toBe(true);
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    window.dispatchEvent(new Event('blur'));
+    vi.advanceTimersByTime(12_000);
+    expect(cat.hasAttribute('data-motion-paused')).toBe(true);
+    expect(cat.matches('[data-bored], [data-napping]')).toBe(false);
   });
 
   it('does not start idle animation while the native window is hidden', () => {

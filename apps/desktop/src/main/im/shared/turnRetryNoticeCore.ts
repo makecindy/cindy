@@ -2,11 +2,13 @@ import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } fr
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
   isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isAcpSignInRequiredStartupError,
+  isAcpTransientExecutorStepErrorMessage,
   localizeUnavailableModelGroup,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
@@ -432,6 +434,10 @@ export function createTurnRetryNotices(
     }
     const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
     if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
+    if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return imText('chat.errorBanner.claudeSessionLoginMismatch');
+    if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
+      return imText('chat.errorBanner.acpExecutorStepInterrupted');
+    }
     if (data && typeof data === 'object' && 'reason' in data
       && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
       return imText('chat.errorBanner.acpImagePromptTooLarge');

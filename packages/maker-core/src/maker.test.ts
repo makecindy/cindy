@@ -87,6 +87,25 @@ function createLogger() {
 }
 
 describe('Maker session creation source', () => {
+  it('reports a new session row only to the creator, never on reuse or reopen', async () => {
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'thread' })) },
+      storage: createStorage(), logger: createLogger() });
+    const opts = { id: 'task', agentKind: 'codex' as const, workingDir: '/repo', model: 'm' };
+    const observer = { assertStartCurrent: vi.fn(), onMetadataCreated: vi.fn() };
+    try {
+      const [first, concurrent] = await Promise.all([
+        maker.createSession(opts, undefined, observer), maker.createSession(opts, undefined, observer),
+      ]);
+      expect(concurrent).toBe(first);
+      expect(observer.onMetadataCreated).toHaveBeenCalledExactlyOnceWith(first);
+      await maker.createSession(opts, undefined, observer);
+      await maker.closeSessionIfCurrent(first, 'runtime-refresh');
+      const reopened = await maker.createSession(opts, undefined, observer);
+      expect(reopened).not.toBe(first);
+      expect(observer.onMetadataCreated).toHaveBeenCalledOnce();
+    } finally { await maker.shutdown(); }
+  });
+
   it('keeps the initial source when reopening a task', async () => {
     const storage = createStorage();
     const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'thread' })) },

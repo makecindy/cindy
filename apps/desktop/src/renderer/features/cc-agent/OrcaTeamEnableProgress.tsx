@@ -9,6 +9,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
+import { useWorkerProjection } from './hooks/workerProjectionStore';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { usesCompanionModel, type WorkerTeamCanvas, type WorkerTeamDraft } from './workerTeamDraft';
 
@@ -75,6 +76,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const { t } = useTranslation();
   const queue = run?.queue;
   const snapshot = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, queue?.getSnapshot ?? readEmpty);
+  const { workers } = useWorkerProjection(snapshot?.leadSessionId ?? undefined);
   const subscribeRun = run ? orcaTeamEnableRuns.subscribe : subscribeEmpty;
   const leadInputSent = useSyncExternalStore(subscribeRun, () => !!run && orcaTeamEnableRuns.hasSentLeadInput(run));
   const firstAssignmentConfirmed = useSyncExternalStore(subscribeRun, () => !!run && orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
@@ -96,7 +98,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const activeCreationDeviceIds = new Set(snapshot.members.flatMap(({ progress }, index) =>
     progress.status === 'creating' ? [members[index].form.executionDeviceId ?? null] : []));
   const memberStatus = new Map(snapshot.members.map(({ id, progress }) => [id, <MemberCreationStatus status={progress.status} />]));
-  const { members: display, existingNames } = getTeamEnableDisplay(run, snapshot, t);
+  const { members: display, existingNames } = getTeamEnableDisplay(run, snapshot, t, workers);
   const memberDisplay = new Map(snapshot.members.map(({ id }, index) => [id, display[index]]));
   const counts = { created: createdCount, total: members.length };
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');

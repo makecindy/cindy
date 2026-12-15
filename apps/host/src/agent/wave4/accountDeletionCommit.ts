@@ -12,6 +12,7 @@ import { parseDesktopAccountDeletionConfirmInput } from '../../../../desktop/src
 import { hostAccountVaultLock } from '../../auth/refresh.mjs';
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
+import { beginDeletionWrite } from './accountDeletionFlightCore.js';
 import { createAccountRuntime, type AccountRuntimePorts } from './accountRuntime.js';
 
 type Account = Parameters<NonNullable<AccountRuntimePorts['commitSignedOut']>>[0];
@@ -31,7 +32,6 @@ type Inputs = Omit<AccountRuntimePorts, 'store' | 'commitSignedOut'> & {
 
 const removed = [LEGACY_RESOURCE_REFRESH_TOKEN_KEY, LEGACY_ACCOUNT_REFRESH_TOKEN_KEY, LEGACY_REFRESH_TOKEN_KEY, AUTH_SESSION_KEY];
 const keys = [AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, AUTH_ACCOUNT_VAULT_KEY, ...removed];
-const busy = new Set<string>();
 
 function reject(): never {
   throwIpcError('PRECONDITION_FAILED', 'Account deletion context unavailable');
@@ -221,7 +221,7 @@ export function createAccountDeletionCommit(ports: Inputs) {
   const profile = realpathSync.native(ports.profileDir);
   const local = new AsyncLocalStorage<ReturnType<typeof settlement>>();
   const used = new WeakSet<Request>();
-  let recovery: ReturnType<typeof settlement> | undefined;
+  let recovery: { tx: ReturnType<typeof settlement>; release(): void } | undefined;
   const retired = new AbortController();
   const commitSignedOut = (account: Account) => (local.getStore() ?? reject()).commit(account);
   const runtime = createAccountRuntime({
@@ -238,18 +238,18 @@ export function createAccountDeletionCommit(ports: Inputs) {
 
   return {
     async requestChallenge(request: Request) {
-      if (retired.signal.aborted || busy.has(profile) || used.has(request) || ports.store !== store ||
+      if (retired.signal.aborted || used.has(request) || ports.store !== store ||
           realpathSync.native(ports.profileDir) !== profile) reject();
+      const release = beginDeletionWrite(profile);
       used.add(request);
-      busy.add(profile);
       try { return await runtime.invoke('auth:account-deletion:request-challenge', [], request); }
-      finally { busy.delete(profile); }
+      finally { release(); }
     },
     async confirm(request: Request, input: unknown) {
-      if (retired.signal.aborted || busy.has(profile) || used.has(request) || realpathSync.native(ports.profileDir) !== profile ||
+      if (retired.signal.aborted || used.has(request) || realpathSync.native(ports.profileDir) !== profile ||
           ports.store !== store) reject();
+      const release = beginDeletionWrite(profile);
       used.add(request);
-      busy.add(profile);
       let tx: ReturnType<typeof settlement> | undefined;
       try {
         const scope = capture(ports, request, retired.signal);
@@ -266,17 +266,19 @@ export function createAccountDeletionCommit(ports: Inputs) {
         }
         return { result, receipt };
       } finally {
-        try { await tx?.finish(); }
-        catch (error) { recovery = tx; throw error; }
-        if (!recovery) busy.delete(profile);
+        if (tx) {
+          try { await tx.finish(); }
+          catch (error) { recovery = { tx, release }; throw error; }
+        }
+        release();
       }
     },
     async recover() {
-      const tx = recovery ?? reject();
+      const { tx, release } = recovery ?? reject();
       recovery = undefined;
       try { await tx.finish(); }
-      catch (error) { recovery = tx; throw error; }
-      busy.delete(profile);
+      catch (error) { recovery = { tx, release }; throw error; }
+      release();
     },
     close() { retired.abort(); runtime.close(); },
   };

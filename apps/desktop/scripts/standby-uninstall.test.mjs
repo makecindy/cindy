@@ -21,13 +21,27 @@ describe('Windows desktop standby uninstall', () => {
     expect(uninstall.match(/!insertmacro cindyRemoveDesktopStandby/g)).toHaveLength(expected.length);
   });
 
+  it('uses the current profile for standby cleanup and restores all-users mode even when no grant exists', () => {
+    const grantCheck = cleanup.indexOf('${If} ${FileExists}');
+    const restore = cleanup.lastIndexOf('${If} $installMode == "all"');
+    expect(grantCheck).toBeGreaterThan(0);
+    expect(cleanup.slice(0, grantCheck)).toMatch(
+      /\$\{If\}\s+\$installMode == "all"\s+SetShellVarContext current\s+\$\{EndIf\}\s*$/,
+    );
+    expect(cleanup.slice(grantCheck, restore)).toMatch(/\$\{EndIf\}\s*$/);
+    expect(cleanup.slice(restore)).toMatch(
+      /^\$\{If\}\s+\$installMode == "all"\s+SetShellVarContext all\s+\$\{EndIf\}\s*$/,
+    );
+  });
+
   it('revokes the selected grant and checks the single task action before removal', () => {
     const grant = '"$APPDATA\\${PROFILE}\\remote-desktop-service\\state\\grant.json"';
     expect(cleanup).toContain('${FileExists} ' + grant);
     expect(cleanup).toContain('Delete ' + grant);
     expect(cleanup).toContain("Get-ScheduledTask -TaskPath '\\' -TaskName '${TASK}'");
     expect(cleanup).toContain("'${PROFILE}\\remote-desktop-service\\state\\node.exe'");
-    const guard = '@($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -eq $$expected) {';
+    expect(cleanup).toContain("[IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher.exe')");
+    const guard = '@($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher)) {';
     const guarded = cleanup.split(guard)[1]?.split('}')[0];
     expect(guarded).toContain('Stop-ScheduledTask -InputObject $$task');
     expect(guarded).toContain('Unregister-ScheduledTask -InputObject $$task -Confirm:$$false');

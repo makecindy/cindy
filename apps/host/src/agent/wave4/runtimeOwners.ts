@@ -1,5 +1,49 @@
+import { createPluginReviewSource } from './plugin43/reviews.js';
+import { captureContributionScope } from './pluginContributionScopeCore.js';
+import { z } from 'zod';
+import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
+import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
+import { invitePreviewFailure } from '../group-chat-request.js';
+import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
+import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
+import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
+import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
+import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
+import type { createRoomGrantSource } from './roomGrantSource.js';
+import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
+import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
+import { createHelpAskRuntime } from './helpAskRuntime.js';
+import { createUserIssuesRuntime } from './userIssuesRuntime.js';
+import { createSshPendingRuntime } from './sshPendingRuntime.js';
+import { createSshDirectoryLeaseCore, SSH_DRAFT_GIT_CHANNEL } from './sshDirectoryLeaseCore.js';
+import { createProjectOperationRuntime, type ProjectOperationPorts } from './projectOperationRuntime.js';
+import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
+import { createOfficialBindingControl, type OfficialBindingManager } from '../../../../desktop/src/main/hook-control/officialBindingControlCore.js';
+import { listTelegramKnownGroupsForStableBinding } from '../../../../desktop/src/main/hook-control/groupWindow.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
+import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
+import { createHostImSources } from '../im-host-sources.js';
+import { captureImOwnerDatabase } from '../im-personal-sources.js';
+import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
+import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
+import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
+import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
+import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
+import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
+import { createMemberControlRuntime } from './memberControlRuntime.js';
+import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
+import { createAccountRecordSources } from '../account-record-sources.js';
+import { assembleAccountRecordOperations } from '../../assembly/account-record-operations-stage5.js';
+import type { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
+import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
+import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
+import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
+  createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { createHostConfirmations } from '../../host-confirmations.js';
+import { createPublicKey, type KeyObject } from 'node:crypto';
+import type { HostWindowEndorsement, createHostConfirmations } from '../../host-confirmations.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { createAccountRuntime, type AccountRuntimePorts } from './accountRuntime.js';
@@ -13,6 +57,9 @@ import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperR
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
 import { createSessionWriteRuntime, type SessionWriteRuntimePorts } from './sessionWriteRuntime.js';
+import { getActiveAppSession, onAppSessionCommitted } from '../../../../desktop/src/main/appSessionState.js';
+import { createDeletionReplyOwner } from '../../ipc/document-lifetime.js';
+import { createAccountDeletionCommit } from './accountDeletionCommit.js';
 import { realpathSync } from 'node:fs';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -25,7 +72,37 @@ import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 
-type Request = HostIpcHandlerContext;
+type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
+
+export async function receiveHostWindowKey(instanceId: string, parent: NodeJS.Process = process): Promise<KeyObject | undefined> {
+  if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
+  delete parent.env.CINDY_HOST_WINDOW_IPC;
+  if (!parent.connected || !parent.send) return;
+  return new Promise(resolve => {
+    const timeout = setTimeout(finish, 15_000);
+    function finish(key?: KeyObject) {
+      clearTimeout(timeout);
+      parent.off('disconnect', disconnected);
+      parent.off('message', receive);
+      resolve(key);
+    }
+    function disconnected() { finish(); }
+    function receive(packet: unknown) {
+      if (!packet || typeof packet !== 'object' || !('type' in packet) || packet.type !== 'cindy-window-key-v1') return;
+      if (!('instanceId' in packet) || packet.instanceId !== instanceId || !('spki' in packet) ||
+          typeof packet.spki !== 'string' || !/^[a-zA-Z0-9_-]{59}$/.test(packet.spki)) return finish();
+      try {
+        const key = createPublicKey({ key: Buffer.from(packet.spki, 'base64url'), type: 'spki', format: 'der' });
+        if (key.asymmetricKeyType !== 'ed25519' ||
+            key.export({ type: 'spki', format: 'der' }).toString('base64url') !== packet.spki) return finish();
+        finish(key);
+      } catch { finish(); }
+    }
+    parent.once('disconnect', disconnected);
+    parent.on('message', receive);
+    parent.send!({ type: 'cindy-window-ready-v1', instanceId }, (error: Error | null) => { if (error) finish(); });
+  });
+}
 type Check = () => void;
 type Lease = AdmissionLease & NonNullable<ReturnType<DeviceOpsPorts['admission']>>;
 type Rotate = ReturnType<typeof createHostModelAccess>['rotateForOwner'];
@@ -39,7 +116,7 @@ export interface Wave4Scope extends RequestDocumentScope {
   assertBeforeCommit(): void;
 }
 
-type ExternalArea = 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
+type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
 type RequestOperation = (payload: unknown) => Promise<unknown>;
 type CaptureOperation = (operation: string, request: Request, scope: Wave4Scope) => RequestOperation | null;
 
@@ -48,6 +125,8 @@ export interface Wave4OwnerSources {
   rotate(scope: Parameters<Rotate>[0]): ReturnType<Rotate>;
   im: ImOwnerPorts;
   batch?: BatchOnePorts;
+  second?: BatchTwoPorts;
+  third?: BatchThreePorts;
   extensions?: Partial<Record<ExternalArea, CaptureOperation>>;
 }
 
@@ -62,11 +141,42 @@ function retired(): never {
   throw new Error('[PRECONDITION_FAILED] Original Host runtime unavailable');
 }
 
+type DeletionPorts = Parameters<typeof createDeletionReplyOwner>[0];
+export interface DeletionRetirement {
+  store: DeletionPorts['store'];
+  busy(): boolean;
+  handoff(): Promise<void>;
+  suspend(account: Parameters<DeletionPorts['suspend']>[0]): ReturnType<DeletionPorts['suspend']> & {
+    committed(): void;
+    finished(): void;
+  };
+}
 type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' | 'registeredDocument' |
-  'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'>;
+  'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
 interface WindowBinding {
+  send?(channel: string, payload: unknown): void;
+  captureRoom?: ReturnType<typeof createRoomGrantSource>;
   role: 'main' | 'secondary';
-  progress?: WallpaperRuntimePorts['progress'];
+  progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
+  openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
+}
+export function createWave4WindowRegistrar<T extends WindowBinding = WindowBinding>(
+  registerWave4Window: (registration: DocumentRegistration, binding: T) => void,
+  capabilities?: (registration: DocumentRegistration) => Omit<T, 'role' | 'progress'>,
+) {
+  return (registration: DocumentRegistration, endorsement: HostWindowEndorsement) => {
+    const { windowRole, sendWallpaperProgress } = endorsement;
+    if (windowRole !== 'main' && windowRole !== 'secondary') retired();
+    const binding = {
+      ...capabilities?.(registration),
+      role: windowRole,
+      progress: sendWallpaperProgress && ((document: string, progress: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string) => {
+        if (registration.signal.aborted || registration.document !== document ||
+            !sendWallpaperProgress({ downloadId, progress })) retired();
+      }),
+    } as T;
+    return registerWave4Window(registration, Object.freeze(binding));
+  };
 }
 type Requests = WeakMap<Request, Wave4Scope>;
 type Market = Parameters<typeof createHostMarketServiceOwner>[0];
@@ -87,7 +197,9 @@ export interface BatchOnePorts {
   sessions?: Pick<SessionWriteRuntimePorts, 'queue' | 'orca' | 'publish'>;
 }
 
-type NativeSources = {
+type NativeSources = BatchTwoNative & {
+  binding?: { assertCurrent(): void; close(): Promise<void> };
+  iconBinding?: Pick<ReturnType<typeof createIconRuntime>, 'bind'>;
   icons?: NonNullable<BatchOnePorts['icons']>;
   commitSignedOut?: AccountInputs['commitSignedOut'];
   discovery?: Partial<Model['discovery']>;
@@ -223,6 +335,68 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
       deliver();
     }),
   });
+  const retirement = input.deletion;
+  const deletion = retirement && createDeletionReplyOwner({
+    ...input, nativeInstance: ports.instanceId, profileDir: ports.profileDir, admission: ports.admission,
+    profileHoldGeneration: ports.profileHoldGeneration, assertWritable: ports.assertWritable,
+    store: retirement.store,
+    registeredDocument(req) {
+      const grant = requests.get(req) ?? retired();
+      if (pending !== req) grant.assertCurrent();
+      return documents.get(grant.registration) ?? null;
+    },
+    suspend(account) {
+      const req = confirming.getStore() ?? retired();
+      const grant = requests.get(req) ?? retired();
+      grant.assertBeforeCommit();
+      if (retirement.busy()) retired();
+      const steps = retirement.suspend(account);
+      return {
+        async drain(check) {
+          await steps.drain(check);
+          check();
+          await retirement.handoff();
+          check();
+        },
+        restore: () => steps.restore(),
+        detach() {
+          grant.assertBeforeCommit();
+          if (pending || steps.detach() !== undefined) retired();
+          const off = onAppSessionCommitted(() => {
+            off();
+            const next = getActiveAppSession();
+            if (next.mode !== 'signed-out' || next.dataOwnerId !== null || next.generation !== account.epoch + 1) return;
+            pending = req;
+            req.onReplyFinished!(() => {
+              signedOut.committed.delete(req);
+              pending = undefined;
+              if (closing) deletion?.close();
+              steps.finished();
+            });
+            steps.committed();
+          });
+          queueMicrotask(off);
+        },
+      };
+    },
+  }, createAccountDeletionCommit);
+  async function confirm(req: Request, arg: unknown) {
+    const connection = signedOut.connections.get(req) ?? retired();
+    const result = await deletion!.confirm(req, arg);
+    if (pending === req) {
+      const deliver = () => {
+        const owner = ports.readOwnerStamp();
+        if (pending !== req || ports.admission() !== lease || ports.isOwnerBoundaryPending() ||
+            owner.dataOwnerId !== null || owner.ownerGeneration !== req.owner.ownerGeneration + 1) retired();
+        req.signal.throwIfAborted();
+        connection.throwIfAborted();
+        (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+      };
+      deliver();
+      signedOut.committed.set(req, deliver);
+    }
+    return result;
+  }
   return {
     invoke(channel: Parameters<typeof runtime.invoke>[0], args: readonly unknown[], req: Request) {
       if (channel === 'auth:account-deletion:request-challenge' || channel === confirmDeletion) {
@@ -232,6 +406,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
         const prior = documents.get(original);
         if (prior && prior.signal !== signal) retired();
         if (!prior) documents.set(original, { ...original, signal });
+        if (deletion) return channel === confirmDeletion
+          ? confirming.run(req, () => confirm(req, args[0])) : deletion.requestChallenge(req);
         deletionRequests.add(req);
       }
       const invoke = () => runtime.invoke(channel, args, req);
@@ -239,12 +415,13 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
     },
     close() {
       closing = true;
-      if (!pending) runtime.close();
+      if (!pending) deletion?.close();
+      if (deletion || !pending) runtime.close();
     },
   };
 }
 
-function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, requests: Requests, signedOut: Receipts,
+function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, ports: OwnerPorts, lease: Lease, requests: Requests, signedOut: Receipts,
   roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, lifetime: AbortSignal) {
   const profile = ports.profileDir;
   const release: Check[] = [];
@@ -318,13 +495,9 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
     }
     return factory;
   }
-  const targets = new Map<string, DocumentRegistration>();
+  const targets = new Map<string, (event: Parameters<WallpaperRuntimePorts['progress']>[1]) => void>();
   const wallpaper = once(() => createWallpaperRuntime({ ...input.wallpaper!, profile, authority: ports, admission,
-    progress(document, event) {
-      const registration = targets.get(document) ?? retired();
-      registration.signal.throwIfAborted();
-      (roles.get(registration)?.progress ?? retired())(document, event);
-    },
+    progress(target, event) { (targets.get(target) ?? retired())(event); },
   }), x => { targets.clear(); x.close(); });
   const model = once(() => createModelExecutionRuntime({ ...input.models!, ...execution }), x => x.dispose());
   const bots = once(() => createBotCommitRuntime({ ...input.records!, ...execution }), x => x.dispose());
@@ -334,8 +507,8 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
     if (area === 'accountMarket') {
       const auth = isReceipt(name) ? name : lifecycle.find(key => key === name);
       if (auth && input.account) return value => account().invoke(auth, args(value), req);
-      if (name === 'plugin-market:cached-server-icon' && input.icons?.partition)
-        return value => icons().bind({ assertCurrent: grant.assertCurrent, registerReplyCheck: req.registerReplyCheck }, lease)[name](args(value)[0]);
+      if (name === 'plugin-market:cached-server-icon' && (input.icons?.partition || input.iconBinding))
+        return value => (input.iconBinding ?? icons()).bind({ assertCurrent: grant.assertCurrent, registerReplyCheck: req.registerReplyCheck }, lease)[name](args(value)[0]);
       if (input.market && name === 'plugin-market:local-icons') return value => market().localIcons(req, args(value)[0]);
       if (input.market && name.startsWith('plugin-market:') && Object.hasOwn(market(), name)) {
         const handler = market()[name as keyof ReturnType<typeof market>];
@@ -361,18 +534,23 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
       };
     }
     if (area === 'wallpaper' && input.wallpaper) {
-      const writer = () => wallpaper().capture({ ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent });
-      function ensure(value: unknown, kind: 'image' | 'video') {
+      const writer = (target = req.callerDocument) => wallpaper().capture({
+        ...req, callerDocument: target, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent,
+      });
+      async function ensure(value: unknown, kind: 'image' | 'video') {
         const registration = grant.registration;
-        const { document, signal } = registration;
-        if (!roles.get(registration)?.progress) retired();
-        const target = targets.get(document);
-        if (target && target !== registration) retired();
-        if (!target) {
-          targets.set(document, registration);
-          signal.addEventListener('abort', () => targets.delete(document), { once: true });
-        }
-        return writer().ensure(args(value)[0], kind);
+        const { document } = registration;
+        const progress = roles.get(registration)?.progress ?? retired();
+        const downloadId = req.wallpaperDownloadId ?? retired();
+        const target = JSON.stringify([document, downloadId]);
+        if (targets.has(target)) retired();
+        targets.set(target, event => {
+          grant.assertCurrent();
+          if (roles.get(registration)?.progress !== progress) retired();
+          progress(document, event, downloadId);
+        });
+        try { return await writer(target).ensure(args(value)[0], kind); }
+        finally { targets.delete(target); }
       }
       switch (name) {
         case 'appearance-settings:ensure-wallpaper-image': return value => ensure(value, 'image');
@@ -420,6 +598,748 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
   return Object.assign(bind, { close() { for (const close of release.reverse()) close(); } });
 }
 
+type Params<F extends (...args: never[]) => unknown> = Parameters<F>[0];
+type Scripts = Params<typeof createNodeHookGenerator>;
+type RecordEffects = Omit<SessionRecordRuntimePorts, 'current' | 'busy'>;
+type Team = ReturnType<typeof createHostTeammateRuntime>;
+type Teammate = Parameters<typeof createHostTeammateRuntime>;
+type Personal = Parameters<typeof createHostImSources>[1];
+type IM = NonNullable<ReturnType<ImOwnerPorts['official']>>;
+type Setup = Params<typeof createDeviceSetupSummary>;
+type History = Parameters<ReturnType<typeof createSessionRecordExecutionRuntime>>[0];
+
+interface RegionalInputs {
+  runtime: Omit<Teammate[0], 'credentials' | 'captureWriter' | 'readBotProfileStatus' | 'activeOwnerScopeKey' | 'isAppSessionBoundaryPending'>;
+  transports: Omit<ImTeammateTransportPorts, 'profileDir' | 'credentials' | 'profileHoldGeneration' | 'signal' | 'lease'>;
+  registration: Teammate[2];
+  personal: Pick<Personal, 'channel' | 'authDeps' | 'pluginEngineName' | 'telegramContextId' | 'feishuRegistration'>;
+  adopt: ImTeammateAdoption['adopt'];
+}
+
+export interface BatchTwoPorts {
+  device(): string | null;
+  android: Params<typeof createDeviceLocalRuntime>['android'];
+  members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
+  setup: Omit<Setup, 'current'>;
+  plugins: Params<typeof createNodeLibraryOverview>['plugins'];
+  engine: Params<typeof createNodeRewindCommit>['engine'];
+  scripts: Pick<Scripts, 'model' | 'resolveSessionWorkDir' | 'getSessionProvider' | 'listProviders' | 'fallbackDir' | 'pluginSkillProjection'>;
+  outbound: ProviderAndPreferenceSources['outbound'];
+  captureDeviceAuthority: DeviceOpsPorts['captureDeviceAuthority'];
+  records: Pick<SessionRecordRuntimePorts, 'publish' | 'busy'>;
+  publish(event: Record<string, unknown>): void;
+  credentials: ImTeammateTransportPorts['credentials'];
+  official: Pick<Params<typeof createOfficialHookSettingsAdapter>, 'publish' | 'isCompanionShadowed'>;
+  personal(name: string, payload: unknown, grant: Wave4Scope): Promise<unknown>;
+  listAdoptable(): Promise<unknown>;
+  assertImOwner(): void;
+}
+type BatchTwoNative = {
+  localRooms?: Rooms['local'];
+  regional?: RegionalInputs;
+  effects?: RecordEffects;
+  recordFinalization?: ReturnType<typeof import('./recordFinalization.js').createRecordFinalization>;
+  recordRecycle?: ReturnType<typeof createHostWorktreeLifecycle>['captureRecordRecycle'];
+  restoreWorkspace?: NonNullable<ReturnType<BatchTwoPorts['engine']>>['restoreWorkspace'];
+};
+const personalControls = ['telegramBot:set-config', 'telegramBot:set-online', 'telegramBot:disconnect',
+  'discordBot:set-config', 'discordBot:reconnect', 'discordBot:disconnect', 'feishuBot:clear'];
+const imKeys = new Set<string>([...personalControls, ...IM_PERSONAL_CHANNELS.filter(key =>
+  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS]);
+const historyChannel = 'local-db:history:query';
+const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updateContent', 'local-db:sessions:discard-unused',
+  'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
+
+function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPorts, lease: Lease, requests: Requests,
+  verify: Check, lifetime: AbortSignal, connection: () => IM | null, windowFor: (scope: Wave4Scope) => WindowBinding | undefined) {
+  const profile = ports.profileDir;
+  const admission = () => { verify(); return lease; };
+  const holdGeneration = ports.profileHoldGeneration;
+  const local: LocalRuntimePorts = {
+    profile, admission, profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable,
+    captureDocument(ctx, readOwner, guard) {
+      const grant = requests.get(ctx);
+      if (!grant || !guard) return null;
+      const check = () => {
+        grant.assertCurrent();
+        const stamp = readOwner();
+        if (!stamp || stamp.dataOwnerId !== ctx.owner.dataOwnerId || stamp.ownerGeneration !== ctx.owner.ownerGeneration) retired();
+        guard.assertCurrent();
+      };
+      check();
+      ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+      return { ...grant, assertCurrent: check };
+    },
+  };
+  let android: ReturnType<typeof createDeviceLocalRuntime> | undefined;
+  let team: ReturnType<typeof createMemberControlRuntime> | undefined;
+  let drafts: ReturnType<typeof createSessionRecordsRuntime> | undefined;
+  const device = () => android ??= createDeviceLocalRuntime({ ...local, selfDeviceId: input.device, android: input.android });
+  const members = () => team ??= createMemberControlRuntime({ ...local, ...input.members });
+  const composer = () => drafts ??= createSessionRecordsRuntime(local);
+  const files = bindProviderAndPreferenceSources(() => ({
+    sessionControl: { profile: lease.profile, current: admission }, readOwner: ports.readOwnerStamp,
+    holdGeneration, outbound: input.outbound,
+  }));
+  const source = createAccountRecordSources({ profileDir: profile, lease: admission,
+    profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable, publish: input.publish });
+  const records = { ...input.records, ...native.effects, current: source.current, busy: input.records.busy };
+  const execute = createSessionRecordExecutionRuntime(records);
+  function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
+    if ((key === historyChannel) !== remote) retired();
+    const request: Parameters<typeof execute>[1] = { document: grant.registration, origin: remote ? 'device' : 'document',
+      signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
+      sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); } };
+    const captureRecycle = native.recordRecycle;
+    const lifecycle = key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
+      key === 'local-db:sessions:discard-unused';
+    let capture = execute;
+    if (lifecycle && !native.recordFinalization && captureRecycle) {
+      const recycle = captureRecycle(records, request, key);
+      capture = createSessionRecordExecutionRuntime({ ...records, async recycle(id, resources, disposition, check) {
+        await recycle.prepare(id, resources, check)?.request(disposition);
+      } });
+    }
+    const target = lifecycle && native.recordFinalization ? native.recordFinalization(key, request) : capture(key, request);
+    const actions = assembleAccountRecordOperations(source.current, () => ({
+      records: { ...target.records, projectAccess: source.projectAccess,
+        assertTopicWriter: retired, ensureTopic: retired, listTopics: retired, updateProfile: retired,
+        approveAdditions: retired, generateDraft: retired, generateAvatar: retired },
+      shares: { prepareUnlock: retired, cancel: retired, commit: retired, observeCommitted: retired },
+      outbox: { now: Date.now, withMediaLock: retired, assertMediaAvailable: retired },
+    }));
+    return Reflect.apply(actions.attach(target.caller)[key], undefined, args);
+  }
+
+  const imScope = new AsyncLocalStorage<Wave4Scope>();
+  const active = () => imScope.getStore() ?? retired();
+  const writer = () => { verify(); ports.assertWritable(); lease.assertCurrent(); };
+  function officialSettings(grant: Wave4Scope) {
+    const original = connection() ?? retired();
+    const generation = holdGeneration();
+    return createOfficialHookSettingsAdapter({ ...input.official, profileDir: profile, admission,
+      profileHoldGeneration: holdGeneration, connection() {
+        grant.assertCurrent();
+        input.assertImOwner();
+        if (generation !== holdGeneration() || ports.heldReason()) return original;
+        return connection();
+      } });
+  }
+  function openAction(payload: unknown, grant: Wave4Scope) {
+    const open = windowFor(grant)?.openProviderAction ?? retired();
+    const original = connection() ?? retired();
+    const manager = original.officialSettings().manager;
+    const check = () => {
+      grant.assertBeforeCommit();
+      if (windowFor(grant)?.openProviderAction !== open || connection() !== original ||
+          original.officialSettings().manager !== manager) retired();
+    };
+    const target = { ...manager, openProviderAction(...args: Parameters<OfficialBindingManager['openProviderAction']>) {
+      check();
+      return open(check, ...args);
+    } };
+    return createOfficialBindingControl({ manager: () => target, captureAccount: () => check,
+      listKnownGroups: listTelegramKnownGroupsForStableBinding, userScreenOpener: true }).openAction(payload);
+  }
+  let teammate: Team | undefined;
+  function ensureTeam() {
+    writer();
+    if (teammate) return teammate;
+    const { transports, runtime, registration } = native.regional ?? retired();
+    const db = captureImOwnerDatabase();
+    const bridge = createImTeammateTransportBridge({ ...transports, credentials: input.credentials,
+      lease, profileDir: profile, profileHoldGeneration: holdGeneration, signal: lifetime });
+    const key = dataOwnerStorageKey(ports.readOwnerStamp().dataOwnerId ?? retired());
+    const check = () => { writer(); db.assertOwner(); };
+    const credentials = createOwnerScopedImSecretStore({
+      userDataDir: () => profile, ownerStorageKey: () => { check(); return key; },
+      isAvailable: () => { check(); return true; }, readOnlyRecovery: true,
+      encrypt(value) { check(); return input.credentials.encrypt(value); },
+      decrypt(value) { check(); return input.credentials.decrypt(value); },
+    });
+    teammate = createHostTeammateRuntime({ ...runtime, credentials: credentials.secrets, activeOwnerScopeKey, isAppSessionBoundaryPending,
+      captureWriter: () => check, readBotProfileStatus: db.readBotStatus }, bridge, registration);
+    return teammate;
+  }
+  function createIm() {
+    const original = ports.readOwnerStamp().dataOwnerId ?? retired();
+    const delivery = () => { verify(); active().assertCurrent(); };
+    const write = () => active().assertBeforeCommit();
+    const personal = () => (native.regional ?? retired()).personal;
+    return createHostImSources({ admission, holder: () => ({ ownerId: original, holdGeneration: holdGeneration() }) }, {
+      assertCurrent: write, assertDeliveryCurrent: delivery,
+      listAdoptable: input.listAdoptable, personal: (_provider, name, value) => input.personal(name, value, active()),
+      manager: () => (connection() ?? retired()).officialSettings().manager,
+      telegramContextId: () => personal().telegramContextId(),
+      feishuRegistration: () => personal().feishuRegistration(),
+      get authDeps() { return personal().authDeps; },
+      pluginEngineName: id => personal().pluginEngineName(id),
+      get channel() { return personal().channel; },
+      live: id => ensureTeam().live(id),
+      instantiate: (...args) => ensureTeam().instantiate(...args),
+      release: (...args) => ensureTeam().release(...args),
+      readSecret: key => ensureTeam().readSecret(key),
+      removeSecret: key => { write(); ensureTeam().removeSecret(key); },
+      broadcast: () => ensureTeam().broadcast(),
+      postForm: (...args) => ensureTeam().postForm(...args),
+      getJson: (...args) => ensureTeam().getJson(...args),
+      feishuStatus: status => ensureTeam().feishuStatus(status),
+      wecomStatus: (...args) => ensureTeam().wecomStatus(...args),
+    });
+  }
+  let im: ReturnType<typeof createIm> | undefined;
+  let queue = Promise.resolve();
+  function enqueue<T>(grant: Wave4Scope, run: () => Promise<T>) {
+    const work = queue.then(() => {
+      grant.assertBeforeCommit();
+      return imScope.run(grant, run);
+    });
+    queue = work.then(() => {}, () => {});
+    return work;
+  }
+  let started: Promise<void> | undefined;
+  function teammateView(grant: Wave4Scope) {
+    grant.assertBeforeCommit();
+    const instance = ensureTeam();
+    return {
+      start() {
+        return enqueue(grant, async () => {
+          started ??= instance.startBotImConnections().catch(error => { started = undefined; throw error; });
+          await started;
+          grant.assertCurrent();
+        });
+      },
+      runChange<T>(operation: (check: Check) => Promise<T>) {
+        return enqueue(grant, () => instance.runChange(async admit => {
+          const check = () => { grant.assertBeforeCommit(); admit(); };
+          check();
+          const result = await operation(check);
+          grant.assertCurrent();
+          return result;
+        }));
+      },
+      setWechatCompanionBinding(...[bot, apply, options]: Parameters<Team['setWechatCompanionBinding']>) {
+        return enqueue(grant, async () => {
+          const result = await instance.setWechatCompanionBinding(bot,
+            commit => apply(() => { grant.assertBeforeCommit(); commit(); }), options);
+          grant.assertCurrent();
+          return result;
+        });
+      },
+    };
+  }
+  function invokeIm(name: string, args: unknown[], ctx: Request, grant: Wave4Scope) {
+    return enqueue(grant, async () => {
+      if (personalControls.includes(name) || name === 'botImConnection:list-adoptable' || name.startsWith('maker:hook-control:')) {
+        input.assertImOwner();
+        ctx.registerReplyCheck!(() => { try { input.assertImOwner(); grant.assertCurrent(); return true; } catch { return false; } });
+      }
+      if (personalControls.includes(name)) return input.personal(name, args[0], grant);
+      const setting = IM_OFFICIAL_CHANNELS.find(key => key === name);
+      if (setting) return officialSettings(grant)[setting](args, ctx);
+      if (name === 'maker:hook-control:provider-open-action') return openAction(args[0], grant);
+      if (name === 'botImConnection:adopt') return (native.regional ?? retired()).adopt(args[0], grant.assertBeforeCommit, grant.assertCurrent);
+      im ??= createIm();
+      return im.bindings[name](args, ctx);
+    });
+  }
+  let number = 0;
+  const senders = new WeakMap<DocumentRegistration, number>();
+  function setup(grant: Wave4Scope, ctx: Request) {
+    const document = grant.registration;
+    const senderId = senders.get(document) ?? ++number;
+    senders.set(document, senderId);
+    const actions = createDeviceSetupSummary({ ...input.setup, current(id) {
+      grant.assertCurrent();
+      if (id !== senderId) return null;
+      return { document, profile, authorization: grant, boundaryPending: ports.isOwnerBoundaryPending(),
+        owner: ctx.owner.dataOwnerId ?? retired(), ownerGeneration: ctx.owner.ownerGeneration,
+        device: input.device() ?? retired(), lease, profileHoldGeneration: holdGeneration() };
+    } });
+    return { actions, caller: { senderId, document, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent,
+      registerReplyCheck: (check: () => boolean) => ctx.registerReplyCheck!(check) } };
+  }
+  function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope, remote: boolean): RequestOperation | null {
+    const args = (value: unknown) => Array.isArray(value) ? value : value === undefined ? [] : [value];
+    if (area === 'records') {
+      const key = recordKeys.find(k => k === name);
+      if (key) return async value => record(key, args(value), req, grant, remote);
+      if (name === 'maker:composer-draft:list') return () => composer().list(req);
+      if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
+    }
+    const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    const origin = { admission, holdGeneration, readOwner: ports.readOwnerStamp,
+      isDocumentCurrent(id: string) { grant.assertCurrent(); return id === grant.registration.document; } };
+    if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
+    if (area === 'deviceOps') {
+      switch (name) {
+        case 'maker:android:status': return () => device().status(req);
+        case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
+        case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);
+        case 'maker:android:set-default-device': return value => device().setDefaultDevice(req, args(value)[0]);
+        case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
+        case 'setup-migration:sources': return () => {
+          const { actions, caller } = setup(grant, req);
+          return actions.sources(caller);
+        };
+        case 'setup-migration:dismiss': return value => {
+          const { actions, caller } = setup(grant, req);
+          return actions.dismiss(caller, args(value)[0]);
+        };
+      }
+    }
+    if (area === 'workerLifecycle') {
+      switch (name) {
+        case 'maker:set-extra-dirs': return value => members().setExtraDirs(req, args(value)[0], args(value)[1]);
+        case 'maker:session:disable-orca': return value => members().disableOrca(req, args(value)[0]);
+        case 'maker:worker:dispatch-ui-assignment': return value => {
+          const [lead, worker, task, snapshot, wait] = args(value);
+          return members().dispatchAssignment(req, lead, worker, task, snapshot, wait);
+        };
+        case 'maker:rewind:commit': return value => {
+          const original = input.engine();
+          const engine = original && { ...original, restoreWorkspace: original.restoreWorkspace ?? native.restoreWorkspace };
+          return createNodeRewindCommit({ ...origin, engine: () => input.engine() === original ? engine : null })(args(value), ctx);
+        };
+        case 'maker:schedule:generate-pre-run-hook': return value => createNodeHookGenerator({ ...input.scripts, ...origin })(args(value)[0], ctx);
+      }
+    }
+    if (area === 'plugins' && name === 'ghosts:library-overview')
+      return value => createNodeLibraryOverview({ ...origin, plugins: input.plugins })(args(value)[0], ctx);
+    if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
+    return null;
+  }
+  return { bind, teammateView, async close() {
+    android?.retire();
+    team?.retire();
+    const drain = drafts?.retire();
+    try {
+      await Promise.all([queue, drain, teammate?.beginBotImRetirement()]);
+    } finally { await teammate?.stopBotImConnections(); }
+  } };
+}
+
+type Rooms = Params<typeof createGroupRoomsExecutionRuntime>;
+type Imports = Params<typeof createHostSessionImportRuntime>;
+type Project = Omit<ProjectOperationPorts, keyof LocalRuntimePorts>;
+type Publisher = ReturnType<typeof createHostPluginContribRuntime>;
+type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>>[0];
+
+export interface BatchThreePorts {
+  dbMaintenance?: DbMaintenanceSources;
+  captureMaintenance(): { assertCurrent(): void; deliver(): void } | null;
+  maintenance: Omit<MaintenanceRuntimePorts, 'profile' | 'lease' | 'documentRole'>;
+  imports: Omit<Imports, 'admission'>;
+  project: Project;
+  help: Omit<Params<typeof createHelpAskRuntime>, 'admission' | 'holdGeneration'>;
+  issues: Omit<Params<typeof createUserIssuesRuntime>, 'admission' | 'holdGeneration'>;
+  ssh: Params<typeof createSshPendingRuntime>;
+  plugin: (life: AbortSignal) => HostPluginContribPorts;
+  groupEntry: Rooms['groupEntry'];
+  reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
+  readIdentity(check: Check, signal: AbortSignal): Promise<ChatReadsIdentity>;
+}
+
+const roomCommands: readonly RoomAction[] = [
+  'maker:bot-group:continue', 'maker:bot-group:create', 'maker:bot-group:delete',
+  'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
+  'maker:bot-group:plan-retry', 'maker:bot-group:plan-start', 'maker:bot-group:set-members',
+  'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
+  'maker:chat-server:reply', 'maker:chat-server:shareToMain',
+];
+const reads = ['thread', 'listThreads', 'previewInvite', 'readers', 'reactors'] as const;
+const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire'>>([
+  ['worktree:checkout', 'checkout'], ['worktree:sync-branch', 'syncBranch'],
+  ['maker:project-automation:pending-imports', 'pendingImports'], ['maker:project-automation:reconcile', 'reconcile'],
+  ['maker:project-automation:upsert-schedule', 'upsertSchedule'], ['maker:project-automation:remove-schedule', 'removeSchedule'],
+]);
+
+const id = z.string().min(1).max(256);
+const installed = z.object({ instanceId: id, expected: z.object({
+  directory: z.string().min(1).max(4096), approvalToken: id,
+}).strict().optional() }).strict();
+const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
+
+function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
+  requester: () => PublisherRequester, prepared: Map<string, DocumentRegistration>,
+  transferScope: () => ReturnType<typeof captureContributionScope>): RequestOperation | null {
+  const scope = name === 'plugin-contributions:prepare' || name === 'plugin-contributions:submit'
+    ? transferScope() : { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
+  function owned(value: unknown) {
+    const key = id.parse(value);
+    if (prepared.get(key) !== grant.registration) retired();
+    return key;
+  }
+  switch (name) {
+    case 'plugin-contributions:prepare': return async raw => {
+      const { instanceId, expected } = installed.parse(raw);
+      const result = await get().contributions.prepareContribution(instanceId, 'manual', expected, scope);
+      grant.assertCurrent();
+      const { registration } = grant;
+      prepared.set(result.preparedId, registration);
+      registration.signal.addEventListener('abort', () => {
+        if (prepared.get(result.preparedId) === registration) prepared.delete(result.preparedId);
+      }, { once: true });
+      return result;
+    };
+    case 'plugin-contributions:submit': return raw => get().contributions.submitContribution(owned(raw), undefined, scope);
+    case 'plugin-contributions:discard': return async raw => {
+      const key = owned(raw);
+      await get().contributions.discardContribution(key, scope);
+      prepared.delete(key);
+    };
+    case 'plugin-contributions:list': return raw => get().contributions.listMyPlugins(z.object({
+      query: z.string().max(200), filter: z.enum(['all', 'pending', 'needs_action', 'published']),
+      cursor: z.string().max(4096).optional(),
+    }).strict().parse(raw), scope);
+    case 'plugin-contributions:detail':
+    case 'plugin-contributions:releases': return raw => {
+      const { pluginId, cursor } = pluginPage.parse(raw);
+      return get().contributions[name === 'plugin-contributions:detail' ? 'myPluginDetail' : 'myPluginReleases'](pluginId, cursor, scope);
+    };
+    case 'plugin-contributions:submission': return raw => {
+      const { pluginId, submissionId } = z.object({ pluginId: id, submissionId: id }).strict().parse(raw);
+      return get().contributions.myPluginSubmission(pluginId, submissionId, scope);
+    };
+    case 'plugin-publisher:start-installed': return raw => {
+      const { instanceId, expected } = installed.parse(raw);
+      return get().publisher.startInstalledPluginPublish(instanceId, expected, requester(), scope);
+    };
+    case 'plugin-publisher:resolve-confirm': return async raw => {
+      const payload = z.object({ requestId: z.string().min(1).max(128), confirmed: z.boolean(),
+        visibilityAudience: visibilityAudienceSchema.optional() }).parse(raw);
+      const sender = requester();
+      const { publisher } = get();
+      publisher.trackPublisherConfirmRequester(sender);
+      grant.assertBeforeCommit();
+      return { handled: publisher.confirmBridge.resolve(sender.id, payload.requestId, payload.confirmed, payload.visibilityAudience) };
+    };
+    default: return null;
+  }
+}
+
+function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
+  roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, life: AbortSignal, native: BatchTwoNative) {
+  const profile = ports.profileDir;
+  const admission = () => { verify(); return lease; };
+  const holdGeneration = ports.profileHoldGeneration;
+  const identity = { admission, holdGeneration };
+  const help = createHelpAskRuntime({ ...identity, ...input.help });
+  const dismiss = createSshPendingRuntime(input.ssh);
+  const sshDirectoryLease = createSshDirectoryLeaseCore({
+    ...identity,
+    pool: () => input.ssh.remoteSsh.getSshRuntime()?.pool ?? null,
+  });
+  let issues: ReturnType<typeof createUserIssuesRuntime> | undefined;
+  let imports: ReturnType<typeof createHostSessionImportRuntime> | undefined;
+  let project: ReturnType<typeof createProjectOperationRuntime> | undefined;
+  let plugin: Publisher | undefined;
+  let pluginPorts: ReturnType<BatchThreePorts['plugin']> | undefined;
+  let reviews: ReturnType<typeof createPluginReviewSource> | undefined;
+  const pluginSource = () => pluginPorts ??= input.plugin(life);
+  const publisher = () => plugin ??= createHostPluginContribRuntime(pluginSource());
+  const reviewLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: verify };
+  let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
+  const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
+  const prepared = new Map<string, DocumentRegistration>();
+  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture'] };
+  const roomCalls = new AsyncLocalStorage<RoomCall>();
+  const registrations = new Map<string, DocumentRegistration>();
+  function window(grant: Wave4Scope) {
+    grant.assertCurrent();
+    return roles.get(grant.registration) ?? retired();
+  }
+  function requester(grant: Wave4Scope, req: Request): PublisherRequester {
+    const { registration, document } = grant;
+    const send = window(grant).send ?? retired();
+    const original = windows.get(registration);
+    const token = getHostDocumentLifetime(req);
+    if (original) {
+      if (!original.isLive() || original.documentToken() !== token) retired();
+      return original;
+    }
+    const signal = AbortSignal.any([token, document.signal]);
+    const sender = {
+      id: document.generation,
+      isLive() { try { signal.throwIfAborted(); document.assertCurrent(); return roles.get(registration)?.send === send; } catch { return false; } },
+      documentToken: () => token,
+      send(channel: string, payload: unknown) { signal.throwIfAborted(); document.assertCurrent(); send(channel, payload); },
+      watchGone(cancel: Check) { signal.addEventListener('abort', cancel, { once: true }); },
+    };
+    windows.set(registration, sender);
+    return sender;
+  }
+  function documentRole(key: string) {
+    const registration = registrations.get(key);
+    return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
+  }
+  function maintain() {
+    return maintenance ??= createWave4MaintenanceRuntime({ ...input.maintenance, profile, lease: admission, documentRole });
+  }
+  let scheduled = false;
+  function schedule() {
+    if (!scheduled && input.maintenance.idleMaintenance() && input.maintenance.tidy.inspectModel && !ports.heldReason()) {
+      const service = input.captureMaintenance();
+      if (!service) return;
+      service.assertCurrent();
+      maintain().startTidy();
+      scheduled = true;
+    }
+  }
+  const projectRequests = new WeakMap<Request, Wave4Scope>();
+  function projects() {
+    return project ??= createProjectOperationRuntime({ ...input.project, profile, admission,
+      profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable,
+      captureDocument(ctx, read, guard) {
+        const scope = projectRequests.get(ctx);
+        if (!scope || !guard) return null;
+        const check = () => {
+          scope.assertCurrent();
+          const stamp = read();
+          if (stamp?.dataOwnerId !== ctx.owner.dataOwnerId || stamp?.ownerGeneration !== ctx.owner.ownerGeneration) retired();
+          guard.assertCurrent();
+        };
+        check();
+        ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+        return { ...scope, assertCurrent: check };
+      },
+    });
+  }
+  const sessions = () => imports ??= createHostSessionImportRuntime({ ...input.imports, admission });
+  const rooms = () => {
+    const grant = roomCalls.getStore()?.grant ?? retired();
+    grant.assertCurrent();
+    return grant;
+  };
+  const captureRoom: Rooms['capture'] = (ctx, room) => {
+    const grant = rooms();
+    const proof = (roomCalls.getStore()?.capture ?? retired())(ctx, room);
+    const check = () => { grant.assertCurrent(); proof.assertGrantCurrent(); };
+    check();
+    return { ...proof, assertGrantCurrent: check, authority: { ...proof.authority,
+      assertReadable(id) { check(); proof.authority.assertReadable(id); },
+      assertWritable(id) { grant.assertBeforeCommit(); check(); proof.authority.assertWritable(id); },
+    } };
+  };
+  let execute: ReturnType<typeof createGroupRoomsExecutionRuntime> | undefined;
+  const commands = () => execute ??= createGroupRoomsExecutionRuntime({
+    profile, lease: admission, profileHeld: () => !!ports.heldReason(), holdGeneration, assertWritable: ports.assertWritable,
+    groupEntry: input.groupEntry, capture: captureRoom, local: check => (native.localRooms ?? retired())(check),
+  });
+  const queries = createChatServerReadsRuntime({
+    ...input.reads, identity: () => roomCalls.getStore()?.identity ?? null,
+    session() {
+      const connection = input.groupEntry()?.captureConnectionLifetime();
+      if (!connection) return null;
+      connection.assertCurrent();
+      return { owner: ports.readOwnerStamp().dataOwnerId ?? retired(), lease: admission(),
+        connection: connection.identity, signal: connection.signal };
+    },
+  });
+  const receipts = new ChatOperationReceipts();
+  const previewWarnings = new Map<string, number>();
+  function warnPreview(code: string) {
+    const now = Date.now();
+    if ((previewWarnings.get(code) ?? 0) > now) return;
+    previewWarnings.set(code, now + 30_000);
+    input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
+  }
+  async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
+    const grant = rooms();
+    const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
+    const room = method === 'previewInvite' ? undefined : request.groupId ?? retired();
+    const { authority, assertGrantCurrent } = captureRoom(ctx, room);
+    const original = input.groupEntry() ?? retired();
+    const connection = original.captureConnectionLifetime() ?? retired();
+    const check = () => {
+      assertGrantCurrent();
+      if (input.groupEntry() !== original || connection.signal !== authority.receiptLifetime) retired();
+      connection.assertCurrent();
+      authority.assertReadable(room);
+    };
+    check();
+    ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+    if (method === 'previewInvite' && !isChatInviteLink(request.link)) return { ok: false, errorCode: 'INVALID_INPUT' };
+    const state = roomCalls.getStore() ?? retired();
+    state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
+    check();
+    const api = createChatRoomOperations(queries as ChatRoomPorts, authority, receipts);
+    const query = api[method] as (input: unknown) => Promise<object>;
+    let result: object;
+    try { result = await query(request); }
+    catch (error) {
+      if (method !== 'previewInvite') throw error;
+      check();
+      return invitePreviewFailure(error, warnPreview);
+    }
+    check();
+    return { ok: true, ...result };
+  }
+  function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
+    const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    if (area === 'chatRooms') {
+      const command = roomCommands.find(key => key === name);
+      const method = reads.find(key => name === 'maker:chat-server:' + key);
+      if (!command && !method) return null;
+      return payload => {
+        const state: RoomCall = { grant };
+        return roomCalls.run(state, async () => {
+          const prefetch = window(grant).captureRoom ?? retired();
+          const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
+          const channel = command ?? `maker:chat-server:${method ?? retired()}` as const;
+          const prepared = await prefetch(ctx, grant, channel, args[0]);
+          grant.assertBeforeCommit();
+          state.capture = prepared.capture;
+          return prepared.run(() => command ? commands()(command, args, ctx) : readChat(method ?? retired(), ctx, args[0]));
+        });
+      };
+    }
+    if (area === 'plugins') {
+      if (name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
+          name === 'plugin-contributions:review-updates' || name === 'plugin-author:review-updates') {
+        const review = reviews ??= createPluginReviewSource({ ...pluginSource(), profileDir: profile, runtime: publisher,
+          admission: () => { verify(); return reviewLease; }, isHeldForDesktop: () => !!ports.heldReason(),
+          profileHoldGeneration: holdGeneration });
+        return raw => (review(name, req, grant) ?? retired())(raw);
+      }
+      return bindContribution(publisher, name, grant, () => requester(grant, req), prepared,
+        () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
+    }
+    if (area === 'sessionTools') {
+      const action = projectActions.get(name);
+      if (action) return value => {
+        projectRequests.set(req, grant);
+        return projects()[action](req, value);
+      };
+      if (name === 'maker:help:ask') return value => (help(name, req, grant) ?? retired())(value);
+      if (name === 'maker:issues:list-mine') return value =>
+        ((issues ??= createUserIssuesRuntime({ ...identity, ...input.issues }))(name, req, grant) ?? retired())(value);
+    }
+    if (area === 'cloudSsh') {
+      if (name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
+        return value => (dismiss(name, req, grant) ?? retired())(value);
+      if (name === SSH_DRAFT_GIT_CHANNEL)
+        return value => (sshDirectoryLease.bindDraftGit(name, req, grant) ?? retired())(value);
+    }
+    if (area === 'records') {
+      const job = z.object({ requestId: z.string().optional() }).nullish();
+      switch (name) {
+        case 'local-db:session-import:status': return raw => sessions().status(req, job.parse(raw)?.requestId);
+        case 'local-db:session-import:scan': return raw => sessions().scan(req, z.object({ force: z.boolean().optional() }).nullish().parse(raw)?.force);
+        case 'local-db:session-import:cancel': return raw => sessions().cancel(req, z.object({ requestId: z.string() }).parse(raw).requestId);
+        case 'local-db:session-import:start': return raw => sessions().start(req, z.object({ keys: z.array(z.string()) }).parse(raw).keys);
+        case 'local-db:session-import:relocate': return raw => {
+          const { sessionId, workingDir } = z.object({ sessionId: z.string(), workingDir: z.string() }).parse(raw);
+          return sessions().relocate(req, sessionId, workingDir);
+        };
+      }
+    }
+    if (area === 'maintenance') {
+      const access = () => {
+        const service = input.captureMaintenance() ?? retired();
+        service.assertCurrent();
+        req.registerReplyCheck!(() => { try { service.deliver(); return true; } catch { return false; } });
+        const { registration } = grant;
+        window(grant);
+        if (registrations.get(registration.document) !== registration) {
+          registrations.set(registration.document, registration);
+          registration.signal.addEventListener('abort', () => {
+            if (registrations.get(registration.document) === registration) registrations.delete(registration.document);
+          }, { once: true });
+        }
+        return service;
+      };
+      const call = () => {
+        access();
+        schedule();
+        return maintain().forCall(ctx);
+      };
+      function workspace(bot?: { id: unknown }) {
+        const service = access();
+        const {
+          getMaker, queueBusy, taskWriteAdmission, captureHome,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
+        } = input.dbMaintenance ?? retired();
+        const home = bot && captureHome(bot.id, ctx);
+        const deliver = () => { grant.assertCurrent(); service.deliver(); home?.deliver(); };
+        const writer = {
+          ...lease, profile: lease.profile, assertDeliveryCurrent: deliver,
+          assertCurrent() { grant.assertBeforeCommit(); service.assertCurrent(); home?.assertCurrent(); },
+        };
+        return createDbWorkspaceMaintenancePorts({
+          profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
+          homes: () => home?.homes ?? null,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
+        });
+      }
+      switch (name) {
+        case 'worktree-recycle:list': return () => workspace().recycleList(ctx);
+        case 'worktree-recycle:control': return raw => workspace().recycleControl(ctx, raw);
+        case 'worktree:cleanup-idle': return raw => workspace().cleanupIdle(ctx, raw);
+        case 'local-db:maintenance:last-result': return () => workspace().lastResult(ctx);
+        case 'local-db:bots:workspace-migration:status': return id => workspace({ id }).status(ctx, id);
+        case 'local-db:bots:workspace-migration:cancel': return id => workspace({ id }).cancel(ctx, id);
+        case 'worktree:get-auto-cleanup-policy': return async () => call().getPolicy();
+        case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
+        case 'maker:memory:tidy-status': return () => call().tidyStatus();
+        case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
+        case 'maker:turn-change-set:apply': return raw => {
+          call();
+          return maintain().handlers[name](Array.isArray(raw) ? raw : [raw], ctx);
+        };
+      }
+    }
+    return null;
+  }
+  function originalDocument(area: ExternalArea, name: string, req: Request, scope: Wave4Scope) {
+    const current = () => {
+      scope.assertCurrent();
+      getHostDocumentLifetime(req).throwIfAborted();
+    };
+    const action = bind(area, name, req, { ...scope, assertCurrent: current,
+      assertBeforeCommit() { current(); scope.assertBeforeCommit(); } });
+    if (!action) return null;
+    return async (value: unknown) => {
+      current();
+      req.registerReplyCheck!(() => { try { current(); return true; } catch { return false; } });
+      const result = await action(value);
+      current();
+      return result;
+    };
+  }
+  return { bind: originalDocument, schedule, async close() {
+    maintenance?.retire();
+    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
+    for (const result of done) if (result.status === 'rejected') throw result.reason;
+  } };
+}
+
+export async function closeWave4OwnerSlots(
+  slots: {
+    binding?: { close(): Promise<void> } | null;
+    review?: { drain(): Promise<void> } | null;
+    im?: { close(): Promise<void> } | null;
+    second?: { close(): Promise<void> } | null;
+    third?: { close(): Promise<void> } | null;
+  },
+  calls: Iterable<Promise<unknown>>,
+  after: () => Promise<void> | void,
+) {
+  const settle = (step: () => unknown) => {
+    try { return Promise.resolve(step()); } catch (error) { return Promise.reject(error); }
+  };
+  const results = await Promise.allSettled([
+    settle(() => slots.binding?.close()),
+    settle(() => slots.review?.drain()),
+    settle(() => slots.im?.close()),
+    settle(() => slots.second?.close()),
+    settle(() => slots.third?.close()),
+    ...calls,
+  ]);
+  await after();
+  for (const result of results.slice(0, 5)) if (result.status === 'rejected') throw result.reason;
+}
+
 export function createWave4RuntimeOwners(ports: OwnerPorts) {
   const signedOut: Receipts = { committed: new WeakMap(), connections: new WeakMap() };
   let next = 0;
@@ -428,13 +1348,17 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
   let media: Media | undefined;
   let anonymous = new WeakMap<Request, DocumentRegistration>();
   let roles = new WeakMap<DocumentRegistration, WindowBinding>();
+  let windows = new Map<string, DocumentRegistration>();
   function attach(sources: Wave4OwnerSources | null, epoch: number, originalLease: Lease, originalOwner: Owner) {
     const life = new AbortController();
     const calls = new Set<Promise<unknown>>();
     const requests = new WeakMap<Request, Wave4Scope>();
     const documents = new WeakMap<DocumentRegistration, MediaDocument>();
+    let capturedOnce = false;
+    let binding: NativeSources['binding'];
     const verify = () => {
       life.signal.throwIfAborted();
+      binding?.assertCurrent();
       const owner = ports.readOwnerStamp();
       if (epoch !== next || (sources ? !sources.current() : owner.dataOwnerId !== null) || ports.isOwnerBoundaryPending() ||
           owner.dataOwnerId !== originalOwner.dataOwnerId || owner.ownerGeneration !== originalOwner.ownerGeneration ||
@@ -445,21 +1369,35 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     const deliveryLease = { assertCurrent: verify };
     let documentGeneration = 0;
     const im = sources && createOfficialAndTeammateRuntime(sources.im, verify);
-    let inputs = sources?.batch;
+    let inputs: Parameters<typeof batchOne>[0] | undefined = sources?.batch;
     let batch: ReturnType<typeof batchOne> | undefined;
+    const extraPorts: BatchTwoNative = {};
+    let second: ReturnType<typeof batchTwo> | undefined;
+    function mounted() {
+      if (!sources?.second) return;
+      return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration));
+    }
+    const third = sources?.third && batchThree(sources.third, ports, originalLease, roles, verify, life.signal, extraPorts);
+    third?.schedule();
     let supplied = false;
     function registerOwnerPorts(owner: Owner, lease: Lease, extra: NativeSources) {
       verify();
-      if (!inputs || supplied || batch || lease !== originalLease ||
+      if (!inputs || supplied || capturedOnce || batch || second || (extra.regional && sources?.im.teammateInputs) || lease !== originalLease ||
           owner.dataOwnerId !== originalOwner.dataOwnerId || owner.ownerGeneration !== originalOwner.ownerGeneration) retired();
+      extra.binding?.assertCurrent();
+      lease.assertCurrent();
       const { models, account } = inputs;
       const discovery = Object.fromEntries(Object.entries(extra.discovery ?? {}).filter(([, value]) => value !== undefined));
       inputs = {
         ...inputs, icons: inputs.icons ?? extra.icons,
+        iconBinding: inputs.icons ? undefined : extra.iconBinding,
         account: account && { ...account, commitSignedOut: account.commitSignedOut ?? extra.commitSignedOut },
         models: models && { ...models, discovery: { ...models.discovery, ...discovery },
           onClaudeModels: extra.onClaudeModels ?? models.onClaudeModels },
       };
+      Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, recordRecycle: extra.recordRecycle,
+        recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
+      binding = extra.binding;
       supplied = true;
     }
     let receipts: Promise<ReturnType<typeof accountOwner>> | undefined;
@@ -511,9 +1449,42 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     }));
     const terminate = createAgentTerminationExecutor<Request>({ profileDir: ports.profileDir,
       admission: ports.admission, captureDocument: req => scope(req)?.assertBeforeCommit ?? null });
+    function remoteScope(req: Request, origin: NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>): Wave4Scope | null {
+      const peer = origin.controllerDeviceId;
+      if (!sources?.second || !peer || origin.sharedTask || origin.channel !== historyChannel ||
+          !req.registerReplyCheck || !req.assertCallerAuthorized || !req.onReplyFinished || req.caller !== 'local') return null;
+      const ended = new AbortController();
+      const signal = AbortSignal.any([life.signal, req.signal, ended.signal]);
+      const authorize = () => {
+        signal.throwIfAborted();
+        verify();
+        req.assertCallerAuthorized!();
+        if (origin.controllerDeviceId !== peer || origin.sharedTask || origin.channel !== historyChannel ||
+            req.owner.dataOwnerId !== originalOwner.dataOwnerId || req.owner.ownerGeneration !== originalOwner.ownerGeneration) retired();
+      };
+      authorize();
+      const authority = sources.second.captureDeviceAuthority(peer, 'read', authorize);
+      if (!authority) return null;
+      const check = () => { authorize(); authority.assertDeliveryCurrent(); };
+      const generation = ports.profileHoldGeneration();
+      const write = () => {
+        check();
+        if (generation !== ports.profileHoldGeneration() || getDeviceLinkInvokeContext() !== origin) retired();
+        authority.check();
+        ports.assertWritable();
+        originalLease.assertCurrent();
+      };
+      req.onReplyFinished(() => ended.abort());
+      req.registerReplyCheck(() => { try { check(); return true; } catch { return false; } });
+      const registration = { document: peer, connection: Symbol(), owner: originalOwner, signal };
+      return { signal, registration, assertCurrent: check, assertBeforeCommit: write,
+        document: { owner: originalOwner, identity: origin, documentId: peer, generation, signal, assertCurrent: check } };
+    }
     function capture(req: Request) {
-      const grant = scope(req);
+      const origin = getDeviceLinkInvokeContext();
+      const grant = origin ? remoteScope(req, origin) : scope(req);
       if (!grant) return null;
+      capturedOnce = true;
       const run = async <T>(operation: () => T | Promise<T>, confirm = false) => {
         grant.assertBeforeCommit();
         const result = Promise.resolve().then(() => { grant.assertBeforeCommit(); return operation(); });
@@ -532,7 +1503,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         return deliver;
       };
       const worker = (name: 'archive' | 'acknowledgeDone', payload: unknown) => {
-        if (!sources) retired();
+        if (origin || !sources) retired();
         const orca = ports.orca(), maker = ports.maker();
         if (!orca || !maker || orca.workerRolesOwnerId !== originalOwner.dataOwnerId) retired();
         const deliver = serviceReceipt(() => ports.orca() === orca && ports.maker() === maker);
@@ -543,11 +1514,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           return result;
         });
       };
+      const local = () => { if (origin) retired(); return grant; };
       return {
         scope: grant,
-        rotate: () => run(() => sources ? sources.rotate({ signal: grant.signal, assertBeforeCommit: grant.assertBeforeCommit }) : retired()),
+        rotate: () => run(() => !origin && sources ? sources.rotate({ signal: grant.signal, assertBeforeCommit: grant.assertBeforeCommit }) : retired()),
         git: (channel: GitReviewSourceWrite, payload: unknown) => run(async () => {
-          if (!review || !worktree || !Object.hasOwn(review.handlers, channel)) retired();
+          if (origin || !review || !worktree || !Object.hasOwn(review.handlers, channel)) retired();
           const original = worktree.getWorktree(), maker = ports.maker();
           if (!maker || !original) retired();
           const deliver = serviceReceipt(() => ports.maker() === maker && worktree.getWorktree() === original);
@@ -555,14 +1527,14 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           deliver();
           return result;
         }),
-        terminate: (payload: unknown) => run(() => sources ? terminate(req, payload, grant.signal) : retired()),
+        terminate: (payload: unknown) => run(() => !origin && sources ? terminate(req, payload, grant.signal) : retired()),
         acknowledgeDone: (payload: unknown) => worker('acknowledgeDone', payload),
         archive: (payload: unknown) => worker('archive', payload),
-        official: () => im?.official(grant) ?? null,
-        teammate: () => im?.teammate(grant) ?? null,
+        official: () => im?.official(local()) ?? null,
+        teammate: () => extraPorts.regional ? mounted()?.teammateView(local()) ?? null : im?.teammate(local()) ?? null,
         captureMedia() {
           grant.assertCurrent();
-          if (!sources || !media) return null;
+          if (origin || !sources || !media) return null;
           media.enrollDocument(grant.document);
           return media.capture(req);
         },
@@ -581,6 +1553,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
               return account.invoke(name, [], req);
             });
           }
+          if (origin && (area !== 'records' || name !== historyChannel)) return null;
+          const operation = (!origin && third?.bind(area, name, req, grant)) || mounted()?.bind(area, name, req, grant, !!origin);
+          if (operation) return (payload: unknown) => run(() => operation(payload));
+          if (origin) return null;
           if (inputs) {
             batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
             const invoke = batch(area, name, req, grant);
@@ -597,22 +1573,23 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     }
     return { capture, registerOwnerPorts, async close() {
       life.abort();
-      const results = await Promise.allSettled([review?.drain(), im?.close(), ...calls]);
-      batch?.close();
-      (await receipts?.catch(() => undefined))?.close();
-      for (const result of results.slice(0, 2)) if (result.status === 'rejected') throw result.reason;
+      await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
+        try { batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
+      });
     } };
   }
   function retire() {
     ++next;
     anonymous = new WeakMap();
     roles = new WeakMap();
+    windows = new Map();
     const prior = active;
     active = undefined;
     if (prior) {
       const closing = prior.close();
       draining = closing;
-      void closing.then(() => { if (draining === closing) draining = undefined; }, () => {});
+      const clear = () => { if (draining === closing) draining = undefined; };
+      void closing.then(clear, clear);
     }
     return draining ?? Promise.resolve();
   }
@@ -634,13 +1611,20 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     registerOwnerPorts(owner: Owner, lease: Lease, extra: NativeSources) {
       if (!active) retired();
-      active.registerOwnerPorts(owner, lease, extra);
+      const registered = active;
+      registered.registerOwnerPorts(owner, lease, extra);
+      return () => active === registered ? retire() : draining ?? Promise.resolve();
     },
     registerSessionWindow(registration: DocumentRegistration, binding: WindowBinding) {
       const owner = ports.readOwnerStamp();
       if (!active || !owner.dataOwnerId || owner.dataOwnerId !== registration.owner.dataOwnerId ||
           owner.ownerGeneration !== registration.owner.ownerGeneration || !registration.connection ||
-          registration.signal.aborted || roles.has(registration)) retired();
+          registration.signal.aborted || roles.has(registration) || windows.has(registration.document)) retired();
+      const generation = windows;
+      generation.set(registration.document, registration);
+      registration.signal.addEventListener('abort', () => {
+        if (generation.get(registration.document) === registration) generation.delete(registration.document);
+      }, { once: true });
       roles.set(registration, Object.freeze({ ...binding }));
     },
     bindSignedOutRequest(req: Request, registration: DocumentRegistration) {

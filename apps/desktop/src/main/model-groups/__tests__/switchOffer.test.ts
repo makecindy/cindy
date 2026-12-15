@@ -241,6 +241,9 @@ describe('computeModelGroupSwitchOffer', () => {
   it('skips all models on an incompatible plugin engine for the group turn, without marking the account down', async () => {
     const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:p:h', model: 'one', agentDeviceId: 'mini' };
     const other = { ...current, model: 'two' };
+    const otherAccount = { ...current, providerId: 'acp-plugin:p:h~abcd1234', model: 'three' };
+    const hostRouted = { ...current, providerId: 'acp-plugin:p:h@custom', model: 'four' };
+    const differentPlugin = { ...current, providerId: 'acp-plugin:p2:other', model: 'five' };
     const remote = { ...current, agentDeviceId: 'other' };
     const recordUnavailable = vi.fn();
     const lookup = (
@@ -255,14 +258,15 @@ describe('computeModelGroupSwitchOffer', () => {
       current, visited: new Set(), recordUnavailable, accountUnavailable: false, turnPolicyUnsupported: true, coolingRoutes,
     });
     const builtIn = CANDIDATES[0];
-    const peers = [current, other, remote, builtIn];
+    const peers = [current, other, otherAccount, hostRouted, remote, builtIn];
     expect(await lookup(peers)).toMatchObject({ agentKind: 'codex' });
     expect(await lookup(peers, 'expiring')).toMatchObject({ agentKind: 'codex' });
     expect(await lookup(peers, 'expiring', [modelGroupCandidateKey(builtIn)])).toMatchObject({ agentDeviceId: 'other' });
-    const lowerTier = [current, other, remote, { ...builtIn, tier: 'fallback' as const }];
+    const lowerTier = [current, other, otherAccount, hostRouted, remote, { ...builtIn, tier: 'fallback' as const }];
     expect(await lookup(lowerTier, 'expiring')).toMatchObject({ agentDeviceId: 'other' });
-    expect(await lookup([current, other, remote])).toMatchObject({ agentDeviceId: 'other' });
-    expect(await lookup([current, other])).toBeNull();
+    expect(await lookup([current, other, otherAccount, hostRouted, remote])).toMatchObject({ agentDeviceId: 'other' });
+    expect(await lookup([current, other, otherAccount, hostRouted, differentPlugin])).toMatchObject({ providerId: 'acp-plugin:p2:other' });
+    expect(await lookup([current, other, otherAccount, hostRouted])).toBeNull();
     expect(recordUnavailable).not.toHaveBeenCalled();
   });
 
@@ -929,6 +933,65 @@ describe('model group session bindings', () => {
     expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
     expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(route));
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
+  });
+
+  it('reconciles a late bind against an active native account while letting pre-create binds replace stale pins', async () => {
+    const providerId = 'acp-plugin:test:engine';
+    const baseRoute = { agentKind: 'acp' as const, providerId, model: 'B', accountId: 'acct-b' };
+    const selection = { type: 'route' as const, id: 'pool-route' };
+    let target: {
+      status: 'active';
+      agentKind: 'acp';
+      providerId: string;
+      model: string;
+      sdkSessionId: string | null;
+    } | null = null;
+    const cancelDeferredRouteChoice = vi.fn(async () => true);
+    const pinLocalSource = vi.fn();
+    const readTaskAccount = vi.fn((_sid: string, _providerId: string, nativeSessionId?: string | null) => (
+      nativeSessionId === 'native-a' ? 'acct-a' : undefined
+    ));
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readTaskAccount,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => target,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+      pinLocalSource,
+      hasLiveSession: () => false,
+      rebuildForAccountChange: vi.fn(),
+    });
+
+    await handlers.bindSession({ sessionId: 'prebind-task', selection, route: baseRoute });
+    expect(readModelGroupSessionBinding('prebind-task')?.pickedKey).toBe(modelGroupCandidateKey(baseRoute));
+    expect(pinLocalSource).toHaveBeenLastCalledWith('prebind-task', {
+      providerId,
+      accountId: 'acct-b',
+      replace: true,
+    });
+
+    target = { status: 'active', agentKind: 'acp', providerId, model: 'B', sdkSessionId: null };
+    await handlers.bindSession({ sessionId: 'deferred-task', selection, route: baseRoute });
+    expect(readModelGroupSessionBinding('deferred-task')?.pickedKey).toBe(modelGroupCandidateKey(baseRoute));
+    expect(pinLocalSource).toHaveBeenLastCalledWith('deferred-task', {
+      providerId,
+      accountId: 'acct-b',
+    });
+
+    cancelDeferredRouteChoice.mockClear();
+    target = { status: 'active', agentKind: 'acp', providerId, model: 'B', sdkSessionId: 'native-a' };
+    await handlers.bindSession({ sessionId: 'legacy-remote-task', selection, route: baseRoute });
+    expect(readTaskAccount).toHaveBeenLastCalledWith('legacy-remote-task', providerId, 'native-a');
+    expect(readModelGroupSessionBinding('legacy-remote-task')?.pickedKey).toBe(
+      modelGroupCandidateKey({ ...baseRoute, accountId: 'acct-a' }),
+    );
+    expect(pinLocalSource).toHaveBeenLastCalledWith('legacy-remote-task', {
+      providerId,
+      accountId: 'acct-a',
+    });
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
   });
 
   it.each(['match', 'other-device', 'other-model', 'deferred-route', 'unmarked'])(
