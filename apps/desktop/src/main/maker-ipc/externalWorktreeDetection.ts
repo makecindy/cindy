@@ -141,7 +141,6 @@ export async function resolveLinkedGitWorktreeRoot(
         return { status: 'unavailable' };
       }
       let ancestorDepth = 0;
-      let incomplete = false;
       while (true) {
         if (Date.now() >= deadline) return { status: 'unavailable' };
         const dotGit = path.join(dir, '.git');
@@ -149,16 +148,16 @@ export async function resolveLinkedGitWorktreeRoot(
         try {
           entry = await fsp.lstat(dotGit);
         } catch (error) {
-          if (!isMissingFsError(error)) incomplete = true;
+          if (!isMissingFsError(error)) return { status: 'unavailable' };
         }
         if (entry) {
           if (!entry.isDirectory()) {
             if (!entry.isFile()) {
-              incomplete = true;
+              return { status: 'unavailable' };
             } else {
               const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
               if (content.status !== 'ok') {
-                incomplete = true;
+                return { status: 'unavailable' };
               } else {
                 const match = LINKED_WORKTREE_GITDIR_RE.exec(content.text);
                 if (match?.[1]) {
@@ -178,7 +177,7 @@ export async function resolveLinkedGitWorktreeRoot(
           }
         }
         const parent = path.dirname(dir);
-        if (parent === dir) return incomplete ? { status: 'unavailable' } : { status: 'ordinary' };
+        if (parent === dir) return { status: 'ordinary' };
         dir = parent;
         ancestorDepth += 1;
       }
