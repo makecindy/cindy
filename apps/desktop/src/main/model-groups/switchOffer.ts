@@ -19,7 +19,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
 import type { ModelGroupCandidateFacts } from './pick.js';
-import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
@@ -73,9 +73,7 @@ function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
-export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
-  return source !== 'review';
-}
+export { isModelGroupRecoverySource } from './recoveryPick.js';
 
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;

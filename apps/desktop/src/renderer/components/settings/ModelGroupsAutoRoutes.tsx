@@ -1033,7 +1033,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
-                const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
+                const offHint = modelGroupUsesAlignment(route.strategy)
                   ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
                   : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceQuotaStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))

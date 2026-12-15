@@ -86,7 +86,10 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
   const pending = details?.pending ?? [];
   const moveCount = plan?.moves.length ?? 0;
   const hasPending = pending.length > 0;
-  const entry = moveCount > 0 ? t(`${key}.entry`, { count: moveCount }) : t(`${key}.pendingEntry`, { count: pending.length });
+  const blocked = !!plan?.blocked.length;
+  const blockedReason = plan?.blocked.map(reason => t(`${key}.stay.${reason}`)).join(t('commonUi.listSeparator'));
+  const entry = moveCount > 0 ? t(`${key}.entry`, { count: moveCount })
+    : hasPending ? t(`${key}.pendingEntry`, { count: pending.length }) : t(`${key}.activityTitle`);
   const selectActivityWindow = (value: ModelGroupAlignmentActivityWindow) => {
     if (value === activityWindow || inMutation.current) return;
     epoch.current++;
@@ -126,7 +129,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
       if (isDataOwnerGenerationCurrent(owner)) void refresh();
     }
   };
-  const showEntry = !!details && (moveCount > 0 || hasPending);
+  const showEntry = !!details && (moveCount > 0 || hasPending || blocked);
   const otherComputers = details?.otherComputers
     ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView, phase: 'proposed' | 'pending' | 'unchanged') => {
@@ -149,8 +152,8 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
           aria-label={t(`${key}.activityWindow`)} data-settings-search-action="Updates the activity range used to preview task moves"
           options={activityWindows.map(value => ({ value, label: t(`${key}.activityDays`, { count: Number(value) }) }))} />
       </div>
-      {showEntry && <Button ref={returnFocus} type="button" variant="secondary" size="sm" title={entry}
-        aria-haspopup="dialog" data-model-group-alignment-entry={moveCount ? 'proposed' : 'pending'}
+      {showEntry && <Button ref={returnFocus} type="button" variant="secondary" size="sm" title={blockedReason ? `${entry} · ${blockedReason}` : entry}
+        aria-haspopup="dialog" data-model-group-alignment-entry={moveCount ? 'proposed' : hasPending ? 'pending' : 'blocked'}
         data-settings-search-action="Opens a preview of task distribution; changes no setting"
         className="min-w-0 max-w-full px-3 text-12 tabular-nums"
         onClick={() => { setError(false); setOpen(true); void refresh(); }}>
@@ -178,6 +181,9 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
             </div>
           </div>)}
         </div>
+        {blocked && <p className="px-3 text-12 text-[var(--text-secondary)]">
+          {blockedReason}
+        </p>}
         {moveCount > 0 && <section>
           <h3 className="mb-1 px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.moveList`)}</h3>
           {details.proposed.map(task => renderTask(task, 'proposed'))}

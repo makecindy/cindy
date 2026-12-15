@@ -29,8 +29,8 @@ export default {
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
-    'alignment-all-closed': { about: 'No move entry when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
-    'alignment-running': { about: 'No move entry when all tasks are running', data: { mode: 'alignment', alignmentState: 'running' } },
+    'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
+    'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
@@ -44,9 +44,17 @@ export default {
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
       const count = ui.case === 'alignment-retiring' ? 2 : 3;
-      if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
+      if (['alignment-blocked', 'alignment-all-closed'].includes(ui.case)) {
         await page.waitForFunction(() => window.alignmentFixtureReady);
-        assert.equal(await entry.count(), 0);
+        await entry.waitFor();
+        assert.equal(await entry.getAttribute('data-model-group-alignment-entry'), 'blocked');
+        await ui.capture('blocked-entry');
+        await entry.click();
+        const dialog = page.getByRole('dialog');
+        const reason = ui.case === 'alignment-all-closed' ? 'unavailable' : 'context';
+        await dialog.getByText(await ui.t(`modelGroups.alignment.stay.${reason}`), { exact: true }).waitFor();
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).count(), 0);
+        await ui.capture('blocked-dialog');
         return;
       }
       if (ui.case === 'alignment-activity-window') {
@@ -103,7 +111,7 @@ export default {
       }
       await entry.waitFor();
       assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count }));
-      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      if (ui.case === 'alignment-preview' || ui.case === 'alignment-running') await ui.capture('entry');
       await entry.click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
@@ -113,6 +121,12 @@ export default {
       assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
       assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (ui.case === 'alignment-running') {
+        assert.equal(await planned.filter({ hasText: '演示电脑' }).count(), 1);
+        assert.equal(await planned.filter({ hasText: 'Alex' }).count(), 2);
+        await ui.capture('remote-and-shared-destinations');
+        return;
+      }
       if (ui.case === 'alignment-pending') {
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
         const pending = page.locator('[data-model-group-alignment-entry="pending"]');

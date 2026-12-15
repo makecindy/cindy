@@ -32,9 +32,8 @@ import {
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
-import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
-import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
@@ -215,7 +214,8 @@ export async function evaluateModelGroupBeforeSend(
 
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
-  const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
+  const alignmentRoute = !sshHostId && !current.readOnlyLocal && !selection.deviceId && modelGroupUsesAlignment(route.strategy);
+  const continuingSourceKey = hasRunNativeThread || (alignmentRoute && currentLocation) ? currentKey : undefined;
   const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
   const boundCandidate = bindingActive && !currentLocation && !sshHostId && route.candidates.find((candidate) =>
     !candidate.accountId && modelGroupCandidateKey(candidate) === currentKey && candidateReservePercent(route, candidate) > 0);
@@ -387,12 +387,11 @@ export async function evaluateModelGroupBeforeSend(
     const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
     const candidate = route.candidates[index];
     const fact = facts[index];
-    if (candidate && !modelGroupAlignmentExpired(alignment, now) && (route.strategy === 'rotate' || route.strategy === 'weighted')
+    if (candidate && !modelGroupAlignmentExpired(alignment, now)
       && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
-      && !currentLocation && !sshHostId && !current.readOnlyLocal
-      && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
+      && alignmentRoute && isSameEngine(candidate, current)
       && modelGroupCandidateHasQuota(candidate, fact, now, route)
-      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
+      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, !!candidate.agentDeviceId || candidate.agentKind === 'acp')
       && (!turn.hasImages || fact.acceptsImage === true)) {
       const planned = switchTo('alignment', { ...fullPick, index }, {
         fromSource: currentTrace?.sourceName ?? current.providerId,
@@ -409,18 +408,17 @@ export async function evaluateModelGroupBeforeSend(
     ? isAutoModelGroupId(target.route.parent?.id ?? '') && target.route.candidates[currentIdx]?.off === true
     : !!boundRoute && isAutoModelGroupId(boundRoute.parent?.id ?? '')
       && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
-  const localAlignmentRoute = !currentLocation && !sshHostId && !current.readOnlyLocal && modelGroupUsesAlignment(route.strategy);
-  const closedLocalSource = localAlignmentRoute && currentCandidate?.off === true;
+  const closedSource = alignmentRoute && currentCandidate?.off === true;
   const mergedRow = currentCandidate?.via?.key;
-  const isEnabledLocalPeer = (candidate: ModelGroupCandidate) => !!mergedRow
-    && candidate.via?.key === mergedRow && !candidate.off && !candidate.agentDeviceId;
-  const closedMemberWithPeers = closedLocalSource && route.candidates.some(isEnabledLocalPeer);
-  if (closedLocalSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !nativeAccountMismatch && !(turn.hasImages && currentFact?.acceptsImage === false)
+  const isEnabledPeer = (candidate: ModelGroupCandidate) => !!mergedRow
+    && candidate.via?.key === mergedRow && !candidate.off;
+  const closedMemberWithPeers = closedSource && route.candidates.some(isEnabledPeer);
+  if (closedSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !nativeAccountMismatch && !(turn.hasImages && currentFact?.acceptsImage === false)
     && currentFact && (modelGroupCandidateHasQuota({ ...currentCandidate, off: false }, currentFact, now)
       || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
     return { action: 'keep', reason: 'current-optimal' };
   }
-  if (!nativeAccountMismatch && (disabledInAutoRoute || (closedLocalSource && autoSwitchOn))) {
+  if (!nativeAccountMismatch && (disabledInAutoRoute || (closedSource && autoSwitchOn))) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const key = modelGroupCandidateKey(route.candidates[idx]);
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
@@ -438,9 +436,9 @@ export async function evaluateModelGroupBeforeSend(
     const preferFitting = route.strategy === 'expiring' && contextTokens > 0
       && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && (!needsImage || fact.acceptsImage) && fitsContext(idx));
     const preferMergedPeer = closedMemberWithPeers && eligibleFacts.some((fact, idx) =>
-      isEnabledLocalPeer(route.candidates[idx]) && isUsable(fact, idx) && (!needsImage || fact.acceptsImage));
+      isEnabledPeer(route.candidates[idx]) && isUsable(fact, idx) && (!needsImage || fact.acceptsImage));
     const compatibleFacts = eligibleFacts.map((fact, idx) =>
-      (preferFitting && !fitsContext(idx)) || (preferMergedPeer && !isEnabledLocalPeer(route.candidates[idx]))
+      (preferFitting && !fitsContext(idx)) || (preferMergedPeer && !isEnabledPeer(route.candidates[idx]))
         ? { ...fact, available: false } : fact);
     const pickInput: ModelGroupStatefulPickInput = {
       selection,

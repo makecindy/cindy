@@ -847,9 +847,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   const label = candidateLabel(candidate);
                   const key = modelGroupCandidateKey(candidate);
                   const merged = mergedOf(candidate);
-                  const localSource = merged
-                    ? merged.owner && merged.child?.candidates.length && merged.child.candidates.every(member => !member.agentDeviceId)
-                    : !candidate.agentDeviceId;
                   const displayMember = merged?.child?.candidates.find((item) => !item.off)
                     ?? merged?.child?.candidates[0]
                     ?? candidate;
@@ -963,7 +960,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           <span className="flex shrink-0 items-center gap-1">
                             <RowIconButton label={t('modelGroups.settings.remove')}
                               onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                            <Tip text={localSource ? alignmentHint : null}>
+                            <Tip text={!merged || merged.owner ? alignmentHint : null}>
                               <span className="inline-flex">
                                 <Switch
                                   data-setting-id={modelGroupsSettings.routes.id}

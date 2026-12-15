@@ -794,6 +794,20 @@ describe('createModelGroupResolver with sources on other computers', () => {
   };
   const selection = { type: 'route', id: 'r1' } as const;
 
+  it.each(['dev-2', 'share:fixture'])('reads closed remote source %s only for a continuing task', async agentDeviceId => {
+    const remote = { ...REMOTE, agentDeviceId, off: true };
+    const route = groups('weighted', [remote]).routes[0];
+    const remoteViews = vi.fn(async () => ({ views: [{ ...view('a', 'Remote'), remoteInvocationEnabled: true }], stale: false }));
+    const { resolver } = make({ routes: [route] }, {
+      locations: async () => ({ locations: [{ agentDeviceId }] }), remoteViews,
+    });
+    expect(await resolver.candidateFacts(route)).toEqual([expect.objectContaining({ available: false })]);
+    expect(remoteViews).not.toHaveBeenCalled();
+    expect(await resolver.candidateFacts(route, undefined, { continuingSourceKey: modelGroupCandidateKey(remote) }))
+      .toEqual([expect.objectContaining({ available: true })]);
+    expect(remoteViews).toHaveBeenCalledWith(agentDeviceId);
+  });
+
   it.each([
     { usedPercent: 100, outcome: 'unavailable', state: 'skipped', why: 'limited' },
     { usedPercent: 42, outcome: 'routed', state: 'picked', why: 'only' },
