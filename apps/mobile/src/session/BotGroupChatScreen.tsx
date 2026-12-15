@@ -107,6 +107,14 @@ import { markRemoteResourceRead, peekRemoteResourceReadAt, readRemoteResourceRea
 import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  consumeBotGroupRejectedDraft,
+  markBotGroupRejectedDraftNotified,
+  updateBotGroupRejectedDraft,
+  useBotGroupRejectedDrafts,
+} from './botGroupRejectedDrafts';
+import { rejectedDraftFileUri } from './durableOutboxFiles';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
@@ -130,7 +138,12 @@ import { SessionHeaderNativeBlur } from './SessionHeaderNativeControls';
 import { CompanionEntering } from './CompanionEntering';
 import { BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
-import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
+import {
+  BotGroupComposer,
+  type BotGroupComposerHandle,
+  type BotGroupRestoredDraftSnapshot,
+  type BotGroupSendInput,
+} from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
@@ -305,6 +318,22 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [focused, catchupScope]);
 
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
+  const replyToRef = useRef(replyTo);
+  replyToRef.current = replyTo;
+  const [composerEmpty, setComposerEmpty] = useState(true);
+  const authOwner = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner);
+  const rejectedDraftAccountId = !deviceId && chat.server ? authOwner.accountKey : '';
+  const rejectedDraftScopeKey = `${rejectedDraftAccountId}\0${groupId}\0${threadRootId ?? ''}`;
+  const rejectedDrafts = useBotGroupRejectedDrafts(rejectedDraftAccountId, groupId, threadRootId);
+  const activeRestoredDraftRef = useRef<{
+    scopeKey: string;
+    viewportOwner: string;
+    accountId: string;
+    roomId: string;
+    threadRootId?: string;
+    clientId: string;
+    sawNonEmpty: boolean;
+  } | null>(null);
   const [imageShareBusy, setImageShareBusy] = useState(false);
   const [olderError, setOlderError] = useState(false);
   const autoPaging = useRef(false);
@@ -1263,7 +1292,187 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   });
   const threadRootMessage = threadRootId ? group?.messages.find(message => message.id === threadRootId) : undefined;
   const rootDeleted = Boolean(threadRootMessage?.deleted);
-  const rootLocked = Boolean(threadRootMessage && !threadRootMessage.deleted && threadRootMessage.locked);
+  const rootLocked = Boolean(
+    (threadRootMessage && !threadRootMessage.deleted && threadRootMessage.locked)
+    || (threadRootId && !rootDeleted && chat.pendingTopicLock),
+  );
+  const groupExecutionAvailable = Boolean(group && group.supportsGroupExecution !== false);
+  const postingRestricted = !threadRootId && topicMode && !canPostTopic;
+  const composerEditable = Boolean(
+    group
+    && !postingRestricted
+    && !rootLocked
+    && groupExecutionAvailable
+    && (chat.online || !!chat.canQueue)
+    && !group.archived
+    && !group.dissolvedAt
+    && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted)),
+  );
+  const composerMounted = Boolean(chat.state.kind === 'ready' && group && groupExecutionAvailable && !(threadRootId && rootDeleted));
+  const composerAccessible = composerMounted && composerEditable && !imageSelectionActive;
+
+  useEffect(() => {
+    const activeRestored = activeRestoredDraftRef.current;
+    if (
+      activeRestored
+      && (
+        activeRestored.scopeKey !== rejectedDraftScopeKey
+        || activeRestored.viewportOwner !== viewportOwner
+        || !composerMounted
+      )
+    ) {
+      activeRestoredDraftRef.current = null;
+    } else if (activeRestored) {
+      if (!rejectedDrafts.some((entry) => entry.clientId === activeRestored.clientId)) {
+        activeRestoredDraftRef.current = null;
+      } else if (!composerEmpty || replyTo !== null) {
+        activeRestored.sawNonEmpty = true;
+      } else if (activeRestored.sawNonEmpty) {
+        activeRestoredDraftRef.current = null;
+        void consumeBotGroupRejectedDraft(
+          activeRestored.accountId,
+          activeRestored.roomId,
+          activeRestored.threadRootId,
+          activeRestored.clientId,
+        );
+        return;
+      }
+    }
+
+    const trackedRestored = activeRestoredDraftRef.current;
+    if (trackedRestored && trackedRestored.sawNonEmpty && (!composerEmpty || replyTo !== null)) {
+      const currentEntry = rejectedDrafts.find((entry) => entry.clientId === trackedRestored.clientId);
+      const nextQuote = replyTo ?? undefined;
+      if (currentEntry && JSON.stringify(currentEntry.quote ?? null) !== JSON.stringify(nextQuote ?? null)) {
+        void updateBotGroupRejectedDraft(
+          trackedRestored.accountId,
+          trackedRestored.roomId,
+          trackedRestored.threadRootId,
+          trackedRestored.clientId,
+          (entry) => ({
+            ...entry,
+            ...(nextQuote ? { quote: nextQuote } : { quote: undefined }),
+          }),
+        );
+      }
+    }
+
+    const rejectedDraft = rejectedDrafts[0] ?? null;
+    if (!focused || !foreground || timelineCovered || !rejectedDraft) return;
+    const alertKeyFor = (entry: (typeof rejectedDrafts)[number]) => (
+      entry.reason === 'TOPIC_LOCKED'
+        ? 'groupChat.errors.topicLocked'
+        : 'groupChat.errors.slowmodeLimited'
+    );
+    const notifyDraftsOnce = (entries: readonly (typeof rejectedDrafts)[number][]) => {
+      let alerted = false;
+      for (const entry of entries) {
+        if (entry.notified) continue;
+        void markBotGroupRejectedDraftNotified(
+          entry.accountId,
+          entry.roomId,
+          entry.threadRootId,
+          entry.clientId,
+        );
+        if (!alerted) {
+          alerted = true;
+          presentNativeInformationalAlert(t(alertKeyFor(entry)));
+        }
+      }
+    };
+    if (activeRestoredDraftRef.current?.clientId === rejectedDraft.clientId) {
+      notifyDraftsOnce(rejectedDrafts);
+      return;
+    }
+    const topicLockVerified = rejectedDraft.reason !== 'TOPIC_LOCKED' || chat.verified !== false;
+    if (!composerAccessible || !topicLockVerified || !composerRef.current) {
+      notifyDraftsOnce([rejectedDraft]);
+      return;
+    }
+    if (!composerEmpty || replyToRef.current !== null) {
+      notifyDraftsOnce([rejectedDraft]);
+      return;
+    }
+    const restored = composerRef.current.restoreDraft(rejectedDraft);
+    if (!restored) {
+      notifyDraftsOnce([rejectedDraft]);
+      return;
+    }
+    activeRestoredDraftRef.current = {
+      scopeKey: rejectedDraftScopeKey,
+      viewportOwner,
+      accountId: rejectedDraft.accountId,
+      roomId: rejectedDraft.roomId,
+      threadRootId: rejectedDraft.threadRootId,
+      clientId: rejectedDraft.clientId,
+      sawNonEmpty: false,
+    };
+    if (rejectedDraft.quote) {
+      replyToRef.current = rejectedDraft.quote;
+      setReplyTo(rejectedDraft.quote);
+    }
+    notifyDraftsOnce([rejectedDraft]);
+  }, [
+    focused,
+    foreground,
+    timelineCovered,
+    rejectedDrafts,
+    rejectedDraftScopeKey,
+    viewportOwner,
+    composerMounted,
+    composerAccessible,
+    chat.verified,
+    composerEmpty,
+    replyTo,
+    t,
+  ]);
+
+  const handleRestoredDraftChange = useCallback((clientId: string, snapshot: BotGroupRestoredDraftSnapshot) => {
+    const activeRestored = activeRestoredDraftRef.current;
+    if (!activeRestored || activeRestored.clientId !== clientId || activeRestored.scopeKey !== rejectedDraftScopeKey) {
+      return;
+    }
+    const keptAttachmentIds = new Set(snapshot.attachments.map((item) => item.id));
+    const keptPendingUris = new Set(snapshot.pendingPreviewUris);
+    void updateBotGroupRejectedDraft(
+      activeRestored.accountId,
+      activeRestored.roomId,
+      activeRestored.threadRootId,
+      activeRestored.clientId,
+      (entry) => {
+        const nextAttachmentSlots = entry.attachmentSlots
+          ? Object.fromEntries(Object.entries(entry.attachmentSlots).filter(([id]) => keptAttachmentIds.has(id)))
+          : undefined;
+        const nextPreviewFileKeys = entry.previewFileKeys
+          ? Object.fromEntries(Object.entries(entry.previewFileKeys).filter(([id]) => keptAttachmentIds.has(id)))
+          : undefined;
+        const nextPendingFiles = entry.pendingFiles?.filter((file) => {
+          let uri = file.uri;
+          if (file.fileKey) {
+            try {
+              uri = rejectedDraftFileUri(entry.accountId, entry.clientId, file.fileKey);
+            } catch {
+              uri = file.uri;
+            }
+          }
+          return Boolean(uri && keptPendingUris.has(uri));
+        });
+        return {
+          ...entry,
+          text: snapshot.text,
+          title: snapshot.title,
+          tracked: snapshot.tracked,
+          alsoSendToMain: snapshot.alsoSendToMain,
+          topicComposerOpen: snapshot.topicComposerOpen,
+          attachments: [...snapshot.attachments],
+          attachmentSlots: nextAttachmentSlots && Object.keys(nextAttachmentSlots).length > 0 ? nextAttachmentSlots : undefined,
+          previews: snapshot.previews,
+          previewFileKeys: nextPreviewFileKeys && Object.keys(nextPreviewFileKeys).length > 0 ? nextPreviewFileKeys : undefined,
+          pendingFiles: nextPendingFiles && nextPendingFiles.length > 0 ? nextPendingFiles : undefined,
+        };
+      },
+    );
+  }, [rejectedDraftScopeKey]);
 
   const composerSlowmodeScope: BotGroupSlowmodeScope = !threadRootId && topicMode ? 'topic_post' : 'message';
   const composerSlowmodeSeconds = group ? activeBotGroupSlowmodeSeconds({
@@ -1332,18 +1541,29 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(!threadRootId && input.title ? { title: input.title } : {}),
         mentions: input.mentions,
         clientId: input.clientId,
-        ...(quote ? { quote: threadRootId && chat.server ? quote : { messageId: quote.messageId } } : {}),
+        ...(quote ? { quote: chat.server ? quote : { messageId: quote.messageId } } : {}),
         ...(threadRootId && !topicMode && input.alsoSendToMain ? { alsoSendToMain: true } : {}),
         ...(input.division ? { division: true } : {}),
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
         ...(input.pendingUploads?.length ? { pendingUploads: input.pendingUploads } : {}),
         ...(input.attachmentOrder ? { attachmentOrder: input.attachmentOrder } : {}),
         ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
+        ...(chat.server && input.draft ? { draft: input.draft } : {}),
       });
       if (separate) showLatestWindow();
       else if (candidateStart !== null) {
         stayAtLatestScopeRef.current = readingVisitScope;
         reading.showLatest();
+      }
+      const activeRestored = activeRestoredDraftRef.current;
+      if (activeRestored && activeRestored.scopeKey === rejectedDraftScopeKey) {
+        activeRestoredDraftRef.current = null;
+        void consumeBotGroupRejectedDraft(
+          activeRestored.accountId,
+          activeRestored.roomId,
+          activeRestored.threadRootId,
+          activeRestored.clientId,
+        );
       }
       if (quote) setReplyTo(current => current === quote ? null : current);
     } catch (error) {
@@ -1659,10 +1879,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       </MainWindowEmptyState>
     </View>;
   } else {
-    const groupExecutionAvailable = group.supportsGroupExecution !== false;
-    const postingRestricted = !threadRootId && topicMode && !canPostTopic;
-    const composerEditable = !postingRestricted && !rootLocked && groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
-      && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
     const onMentionMember = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionMember : undefined;
     const readingTimelineScroll: GroupTimelineScrollConfig = {
       entryMessageId: visit.entryMessageId, openAtEnd: false, entryTopInset: floatingHeader ? headerHeight : 0,
@@ -1925,7 +2141,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         {row.chat!.shareToMain!.state === 'unavailable' || row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.dismiss'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'dismiss-share').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
       </View>)}
       </ScrollView> : null}
-      {!imageSelectionActive && replyTo ? <View style={styles.replyDraft}>
+      {!imageSelectionActive && !(threadRootId && rootLocked) && replyTo ? <View style={styles.replyDraft}>
         <View style={styles.replyDraftBody}><BotGroupQuote surface="inline" display={resolveBotGroupQuote(replyTo, group.messages.map(mobileGroupQuoteSource), threadRootId)} onPress={() => locateMessage(replyTo.messageId)} /></View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('message.quote.remove')}
           onPress={() => updateDraftQuote(null)} style={styles.replyDraftClose} testID="botGroup.cancelReply">
@@ -1938,37 +2154,49 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         members={group.members} identityFor={identityFor} resolveMedia={chat.media} onBusyChange={setImageShareBusy} />
       {groupExecutionAvailable && !imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
       {groupExecutionAvailable ? (threadRootId && rootDeleted ? <Text style={styles.offline} testID="botGroup.topicRootDeleted">{t('groupChat.thread.rootDeletedReadOnly')}</Text>
-        : threadRootId && rootLocked ? <View style={styles.lockedBar} testID="botGroup.topicRootLocked">
-          <View style={styles.lockedBarLead}>
-            <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-            <Text style={styles.lockedBarText}>{t('groupChat.errors.topicLocked')}</Text>
-          </View>
-          {threadRootMessage?.canLock && !group.archived && !group.dissolvedAt ? (
-            <MainWindowActionButton
-              density="compact"
-              action={{
-                label: t('groupChat.thread.unlockTopic'),
-                disabled: !chat.online,
-                onPress: () => toggleLockTopic(threadRootMessage),
-                testID: 'botGroup.topicRootLocked.unlock',
-              }}
-            />
-          ) : null}
-        </View>
-        : <View style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
-        <BotGroupComposer ref={composerRef} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
-        postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
-        slowmodeSeconds={composerSlowmodeSeconds}
-        slowmodeScope={composerSlowmodeScope}
-        slowmodeSelfLastSentAt={composerSlowmodeSelfLastSentAt}
-        quoteMessageId={replyTo?.messageId}
-        incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
-        placeholder={threadRootId ? t('groupChat.thread.placeholder') : topicMode ? t('groupChat.composer.topicPlaceholder') : undefined}
-        stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
-        canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
-          : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
-        attachmentsSupported={group.supportsAttachments === true} supportsOutboxUploadHandoff={chat.server === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
-      </View>) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
+        : (() => {
+          const composerHidden = Boolean(selectedImages || (threadRootId && rootLocked));
+          return <>
+            {!imageSelectionActive && threadRootId && rootLocked ? <View style={styles.lockedBar} testID="botGroup.topicRootLocked">
+              <View style={styles.lockedBarLead}>
+                <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+                <Text style={styles.lockedBarText}>{t('groupChat.errors.topicLocked')}</Text>
+              </View>
+              {threadRootMessage?.canLock && threadRootMessage.locked && !group.archived && !group.dissolvedAt ? (
+                <MainWindowActionButton
+                  density="compact"
+                  action={{
+                    label: t('groupChat.thread.unlockTopic'),
+                    disabled: !chat.online,
+                    onPress: () => toggleLockTopic(threadRootMessage),
+                    testID: 'botGroup.topicRootLocked.unlock',
+                  }}
+                />
+              ) : null}
+            </View> : null}
+            <View
+              style={composerHidden ? styles.hiddenComposer : styles.composerContainer}
+              pointerEvents={composerHidden ? 'none' : 'auto'}
+              accessibilityElementsHidden={composerHidden}
+              importantForAccessibility={composerHidden ? 'no-hide-descendants' : 'auto'}
+              testID="botGroup.composerContainer"
+            >
+              <BotGroupComposer ref={composerRef} groupId={group.id} onDraftEditing={pauseMentionReading} onDraftEmptyChange={setComposerEmpty} onRestoredDraftChange={handleRestoredDraftChange} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable} hidden={composerHidden}
+                postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
+                slowmodeSeconds={composerSlowmodeSeconds}
+                slowmodeScope={composerSlowmodeScope}
+                slowmodeSelfLastSentAt={composerSlowmodeSelfLastSentAt}
+                slowmodeVerifiedEpoch={chat.server ? (chat.verifiedEpoch ?? 0) : undefined}
+                quoteMessageId={replyTo?.messageId}
+                incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
+                placeholder={threadRootId ? t('groupChat.thread.placeholder') : topicMode ? t('groupChat.composer.topicPlaceholder') : undefined}
+                stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
+                canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
+                  : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
+                attachmentsSupported={group.supportsAttachments === true} supportsOutboxUploadHandoff={chat.server === true} uploadAttachment={chat.uploadAttachment} resolveServerMedia={chat.media} onSend={send} onStop={stop} />
+            </View>
+          </>;
+        })()) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
       {Platform.OS === 'ios' ? <DockKeyboardBottomSpacer restingBottom={insets.bottom}
         keyboardGap={0} /> : null}
     </KeyboardAvoidingView>;

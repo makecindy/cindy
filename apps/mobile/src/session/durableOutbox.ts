@@ -262,6 +262,13 @@ export function captureOutboxTimelineAnchor(input: {
   };
 }
 
+export interface DurableChatDraftMetadata {
+  text?: string;
+  tracked?: import('@cindy/maker-shared/botGroupMentions').BotGroupTrackedMention[];
+  topicComposerOpen?: boolean;
+  previews?: Record<string, string>;
+}
+
 export interface DurableOutboxRecord {
   version: 1;
   accountId: string;
@@ -278,6 +285,7 @@ export interface DurableOutboxRecord {
       error?: 'THREAD_SHARE_FAILED' | 'SHARE_UNAVAILABLE';
     };
     quote?: import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView;
+    draft?: DurableChatDraftMetadata;
     after: number;
     afterServerSequence?: string;
   };
@@ -449,15 +457,22 @@ function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): n
 }
 
 export const DURABLE_OUTBOX_PREFIX = "cindy.mobile.outbox.v1.";
+export const BOT_GROUP_REJECTED_DRAFTS_PREFIX = "cindy.mobile.botGroupRejectedDrafts.v1.";
 const PREFIX = DURABLE_OUTBOX_PREFIX;
 const EMPTY: readonly DurableOutboxRecord[] = Object.freeze([]);
+export function durableOutboxRecordKey(
+  accountId: string,
+  deviceId: string,
+  sessionId: string,
+  clientId: string,
+): string {
+  return PREFIX + [accountId, deviceId, sessionId, clientId].map(encodeURIComponent).join("/");
+}
+
 const keyFor = (
   r: Pick<DurableOutboxRecord, "accountId" | "deviceId" | "item" | "storageSessionId">,
 ) =>
-  PREFIX +
-  [r.accountId, r.deviceId, r.storageSessionId ?? r.item.sessionId, r.item.clientId]
-    .map(encodeURIComponent)
-    .join("/");
+  durableOutboxRecordKey(r.accountId, r.deviceId, r.storageSessionId ?? r.item.sessionId, r.item.clientId);
 
 export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   record: DurableOutboxRecord, guard: () => void,
@@ -683,6 +698,7 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
     || (share.body && (!chat.messageId || share.body.threadRootId || share.body.operationId !== `thread-share:${chat.messageId}`
       || !Array.isArray(share.body.content) || !Array.isArray(share.body.mentions))))) return false;
   if (chat?.afterServerSequence !== undefined && !/^[1-9][0-9]{0,18}$/.test(chat.afterServerSequence)) return false;
+  if (chat?.draft !== undefined && (!chat.draft || typeof chat.draft !== 'object' || Array.isArray(chat.draft))) return false;
   return !!chat && row.deviceId === '' && typeof chat.roomId === 'string' && !!chat.roomId
     && row.item?.sessionId === chat.roomId && chat.input?.clientId === row.item.clientId
     && typeof chat.input.text === 'string' && typeof chat.input.mentions?.all === 'boolean'

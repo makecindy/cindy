@@ -106,6 +106,10 @@ export function useChatOutboxDelivery(accountId: string) {
         current: live, canRun: canDeliver, signal: controller.signal,
         upload: (roomId, upload, fileUri, signal, options) => api.upload(roomId, upload, fileUri, signal, options),
         onPosted: api.notifyPosted,
+        onWithdrawn: (roomId, row, code) => {
+          api.client.invalidateHistory(roomId, true);
+          api.notifyWithdrawn(roomId, row.chat?.input.threadRootId, code);
+        },
         rateLimitRemainingMs: api.rateLimitRemainingMs,
         respectBackoff: true,
         onRetryScheduled: scheduleRetry,

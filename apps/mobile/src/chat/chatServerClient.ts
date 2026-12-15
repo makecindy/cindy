@@ -922,12 +922,17 @@ export function chatRetryWaitMs(retryAt: number | undefined, now = Date.now()): 
   if (retryAt === undefined || !Number.isFinite(retryAt)) return 0;
   return Math.min(CHAT_MAX_RETRY_WAIT_MS, Math.max(0, retryAt - now));
 }
+const RATE_LIMIT_SPECIFIC_CODE = /^[A-Z][A-Z0-9_]{2,64}$/;
+const RATE_LIMIT_GENERIC_CODE = /^(?:HTTP_\d+|INVALID_PARAMS|INTERNAL)$/;
 export function chatRateLimitDeadline(error: unknown, fallbackMs = CHAT_RATE_LIMIT_FALLBACK_MS): number | undefined {
   if (!error || typeof error !== 'object') return undefined;
   const status = 'status' in error ? (error as { status?: unknown }).status : undefined;
   const code = 'code' in error ? (error as { code?: unknown }).code : undefined;
   const message = error instanceof Error ? error.message : undefined;
-  if (code === 'SLOWMODE_LIMITED' || message === 'SLOWMODE_LIMITED') return undefined;
+  const hasSpecificCode = typeof code === 'string'
+    && RATE_LIMIT_SPECIFIC_CODE.test(code)
+    && !RATE_LIMIT_GENERIC_CODE.test(code);
+  if (code === 'SLOWMODE_LIMITED' || (!hasSpecificCode && typeof message === 'string' && /\bSLOWMODE_LIMITED\b/.test(message))) return undefined;
   if (status !== 429 && code !== 'RATE_LIMITED') return undefined;
   const now = Date.now();
   const retryAt = 'retryAt' in error && typeof (error as { retryAt?: unknown }).retryAt === 'number'
