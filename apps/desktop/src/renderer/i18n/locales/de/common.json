@@ -1559,6 +1559,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Dieser Anbieter wird in SSH-Remote-Sitzungen nicht unterstützt – wähle eine andere Quelle",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Remote-Aufgaben können kein Claude-Abonnement nutzen – wähle ein Gateway- oder API-Schlüssel-Modell",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "Das Zielgerät antwortet gerade nicht. Das Netzwerk ist möglicherweise langsam oder das Gerät ausgelastet. Cindy prüft die Verbindung automatisch; versuch es erneut, sobald sie wieder steht.",
+    "DB_SCAN_TIMEOUT": "Zeitüberschreitung beim Datenbankscan. Versuche es später erneut.",
     "INTERNAL": "Vorgang fehlgeschlagen. Versuch es später erneut.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "Die SSH-Konfiguration auf dem Datenträger wurde geändert. Lade sie neu und versuch es erneut.",
     "SSH_CONFIG_RELOAD_REQUIRED": "Die SSH-Konfiguration wurde gespeichert, aber Cindy konnte sie nicht aktualisieren. Lade die SSH-Konfiguration neu.",
@@ -3159,8 +3160,8 @@
       },
       "linuxUpdates": {
         "title": "Linux: Installation und Updates",
-        "description": "Ubuntu verwendet System-.deb-Pakete. Arch Linux und Omarchy verwenden das verwaltete Benutzerinstallationsprogramm mit derselben verifizierten .deb-Nutzlast, ohne einen Debian-Paketmanager.",
-        "item1": "Ubuntu: sudo apt install ./cindy-<version>-<arch>.deb verwenden. Arch/Omarchy: der Anleitung zur Benutzerinstallation in docs/linux.md folgen.",
+        "description": "Ubuntu verwendet System-.deb-Pakete. Arch Linux, Omarchy und Fedora verwenden das verwaltete Benutzerinstallationsprogramm mit derselben verifizierten .deb-Nutzlast, ohne einen Debian-Paketmanager.",
+        "item1": "Ubuntu: sudo apt install ./cindy-<version>-<arch>.deb verwenden. Arch/Omarchy/Fedora: der Anleitung zur Benutzerinstallation in docs/linux.md folgen.",
         "item2": "Nach Auswahl von „Aktualisieren“ erfordern systemweite .deb-Installationen eine Autorisierung; verwaltete Benutzerinstallationen wechseln die Version ohne Systempasswort. Andere paketverwaltete Installationen verwenden ihren Paketmanager.",
         "item3": "Linux x64 und arm64 unterstützen den Beta-Kanal. Verwaltete Benutzerinstallationen können Updates im Leerlauf automatisch installieren; systemweite .deb-Installationen mit passwortloser Autorisierung können Updates ebenfalls im Leerlauf installieren, während andere systemweite .deb-Installationen Updates nur bei einem von dir gewählten Neustart anwenden."
       },
@@ -3706,6 +3707,7 @@
         },
         "waylandPortalUnavailable": "Dieser Wayland-Desktop stellt das GlobalShortcuts-Portal nicht bereit; globale Sprachtastenkürzel sind daher nicht verfügbar. Wähle beim Anmelden einen X11-Desktop (Xorg) oder nutze die Spracheingabe-Schaltfläche in der App.",
         "waylandPortalAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Wayland wird erkannter Text in die Zwischenablage kopiert — zum Einfügen Strg+V drücken.",
+        "waylandPortalHyprlandAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Hyprland wird erkannter Text automatisch in die aktive App eingefügt oder in die Zwischenablage kopiert, falls automatisches Einfügen nicht verfügbar ist.",
         "waylandPortalAppIdRequired": "Das System konnte Cindy nicht als App erkennen; globale Sprachtastenkürzel lassen sich daher nicht über GlobalShortcuts registrieren. Starte die installierte Version von Cindy über das Anwendungsmenü oder nutze die Spracheingabe-Schaltfläche in der App.",
         "waylandPortalHelperDependencyMissing": "Globale Sprachtastenkürzel unter Wayland erfordern PyGObject, das auf diesem System nicht installiert ist. Installiere es und starte Cindy neu (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) oder nutze die Spracheingabe-Schaltfläche in der App.",
         "waylandPortalBound": "Gebunden",
@@ -4937,6 +4939,12 @@
           "noPricing": "Keine Preisdaten für diese Route",
           "perMtok": "/ Million Tokens",
           "discount": "Rabatt",
+          "reasoningToggle": "Automatisch · Denken ein/aus",
+          "reasoningManual": "Manuell · {{levels}}",
+          "reasoningOmit": "Keine Angabe",
+          "reasoningUnknownHint": "Keine Stufen gemeldet. Nur bei Unterstützung durch den Dienst manuell wählen.",
+          "reasoningManualHint": "Gilt nur für dieses Modell. Der Dienst muss diese Stufen unterstützen.",
+          "reasoningOmitHint": "Der Dienst verwendet seinen Standardwert. Es wird keine Denkintensität gesendet.",
           "defaultEffort": "Standard-Denkintensität",
           "defaultEffortHint": "Die anfängliche Denkintensität für neue Aufgaben. Du kannst sie innerhalb einer Aufgabe weiterhin anpassen.",
           "contextLimit": "Kontextlimit",
@@ -10515,6 +10523,7 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
           "resource": "{{kind}}-Ressource „{{name}}“ verwenden",
@@ -14258,7 +14267,11 @@
         "removeTopicTitle": "Thementitel entfernen",
         "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
         "newTopic": "Neues Thema",
-        "closeNewTopic": "Eingabefeld schließen"
+        "closeNewTopic": "Eingabefeld schließen",
+        "slowmodeActive": "Langsamer Modus: 1 Nachricht alle {{duration}}",
+        "slowmodeTopicActive": "Langsamer Modus: 1 neues Thema alle {{duration}}",
+        "slowmodeCooldown": "Langsamer Modus · noch {{duration}} bis zum Senden",
+        "slowmodeTopicCooldown": "Langsamer Modus · noch {{duration}} bis zum neuen Thema"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14300,7 +14313,14 @@
         "deleteMessage": "Löschen",
         "deleteMessageTitle": "Diese Nachricht löschen?",
         "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
-        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden.",
+        "lockTopic": "Thema sperren",
+        "unlockTopic": "Thema entsperren",
+        "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+        "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
+        "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
+        "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
+        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14434,7 +14454,10 @@
         "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
         "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
         "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
-        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen.",
+        "slowmodeLimited": "Der langsame Modus ist aktiv. Warte die Abkühlzeit ab.",
+        "topicLocked": "Dieses Thema ist gesperrt und akzeptiert keine neuen Antworten.",
+        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14928,7 +14951,17 @@
           "transferLeaveLabel": "Neue Gruppenleitung",
           "transferLeaveConfirm": "Übertragen und verlassen",
           "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
-          "hideQuiet": "Nur aus meiner Liste ausblenden"
+          "hideQuiet": "Nur aus meiner Liste ausblenden",
+          "slowmodeOff": "Aus",
+          "slowmodeSeconds": "{{count}} Sek.",
+          "slowmodeMinutes": "{{count}} Min.",
+          "slowmodeHours": "{{count}} Std.",
+          "messageSlowmode": "Langsamer Modus",
+          "messageSlowmodeHint": "Mindestwartezeit zwischen Nachrichten für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+          "topicPostSlowmode": "Intervall für neue Themen",
+          "topicPostSlowmodeHint": "Mindestwartezeit zwischen neuen Themen für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+          "topicReplySlowmode": "Intervall für Themenantworten",
+          "topicReplySlowmodeHint": "Mindestwartezeit zwischen Antworten in Themen für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen."
         },
         "edit": {
           "bannerTitle": "Nachricht bearbeiten",
@@ -14990,7 +15023,9 @@
       "topicCard": {
         "replyTopic": "Auf Thema antworten",
         "expand": "Erweitern",
-        "collapse": "Einklappen"
+        "collapse": "Einklappen",
+        "lockedBadge": "Gesperrt",
+        "viewTopic": "Thema ansehen"
       }
     },
     "joined": {
@@ -18782,6 +18817,7 @@
       "sharedTurnBusy": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, bearbeitet noch die vorherige Nachricht. Versuche es gleich noch einmal.",
       "sharedTurnStopped": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, hat sie vor dem Senden gestoppt.",
       "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
+      "acpExecutorStepInterrupted": "Die Plugin-Engine ist auf einen internen Ausführungsstatusfehler gestoßen und hat diese Antwort unterbrochen. Versuche es erneut oder fahre in dieser Aufgabe fort, um einen neuen Engine-Prozess zu starten.",
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
@@ -21753,6 +21789,14 @@
       "infoGit": "Entfernt nur saubere gemergte oder gepushte ungenutzte Worktrees. Aktive Aufgaben und lokale Änderungen bleiben geschützt.",
       "infoMacOsNote": "Unter macOS APFS sind Größen aufgrund geteilter Blöcke Obergrenzen.",
       "loadingTip": "Worktree-Speicher wird geprüft…",
+      "notChecked": "Nicht geprüft",
+      "nextBatch": "Nächste Gruppe",
+      "cleanBatch": "Diese Gruppe bereinigen",
+      "retryScanLater": "Diese Prüfung wurde nicht fortgesetzt. Später erneut versuchen.",
+      "measurementProgress": "In dieser Gruppe erfasst {{measured}}/{{total}}",
+      "notCounted": "Nicht erfasst",
+      "notMeasured": "Nicht geschätzt",
+      "lastMeasured": "Zuletzt geschätzt {{time}}",
       "diskLowSummary": "Freier Speicher: {{free}} ({{percent}} %)",
       "shortDirty": "{{count}} ungespeicherte Änderungen",
       "shortUnpushed": "{{count}} lokale Commits nicht hochgeladen",

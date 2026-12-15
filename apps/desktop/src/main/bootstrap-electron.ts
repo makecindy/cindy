@@ -1,4 +1,5 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
@@ -112,6 +113,8 @@ import {
 import { isProjectProtectedFromHibernation } from './task-management/service.js';
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
 import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
+import { createBotCanonicalSession } from './localDb/ipc/bots.js';
+import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
@@ -265,6 +268,8 @@ async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
+  stopBotCanonicalRotation?.();
+  stopBotCanonicalRotation = undefined;
   stopWorktreeRecycleMaintenance();
   stopMultiboxAutoUpdate();
   await waitForTurnChangeSetActions();
@@ -489,7 +494,7 @@ import {
   getAllRegisteredDraftUrls,
   reportDraftUrls as registerWindowDraftUrls,
 } from './cindy-media/draftUrlRegistry';
-import { getDesktopProtectedComposerMediaUrlsSync } from './maker-ipc/composerDraftSync';
+import { getDesktopComposerDraft, getDesktopProtectedComposerMediaUrlsSync } from './maker-ipc/composerDraftSync';
 import { loadAllQueueSnapshotPayloads } from './localDb/agentInputQueueSnapshots';
 import {
   registerRemoteMediaProtocolHandler,
@@ -602,6 +607,7 @@ import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
+import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
   createDialogueWorkspaceHandlers,
@@ -691,7 +697,7 @@ import {
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
 import { observeSendDiagnostic, sendDiagnosticPowerContext } from './remote-agent/sendDiagnostics.js';
-import { installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
+import { getPowerSleepTime, installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -860,7 +866,7 @@ import {
   remoteInvoke,
   revokeFromRemoteDesktop,
 } from './device-link';
-import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
 import { onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
@@ -1644,13 +1650,13 @@ function embeddedDocument(sender: Electron.WebContents) {
     current = new AbortController();
     windowDocuments.set(sender, current);
     const revoke = () => windowDocuments.get(sender)?.abort();
-    sender.once('destroyed', revoke);
-    sender.on('render-process-gone', revoke);
-    sender.on('did-start-navigation', (details, _url, inPlace, main) => {
+    onceWebContentsEvent(sender, 'destroyed', revoke);
+    onWebContentsEvent(sender, 'render-process-gone', revoke);
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, inPlace, main) => {
       if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) revoke();
     });
-    sender.on('did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
-    sender.on('did-stop-loading', () => {
+    onWebContentsEvent(sender, 'did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
+    onWebContentsEvent(sender, 'did-stop-loading', () => {
       if (windowDocuments.get(sender)?.signal.aborted) windowDocuments.set(sender, new AbortController());
     });
   }
@@ -2611,8 +2617,8 @@ function installHostClientMode(): boolean {
           if (!confirmationWindows.has(target)) {
             confirmationWindows.add(target);
             target.once('closed', () => cancelWindowConfirmations(target));
-            target.webContents.on('did-start-navigation', () => cancelWindowConfirmations(target));
-            target.webContents.on('render-process-gone', () => cancelWindowConfirmations(target));
+            onWebContentsEvent(target.webContents, 'did-start-navigation', () => cancelWindowConfirmations(target));
+            onWebContentsEvent(target.webContents, 'render-process-gone', () => cancelWindowConfirmations(target));
           }
           const pending = { window: target, channel }; pluginConfirmations.set(requestId, pending);
           target.webContents.send(channel, payload);
@@ -9963,6 +9969,7 @@ const registerIpcHandlers = () => {
         getActiveAppSession().dataOwnerId === ownerId &&
         activeOwnerScopeKey() === scopeKey,
       getDbClient,
+      scanDatabase: (input, reportCorruption) => runDbSlimmingScanInWorker(input, reportCorruption),
       getDbClientOwnerId: getCurrentDbClientUserId,
       getCurrentDbPath: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
@@ -11221,6 +11228,13 @@ async function initializeReadyDesktop(): Promise<void> {
     },
   });
 
+  const recoverReceivedShares = () => {
+    if (process.platform === 'darwin') wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());
+  };
+  const stopShareSleepWake = subscribeSleepState(state => {
+    if (state === 'awake') recoverReceivedShares();
+  });
+  onQuit('provider-share-sleep-wake', stopShareSleepWake, 'sync');
   const stopSystemResume = onPowerMonitorEvent('resume', () => {
     authCredentialRecovery.request();
     authManager.handleResume();
@@ -11228,15 +11242,18 @@ async function initializeReadyDesktop(): Promise<void> {
     notifyPluginIdleSystemResume();
     syncPluginMarketForActiveOwner(30_000, 'resume');
     handleDeviceLinkSystemResume();
+    recoverReceivedShares();
     notifyNetworkRecoveryConnectivityChange('system-resume');
     notifyGoalConnectivityRecovered();
   });
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
+      recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'relay-online') {
+      recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('device-link-connected');
       notifyGoalConnectivityRecovered();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
@@ -11699,6 +11716,7 @@ if (
 }
 
 let stopIdleImMaintenance: (() => void) | undefined;
+let stopBotCanonicalRotation: (() => void) | undefined;
 let worktreeRuntimeCloseReady = false;
 let lastWorktreeMaintenanceDb: ReturnType<typeof tryGetDbClient> = null;
 const worktreeMaintenanceReadyWindows = new WeakSet<BrowserWindow>();
@@ -11723,6 +11741,19 @@ function startReadyWorktreeMaintenance(): void {
       policy: () => getWorktreeAutoCleanupPolicy(),
     };
   });
+  stopBotCanonicalRotation ??= startBotCanonicalRotationMaintenance(() => {
+    const client = tryGetDbClient();
+    if (!client || !isReady()) return null;
+    return {
+      client,
+      assertCurrent() {
+        if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
+      },
+      rotate: input => createBotCanonicalSession(input, undefined, { allowMissingModel: true }),
+      hasDraft: async id => (await getDesktopComposerDraft(id)).draft !== null,
+      log: dbClientLog,
+    };
+  }, { log: dbClientLog });
   startWorktreeRecycleMaintenance({
     isReady,
     onReady: async () => {
@@ -11740,7 +11771,7 @@ function startReadyWorktreeMaintenance(): void {
         dbClientLog.warn('savepoint reconcile postponed', error),
       );
       if (isReady() && tryGetDbClient() === db) {
-        await runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
+        void runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
           dbClientLog.warn('idle worktree auto-cleanup postponed', error),
         );
       }

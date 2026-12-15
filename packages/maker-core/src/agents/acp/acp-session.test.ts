@@ -755,9 +755,51 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  it.each([
+    { method: 'session/resume', code: -32603, detail: 'Failed to read session or load', reason: 'session-read-failed' },
+    { method: 'session/load', code: -32002, detail: 'unavailable', reason: 'resource-not-found' },
+    { method: 'session/resume', code: -32601, detail: 'unsupported', reason: 'method-not-found' },
+    { method: 'session/load', code: -32602, detail: 'rejected', reason: 'invalid-params' },
+    { method: 'session/resume', code: -32603, detail: 'unrecognized plugin error', reason: 'rpc-error' },
+  ])('logs only the diagnostic category for $method failure $reason', async ({ method, code, detail, reason }) => {
+    const warn = vi.fn();
+    const error = Object.assign(new Error(detail + ' private-session /private/workspace private-text'), {
+      code, data: { message: 'private-prompt', token: 'private-value' },
+    });
+    const agent = createFakeAgent({
+      agentCapabilities: method === 'session/load' ? { loadSession: true } : { sessionCapabilities: { resume: {} } },
+      handlers: { [method]: () => { throw error; } },
+    });
+    const failure = await open(agent, { resumeSessionId: 'private-session', logger: { ...silentLogger, warn } })
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(AcpResumeUnavailableError);
+    expect(failure).toMatchObject({ why: 'failed', cause: { code } });
+    expect(warn.mock.calls).toEqual([['acp: session restore unavailable', {
+      method, errorType: 'AcpRpcError', rpcCode: code, reason,
+    }]]);
+    expect(agent.methods()).toEqual(['initialize', method]);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('preserves classified authentication failures without reporting a missing session', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => { throw Object.assign(new Error('sign in'), { code: -32000 }); } },
+    });
+    await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
+      .rejects.toBeInstanceOf(AcpAuthRequiredError);
+    expect(warn.mock.calls).toEqual([['acp: sign-in required', {
+      method: 'session/load', code: -32000, reason: 'absent',
+    }]]);
+  });
+
   it('refuses to silently start fresh when the agent cannot resume', async () => {
     const agent = createFakeAgent();
-    await expect(open(agent, { resumeSessionId: 'old-1' })).rejects.toBeInstanceOf(AcpResumeUnavailableError);
+    const warn = vi.fn();
+    await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
+      .rejects.toBeInstanceOf(AcpResumeUnavailableError);
+    expect(warn.mock.calls).toEqual([['acp: session restore unavailable', { reason: 'unsupported' }]]);
     expect(agent.methods()).toEqual(['initialize']);
     expect(agent.closedByClient).toBe(true);
   });

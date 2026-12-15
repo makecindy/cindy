@@ -64,6 +64,7 @@ import {
   describeStartupMcpError,
   normalizedStartupMcpError,
   startupMcpErrorMessage,
+  startupMcpFailureFields,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
@@ -1115,12 +1116,14 @@ async function prepareAndStartRemoteAgentSession(
         }, started.model);
       }
       const applicationMcp = payload.options.localApplication?.mcpName;
-      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
+      const handshakes = pluginEngine ? startupHandshakes.finish() : {};
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(handshakes, applicationMcp) : [];
       if (unreadyMcp.length) {
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
           runId: client.runId,
-          ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
-          unreadyServers: unreadyMcp.length,
+          side: 'controller',
+          resumeRequested: !!expectedResume,
+          ...startupMcpFailureFields(handshakes, unreadyMcp, applicationMcp),
         });
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);

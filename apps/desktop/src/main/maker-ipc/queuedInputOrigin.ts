@@ -1,6 +1,11 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
 import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
+import {
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { extractPlainText, type UserReplayTarget } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
 
@@ -125,6 +130,34 @@ function readQueuedAutoReviewUserText(item: AgentInputQueuedMessage): string {
   return currentAutoReviewResourceIntent(item.persistedContent, item.text);
 }
 
+const PURE_CONTINUATION_PROMPTS: ReadonlySet<string> = new Set([
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+]);
+
+export function isPureContinuationPrompt(content: unknown, wireText?: string): boolean {
+  const text = readAutoReviewUserText(content, wireText);
+  return text !== null && PURE_CONTINUATION_PROMPTS.has(text);
+}
+
+function isPureDesktopContinuation(item: AgentInputQueuedMessage): boolean {
+  const semanticOrigin = item.origin as { kind?: unknown } | undefined;
+  return !item.autoResume
+    && (!semanticOrigin || semanticOrigin.kind === 'desktop')
+    && !item.sharedTaskAuthor
+    && !item.sourcePlugin
+    && !item.botTaskCoordination
+    && !item.feishuGuestScope
+    && !item.channelGuestInput
+    && (item.files?.length ?? 0) === 0
+    && (item.mentions?.length ?? 0) === 0
+    && (item.sessionRefs?.length ?? 0) === 0
+    && (item.agentReferences?.length ?? 0) === 0
+    && PURE_CONTINUATION_PROMPTS.has(item.text)
+    && isPureContinuationPrompt(item.persistedContent, item.text);
+}
+
 export function stampTrustedDesktopQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
@@ -132,9 +165,13 @@ export function stampTrustedDesktopQueuedOrigin(
 ): AgentInputQueuedMessage {
   const explicitUserItem = withoutDesktopAuthorization(item, preserveSemanticOrigin);
   delete explicitUserItem.autoReviewUserText;
-  const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
-    && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
-  if (ordinary) explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
+  if (isPureDesktopContinuation(item)) {
+    explicitUserItem.autoReviewUserText = { kind: 'delegated-continuation', interrupted: true };
+  } else {
+    const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
+      && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
+    if (ordinary) explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
+  }
   if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
   const receipt: TrustedDesktopPiCommandSnapshot = {
     version: 1,

@@ -1542,6 +1542,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "該供應商不支援 SSH 遠端會話，請更換來源",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "遠端任務不能使用 Claude 訂閱，請選擇閘道器或 API Key 模型",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "暫時收不到目標裝置的回應，可能是網路較慢或裝置忙碌。Cindy 會自動持續偵測，連線恢復後再試",
+    "DB_SCAN_TIMEOUT": "掃描資料庫逾時，請稍後再試。",
     "INTERNAL": "操作失敗，請稍後重試。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 設定已在磁碟上變更，請重新載入後再試。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已儲存，但 Cindy 重新整理失敗。請重新載入 SSH 設定。",
@@ -3121,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux 安裝與更新",
-        "description": "Ubuntu 使用系統 .deb 安裝套件。Arch Linux 和 Omarchy 使用受管理的使用者目錄安裝程式，採用同一份經過驗證的 .deb 內容，無需 Debian 套件管理器。",
-        "item1": "Ubuntu：使用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy：請依照 docs/linux.md 中的使用者目錄安裝指南操作。",
+        "description": "Ubuntu 使用系統 .deb 安裝套件。Arch Linux、Omarchy 和 Fedora 使用受管理的使用者目錄安裝程式，採用同一份經過驗證的 .deb 內容，無需 Debian 套件管理器。",
+        "item1": "Ubuntu：使用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy/Fedora：請依照 docs/linux.md 中的使用者目錄安裝指南操作。",
         "item2": "點擊更新後，系統 .deb 安裝需要授權；使用者目錄安裝無需系統密碼即可切換版本。其他套件管理器安裝的版本請透過對應套件管理器更新。",
         "item3": "Linux x64 和 arm64 支援 Beta 渠道。使用者目錄安裝可在閒置時自動安裝更新；已設定免密授權的系統 .deb 安裝也可在閒置時自動安裝更新，其他系統 .deb 安裝僅在你選擇重新啟動時套用更新。"
       },
@@ -3668,6 +3669,7 @@
         },
         "waylandPortalUnavailable": "目前 Wayland 桌面未提供系統全域快捷鍵介面（GlobalShortcuts），無法註冊全域語音快捷鍵。可在登入時切換為 X11（Xorg），或改用應用程式內的語音輸入按鈕。",
         "waylandPortalAvailable": "透過系統全域快捷鍵介面（GlobalShortcuts）按住說話。在 Wayland 下，識別結果會複製到剪貼簿，請按 Ctrl+V 貼上。",
+        "waylandPortalHyprlandAvailable": "透過系統全域快捷鍵介面（GlobalShortcuts）按住說話。在 Hyprland 下會自動貼上到目前應用程式，不可用時則改為複製到剪貼簿。",
         "waylandPortalAppIdRequired": "系統無法識別 Cindy，無法透過 GlobalShortcuts 註冊全域語音快捷鍵。請從桌面應用程式選單啟動安裝版 Cindy，或改用應用程式內的語音輸入按鈕。",
         "waylandPortalHelperDependencyMissing": "Wayland 下的全域語音快捷鍵需要 PyGObject，但目前系統尚未安裝。請安裝後重新啟動 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用應用程式內的語音輸入按鈕。",
         "waylandPortalBound": "已繫結",
@@ -4876,6 +4878,12 @@
           "noPricing": "此路由沒有報價資料",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
+          "reasoningToggle": "自動 · 思考開關",
+          "reasoningManual": "手動 · {{levels}}",
+          "reasoningOmit": "不指定",
+          "reasoningUnknownHint": "未取得可用檔位。確認服務支援後，可手動選擇。",
+          "reasoningManualHint": "僅適用於此模型，實際效果取決於服務支援。",
+          "reasoningOmitHint": "沿用服務預設值，不傳送推理強度。",
           "defaultEffort": "預設推理強度",
           "defaultEffortHint": "新任務選中該模型時的初始檔位，任務內仍可臨時調整。",
           "contextLimit": "上下文上限",
@@ -10453,6 +10461,7 @@
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "composerPet": "在輸入框上方顯示寵物，接收對話區內的滑鼠相對移動、輸入狀態、游標位置和任務狀態，不含訊息內文。",
           "viewScope": "提供插件頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
           "resource": "使用{{kind}}資源「{{name}}」",
@@ -14189,7 +14198,11 @@
         "removeTopicTitle": "移除話題標題",
         "topicPostManagersOnly": "僅群主和管理員可發布新話題，點進已有話題即可參與討論。",
         "newTopic": "新增話題",
-        "closeNewTopic": "收合發文框"
+        "closeNewTopic": "收合發文框",
+        "slowmodeActive": "慢速模式：每 {{duration}} 1 則",
+        "slowmodeTopicActive": "慢速模式：每 {{duration}} 可發 1 個新話題",
+        "slowmodeCooldown": "慢速模式 · 還需 {{duration}} 可發言",
+        "slowmodeTopicCooldown": "慢速模式 · 還需 {{duration}} 可發新話題"
       },
       "outbox": {
         "sending": "傳送中…",
@@ -14231,7 +14244,14 @@
         "deleteMessage": "刪除",
         "deleteMessageTitle": "刪除此訊息？",
         "deleteMessageHint": "刪除後群內所有成員都將不再看到這則訊息的內容。",
-        "deleteMessageFailed": "無法刪除訊息。"
+        "deleteMessageFailed": "無法刪除訊息。",
+        "lockTopic": "鎖定話題",
+        "unlockTopic": "解鎖話題",
+        "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
+        "chatModeSwitchedToStandard": "從這裡恢復一般對話",
+        "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
+        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14365,7 +14385,10 @@
         "topicPostForbidden": "僅群主和管理員可以發布新話題。",
         "threadShareForbidden": "話題模式下不支援將話題回覆貼回主群。",
         "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
-        "messageDeleteForbidden": "無權刪除這則訊息。"
+        "messageDeleteForbidden": "無權刪除這則訊息。",
+        "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
+        "topicLocked": "此話題已鎖定，無法繼續回覆。",
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
       },
       "organizer": "負責人",
       "plan": {
@@ -14859,7 +14882,17 @@
           "transferLeaveLabel": "將群主轉交給",
           "transferLeaveConfirm": "轉讓並退出",
           "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
-          "hideQuiet": "僅從我的列表隱藏"
+          "hideQuiet": "僅從我的列表隱藏",
+          "slowmodeOff": "關閉",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分鐘",
+          "slowmodeHours": "{{count}} 小時",
+          "messageSlowmode": "發言間隔（慢速模式）",
+          "messageSlowmodeHint": "限制一般成員連續發言的最小間隔；群主、管理員與夥伴不受限制。",
+          "topicPostSlowmode": "發新話題間隔",
+          "topicPostSlowmodeHint": "限制一般成員發布新話題的最小間隔；群主、管理員與夥伴不受限制。",
+          "topicReplySlowmode": "話題內回覆間隔",
+          "topicReplySlowmodeHint": "限制一般成員在話題內連續回覆的最小間隔；群主、管理員與夥伴不受限制。"
         },
         "edit": {
           "bannerTitle": "編輯訊息",
@@ -14921,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "回覆話題",
         "expand": "展開",
-        "collapse": "收合"
+        "collapse": "收合",
+        "lockedBadge": "已鎖定",
+        "viewTopic": "查看話題"
       }
     },
     "joined": {
@@ -18716,6 +18751,7 @@
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+      "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
@@ -21617,6 +21653,14 @@
       "infoGit": "僅清理已合併或已推送且無改動的閒置副本，不會動未歸檔或有本機改動的任務。",
       "infoMacOsNote": "macOS APFS 共享區塊下空間為上限估算。",
       "loadingTip": "正在統計 worktree 空間…",
+      "notChecked": "未檢查",
+      "nextBatch": "下一批",
+      "cleanBatch": "清理本批",
+      "retryScanLater": "這批檢查暫未推進，請稍後重試。",
+      "measurementProgress": "本批已統計 {{measured}}/{{total}}",
+      "notCounted": "未統計",
+      "notMeasured": "未估算",
+      "lastMeasured": "上次估算時間 {{time}}",
       "diskLowSummary": "所在磁碟剩餘 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 處未提交改動",
       "shortUnpushed": "有 {{count}} 筆提交未上傳",

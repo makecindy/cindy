@@ -1578,6 +1578,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Este proveedor no es compatible con sesiones remotas SSH; elige otra fuente",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Las tareas remotas no pueden usar una suscripción de Claude: elige una puerta de enlace o un modelo con clave de API",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "El dispositivo de destino no responde en este momento. Puede que la red sea lenta o que el dispositivo esté ocupado. Cindy lo comprueba automáticamente; inténtalo de nuevo cuando se recupere la conexión.",
+    "DB_SCAN_TIMEOUT": "Se agotó el tiempo de análisis de la base de datos. Vuelve a intentarlo más tarde.",
     "INTERNAL": "La operación falló. Inténtalo de nuevo más tarde.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "La configuración de SSH cambió en el disco. Vuelve a cargarla e inténtalo de nuevo.",
     "SSH_CONFIG_RELOAD_REQUIRED": "La configuración de SSH se guardó, pero Cindy no pudo actualizarla. Vuelve a cargar la configuración de SSH.",
@@ -3207,8 +3208,8 @@
       },
       "linuxUpdates": {
         "title": "Instalación y actualizaciones de Linux",
-        "description": "Ubuntu utiliza paquetes .deb del sistema. Arch Linux y Omarchy utilizan el instalador de usuario administrado con la misma carga útil .deb verificada, sin un administrador de paquetes Debian.",
-        "item1": "Ubuntu: usa sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: sigue en docs/linux.md la guía de instalación en el directorio de usuario.",
+        "description": "Ubuntu utiliza paquetes .deb del sistema. Arch Linux, Omarchy y Fedora utilizan el instalador de usuario administrado con la misma carga útil .deb verificada, sin un administrador de paquetes Debian.",
+        "item1": "Ubuntu: usa sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: sigue en docs/linux.md la guía de instalación en el directorio de usuario.",
         "item2": "Después de elegir Actualizar, las instalaciones .deb del sistema solicitan autorización; las instalaciones gestionadas en el directorio de usuario cambian de versión sin contraseña del sistema. Otras instalaciones gestionadas por paquetes usan su propio gestor de paquetes.",
         "item3": "Linux x64 y arm64 admiten el canal Beta. Las instalaciones gestionadas en el directorio de usuario pueden instalar actualizaciones automáticamente en reposo; las instalaciones .deb del sistema autorizadas sin contraseña también pueden hacerlo en reposo, mientras que las demás solo las aplican cuando eliges reiniciar."
       },
@@ -3754,6 +3755,7 @@
         },
         "waylandPortalUnavailable": "Este escritorio Wayland no proporciona el portal GlobalShortcuts, por lo que los atajos globales de voz no están disponibles. Elige un escritorio X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
         "waylandPortalAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Wayland, el texto reconocido se copia al portapapeles; pulsa Ctrl+V para pegar.",
+        "waylandPortalHyprlandAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Hyprland, el texto reconocido se pega automáticamente en la aplicación activa, o se copia al portapapeles si el pegado automático no está disponible.",
         "waylandPortalAppIdRequired": "El sistema no pudo identificar a Cindy, por lo que no se pueden registrar atajos globales de voz con GlobalShortcuts. Inicia la versión instalada de Cindy desde el menú de aplicaciones o usa el botón de entrada de voz de la aplicación.",
         "waylandPortalHelperDependencyMissing": "Los atajos globales de voz en Wayland requieren PyGObject, que no está instalado en este sistema. Instálalo y reinicia Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) o usa el botón de entrada de voz de la aplicación.",
         "waylandPortalBound": "Vinculado",
@@ -5012,6 +5014,12 @@
           "noPricing": "No hay datos de precios para esta ruta",
           "perMtok": "/ millón de tokens",
           "discount": "Descuento",
+          "reasoningToggle": "Auto · Pensar sí/no",
+          "reasoningManual": "Manual · {{levels}}",
+          "reasoningOmit": "Sin especificar",
+          "reasoningUnknownHint": "No se indicaron niveles. Elígelos solo si el servicio los admite.",
+          "reasoningManualHint": "Solo para este modelo. El servicio debe admitir estos niveles.",
+          "reasoningOmitHint": "Usar el valor predeterminado del servicio sin enviar la intensidad de razonamiento.",
           "defaultEffort": "Intensidad de razonamiento predeterminada",
           "defaultEffortHint": "La intensidad de razonamiento inicial para nuevas tareas. Aún puedes ajustarla dentro de una tarea.",
           "contextLimit": "Límite de contexto",
@@ -10615,6 +10623,7 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
           "resource": "Usar el recurso de {{kind}} «{{name}}»",
@@ -14381,7 +14390,11 @@
         "removeTopicTitle": "Quitar título de tema",
         "topicPostManagersOnly": "Solo el propietario y los administradores pueden crear nuevos temas. Abre un tema existente para participar.",
         "newTopic": "Nuevo tema",
-        "closeNewTopic": "Cerrar cuadro de tema"
+        "closeNewTopic": "Cerrar cuadro de tema",
+        "slowmodeActive": "Modo lento: 1 mensaje cada {{duration}}",
+        "slowmodeTopicActive": "Modo lento: 1 tema nuevo cada {{duration}}",
+        "slowmodeCooldown": "Modo lento · espera {{duration}} para enviar",
+        "slowmodeTopicCooldown": "Modo lento · espera {{duration}} para crear un tema"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14424,7 +14437,14 @@
         "deleteMessage": "Eliminar",
         "deleteMessageTitle": "¿Eliminar este mensaje?",
         "deleteMessageHint": "Este mensaje se eliminará para todos los miembros del grupo.",
-        "deleteMessageFailed": "No se pudo eliminar el mensaje."
+        "deleteMessageFailed": "No se pudo eliminar el mensaje.",
+        "lockTopic": "Bloquear tema",
+        "unlockTopic": "Desbloquear tema",
+        "lockTopicFailed": "No se pudo actualizar el bloqueo del tema.",
+        "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
+        "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
+        "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
+        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar"
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",
@@ -14558,7 +14578,10 @@
         "topicPostForbidden": "Solo el propietario y los administradores pueden crear nuevos temas.",
         "threadShareForbidden": "En modo temas no se pueden compartir respuestas al canal principal.",
         "topicRootDeleted": "Este tema fue eliminado. No se admiten nuevas respuestas.",
-        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
+        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
+        "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa para enviar.",
+        "topicLocked": "Este tema está bloqueado y no admite más respuestas.",
+        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15058,7 +15081,17 @@
           "transferLeaveLabel": "Nuevo propietario del grupo",
           "transferLeaveConfirm": "Transferir y salir",
           "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
-          "hideQuiet": "Solo ocultar de mi lista"
+          "hideQuiet": "Solo ocultar de mi lista",
+          "slowmodeOff": "Desactivado",
+          "slowmodeSeconds": "{{count}} s",
+          "slowmodeMinutes": "{{count}} min",
+          "slowmodeHours": "{{count}} h",
+          "messageSlowmode": "Modo lento de mensajes",
+          "messageSlowmodeHint": "Espera mínima entre mensajes para miembros. El propietario, los administradores y los amigos están exentos.",
+          "topicPostSlowmode": "Intervalo de temas nuevos",
+          "topicPostSlowmodeHint": "Espera mínima entre temas nuevos para miembros. El propietario, los administradores y los amigos están exentos.",
+          "topicReplySlowmode": "Intervalo de respuestas en temas",
+          "topicReplySlowmodeHint": "Espera mínima entre respuestas en temas para miembros. El propietario, los administradores y los amigos están exentos."
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -15124,7 +15157,9 @@
       "topicCard": {
         "replyTopic": "Responder al tema",
         "expand": "Expandir",
-        "collapse": "Contraer"
+        "collapse": "Contraer",
+        "lockedBadge": "Bloqueado",
+        "viewTopic": "Ver tema"
       }
     },
     "joined": {
@@ -18969,6 +19004,7 @@
       "sharedTurnBusy": "Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.",
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+      "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
@@ -22010,6 +22046,14 @@
       "infoGit": "Solo elimina worktrees inactivos fusionados o enviados sin cambios locales. Las tareas activas siguen protegidas.",
       "infoMacOsNote": "En macOS APFS los tamaños son estimaciones máximas por bloques compartidos.",
       "loadingTip": "Comprobando espacio de worktrees…",
+      "notChecked": "Sin revisar",
+      "nextBatch": "Siguiente lote",
+      "cleanBatch": "Limpiar este lote",
+      "retryScanLater": "La comprobación no avanzó. Vuelve a intentarlo más tarde.",
+      "measurementProgress": "Medidos en este lote {{measured}}/{{total}}",
+      "notCounted": "Sin medir",
+      "notMeasured": "Sin estimar",
+      "lastMeasured": "Última estimación: {{time}}",
       "diskLowSummary": "Disco libre: {{free}} ({{percent}} %)",
       "shortDirty": "{{count}} cambios sin guardar",
       "shortUnpushed": "{{count}} commits locales sin subir",

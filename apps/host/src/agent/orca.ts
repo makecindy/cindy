@@ -833,7 +833,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
     releaseEnded: ids => remoteWorkers.releaseEnded(ids),
     async clearLeadOrcaRoleState(id, assertCurrent) {
       await assertCurrent?.();
-      await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: captureAuthority() });
+      const check = captureAuthority();
+      const [row] = await owner!.client.drizzle.select({
+        source: sessions.source, pending: sessions.sideChatClosePending,
+      }).from(sessions).where(eq(sessions.id, id)).limit(1);
+      await assertCurrent?.();
+      check();
+      if (!(row?.source === 'side-chat' && row.pending)) {
+        await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: check });
+      }
       knownNonOrcaSessionIds.delete(id);
       await clearLeadVendorOptions(id);
     },
