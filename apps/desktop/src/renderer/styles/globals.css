@@ -1751,7 +1751,7 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-.msg-stream-items:not([data-share-selection-active]):has(> * > [data-automation-summary]):has(> [data-work-row]) {
+.msg-stream-items[data-automation-inline-layout]:not([data-share-selection-active]) {
   container-type: inline-size;
   flex-flow: row wrap;
   column-gap: 0;
@@ -1761,14 +1761,13 @@ body.resizing-pane [data-ghost-webview] {
     min-width: 0;
   }
 
-  & > :has(> [data-automation-summary]:only-child):has(+ [data-work-row]) {
+  & > [data-automation-pair]:has(> [data-automation-summary]:only-child) {
     flex-basis: auto;
     align-self: flex-start;
     max-width: 42%;
     padding-right: 4px;
 
-    &:is([data-work-row] + *),
-    &:has(+ [data-work-row] + * + [data-work-row]) {
+    &:is([data-work-row] + *, [data-automation-pair-aligned]) {
       flex-basis: min(42%, 12rem);
 
       & + [data-work-row] {
@@ -1781,7 +1780,7 @@ body.resizing-pane [data-ghost-webview] {
       min-height: 32px;
       font-size: var(--text-12);
     }
-    & .automation-label:has(+ .automation-name),
+    & .automation-label[data-has-name],
     & [data-message-origin="scheduler"] > svg:last-child {
       display: none;
     }
@@ -1796,7 +1795,7 @@ body.resizing-pane [data-ghost-webview] {
       & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
         min-height: 32px;
       }
-      & > .work-group > div > :first-child:has(> [data-work-rhythm]) {
+      & > .work-group > div > [data-work-rhythm-header] {
         flex-wrap: wrap;
       }
       & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
@@ -3453,9 +3452,9 @@ html[data-wallpaper-active='true'] body::before {
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
   .app-wallpaper-surface,
-  main[class~='bg-[var(--surface)]'],
-  [class~='bg-[var(--panel-bg)]'],
-  [class~='bg-[var(--settings-bg)]']
+  main.bg-\[var\(--surface\)\],
+  .bg-\[var\(--panel-bg\)\],
+  .bg-\[var\(--settings-bg\)\]
 ) {
   background-color: transparent;
 }
@@ -3497,36 +3496,36 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
   --wallpaper-glass-opacity: max(64%, var(--app-wallpaper-glass-floor, 0%));
 }
-[class~='bg-[var(--chat-input-bg)]'] { --wallpaper-glass-fill: var(--chat-input-bg); }
-[class~='bg-[var(--msg-user-bg)]'] { --wallpaper-glass-fill: var(--msg-user-bg); }
-[class~='bg-[var(--msg-tool-card-bg)]'] { --wallpaper-glass-fill: var(--msg-tool-card-bg); }
-[class~='bg-[var(--msg-table-header-bg)]'] { --wallpaper-glass-fill: var(--msg-table-header-bg); }
-[class~='bg-[var(--surface-elevated)]'] { --wallpaper-glass-fill: var(--surface-elevated); }
-[class~='bg-[var(--settings-theme-card-bg)]'] { --wallpaper-glass-fill: var(--settings-theme-card-bg); }
-[class~='bg-[var(--settings-input-bg)]'] { --wallpaper-glass-fill: var(--settings-input-bg); }
-[class~='bg-[var(--settings-profile-card-bg)]'] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
-[class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
+.bg-\[var\(--chat-input-bg\)\] { --wallpaper-glass-fill: var(--chat-input-bg); }
+.bg-\[var\(--msg-user-bg\)\] { --wallpaper-glass-fill: var(--msg-user-bg); }
+.bg-\[var\(--msg-tool-card-bg\)\] { --wallpaper-glass-fill: var(--msg-tool-card-bg); }
+.bg-\[var\(--msg-table-header-bg\)\] { --wallpaper-glass-fill: var(--msg-table-header-bg); }
+.bg-\[var\(--surface-elevated\)\] { --wallpaper-glass-fill: var(--surface-elevated); }
+.bg-\[var\(--settings-theme-card-bg\)\] { --wallpaper-glass-fill: var(--settings-theme-card-bg); }
+.bg-\[var\(--settings-input-bg\)\] { --wallpaper-glass-fill: var(--settings-input-bg); }
+.bg-\[var\(--settings-profile-card-bg\)\] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
+.bg-\[var\(--search-input-bg\)\] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
   .app-wallpaper-surface,
   aside.bg-sidebar:not([data-sidebar-peek-drawer]),
-  [class~='bg-[var(--panel-bg)]'],
-  [class~='bg-[var(--settings-bg)]']
+  .bg-\[var\(--panel-bg\)\],
+  .bg-\[var\(--settings-bg\)\]
 )) :is(
-  [class~='bg-[var(--chat-input-bg)]'],
-  [class~='bg-[var(--msg-user-bg)]'],
-  [class~='bg-[var(--msg-tool-card-bg)]'],
-  [class~='bg-[var(--msg-table-header-bg)]'],
-  [class~='bg-[var(--surface-elevated)]'],
-  [class~='bg-[var(--settings-theme-card-bg)]'],
-  [class~='bg-[var(--settings-input-bg)]'],
-  [class~='bg-[var(--settings-profile-card-bg)]'],
-  [class~='bg-[var(--search-input-bg)]'],
+  .bg-\[var\(--chat-input-bg\)\],
+  .bg-\[var\(--msg-user-bg\)\],
+  .bg-\[var\(--msg-tool-card-bg\)\],
+  .bg-\[var\(--msg-table-header-bg\)\],
+  .bg-\[var\(--surface-elevated\)\],
+  .bg-\[var\(--settings-theme-card-bg\)\],
+  .bg-\[var\(--settings-input-bg\)\],
+  .bg-\[var\(--settings-profile-card-bg\)\],
+  .bg-\[var\(--search-input-bg\)\],
   .bg-sidebar-item-active
 ):where(:not(
   .absolute, .fixed, .sticky,
-  :has(.hljs, [class^='hljs-']),
+  :has(.hljs),
   [data-wallpaper-opaque='true'], [data-wallpaper-opaque='true'] *,
   [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip'],
   :is([role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip']) *

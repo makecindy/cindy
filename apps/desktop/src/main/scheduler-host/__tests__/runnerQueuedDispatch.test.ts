@@ -118,6 +118,8 @@ import {
 } from '../runner.desktop';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
 import { withScheduleLock } from '../scheduleLock';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
+import { scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.desktop.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
@@ -439,6 +441,7 @@ function createRunnerHarness(
     prepareModelPreferences?: MakerScheduleRunnerDeps['prepareModelPreferences'];
     resolveModelSelection?: MakerScheduleRunnerDeps['resolveModelSelection'];
     bootstrapSession?: MakerScheduleRunnerDeps['bootstrapSession'];
+    replyRequest?: MakerScheduleRunnerDeps['replyRequest'];
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
     modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
@@ -479,6 +482,7 @@ function createRunnerHarness(
     logger,
     schedulerQueue,
     bootstrapSession: opts.bootstrapSession,
+    replyRequest: opts.replyRequest,
     checkModelRoute: opts.checkModelRoute,
     acquirePendingAgentSwitch: opts.acquirePendingAgentSwitch,
     applyQueuedModelSelection: opts.applyQueuedModelSelection,
@@ -1052,6 +1056,44 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       release();
       await ordinary;
       await resumed.catch(() => {});
+    }
+  });
+
+  it.each([true, false])('checks standalone ownership before admitting a detached continuation: %s', async active => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const ctx = { ...createFireContext(), resumeSessionId: SESSION_ID };
+    const schedule = heartbeatSchedule({ targetSessionId: undefined });
+    const isActiveStandaloneRun = vi.fn(() => active);
+    let record: string | null = null;
+    const origins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {}, async read() { return record; }, async write(_, next) { record = next; },
+    }));
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'input' } }, async () => {
+      await (await origins.prepare(schedule.id, 'old'))();
+    });
+    await (await origins.prepare(schedule.id, undefined, true))();
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation(origins.read.bind(origins));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { replyRequest: scheduledReplyRequest });
+    runner.attachScheduler({ isActiveStandaloneRun, isRunSilenced: () => false } as unknown as Scheduler);
+    const fire = runner.fireManualContinuation(schedule, ctx, queue.deps.enqueuePrompt);
+    const outcome = fire.catch(error => error);
+    try {
+      if (active) {
+        await Promise.race([vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1)), fire]);
+        expect(enqueueLast(queue).origin.replyRequest).toBeUndefined();
+        await queue.accept();
+        h.emit({ type: 'done', data: {}, source: 'claude-code' });
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      } else {
+        await expect(fire).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(queue.enqueueCalls).toHaveLength(0);
+      }
+      expect(isActiveStandaloneRun).toHaveBeenCalledWith(schedule.id, ctx.runId, SESSION_ID);
+    } finally {
+      read.mockRestore();
+      ctx.abortController.abort();
+      await outcome;
     }
   });
 
@@ -2501,6 +2543,66 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       resultText: 'continued result',
     });
     expect(harness.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBeUndefined();
+  });
+
+  it.each(['next turn', 'replacement session'] as const)(
+    'finishes a fast scheduled fallback on the %s when the failed turn emits no paired done',
+    async scenario => {
+      vi.useFakeTimers();
+      try {
+        let pending = true;
+        const original = createSessionHarness(async () => ({ accepted: true }));
+        Object.assign(original.session, { agentKind: 'pi', model: 'retired-model' });
+        const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+        const { runner, notifier, replaceLiveSession } = createRunnerHarness(original.session, queue.deps, {
+          metaModel: original.session.model,
+        });
+        const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext());
+        await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+        await queue.accept();
+        original.emit({
+          type: 'error',
+          data: { message: '410 Gone', isTerminal: true },
+          source: 'pi',
+          sessionTurnGeneration: 1,
+        });
+        await vi.advanceTimersByTimeAsync(120);
+        const resumed = scenario === 'next turn' ? original : createSessionHarness(async () => ({ accepted: true }));
+        Object.assign(resumed.session, { agentKind: 'pi', model: 'fallback-model' });
+        if (resumed !== original) replaceLiveSession(resumed.session);
+        pending = false;
+        const sessionTurnGeneration = resumed === original ? 2 : 1;
+        resumed.emit({ type: 'text', source: 'pi', sessionTurnGeneration, data: { text: 'recovered', isFinal: true } });
+        resumed.emit({ type: 'done', source: 'pi', sessionTurnGeneration, data: { status: 'success' } });
+
+        expect(resumed.listenerCount()).toBe(0);
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, resultText: 'recovered' });
+        expect(latestNotifiedRun(notifier).status).toBe('success');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([1, undefined])('discards the paired done of generation %s even after dispatch resumes', async generation => {
+    let pending = true;
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({
+      type: 'error',
+      data: { message: 'capacity', isTerminal: true },
+      sessionTurnGeneration: 1,
+    });
+    await Promise.resolve();
+    pending = false;
+    harness.emit({ type: 'done', data: { result: 'interrupted' }, sessionTurnGeneration: generation });
+    expect(harness.listenerCount()).toBe(1);
+    harness.emit({ type: 'done', data: { result: 'resumed' }, sessionTurnGeneration: 2 });
+    await expect(fire).resolves.toMatchObject({ resultText: 'resumed' });
   });
 
   it('waits for the replacement session when shared reconnect recovery claims the scheduled run', async () => {

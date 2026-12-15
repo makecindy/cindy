@@ -1,3 +1,5 @@
+import { currentWorktreeProbeSignal } from './worktreeProbeQueue.js';
+import { startWorktreeProbeMetric } from './worktreeProbeDemand.js';
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { statSync } from 'node:fs';
@@ -413,6 +415,10 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
+        const finishMetric = startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
+          : args.includes('worktree') && args.includes('list') ? 'worktree list'
+            : args.includes('status') ? 'status' : 'git other');
+        if (finishMetric) child.once('close', finishMetric);
         if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -726,6 +732,10 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
+  const probeSignal = currentWorktreeProbeSignal();
+  if (probeSignal) {
+    opts = { ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, probeSignal]) : probeSignal };
+  }
   const admission = worktreeAdmission.getStore();
   const assertCurrent = admission?.assertCurrent;
   if (assertCurrent) {

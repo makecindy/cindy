@@ -36,7 +36,7 @@ import {
   resolveDraftPluginSourceRoute,
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
-import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
+import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, prebindDeviceModelGroupSession, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
 import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
@@ -358,6 +358,7 @@ import {
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { classifyUnclassifiedDroppedItems, getDroppedFileItems } from '@/lib/fileDrop';
 import { createLogger } from '@/lib/logger';
+import { isDraftRemoteAccessDenied } from './draftRemoteAccessDenied';
 import { getRemoteWorkingDirErrorMessage } from './remoteWorkingDirErrors';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import {
@@ -940,7 +941,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ? 'logic.errors.remoteError.REMOTE_LOCAL_ONLY_PROVIDER'
                 : code === 'LOCAL_OLLAMA_NOT_READY'
                   ? 'logic.errors.remoteError.LOCAL_OLLAMA_NOT_READY'
-                  : 'ccAgent.draft.createSessionFailed';
+                  : isDraftRemoteAccessDenied(err ?? createSessionErrorRef.current)
+                    ? 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED'
+                    : 'ccAgent.draft.createSessionFailed';
     toast.error(t(key));
   };
 
@@ -5679,7 +5682,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let remoteOptimisticTitleSessionId: string | null = null;
       let markedStartingSessionId: string | null = null;
       let pendingWorkspaceToken: PendingCreatedTaskWorkspaceToken | null = null;
-      let failedPreview: (() => void) | undefined;
+      let failedPreview: ((failureMessage?: string) => void) | undefined;
       void (async () => {
         try {
           if (remoteDeviceId && !isCurrentDataOwner()) return;
@@ -5819,7 +5822,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
               };
             };
-            failedPreview = () => {
+            failedPreview = (failureMessage) => {
               if (!isCurrentDataOwner()) return;
               const preview = previewStore.getCreationPreview(presetSessionId);
               if (!preview) return;
@@ -5883,7 +5886,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 });
               };
-              previewStore.setCreationPreview({ ...preview, editAfterFailure });
+              previewStore.setCreationPreview({
+                ...preview, editAfterFailure, ...(failureMessage !== undefined && { failureMessage }),
+              });
             };
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
@@ -6455,9 +6460,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             remoteProjectsStore.clearPendingFirstSend(markedStartingSessionId);
           }
           if (isRemotePrecreatedWorktreeOwnerChangedError(err)) return;
-          failedPreview?.();
+          const cleanupPending = isRemotePrecreatedWorktreeCleanupPendingError(err);
+          const existingMessage = cleanupPending ? null
+            : getRemoteCreateEngineErrorMessage(err, t, remoteDeviceId, effectiveDeviceLinkDeviceName)
+              ?? getRemoteWorkingDirErrorMessage(err, t);
+          const accessMessage = remoteDeviceId && !cleanupPending && existingMessage == null && isDraftRemoteAccessDenied(err)
+            ? t('chat.remoteError.REMOTE_AGENT_ACCESS_DENIED')
+            : undefined;
+          failedPreview?.(accessMessage);
           log.error('[draft send] plugin engine', err);
-          if (isRemotePrecreatedWorktreeCleanupPendingError(err)) {
+          if (cleanupPending) {
             toast.error(getRemoteWorktreeCleanupPendingMessage(err, t), {
               action: {
                 label: t('ccAgent.draft.remoteWorktreeCleanupOpenSettings'),
@@ -6465,10 +6477,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
           } else {
-            toast.error(
-              getRemoteCreateEngineErrorMessage(err, t, remoteDeviceId, effectiveDeviceLinkDeviceName)
-                ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
-            );
+            toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
@@ -6771,7 +6780,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let remoteOptimisticTitleSessionId: string | null = null;
       let markedStartingSessionId: string | null = null;
       let pendingWorkspaceToken: PendingCreatedTaskWorkspaceToken | null = null;
-      let failedPreview: (() => void) | undefined;
+      let failedPreview: ((failureMessage?: string) => void) | undefined;
       const autoTitleLabels = {
         image: t('ccAgent.autoTitle.image'),
         file: t('ccAgent.autoTitle.file'),
@@ -7134,7 +7143,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 attachments: excludeCommentScreenshots(recoveredFiles, browserComments), browserComments,
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}) };
             };
-            failedPreview = () => {
+            failedPreview = (failureMessage) => {
               if (!isCurrentDataOwner()) return;
               const preview = remoteProjectsStore.getCreationPreview(presetSessionId);
               if (!preview) return;
@@ -7172,7 +7181,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 });
               };
-              remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
+              remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure, failureMessage });
             };
             const stillOnSubmittingPage = submittingPage !== null && activeDraftPage.current === submittingPage;
             if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
@@ -7238,6 +7247,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               });
             }
             if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
+            if (
+              modelGroupAtSend
+              && modelGroupOwner
+              && modelGroupRoute?.outcome === 'routed'
+              && pluginRoute?.outcome !== 'routed'
+            ) {
+              let bindTimer: ReturnType<typeof setTimeout> | undefined;
+              await Promise.race([
+                prebindDeviceModelGroupSession(modelGroupOwner, presetSessionId, modelGroupAtSend, modelGroupRoute.route, ...routeTaskBinding),
+                new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+              ]).finally(() => clearTimeout(bindTimer));
+              if (!isCurrentDataOwner()) {
+                throw new RemotePrecreatedWorktreeOwnerChangedError();
+              }
+              if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
+            }
             const created = precreatedWorktree
               ? {
                   sessionId: await createRemoteSessionWithPrecreatedWorktree({
@@ -8291,9 +8316,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             remoteProjectsStore.clearPendingFirstSend(markedStartingSessionId);
           }
           if (isRemotePrecreatedWorktreeOwnerChangedError(err)) return;
-          failedPreview?.();
+          const cleanupPending = isRemotePrecreatedWorktreeCleanupPendingError(err);
+          const existingMessage = cleanupPending ? null
+            : extractIpcError(err)?.code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
+              ? t('settings.remote.startSession.unsupportedCodexSource')
+              : getRemoteCreateEngineErrorMessage(err, t, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName)
+                ?? getRemoteWorkingDirErrorMessage(err, t);
+          const accessMessage = !cleanupPending && existingMessage == null && isDraftRemoteAccessDenied(err)
+            ? t('chat.remoteError.REMOTE_AGENT_ACCESS_DENIED')
+            : undefined;
+          failedPreview?.(accessMessage);
           log.error('[draft send]', err);
-          if (isRemotePrecreatedWorktreeCleanupPendingError(err)) {
+          if (cleanupPending) {
             toast.error(getRemoteWorktreeCleanupPendingMessage(err, t), {
               action: {
                 label: t('ccAgent.draft.remoteWorktreeCleanupOpenSettings'),
@@ -8301,12 +8335,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
           } else {
-            toast.error(
-              extractIpcError(err)?.code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
-                ? t('settings.remote.startSession.unsupportedCodexSource')
-                : getRemoteCreateEngineErrorMessage(err, t, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName)
-                  ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
-            );
+            toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
@@ -8815,6 +8844,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               : {}),
           });
           let created: { sessionId?: string; workDir?: string } | null = null;
+          const goalRouteTaskBinding = goalRouteTaskEffort
+            ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] as const
+            : [] as const;
+          if (
+            goalModelGroup
+            && goalModelGroupOwner
+            && modelGroupRoute?.outcome === 'routed'
+            && pluginRoute?.outcome !== 'routed'
+          ) {
+            let bindTimer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              prebindDeviceModelGroupSession(goalModelGroupOwner, presetSessionId, goalModelGroup, modelGroupRoute.route, ...goalRouteTaskBinding),
+              new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+            ]).finally(() => clearTimeout(bindTimer));
+            if (!isCurrentDataOwner()) {
+              throw new RemotePrecreatedWorktreeOwnerChangedError();
+            }
+          }
           const remoteSessionId = await (
             presetSessionId && precreatedWorktree
               ? createRemoteSessionWithPrecreatedWorktree({

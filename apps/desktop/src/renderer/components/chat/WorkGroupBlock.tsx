@@ -1475,6 +1475,7 @@ function ActivityWorkGroupBlock({
         <div className="w-full min-w-0">
           {hasRhythm ? (
             <div
+              data-work-rhythm-header=""
               className={cn(
                 'relative flex min-w-0 items-center',
                 fitHeader ? 'w-fit max-w-full' : 'w-full',

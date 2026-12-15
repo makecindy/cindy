@@ -3669,6 +3669,7 @@
         },
         "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
+        "waylandPortalHyprlandAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Hyprland では認識されたテキストがアクティブなアプリに自動で貼り付けられ、自動貼り付けが利用できない場合はクリップボードにコピーされます。",
         "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalHelperDependencyMissing": "Wayland でのグローバル音声ショートカットには PyGObject が必要ですが、このシステムにはインストールされていません。インストール後に Cindy を再起動するか（Ubuntu/Debian: sudo apt install python3-gi / Arch: sudo pacman -S python-gobject / Fedora: sudo dnf install python3-gobject）、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalBound": "バインド済み",
@@ -14197,7 +14198,11 @@
         "removeTopicTitle": "トピックタイトルを削除",
         "topicPostManagersOnly": "新しいトピックを投稿できるのはグループオーナーと管理者のみです。既存のトピックを開いて返信できます。",
         "newTopic": "新しいトピック",
-        "closeNewTopic": "作成欄を閉じる"
+        "closeNewTopic": "作成欄を閉じる",
+        "slowmodeActive": "低速モード：{{duration}}ごとに 1 件",
+        "slowmodeTopicActive": "低速モード：{{duration}}ごとに新規トピック 1 件",
+        "slowmodeCooldown": "低速モード · あと {{duration}} で送信可能",
+        "slowmodeTopicCooldown": "低速モード · あと {{duration}} で新規トピック作成可能"
       },
       "outbox": {
         "sending": "送信中…",
@@ -14239,7 +14244,14 @@
         "deleteMessage": "削除",
         "deleteMessageTitle": "このメッセージを削除しますか？",
         "deleteMessageHint": "グループ内の全員からこのメッセージが削除されます。",
-        "deleteMessageFailed": "メッセージを削除できませんでした。"
+        "deleteMessageFailed": "メッセージを削除できませんでした。",
+        "lockTopic": "トピックをロック",
+        "unlockTopic": "ロックを解除",
+        "lockTopicFailed": "トピックのロック状態を変更できませんでした。",
+        "chatModeSwitchedToTopic": "ここからトピックモードです",
+        "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
+        "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -14373,7 +14385,10 @@
         "topicPostForbidden": "新しいトピックを作成できるのはグループオーナーと管理者のみです。",
         "threadShareForbidden": "トピックモードでは返信をメインタイムラインに共有できません。",
         "topicRootDeleted": "元のトピックは削除されました。新しく返信できません。",
-        "messageDeleteForbidden": "このメッセージを削除する権限がありません。"
+        "messageDeleteForbidden": "このメッセージを削除する権限がありません。",
+        "slowmodeLimited": "低速モードが有効です。待機時間後に再送信できます。",
+        "topicLocked": "このトピックはロックされているため返信できません。",
+        "topicLockForbidden": "トピックのロック・解除はグループ管理者のみ可能です。"
       },
       "organizer": "まとめ役",
       "plan": {
@@ -14867,7 +14882,17 @@
           "transferLeaveLabel": "新しい管理者",
           "transferLeaveConfirm": "譲渡して退出",
           "transferLeaveRowHint": "新しい管理者を選んで一度に退出",
-          "hideQuiet": "リストから非表示にするのみ"
+          "hideQuiet": "リストから非表示にするのみ",
+          "slowmodeOff": "オフ",
+          "slowmodeSeconds": "{{count}}秒",
+          "slowmodeMinutes": "{{count}}分",
+          "slowmodeHours": "{{count}}時間",
+          "messageSlowmode": "発言間隔（低速モード）",
+          "messageSlowmodeHint": "メンバーの連続送信の最小間隔。グループオーナー、管理者、仲間は対象外です。",
+          "topicPostSlowmode": "新規トピックの間隔",
+          "topicPostSlowmodeHint": "メンバーの新規トピック作成の最小間隔。グループオーナー、管理者、仲間は対象外です。",
+          "topicReplySlowmode": "トピック内の返信間隔",
+          "topicReplySlowmodeHint": "メンバーのトピック内連続返信の最小間隔。グループオーナー、管理者、仲間は対象外です。"
         },
         "edit": {
           "bannerTitle": "メッセージを編集",
@@ -14929,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "トピックに返信",
         "expand": "展開",
-        "collapse": "折りたたむ"
+        "collapse": "折りたたむ",
+        "lockedBadge": "ロック中",
+        "viewTopic": "トピックを見る"
       }
     },
     "joined": {
@@ -18725,6 +18752,7 @@
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
       "sharedTurnStopped": "メッセージは送信されませんでした。Agent を実行しているパソコンが送信前に停止しました。",
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+      "acpExecutorStepInterrupted": "プラグインエンジンで内部実行状態のエラーが発生し、この応答が中断されました。このタスクで再試行または続行すると、新しいエンジンプロセスで再開できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
       "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
@@ -21625,6 +21653,12 @@
       "infoGit": "マージまたはプッシュ済みでローカル変更のない未使用コピーのみを削除し、進行中のタスクは保護します。",
       "infoMacOsNote": "macOS APFS では共有ブロックのため上限の推定値になります。",
       "loadingTip": "worktree 容量を集計中…",
+      "notChecked": "未確認",
+      "nextBatch": "次のグループ",
+      "cleanBatch": "このグループをクリーンアップ",
+      "retryScanLater": "チェックが進みませんでした。しばらくしてから再試行してください。",
+      "measurementProgress": "今回の計測済み {{measured}}/{{total}}",
+      "notCounted": "未計測",
       "notMeasured": "未計測",
       "lastMeasured": "前回の計測 {{time}}",
       "diskLowSummary": "ディスク空き {{free}}（{{percent}}%）",
@@ -27933,6 +27967,8 @@
     "useExistingFolder": "既存のフォルダを使用",
     "createNamedFolder": "{{name}} を作成",
     "checkLocationFailed": "保存先を確認できませんでした。もう一度お試しください。",
+    "chooseImportParent": "親フォルダーを選択",
+    "thisImport": "今回のインポートで選択",
     "automaticMain": "作成予定の場所。同名のフォルダがある場合、末尾に -2、-3 などの番号が付きます。",
     "source_local": "ローカルフォルダ",
     "sourceShort_local": "ローカルフォルダ",
