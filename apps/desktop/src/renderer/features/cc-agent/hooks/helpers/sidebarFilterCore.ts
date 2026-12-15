@@ -46,6 +46,7 @@ export const SORT_BY_KEY = 'cc-agent.sidebar.filter.sortBy';
 export const PROJECT_ORDER_KEY = 'cc-agent.sidebar.filter.projectOrder';
 export const TASK_INFO_KEY = 'cc-agent.sidebar.filter.taskInfo';
 export const MANUAL_PROJECT_ORDER_KEY = 'cc-agent.sidebar.filter.manualProjectOrder';
+export const MANUAL_PROJECT_SESSION_ORDER_KEY = 'cc-agent.sidebar.filter.manualProjectSessionOrder';
 export const MANUAL_PINNED_ORDER_KEY = 'cc-agent.sidebar.pinnedSessionOrder';
 
 export type FilterStatus = 'active' | 'archived' | 'all';
@@ -55,7 +56,7 @@ export type FilterVendor = 'all' | string[];
 export const BUILTIN_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
 export type FilterGroupBy = 'project' | 'flat';
 export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
-export type FilterSortBy = 'recency' | 'created' | 'priority';
+export type FilterSortBy = 'recency' | 'created' | 'priority' | 'manual';
 export type FilterProjectOrder = 'activity' | 'custom';
 export type TaskInfoField =
   | 'time'
@@ -719,6 +720,8 @@ export function persistLastActivity(lastActivity: FilterLastActivity, mode: Task
   }
 }
 
+const LEGACY_MANUAL_PROJECT_SORT_VALUE = 'manual';
+const MANUAL_SESSION_SORT_STORAGE_VALUE = 'manual-order';
 const SORT_BY_VALUES: ReadonlySet<string> = new Set<FilterSortBy>([
   'recency',
   'created',
@@ -758,6 +761,7 @@ export function loadSortBy(): FilterSortBy {
     log.warn('[useSidebarFilter] failed to read sortBy:', err);
     return 'recency';
   }
+  if (raw === MANUAL_SESSION_SORT_STORAGE_VALUE) return 'manual';
   if (raw && SORT_BY_VALUES.has(raw)) return raw as FilterSortBy;
   return 'recency';
 }
@@ -766,7 +770,10 @@ export function persistSortBy(sortBy: FilterSortBy): void {
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(SORT_BY_KEY, sortBy);
+    storage.setItem(
+      SORT_BY_KEY,
+      sortBy === 'manual' ? MANUAL_SESSION_SORT_STORAGE_VALUE : sortBy,
+    );
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist sortBy:', err);
   }
@@ -785,7 +792,7 @@ export function loadProjectOrder(): FilterProjectOrder {
     return 'activity';
   }
   if (raw && PROJECT_ORDER_VALUES.has(raw)) return raw as FilterProjectOrder;
-  if (legacySort === 'manual') return 'custom';
+  if (legacySort === LEGACY_MANUAL_PROJECT_SORT_VALUE) return 'custom';
   if (!isFirstRunOfFreshInstall()) return 'activity';
   persistProjectOrder('custom');
   return 'custom';
@@ -814,7 +821,7 @@ export function migrateLegacyManualSort(): void {
   } catch {
     return;
   }
-  if (raw !== 'manual') return;
+  if (raw !== LEGACY_MANUAL_PROJECT_SORT_VALUE) return;
   if (existingProjectOrder && PROJECT_ORDER_VALUES.has(existingProjectOrder)) {
     persistSortBy('recency');
     return;
@@ -937,6 +944,132 @@ export function persistManualProjectOrder(order: readonly string[], ownerId: str
   if (!writeSidebarOwnerStorage(MANUAL_PROJECT_ORDER_KEY, ownerId, JSON.stringify(order))) {
     log.warn('[useSidebarFilter] failed to persist manualProjectOrder');
   }
+}
+
+export type ManualProjectSessionOrders = Readonly<Record<string, readonly string[]>>;
+
+const MANUAL_PROJECT_SESSION_ORDER_VERSION = 1;
+
+function uniqueSessionKeys(values: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const value of values) {
+    if (typeof value !== 'string' || value.length === 0 || seen.has(value)) continue;
+    seen.add(value);
+    cleaned.push(value);
+  }
+  return cleaned;
+}
+
+export function loadManualProjectSessionOrders(ownerId: string | null): Record<string, string[]> {
+  const raw = readSidebarOwnerStorage(MANUAL_PROJECT_SESSION_ORDER_KEY, ownerId);
+  if (raw == null) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to parse manualProjectSessionOrder JSON:', err);
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const record = parsed as { version?: unknown; orders?: unknown };
+  if (record.version !== MANUAL_PROJECT_SESSION_ORDER_VERSION) return {};
+  const orders = record.orders;
+  if (!orders || typeof orders !== 'object' || Array.isArray(orders)) return {};
+  const cleaned: Record<string, string[]> = {};
+  for (const [rawKey, rawOrder] of Object.entries(orders as Record<string, unknown>)) {
+    const projectKey = normalizeProjectKey(rawKey);
+    if (!projectKey || !Array.isArray(rawOrder)) continue;
+    const order = uniqueSessionKeys(rawOrder);
+    if (order.length === 0) continue;
+    cleaned[projectKey] = order;
+  }
+  return cleaned;
+}
+
+export function persistManualProjectSessionOrders(
+  orders: ManualProjectSessionOrders,
+  ownerId: string | null,
+): void {
+  const scoped: Record<string, string[]> = {};
+  for (const [projectKey, order] of Object.entries(orders)) {
+    const key = normalizeProjectKey(projectKey);
+    const cleaned = uniqueSessionKeys(order ?? []);
+    if (!key || cleaned.length === 0) continue;
+    scoped[key] = cleaned;
+  }
+  const payload = JSON.stringify({
+    version: MANUAL_PROJECT_SESSION_ORDER_VERSION,
+    orders: scoped,
+  });
+  if (!writeSidebarOwnerStorage(MANUAL_PROJECT_SESSION_ORDER_KEY, ownerId, payload)) {
+    log.warn('[useSidebarFilter] failed to persist manualProjectSessionOrder');
+  }
+}
+
+export function filterManualSessionOrder(
+  order: readonly string[],
+  activeKeys: readonly string[],
+): string[] {
+  const active = new Set(activeKeys);
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const key of order) {
+    if (!active.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(key);
+  }
+  return kept;
+}
+
+export function appendMissingSessionKeys(
+  order: readonly string[],
+  keys: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const next: string[] = [];
+  for (const key of order) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(key);
+  }
+  for (const key of keys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(key);
+  }
+  return next;
+}
+
+export function mergeVisibleManualSessionOrder(
+  currentOrder: readonly string[],
+  visibleOrder: readonly string[],
+): string[] {
+  const visible = filterManualSessionOrder(visibleOrder, currentOrder);
+  if (visible.length === 0) return [...currentOrder];
+  return mergeVisibleReorder(currentOrder, visible);
+}
+
+export function reconcileManualSessionOrder(
+  stored: readonly string[],
+  fallbackOrderedKeys: readonly string[],
+): string[] {
+  const result = filterManualSessionOrder(stored, fallbackOrderedKeys);
+  const placed = new Set(result);
+  fallbackOrderedKeys.forEach((key, index) => {
+    if (placed.has(key)) return;
+    let insertAt = 0;
+    for (let probe = index - 1; probe >= 0; probe -= 1) {
+      const neighbourIndex = result.indexOf(fallbackOrderedKeys[probe] as string);
+      if (neighbourIndex >= 0) {
+        insertAt = neighbourIndex + 1;
+        break;
+      }
+    }
+    result.splice(insertAt, 0, key);
+    placed.add(key);
+  });
+  return result;
 }
 
 export function normalizeManualProjectOrder(

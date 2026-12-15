@@ -154,6 +154,14 @@ const SORT_BY_OPTIONS: ReadonlyArray<Option<FilterSortBy>> = [
     menuLabelKey: 'ccAgent.sidebar.sortTaskBy.created',
     Icon: CalendarPlus,
   },
+  {
+    value: 'manual',
+    labelKey: 'ccAgent.sidebar.filterSortBy.manual',
+    hintKey: 'ccAgent.sidebar.filterSortByHint.manual',
+    tipKey: 'ccAgent.sidebar.filterSortByTip.manual',
+    menuLabelKey: 'ccAgent.sidebar.sortTaskBy.manual',
+    Icon: GripVertical,
+  },
 ];
 
 const PROJECT_ORDER_OPTIONS: ReadonlyArray<Option<FilterProjectOrder>> = [

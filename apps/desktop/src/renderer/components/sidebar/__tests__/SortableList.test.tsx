@@ -185,4 +185,48 @@ describe('SortableList native drop disposition', () => {
       newOrderIds: ['c', 'a', 'b'],
     });
   });
+  it('renders direct children without row wrappers and reports the reordered ids', () => {
+    const onReorder = vi.fn();
+    const { container } = render(
+      <SortableList
+        items={['a', 'b']}
+        getId={(id) => id}
+        onReorder={onReorder}
+        renderChildren={(items) => (
+          <>
+            {items.map((id) => (
+              <span key={id} data-session-id={id}>
+                {id}
+              </span>
+            ))}
+          </>
+        )}
+        forceFallback={false}
+      />,
+    );
+    const list = container.firstElementChild as HTMLElement;
+    expect(list.getAttribute('data-sortable-id')).toBe('sortable-content');
+    expect(Array.from(list.children).map((child) => child.getAttribute('data-session-id'))).toEqual([
+      'a',
+      'b',
+    ]);
+
+    const instance = sortableMock.MockSortable.instances[0];
+    const onStart = callback<() => void>(instance.options, 'onStart');
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const moved = list.children[0] as HTMLElement;
+
+    sortableMock.MockSortable.active = instance;
+    onStart();
+    list.append(moved);
+    (list.children[0] as HTMLElement).dispatchEvent(new Event('drop', { bubbles: true }));
+
+    onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 1 });
+
+    expect(Array.from(list.children).map((child) => child.getAttribute('data-session-id'))).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(onReorder).toHaveBeenCalledWith(['b', 'a']);
+  });
 });

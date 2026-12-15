@@ -80,6 +80,12 @@ export interface ProjectNodeProps {
   selectedSessionIds?: ReadonlySet<string>;
   disableSessionCollapse: boolean;
   hideRemoteMachineLabel?: boolean;
+  sessionOrderEnabled?: boolean;
+  onReorderSessions?: (
+    projectKey: string,
+    visibleSessionOrder: readonly string[],
+    activeSessionKeys: readonly string[],
+  ) => void;
   lamp?: SessionLampAggregate;
   foldExemptSessionIds?: ReadonlySet<string>;
   onToggle: (projectKey: string) => void;
@@ -117,6 +123,8 @@ export const ProjectNode = memo(function ProjectNode({
   selectedSessionIds,
   disableSessionCollapse,
   hideRemoteMachineLabel = false,
+  sessionOrderEnabled = false,
+  onReorderSessions,
   lamp,
   foldExemptSessionIds,
   onToggle,
@@ -176,6 +184,12 @@ export const ProjectNode = memo(function ProjectNode({
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={isCollapsed || parentSectionCollapsed}
+            manualReorder={
+              sessionOrderEnabled && onReorderSessions
+                ? (visibleSessionOrder, activeSessionKeys) =>
+                    onReorderSessions(project.projectKey, visibleSessionOrder, activeSessionKeys)
+                : undefined
+            }
             hideRemoteIcon={hideRemoteMachineLabel}
             onSessionClick={onSessionClick}
             onAction={onAction}

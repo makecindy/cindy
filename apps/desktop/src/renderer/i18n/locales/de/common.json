@@ -20476,9 +20476,11 @@
         "priority": "Priorität"
       },
       "filterSortByTip": {
+        "manual": "Wähle die manuelle Sortierung und ziehe Aufgaben innerhalb eines Projekts, um ihre Reihenfolge festzulegen",
         "priority": "Zuerst auf dich wartende, dann ungelesene, dann laufende, dann nach Zeit"
       },
       "filterSortByHint": {
+        "manual": "Aufgaben im Projekt per Ziehen sortieren",
         "priority": "Wartet auf dich zuerst",
         "activity": "Zuletzt aktiv zuerst",
         "created": "Neueste zuerst"
@@ -20891,6 +20893,7 @@
         "all": "Alle"
       },
       "sortTaskBy": {
+        "manual": "Manuell",
         "priority": "Priorität",
         "activity": "Letzte Aktivität",
         "created": "Erstellungszeit"

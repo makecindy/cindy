@@ -1,7 +1,9 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
 import { cn } from '@/lib/utils';
+import { SortableList } from '@/components/sidebar/SortableList';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import type { Session } from '@/lib/ccAgent.types';
 import type {
   AutomationScheduleAction,
@@ -22,6 +24,12 @@ import type { SessionMoveTarget } from './sessionMoveTarget';
 import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
+import {
+  sidebarSessionEntrySortId,
+  visibleSessionOrderFromEntryIds,
+} from '../lib/sidebarSessionOrder';
+
+const MANUAL_SESSION_SORT_SCOPE = 'project-sessions';
 
 function entryIsActive(entry: SidebarSessionEntry, activeSessionId?: string): boolean {
   if (!activeSessionId) return false;
@@ -65,6 +73,10 @@ export interface SessionEntryListProps {
   sectionCollapsed?: boolean;
   sessionVariant?: 'text' | 'list';
   showFirstDivider?: boolean;
+  manualReorder?: (
+    visibleSessionOrder: readonly string[],
+    activeSessionKeys: readonly string[],
+  ) => void;
 }
 
 export interface SessionEntryRowsProps extends Omit<
@@ -197,24 +209,48 @@ export function SessionEntryList({
   disableCollapse = false,
   sectionCollapsed = false,
   foldExemptSessionIds,
+  manualReorder,
   ...props
 }: SessionEntryListProps) {
   const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
   const [showAll, setShowAll] = useCollapsibleShowAll(sectionCollapsed);
   const entries = useMemo(
     () => groupAutomationSidebarEntries(sessions, { notifications, scheduleSessionIndex }),
     [notifications, scheduleSessionIndex, sessions],
   );
+  const activeSessionKeys = useMemo(() => sessions.map(sessionRowKey), [sessions]);
+  const handleManualReorder = useCallback(
+    (newOrderIds: readonly string[]) => {
+      if (!manualReorder) return;
+      const visibleSessionOrder = visibleSessionOrderFromEntryIds(entries, newOrderIds);
+      if (visibleSessionOrder.length === 0) return;
+      manualReorder(visibleSessionOrder, activeSessionKeys);
+    },
+    [activeSessionKeys, entries, manualReorder],
+  );
+  const renderRows = (rows: readonly SidebarSessionEntry[]) => (
+    <SessionEntryRows
+      entries={rows}
+      notifications={notifications}
+      foldExemptSessionIds={foldExemptSessionIds}
+      {...props}
+    />
+  );
+  const renderSortable = (rows: readonly SidebarSessionEntry[]) => (
+    <SortableList
+      items={rows}
+      getId={sidebarSessionEntrySortId}
+      onReorder={handleManualReorder}
+      reducedMotion={reducedMotion}
+      sortScope={MANUAL_SESSION_SORT_SCOPE}
+      className="flex flex-col gap-0.5"
+      renderChildren={renderRows}
+    />
+  );
 
   if (!collapsible) {
-    return (
-      <SessionEntryRows
-        entries={entries}
-        notifications={notifications}
-        foldExemptSessionIds={foldExemptSessionIds}
-        {...props}
-      />
-    );
+    return manualReorder ? renderSortable(entries) : renderRows(entries);
   }
 
   const { visibleEntries, isOverflowing, totalCount } = getSessionListCollapseView({
@@ -234,12 +270,7 @@ export function SessionEntryList({
 
   return (
     <>
-      <SessionEntryRows
-        entries={visibleEntries}
-        notifications={notifications}
-        foldExemptSessionIds={foldExemptSessionIds}
-        {...props}
-      />
+      {manualReorder ? renderSortable(visibleEntries) : renderRows(visibleEntries)}
       {isOverflowing && (
         <button
           type="button"

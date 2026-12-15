@@ -14,7 +14,10 @@ import {
 
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../../../shared/liveTaskPriority';
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
-import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore';
+import {
+  normalizeManualProjectOrder,
+  reconcileManualSessionOrder,
+} from '../hooks/helpers/sidebarFilterCore';
 import {
   getAutomationSidebarGroupInfo,
   groupAutomationSidebarEntries,
@@ -224,6 +227,23 @@ export function sortSessionsForMainList(
     .map(({ session }) => session);
 }
 
+export function sortProjectSessionsForMainList(
+  sessions: readonly Session[],
+  sortBy: FilterSortBy,
+  manualOrder: readonly string[] | undefined,
+  ctx: MainListPriorityContext = EMPTY_PRIORITY_CONTEXT,
+): Session[] {
+  if (sortBy !== 'manual') return sortSessionsForMainList(sessions, sortBy, ctx);
+  const fallback = sortSessionsForMainList(sessions, 'recency', ctx);
+  if (!manualOrder || manualOrder.length === 0) return fallback;
+  const fallbackKeys = fallback.map(sessionRowKey);
+  const byKey = new Map(fallback.map((session) => [sessionRowKey(session), session]));
+  return reconcileManualSessionOrder(manualOrder, fallbackKeys).flatMap((key) => {
+    const session = byKey.get(key);
+    return session ? [session] : [];
+  });
+}
+
 export interface BuildMainListEntriesInput {
   projects: readonly ProjectNode[];
   dialogues: readonly Session[];
@@ -236,6 +256,7 @@ export interface BuildMainListEntriesInput {
   sortBy: FilterSortBy;
   projectOrder?: FilterProjectOrder;
   manualProjectOrder: readonly string[];
+  manualSessionOrders?: Readonly<Record<string, readonly string[]>>;
   projectKeyScope?: ProjectKeyComparisonScope;
   priorityContext?: MainListPriorityContext;
   notifications?: ReadonlySet<string>;
@@ -243,6 +264,7 @@ export interface BuildMainListEntriesInput {
 }
 
 const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set<string>();
+const EMPTY_MANUAL_SESSION_ORDERS: Readonly<Record<string, readonly string[]>> = {};
 
 export const CINDY_MAKE_GROUP_KEY = 'cindy-make';
 export const PLUGINS_GROUP_KEY = 'plugins';
@@ -405,12 +427,21 @@ export function buildMainListEntries({
   sortBy,
   projectOrder = 'activity',
   manualProjectOrder,
+  manualSessionOrders = EMPTY_MANUAL_SESSION_ORDERS,
   projectKeyScope = '',
   priorityContext = EMPTY_PRIORITY_CONTEXT,
   notifications = EMPTY_SESSION_ID_SET,
   scheduleSessionIndex,
 }: BuildMainListEntriesInput): MainListEntry[] {
   const ctx = priorityContext;
+  const orderedSortBy: FilterSortBy = sortBy === 'manual' ? 'recency' : sortBy;
+  const manualSessionOrderByProject = new Map<string, readonly string[]>();
+  for (const [projectKey, order] of Object.entries(manualSessionOrders)) {
+    const identity = projectKeyComparisonKey(projectKey, projectKeyScope) ?? projectKey;
+    if (!manualSessionOrderByProject.has(identity)) {
+      manualSessionOrderByProject.set(identity, order);
+    }
+  }
   if (!CINDY_MAKE_ENABLED) {
     const keep = (session: Session) => !isCindyMakeFamilySource(session.source);
     projects = projects.flatMap((project) => {
@@ -429,7 +460,7 @@ export function buildMainListEntries({
   if (partitioned.cindyMake.length) {
     entries.push({
       kind: 'cindy-make-group',
-      sessions: sortSessionsForMainList(partitioned.cindyMake, sortBy, ctx),
+      sessions: sortSessionsForMainList(partitioned.cindyMake, orderedSortBy, ctx),
     });
   }
   if (groupPlugin || groupDialogue) {
@@ -441,7 +472,7 @@ export function buildMainListEntries({
     });
     if (pluginPages.length > 0) {
       if (groupPlugin) {
-        entries.push({ kind: 'plugin-group', sessions: sortSessionsForMainList(pluginPages, sortBy, ctx) });
+        entries.push({ kind: 'plugin-group', sessions: sortSessionsForMainList(pluginPages, orderedSortBy, ctx) });
       } else {
         unclassified = [...pluginPages, ...unclassified];
       }
@@ -460,7 +491,7 @@ export function buildMainListEntries({
     if (automationPartition.automations.length) {
       entries.push({
         kind: 'automations-group',
-        sessions: sortSessionsForMainList(automationPartition.automations, sortBy, ctx),
+        sessions: sortSessionsForMainList(automationPartition.automations, orderedSortBy, ctx),
       });
     }
   }
@@ -477,7 +508,7 @@ export function buildMainListEntries({
     if (imPartition.im.length) {
       entries.push({
         kind: 'im-group',
-        sessions: sortSessionsForMainList(imPartition.im, sortBy, ctx),
+        sessions: sortSessionsForMainList(imPartition.im, orderedSortBy, ctx),
       });
     }
   }
@@ -489,7 +520,7 @@ export function buildMainListEntries({
         ...dialogues,
         ...unclassified,
       ],
-      sortBy,
+      orderedSortBy,
       ctx,
       notifications,
       scheduleSessionIndex,
@@ -510,18 +541,28 @@ export function buildMainListEntries({
       if (groupedDialogues.length > 0) {
         entries.push({
           kind: 'dialogue-group',
-          sessions: sortSessionsForMainList(groupedDialogues, sortBy, ctx),
+          sessions: sortSessionsForMainList(groupedDialogues, orderedSortBy, ctx),
         });
       }
     }
-    return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
+    return sortMainListEntries(entries, orderedSortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
   }
 
   for (const project of projects) {
     if (isHiddenEmptyTeammateProject(project)) continue;
     entries.push({
       kind: 'project',
-      project: withProjectSessions(project, sortSessionsForMainList(project.sessions, sortBy, ctx)),
+      project: withProjectSessions(
+        project,
+        sortProjectSessionsForMainList(
+          project.sessions,
+          sortBy,
+          manualSessionOrderByProject.get(
+            projectKeyComparisonKey(project.projectKey, projectKeyScope) ?? project.projectKey,
+          ),
+          ctx,
+        ),
+      ),
     });
   }
 
@@ -529,20 +570,20 @@ export function buildMainListEntries({
     if (dialogues.length > 0) {
       entries.push({
         kind: 'dialogue-group',
-        sessions: sortSessionsForMainList(dialogues, sortBy, ctx),
+        sessions: sortSessionsForMainList(dialogues, orderedSortBy, ctx),
       });
     }
   } else {
     entries.push(
-      ...buildFlatSessionEntries(dialogues, sortBy, ctx, notifications, scheduleSessionIndex),
+      ...buildFlatSessionEntries(dialogues, orderedSortBy, ctx, notifications, scheduleSessionIndex),
     );
   }
 
   entries.push(
-    ...buildFlatSessionEntries(unclassified, sortBy, ctx, notifications, scheduleSessionIndex),
+    ...buildFlatSessionEntries(unclassified, orderedSortBy, ctx, notifications, scheduleSessionIndex),
   );
 
-  return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
+  return sortMainListEntries(entries, orderedSortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
 }
 
 function compareEntriesBySortBy(

@@ -20695,9 +20695,11 @@
         "priority": "Prioridade"
       },
       "filterSortByTip": {
+        "manual": "Escolha a ordenação manual e arraste as tarefas dentro de um projeto para definir a ordem",
         "priority": "Primeiro as que aguardam você, depois as não lidas, as em execução e, por fim, por horário"
       },
       "filterSortByHint": {
+        "manual": "Arraste as tarefas dentro de cada projeto",
         "priority": "Primeiro as que aguardam você",
         "activity": "Atividade mais recente primeiro",
         "created": "Mais novas primeiro"
@@ -21119,6 +21121,7 @@
         "all": "Todas"
       },
       "sortTaskBy": {
+        "manual": "Manual",
         "priority": "Prioridade",
         "activity": "Atividade recente",
         "created": "Data de criação"

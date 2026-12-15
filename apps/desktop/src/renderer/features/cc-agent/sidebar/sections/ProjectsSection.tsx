@@ -345,6 +345,17 @@ export function ProjectsSection({
   const customProjectOrder =
     filter.groupBy === 'project' && displayedProjectOrder.projectOrder === 'custom';
   const projectDragEnabled = customProjectOrder;
+  const sessionManualOrderEnabled = filter.sortBy === 'manual' && filter.groupBy === 'project';
+  const handleReorderSessions = useCallback(
+    (
+      projectKey: string,
+      visibleSessionOrder: readonly string[],
+      activeSessionKeys: readonly string[],
+    ) => {
+      filter.setManualSessionOrder(projectKey, visibleSessionOrder, activeSessionKeys);
+    },
+    [filter],
+  );
   const projectKeysForOrderBaseline = allProjectKeysForOrder;
   const [showAllProjects, setShowAllProjects] = useCollapsibleShowAll(false);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
@@ -588,6 +599,7 @@ export function ProjectsSection({
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
+    manualSessionOrders: filter.manualSessionOrders,
     priorityContext,
     notifications,
     scheduleSessionIndex,
@@ -915,6 +927,8 @@ export function ProjectsSection({
       selectedSessionIds={selectedSessionIds}
       disableSessionCollapse={disableSessionCollapse}
       hideRemoteMachineLabel={deviceGroupingActive}
+      sessionOrderEnabled={sessionManualOrderEnabled}
+      onReorderSessions={handleReorderSessions}
       onToggle={onToggleProject}
       onSettings={onSettings}
       onRenameProject={onRenameProject}

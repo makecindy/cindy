@@ -37,12 +37,11 @@ export interface SortableReorderMove {
   newOrderIds: string[];
 }
 
-export interface SortableListProps<T> {
+interface SortableListSharedProps<T> {
   items: readonly T[];
   getId: (item: T) => string;
   onReorder: (newOrderIds: string[]) => void;
   onReorderMove?: (move: SortableReorderMove) => void;
-  renderItem: (item: T, index: number) => ReactNode;
   disabled?: boolean;
   sortScope?: string;
   reducedMotion?: boolean;
@@ -57,9 +56,21 @@ export interface SortableListProps<T> {
   ariaLabel?: string;
 }
 
+export type SortableListProps<T> = SortableListSharedProps<T> & (
+  | {
+      renderItem: (item: T, index: number) => ReactNode;
+      renderChildren?: undefined;
+    }
+  | {
+      renderChildren: (items: readonly T[]) => ReactNode;
+      renderItem?: undefined;
+    }
+);
+
 const DEFAULT_FILTER = 'button, input, textarea, select, a, [data-no-drag]';
 
 const SORTING_BODY_CLASS = 'xdt-sorting';
+const SORTABLE_CONTENT_CONTAINER_ID = 'sortable-content';
 
 export function SortableList<T>({
   items,
@@ -67,6 +78,7 @@ export function SortableList<T>({
   onReorder,
   onReorderMove,
   renderItem,
+  renderChildren,
   disabled = false,
   sortScope,
   reducedMotion = false,
@@ -212,8 +224,9 @@ export function SortableList<T>({
   }, [disabled, reducedMotion, handle, filter, fallbackTolerance]);
 
   const children = useMemo(
-    () =>
-      items.map((item, index) => {
+    () => {
+      if (renderChildren) return renderChildren(items);
+      return items.map((item, index) => {
         const id = getId(item);
         return (
           <div
@@ -221,17 +234,19 @@ export function SortableList<T>({
             data-sortable-id={id}
             className={rowClassName ? `xdt-sortable-row ${rowClassName}` : 'xdt-sortable-row'}
           >
-            {renderItem(item, index)}
+            {renderItem ? renderItem(item, index) : null}
           </div>
         );
-      }),
-    [items, getId, renderItem, rowClassName],
+      });
+    },
+    [items, getId, renderItem, renderChildren, rowClassName],
   );
 
   return (
     <div
       ref={containerRef}
       data-sortable-scope={sortScope}
+      data-sortable-id={renderChildren ? SORTABLE_CONTENT_CONTAINER_ID : undefined}
       data-sortable-native-dnd={forceFallback ? undefined : 'true'}
       role={role}
       aria-label={ariaLabel}

@@ -20365,9 +20365,11 @@
         "priority": "優先級"
       },
       "filterSortByTip": {
+        "manual": "選擇手動排序後，拖曳專案內任務調整順序",
         "priority": "等你處理的排在最前，然後是未讀、執行中，其餘按時間"
       },
       "filterSortByHint": {
+        "manual": "拖曳專案內任務",
         "priority": "等你處理的在前",
         "activity": "剛動過的在前",
         "created": "新建的在前"
@@ -20780,6 +20782,7 @@
         "all": "全部"
       },
       "sortTaskBy": {
+        "manual": "手動排序",
         "priority": "優先級",
         "activity": "最近活動",
         "created": "建立時間"

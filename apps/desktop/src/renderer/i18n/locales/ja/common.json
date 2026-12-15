@@ -20365,9 +20365,11 @@
         "priority": "優先度"
       },
       "filterSortByTip": {
+        "manual": "手動の並び替えを選ぶと、プロジェクト内でタスクをドラッグして順序を変更できます",
         "priority": "要対応を最上位に、次に未読、実行中、残りは時間順"
       },
       "filterSortByHint": {
+        "manual": "プロジェクト内でタスクをドラッグして並べ替え",
         "priority": "要対応を先頭に",
         "activity": "最近動いたものを先頭に",
         "created": "新しく作成したものを先頭に"
@@ -20780,6 +20782,7 @@
         "all": "すべて"
       },
       "sortTaskBy": {
+        "manual": "手動",
         "priority": "優先度",
         "activity": "最近のアクティビティ",
         "created": "作成日時"

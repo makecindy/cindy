@@ -20474,9 +20474,11 @@
         "priority": "Priority"
       },
       "filterSortByTip": {
+        "manual": "Choose Manual sorting, then drag sessions inside a project to set their order",
         "priority": "Waiting on you first, then unread, then running, then by time"
       },
       "filterSortByHint": {
+        "manual": "Drag sessions inside a project",
         "priority": "Waiting on you first",
         "activity": "Latest activity first",
         "created": "Newest first"
@@ -20889,6 +20891,7 @@
         "all": "All"
       },
       "sortTaskBy": {
+        "manual": "Manual",
         "priority": "Priority",
         "activity": "Recent Activity",
         "created": "Creation Time"
