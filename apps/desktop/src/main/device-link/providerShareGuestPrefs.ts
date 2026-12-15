@@ -33,6 +33,7 @@ let writes: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 let generation = 0;
 const pendingSettings = new Set<PendingSetting>();
+const pendingLeaves = new Set<{ file: string | null; shareId: string }>();
 const revokedShares = new Map<string, Map<string, symbol>>();
 
 export function configureProviderShareGuestPrefs(options: { resolvePath: (() => string) | null }): void {
@@ -152,6 +153,11 @@ export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 
 export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean): Promise<void> {
   if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
   const file = currentFile();
+  if (skip) {
+    for (const leave of pendingLeaves) {
+      if (leave.file === file && leave.shareId === shareId) return;
+    }
+  }
   const setting: PendingSetting = { file, shareId, cancelled: false };
   pendingSettings.add(setting);
   try {
@@ -190,6 +196,12 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>): Promise<void>
   });
 }
 
+export function beginProviderShareGuestLeave(shareId: string): () => void {
+  const leave = { file: currentFile(), shareId };
+  pendingLeaves.add(leave);
+  return () => { pendingLeaves.delete(leave); };
+}
+
 export function forgetProviderShareGuestPrefs(shareId: string): Promise<void> {
   const file = currentFile();
   if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
@@ -214,5 +226,6 @@ export function resetProviderShareGuestPrefsForTests(): void {
   writes = Promise.resolve();
   pendingWrites = 0;
   pendingSettings.clear();
+  pendingLeaves.clear();
   revokedShares.clear();
 }

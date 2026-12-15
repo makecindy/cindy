@@ -38,7 +38,12 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import {
+  beginProviderShareGuestLeave,
+  forgetProviderShareGuestPrefs,
+  isProviderShareCredentialConsentSkipped,
+  retryProviderShareGuestPrefsRemovals,
+} from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -47,6 +52,7 @@ import {
   createProviderShareGuestCore,
   parseProviderShareAgentDeviceId,
   type ProviderShareGuestPendingRequest,
+  type ProviderShareGuestSession,
 } from './providerShareGuestCore.js';
 
 export {
@@ -279,7 +285,15 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
     if (!shareId && !crossReady) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
     if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');
   }
-  const departedShareId = shareId;
+  const finish = beginProviderShareGuestLeave(shareId);
+  try {
+    await leaveReceivedShare(rt, shareId, memberId);
+  } finally {
+    finish();
+  }
+}
+
+async function leaveReceivedShare(rt: ProviderShareGuestSession, departedShareId: string, memberId: string): Promise<void> {
   try {
     await forgetProviderShareGuestPrefs(departedShareId);
   } catch {
