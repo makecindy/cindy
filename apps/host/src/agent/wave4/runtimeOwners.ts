@@ -2,6 +2,8 @@ import { createPluginReviewSource } from './plugin43/reviews.js';
 import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { z } from 'zod';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
+import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
+import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
 import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
@@ -1145,12 +1147,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     };
     check();
     ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+    if (method === 'previewInvite' && !isChatInviteLink(request.link)) return { ok: false, errorCode: 'INVALID_INPUT' };
     const state = roomCalls.getStore() ?? retired();
     state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
     check();
     const api = createChatRoomOperations(queries as ChatRoomPorts, authority, receipts);
     const query = api[method] as (input: unknown) => Promise<object>;
-    const result = await query(request);
+    let result: object;
+    try { result = await query(request); }
+    catch (error) {
+      if (method !== 'previewInvite') throw error;
+      check();
+      return invitePreviewFailure(error);
+    }
     check();
     return { ok: true, ...result };
   }

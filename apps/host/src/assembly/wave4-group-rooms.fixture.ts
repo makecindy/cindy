@@ -116,7 +116,10 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
-  const hooks: { retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void> } = {};
+  const hooks: {
+    retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
+    preview?(allowedCodes: readonly string[]): unknown;
+  } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
     calls.push(route);
     if (hooks.retryAt && route.startsWith(base + '/threads?'))
@@ -161,6 +164,12 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     assert.equal(typeof options.baseUrl, 'string');
     options.beforeHop?.(String(options.baseUrl));
     const route = url.slice(3);
+    if (hooks.preview && (route === '/invite-links/preview' || route === '/public-addresses/preview')) {
+      calls.push(route);
+      assert.equal(options.redactErrorDetails, true);
+      assert.equal(options.skipAutoRefresh, true);
+      return await hooks.preview(options.allowedRedactedErrorCodes ?? []) as T;
+    }
     const mutation = options.method !== 'GET' && route.startsWith('/conversations');
     if (mutation) hooks.before?.();
     options.beforeDispatch?.();
