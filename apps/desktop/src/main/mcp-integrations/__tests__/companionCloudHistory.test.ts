@@ -535,7 +535,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         const result = await getMessages(baseArgs());
         expect(result).toMatchObject({
           ok: true,
-          page: { items: [{ id: 'local-cuid', content: 'restored' }], hasMore: false },
+          page: { items: [{ id: when === 'during the cloud read' ? 'local-cuid' : 'cloud:c1', content: 'restored' }], hasMore: false },
         });
       },
     );
@@ -689,6 +689,55 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         expect(capRes.page.items.map((m) => m.id)).toEqual(['l-1', 'cloud:c-old']);
         expect(capRes.cloudIncomplete).toBe(true);
       }
+    });
+
+    it.each(['asc', 'desc'] as const)('pauses a %s room cursor during an outage and resumes without skips', async (order) => {
+      const messages = ['z', 'a'].map((id, index) => ({
+        id, seq: String(index + 1), role: 'assistant' as const, text: id, createdAt: 1_000,
+      }));
+      for (const msg of messages) {
+        insertLocalMessage({ ...msg, id: `row-${msg.id}`, clientId: `cloud-history:${msg.id}`, sessionId: 'bot-a-main' });
+      }
+      const failure = { teammateId: 'bot-a', teammateName: 'Cindy', code: 'TIMEOUT' };
+      const readOwnRoomHistory = vi.fn()
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null })
+        .mockResolvedValueOnce({ messages: [], incomplete: true, failed: failure })
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null });
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order, limit: 1 });
+      const [firstId, lastId] = order === 'asc' ? ['row-z', 'row-a'] : ['row-a', 'row-z'];
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      const next = { ...args, cursor: first.page.nextCursor };
+      await expect(getMessages(next)).resolves.toEqual({
+        ok: true, page: { items: [], hasMore: true, nextCursor: next.cursor },
+        cloudIncomplete: true, cloudFailed: [failure],
+      });
+      await expect(getMessages(next)).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: lastId }], hasMore: false, nextCursor: null },
+      });
+    });
+
+    it('keeps a local fallback cursor local even when the room is available again', async () => {
+      for (const id of ['a', 'z']) {
+        insertLocalMessage({
+          id: `row-${id}`, clientId: `cloud-history:${id}`, sessionId: 'bot-a-main',
+          role: 'assistant', text: id, createdAt: 1_000,
+        });
+      }
+      const readOwnRoomHistory = vi.fn()
+        .mockResolvedValueOnce({ messages: [], incomplete: true, failed: { code: 'TIMEOUT' } })
+        .mockResolvedValue({ messages: [{ id: 'z', seq: '1', role: 'assistant', text: 'z', createdAt: 1_000 }], incomplete: false, failed: null });
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order: 'asc', limit: 1 });
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'row-a' }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: 'row-z' }], hasMore: false },
+      });
+      expect(readOwnRoomHistory).toHaveBeenCalledTimes(1);
     });
 
     it('keeps a timed query with an explicit empty selection empty for an unrestricted companion', async () => {

@@ -14,7 +14,7 @@ import { directRoomSourceId } from '../companion-cloud/directRoom.js';
 import { COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import { resolveBotHistoryScope } from '../localDb/botHistoryScope.js';
-import { cloudHistoryPosition, HISTORY_CLOUD_ID_PREFIX, historyCloudSortId, type GetMessagesParams, type HistoryMessage } from '../localDb/chatHistoryReader.js';
+import { cloudHistoryPosition, compareHistoryMessageOrder, HISTORY_CLOUD_ID_PREFIX, historyCloudSortId, type GetMessagesParams, type HistoryMessage } from '../localDb/chatHistoryReader.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbClientNotReadyError } from '../localDb/client/current.js';
 import { historyPageWithinBudget } from '../localDb/historyPageBudget.js';
@@ -56,17 +56,6 @@ export function buildLocalCloudMessageMatcher(rows: readonly LocalCloudDedupRow[
       return knownIds.has(message.id) || presentKeys.has(`${message.role}:${message.createdAt}`);
     },
   };
-}
-
-export function compareHistoryMessageOrder(
-  a: { createdAt: number; id: string },
-  b: { createdAt: number; id: string },
-  order: HistoryOrder,
-): number {
-  const diff = a.createdAt !== b.createdAt
-    ? a.createdAt - b.createdAt
-    : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  return order === 'desc' ? -diff : diff;
 }
 
 function formatCloudMessageText(message: CompanionTranscriptMessage): string {
@@ -168,11 +157,11 @@ async function readLocalDedupRows(
   cloudMessages: ReadonlyArray<{ id: string; createdAt: number }>,
   matchesWindow: ReturnType<typeof historyWindowMatcher>,
   localCandidateIds?: readonly string[],
-): Promise<LocalCloudDedupRow[]> {
+): Promise<Array<LocalCloudDedupRow & { id: string }>> {
   if (sessionIds.length === 0 || cloudMessages.length === 0) return [];
   const timestamps = [...new Set(cloudMessages.map((m) => m.createdAt))];
   const cloudClientIds = [...new Set(cloudMessages.map((m) => `${COMPANION_HISTORY_CLIENT_PREFIX}${m.id}`))];
-  const collected: LocalCloudDedupRow[] = [];
+  const collected: Array<LocalCloudDedupRow & { id: string }> = [];
   const seen = new Set<string>();
   const candidates = localCandidateIds && new Set(localCandidateIds);
   const pushRows = (rows: Array<{ id: string; role: string; createdAt: number; clientId: string; rewindAt: number | null }>) => {
@@ -182,6 +171,7 @@ async function readLocalDedupRows(
       if (!removed && (!matchesWindow(row) || (candidates && !candidates.has(row.id)))) continue;
       seen.add(row.id);
       collected.push({
+        id: row.id,
         role: row.role,
         createdAt: row.createdAt,
         clientId: row.clientId,
@@ -357,6 +347,14 @@ type GetMessagesResult = ControlResult<{
 }, HistoryReadErrorCode>;
 
 const accountChanged = { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' } as const;
+const ROOM_CURSOR_PREFIX = 'room-order:';
+const LOCAL_CURSOR_PREFIX = 'local-order:';
+
+function tagHistoryCursor(page: HistoryPage<HistoryMessage>, prefix: string): HistoryPage<HistoryMessage> {
+  return page.nextCursor
+    ? { ...page, nextCursor: { ...page.nextCursor, id: prefix + page.nextCursor.id } }
+    : page;
+}
 
 export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistoryDeps): {
   searchCompanionRooms: NonNullable<XdtHelperHistoryDeps['searchCompanionRooms']>;
@@ -483,11 +481,25 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         const { callerSessionId } = args;
         if (!callerSessionId || args.sessionIds?.some((id) => id.includes('::'))) return baseGetMessages(args);
 
+        const originalCursor = args.cursor;
+        const cursorPrefix = [ROOM_CURSOR_PREFIX, LOCAL_CURSOR_PREFIX].find(prefix => originalCursor?.id.startsWith(prefix));
+        const cursor = originalCursor && cursorPrefix
+          ? { ...originalCursor, id: originalCursor.id.slice(cursorPrefix.length) }
+          : originalCursor;
+        const pauseRoomPage = (failure?: CompanionCloudHistoryFailure | null): GetMessagesResult => ({
+          ok: true,
+          page: { items: [], hasMore: true, nextCursor: originalCursor },
+          cloudIncomplete: true,
+          ...(failure ? { cloudFailed: [failure] } : {}),
+        });
         const db = deps.getDb();
         if (!db || !deps.isScopeCurrent(db)) return accountChanged;
-        const readBase = async () => {
+        const readBase = async (): Promise<GetMessagesResult> => {
           if (!deps.isScopeCurrent(db)) return accountChanged;
-          const result = await baseGetMessages(args);
+          if (cursorPrefix) {
+            return { ok: false, errorCode: 'INVALID_ARGS', message: '当前查询无法沿用伙伴历史游标，请从首页重新读取。' };
+          }
+          const result = await baseGetMessages({ ...args, cursor });
           return deps.isScopeCurrent(db) ? result : accountChanged;
         };
 
@@ -521,37 +533,65 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
         try {
           const runtime = deps.getRuntime();
+          const canUseRoom = () => {
+            try {
+              groupAuth.assertCurrent();
+              return deps.getRuntime() === runtime && !deps.isCallerBlocked(callerSessionId);
+            } catch {
+              return false;
+            }
+          };
+          const localArgs = { ...args, cursor, tieBreaker: 'cloud-id' as const };
+          const readLocalPage = async (failure?: CompanionCloudHistoryFailure | null): Promise<GetMessagesResult> => {
+            if (cursorPrefix === ROOM_CURSOR_PREFIX) return pauseRoomPage(failure);
+            const page = await deps.readLocalMessages(localArgs, db);
+            if (!deps.isScopeCurrent(db)) return accountChanged;
+            return {
+              ok: true,
+              page: tagHistoryCursor(page, LOCAL_CURSOR_PREFIX),
+              ...(failure ? { cloudFailed: [failure] } : {}),
+            };
+          };
+          if (cursorPrefix === LOCAL_CURSOR_PREFIX) return await readLocalPage();
+
           const cloudResult = await runtime?.readOwnRoomHistory(caller.context.botId).catch(() => null);
           if (!deps.isScopeCurrent(db)) return accountChanged;
+          if (!cloudResult || !canUseRoom() || cloudResult.failed) return await readLocalPage(cloudResult?.failed);
 
           const matchesWindow = historyWindowMatcher(args);
-          const windowMessages = (cloudResult?.messages ?? []).filter(matchesWindow);
+          const windowMessages = cloudResult.messages.filter(matchesWindow);
           const localRows = await readLocalDedupRows(db, ownRoom.dedupSessionIds, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
 
+          const sourcePositions = new Map(windowMessages.map((msg) => [msg.id, cloudHistoryPosition(msg)]));
+          const localLinkBySource = new Map<string, { id: string; position: HistoryCursor }>();
+          for (const row of localRows) {
+            if (!matchesWindow(row) || (row.removed && !args.includeRewound)) continue;
+            const sourceId = row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+              ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
+              : directRoomSourceId(row.clientId);
+            if (!sourceId) continue;
+            const position = sourcePositions.get(sourceId);
+            if (!position) continue;
+            const existing = localLinkBySource.get(sourceId);
+            if (!existing || row.id < existing.id) localLinkBySource.set(sourceId, { id: row.id, position });
+          }
           const localPage = await deps.readLocalMessages({
-            ...args,
-            tieBreaker: 'cloud-id',
+            ...localArgs,
             roomOrder: {
               sessionIds: ownRoom.dedupSessionIds,
-              positions: new Map(windowMessages.map((msg) => [msg.id, cloudHistoryPosition(msg)])),
+              sourceIds: [...sourcePositions.keys()],
+              positions: new Map([...localLinkBySource.values()].map(({ id, position }) => [id, position])),
             },
           }, db);
           if (!deps.isScopeCurrent(db)) return accountChanged;
-          try {
-            groupAuth.assertCurrent();
-          } catch {
-            return { ok: true, page: localPage };
-          }
-          if (!cloudResult || deps.getRuntime() !== runtime || deps.isCallerBlocked(callerSessionId)) {
-            return { ok: true, page: localPage };
-          }
-          if (cloudResult.failed) return { ok: true, page: localPage, cloudFailed: [cloudResult.failed] };
+          if (!canUseRoom()) return await readLocalPage();
 
           const dedupSessions = new Set(ownRoom.dedupSessionIds);
           for (const item of localPage.items) {
             if (item.clientId === undefined || !dedupSessions.has(item.sessionId)) continue;
             localRows.push({
+              id: item.id,
               role: item.role,
               createdAt: item.createdAt,
               clientId: item.clientId,
@@ -563,11 +603,11 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             localPage,
             cloudMessages: windowMessages.filter((msg) => !matcher.has(msg)),
             cloudSession: ownRoom.session,
-            filter: args,
+            filter: { ...args, cursor },
             cloudIncomplete: cloudResult.incomplete,
             cloudFailed: [],
           });
-          return { ok: true, ...merged };
+          return { ok: true, ...merged, page: tagHistoryCursor(merged.page, ROOM_CURSOR_PREFIX) };
         } catch (err) {
           if (!deps.isScopeCurrent(db)) return accountChanged;
           const message = err instanceof Error ? err.message : String(err);

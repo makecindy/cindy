@@ -74,7 +74,7 @@ const DESCRIPTION = [
   '【分页】游标分页, 默认 200/次, 最大 1000。串联 nextCursor 多次调用拿全量, 信息不丢。',
   '源设备可按完整记录的 64 KiB 软预算提前分页；单条超大记录仍完整返回。limit 是条数上限，继续读 nextCursor，不要按返回条数判断结束。',
   '默认按 createdAt desc + id desc, 同毫秒多消息靠 id 兜底排序稳定。',
-  '【伙伴云端历史】伙伴读取自己的主对话历史（传自己的主对话 session_ids 或按时间范围读取，且未设 workdir / agent_kind 过滤）时，会自动合并本机与自己云端房间中尚未落盘的记录并去重，统一按时间排序和游标分页；云端受限或读取失败时返回 cloud_incomplete / cloud_failed，不影响本机结果。',
+  '【伙伴云端历史】伙伴读取自己的主对话历史（传自己的主对话 session_ids 或按时间范围读取，且未设 workdir / agent_kind 过滤）时，会自动合并本机与自己云端房间中尚未落盘的记录并去重，统一按时间排序和游标分页。首页云端读取失败时仍可读取本机历史；合并分页期间如果 cloud_incomplete 且 nextCursor 与传入游标相同，请稍后用同一个游标重试。',
 ].join('\n');
 
 export interface GetChatHistoryToolDeps {

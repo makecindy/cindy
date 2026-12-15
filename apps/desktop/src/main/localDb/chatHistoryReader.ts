@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
 import { COMPANION_DIRECT_CLIENT_PREFIX, COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
@@ -310,6 +310,7 @@ export interface GetMessagesParams {
   tieBreaker?: 'rowid' | 'id' | 'cloud-id';
   roomOrder?: {
     sessionIds: string[];
+    sourceIds: string[];
     positions: ReadonlyMap<string, HistoryCursor>;
   };
 }
@@ -345,7 +346,14 @@ export function historyCloudSortId(message: Pick<HistoryMessage, 'id' | 'clientI
     : message.id;
 }
 
-function roomHistoryOrder(room: NonNullable<GetMessagesParams['roomOrder']>) {
+export function compareHistoryMessageOrder(a: HistoryCursor, b: HistoryCursor, order: HistoryOrder): number {
+  const diff = a.createdAt !== b.createdAt
+    ? a.createdAt - b.createdAt
+    : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return order === 'desc' ? -diff : diff;
+}
+
+function excludeRoomCopies(room: NonNullable<GetMessagesParams['roomOrder']>) {
   const startsWith = (prefix: string) => sql`substr(${messages.clientId}, 1, ${prefix.length}) = ${prefix}`;
   const directBody = sql`substr(${messages.clientId}, ${COMPANION_DIRECT_CLIENT_PREFIX.length + 1})`;
   const directSeparator = sql`instr(${directBody}, ':')`;
@@ -356,15 +364,10 @@ function roomHistoryOrder(room: NonNullable<GetMessagesParams['roomOrder']>) {
     WHEN ${startsWith(COMPANION_DIRECT_CLIENT_PREFIX)} AND ${directSeparator} > 0 AND instr(${directSource}, ':') = 0
       THEN ${directSource}
     END`;
-  const positions = JSON.stringify(Object.fromEntries(
-    [...room.positions].map(([id, position]) => [id, [position.createdAt, position.id]]),
-  ));
-  const key = sql`CASE WHEN ${inArray(messages.sessionId, room.sessionIds)} AND ${sourceId} IS NOT NULL
-    THEN '$.' || json_quote(${sourceId}) END`;
-  return {
-    createdAt: sql<number>`json_extract(${positions}, ${key} || '[0]')`,
-    id: sql<string>`json_extract(${positions}, ${key} || '[1]')`,
-  };
+  return not(and(
+    inArray(messages.sessionId, room.sessionIds),
+    sql`coalesce(${sourceId}, '') IN (SELECT value FROM json_each(${JSON.stringify(room.sourceIds)}))`,
+  )!);
 }
 
 export async function getMessagesForHistory(
@@ -432,18 +435,18 @@ export async function getMessagesForHistory(
   }
 
   const useCloudOrder = params.tieBreaker === 'cloud-id';
-  const roomOrder = useCloudOrder && params.roomOrder?.sessionIds.length && params.roomOrder.positions.size
-    ? roomHistoryOrder(params.roomOrder)
-    : null;
+  const roomOrder = useCloudOrder && params.roomOrder?.sessionIds.length && params.roomOrder.sourceIds.length
+    ? params.roomOrder
+    : undefined;
   const useRowidOrder = params.tieBreaker !== 'id' && !useCloudOrder
     && (!params.cursor || params.cursor.rowid !== undefined);
-  const fallbackIdOrder = useCloudOrder
+  const idOrder = useCloudOrder
     ? sql<string>`CASE WHEN substr(${messages.clientId}, 1, ${COMPANION_HISTORY_CLIENT_PREFIX.length}) = ${COMPANION_HISTORY_CLIENT_PREFIX}
       THEN ${HISTORY_CLOUD_ID_PREFIX} || substr(${messages.clientId}, ${COMPANION_HISTORY_CLIENT_PREFIX.length + 1})
       ELSE ${messages.id} END`
     : messages.id;
-  const idOrder = roomOrder ? sql<string>`coalesce(${roomOrder.id}, ${fallbackIdOrder})` : fallbackIdOrder;
-  const createdAtOrder = roomOrder ? sql<number>`coalesce(${roomOrder.createdAt}, ${messages.createdAt})` : messages.createdAt;
+  const pageConds = [...conds];
+  if (roomOrder) pageConds.push(excludeRoomCopies(roomOrder));
 
   if (params.cursor) {
     const { createdAt: c, id, rowid } = params.cursor;
@@ -452,17 +455,17 @@ export async function getMessagesForHistory(
       ? compare(messageRowid, rowid)
       : compare(sql<string>`${idOrder}`, id);
     if (params.order === 'desc') {
-      conds.push(
+      pageConds.push(
         or(
-          lt(sql<number>`${createdAtOrder}`, c),
-          and(eq(sql<number>`${createdAtOrder}`, c), tieBreaker),
+          lt(messages.createdAt, c),
+          and(eq(messages.createdAt, c), tieBreaker),
         ),
       );
     } else {
-      conds.push(
+      pageConds.push(
         or(
-          sql`${createdAtOrder} > ${c}`,
-          and(eq(sql<number>`${createdAtOrder}`, c), tieBreaker),
+          gt(messages.createdAt, c),
+          and(eq(messages.createdAt, c), tieBreaker),
         ),
       );
     }
@@ -470,24 +473,43 @@ export async function getMessagesForHistory(
 
   const fetchLimit = params.limit + 1;
 
-  const rows = await db
-    .select({
+  const selectMessages = () => db.select({
       m: messages,
       rowid: messageRowid,
-      ...(roomOrder ? { sortCreatedAt: createdAtOrder, roomSortId: roomOrder.id } : {}),
       sWorkingDir: sessions.workingDir,
       sAgentKind: sessions.agentKind,
       sTitle: sessions.title,
     })
     .from(messages)
-    .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-    .where(and(...conds))
-    .orderBy(orderFn(createdAtOrder), orderFn(useRowidOrder ? messageRowid : idOrder))
+    .innerJoin(sessions, eq(messages.sessionId, sessions.id));
+
+  const rows = await selectMessages()
+    .where(and(...pageConds))
+    .orderBy(orderFn(messages.createdAt), orderFn(useRowidOrder ? messageRowid : idOrder))
     .limit(fetchLimit);
+
+  if (roomOrder) {
+    const cursor = params.cursor;
+    const ids = [...roomOrder.positions]
+      .filter(([, position]) => !cursor || compareHistoryMessageOrder(position, cursor, params.order) > 0)
+      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order))
+      .slice(0, fetchLimit)
+      .map(([id]) => id);
+    if (ids.length) {
+      const projected = await selectMessages().where(and(...conds,
+        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+      ));
+      rows.push(...projected);
+      const position = ({ m }: typeof rows[number]) => roomOrder.positions.get(m.id)
+        ?? { createdAt: m.createdAt, id: historyCloudSortId(m) };
+      rows.sort((a, b) => compareHistoryMessageOrder(position(a), position(b), params.order));
+    }
+  }
 
   const sliced = rows.slice(0, params.limit);
   const items: HistoryMessage[] = historyPageWithinBudget(sliced.map((r) => {
     const camel = messageToCamel(r.m);
+    const position = roomOrder?.positions.get(camel.id);
     return {
       id: camel.id,
       clientId: camel.clientId,
@@ -499,9 +521,9 @@ export async function getMessagesForHistory(
       content: camel.content,
       toolUseId: camel.toolUseId,
       agentMeta: camel.agentMeta,
-      createdAt: r.sortCreatedAt ?? r.m.createdAt,
+      createdAt: position?.createdAt ?? r.m.createdAt,
       rewindAt: r.m.rewindAt,
-      ...(typeof r.roomSortId === 'string' ? { historySortId: r.roomSortId } : {}),
+      ...(position ? { historySortId: position.id } : {}),
     };
   }));
   const hasMore = rows.length > items.length;
