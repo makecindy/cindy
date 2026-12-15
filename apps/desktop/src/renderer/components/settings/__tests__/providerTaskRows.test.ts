@@ -405,6 +405,24 @@ describe('provider tasks in use', () => {
     expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 2 });
   });
 
+  it.each([
+    { workerAttention: 'error', expected: 'error' },
+    { workerAttention: 'awaiting', expected: 'awaiting' },
+    { workerAttention: undefined, expected: 'idle' },
+  ] as const)('shows $expected when a completed lead has worker attention $workerAttention', ({ workerAttention, expected }) => {
+    const completed = {
+      sessionId: 'lead', phase: 'completed' as const, compactDetail: '', attention: false,
+      startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
+      gracefulStopState: 'none' as const, source: 'live', workflow: null,
+    };
+    const rows = rankProviderTasks(
+      [task('lead')], new Set(), new Map([['lead', completed]]), new Map([['lead', 'error']]), new Map(),
+      undefined, new Map(workerAttention ? [['lead', workerAttention]] : []),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
+  });
+
   it('ranks active work before attention and idle using actual activity time within each tier', () => {
     const rows = rankProviderTasks([
       task('idle', { updatedAt: '2026-12-04T09:00:00Z' }),
