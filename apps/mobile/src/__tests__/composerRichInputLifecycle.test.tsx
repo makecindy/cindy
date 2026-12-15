@@ -16,6 +16,7 @@ import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictat
 import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { hasUncreatedHostSession } from '@/session/durableOutbox';
+import { switchDrawerSessionInPlace, taskListSessionTarget } from '@/session/sessionDrawerNavigation';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -26,7 +27,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
-  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile))
+  if (ts.isVariableDeclaration(node) && ['handleDrawerSelectSession', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     pageCallbacks.set(node.name.getText(sourceFile), ts.transpileModule(`(${callback.getText(sourceFile)})`, {
@@ -221,6 +222,66 @@ it('does not submit a partially replaced paste or an editor that has not loaded'
   }));
   await expect(ref.current!.flushDocument!()).rejects.toThrow();
   expect(onChangeDocument).not.toHaveBeenCalled();
+});
+
+function taskDrawerSelection(platform = 'android', linkedDeviceId = 'mac') {
+  const pending: Array<() => void> = [];
+  const setParams = vi.fn(), replaceParams = vi.fn();
+  const discardPending = vi.fn(), discardTray = vi.fn();
+  const deviceIdRef = { current: 'mac' }, outboxSessionAliveRef = { current: 'task' };
+  const focused = vi.fn(() => true);
+  const select = pageCallback('handleDrawerSelectSession', {
+    Platform: { OS: platform }, sessionId: 'task', deviceId: 'mac', params: { sessionId: 'task', deviceId: linkedDeviceId },
+    readRouteParam: (value: string) => value, navigation: { isFocused: focused, replaceParams }, router: { setParams },
+    deviceIdRef, outboxSessionAliveRef, drawerFocusSequence: { current: 0 }, switchDrawerSessionInPlace, taskListSessionTarget,
+    discardAllPendingUploadsForScopeChange: discardPending, discardSessionComposerAttachmentStateRef: { current: discardTray },
+    queueDrawerNavigation: (action: () => void) => pending.push(action), deferSendNavigation: () => false,
+  });
+  const hit = (id = 'task', deviceId = 'mac') => select({
+    session: { id, canonicalDeviceId: deviceId }, searchLocallyCached: true, searchFocusClientId: 'message',
+  });
+  return { hit, close: () => pending.shift()!(), setParams, replaceParams, discardPending, discardTray,
+    deviceIdRef, outboxSessionAliveRef, focused };
+}
+
+it('keeps the Android composer tray and pending uploads when drawer search locates the same message twice', () => {
+  const drawer = taskDrawerSelection();
+  for (let index = 0; index < 2; index++) {
+    drawer.hit();
+    expect(drawer.setParams).toHaveBeenCalledTimes(index);
+    drawer.close();
+    expect(drawer.discardPending).not.toHaveBeenCalled();
+    expect(drawer.discardTray).not.toHaveBeenCalled();
+    expect(drawer.replaceParams).not.toHaveBeenCalled();
+    expect(drawer.setParams).toHaveBeenLastCalledWith({ focusClientId: 'message', focusRequestKey: expect.any(String) });
+  }
+  expect(drawer.setParams.mock.calls[0][0].focusRequestKey).not.toBe(drawer.setParams.mock.calls[1][0].focusRequestKey);
+});
+
+it.each(['blur', 'device', 'task'])('ignores a queued same-task drawer result after %s changes', change => {
+  const drawer = taskDrawerSelection();
+  drawer.hit();
+  if (change === 'blur') drawer.focused.mockReturnValue(false);
+  if (change === 'device') drawer.deviceIdRef.current = 'other';
+  if (change === 'task') drawer.outboxSessionAliveRef.current = 'other';
+  drawer.close();
+  expect(drawer.setParams).not.toHaveBeenCalled();
+  expect(drawer.replaceParams).not.toHaveBeenCalled();
+  expect(drawer.discardPending).not.toHaveBeenCalled();
+  expect(drawer.discardTray).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['android', 'mac', 'other', 'mac'], ['android', 'mac', 'task', 'other'],
+  ['android', 'rebound', 'task', 'mac'], ['ios', 'mac', 'task', 'mac'],
+])('keeps the normal attachment boundary for %s from %s to %s on %s', (platform, linked, task, device) => {
+  const drawer = taskDrawerSelection(platform, linked);
+  drawer.hit(task, device);
+  drawer.close();
+  expect(drawer.setParams).not.toHaveBeenCalled();
+  expect(drawer.discardPending).toHaveBeenCalledBefore(drawer.discardTray);
+  expect(drawer.discardTray).toHaveBeenCalledBefore(drawer.replaceParams);
+  expect(drawer.replaceParams).toHaveBeenCalledWith(expect.objectContaining({ sessionId: task, deviceId: device }));
 });
 
 it('rejects an invalidated send scope before a late snapshot can overwrite the restored draft', async () => {
