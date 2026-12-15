@@ -2009,9 +2009,14 @@ export function RemoteDesktopSession({
   useEffect(() => {
     send({ type: "mode", mode });
   }, [mode, send]);
+  const foldTouchpad =
+    Platform.OS === "android" && !!tableRegion && !screenPlugin && !lease?.screen &&
+    canInput && focused && !operations && !keyboard &&
+    appState === "active" && link.status === "online";
   useEffect(() => {
     send({
       type: "mouseButtons",
+      ...(foldTouchpad ? { foldTouchpad: true } : {}),
       native: Platform.OS === "ios",
       fitToInsets: fullScreenFoldBackground || Boolean(fittedDisplay),
       topInset: retroDesktop || (systemSideRail && !screenPlugin)
@@ -2073,6 +2078,7 @@ export function RemoteDesktopSession({
       },
     });
   }, [
+    foldTouchpad,
     tableRegion?.first.height,
     tableRegion?.first.width,
     fullScreenFoldBackground,
