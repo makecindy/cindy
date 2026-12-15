@@ -6,6 +6,10 @@ import type {
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { readCachedRewindAttachments } from '@/session/rewindAttachmentSource';
+import {
+  claimDraftUpload, confirmsDraftUpload, draftUploadAttachment, onDraftUploadExpiry,
+  prepareDraftUploads, releaseDraftUpload, type DraftUpload,
+} from './rewindDraftUploads';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
 export interface PendingRemoteDraftClear {
@@ -21,6 +25,7 @@ export interface SyncedComposerDraftCacheEntry {
   text: string;
   attachments: ComposerDraftAttachment[];
   rewindAttachments?: RemoteSerializedAttachment[];
+  localUploads?: DraftUpload[];
   skippedHostAttachmentIds?: string[];
   hostClearedAt?: number;
   revision: number;
@@ -52,6 +57,7 @@ function trimMemoryCache(protectedKey?: string): void {
     if (
       key === protectedKey ||
       persistTimers.has(key) ||
+      entry.localUploads?.length ||
       entry.dirtyText === true ||
       Boolean(entry.pendingClear) ||
       (entry.pendingRemovedAttachmentIds?.length ?? 0) > 0
@@ -111,7 +117,7 @@ function makePresenceKey(accountKey: string, sessionKey: string): string {
 
 function hasVisibleDraftContent(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
   if (!entry) return false;
-  return entry.text.trim().length > 0 || entry.attachments.length > 0 || !!entry.rewindAttachments?.length;
+  return entry.text.trim().length > 0 || entry.attachments.length > 0 || !!entry.rewindAttachments?.length || !!entry.localUploads?.length;
 }
 
 function hasRetainedEntryState(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
@@ -178,6 +184,8 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
       sessionKey: parsed.sessionKey,
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+      ...(skippedHostAttachmentIds?.length && Array.isArray(parsed.localUploads)
+        ? { localUploads: parsed.localUploads.filter(item => item && typeof item.id === 'string') } : {}),
       ...(skippedHostAttachmentIds?.length ? { skippedHostAttachmentIds } : {}),
       ...(rewindAttachments.length ? { rewindAttachments } : {}),
       ...(rewindAttachments.length && Number.isFinite(parsed.hostClearedAt) ? { hostClearedAt: parsed.hostClearedAt } : {}),
@@ -280,7 +288,9 @@ export function readSyncedComposerDraftSync(
 ): SyncedComposerDraftCacheEntry | undefined {
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return undefined;
-  return memoryCache.get(makeCacheKey(accountKey, deviceId, sessionKey));
+  const entry = memoryCache.get(makeCacheKey(accountKey, deviceId, sessionKey));
+  if (entry?.localUploads?.some(upload => upload.expiresAt <= Date.now())) return pruneDraftUploads(entry);
+  return entry;
 }
 
 export async function readSyncedComposerDraft(
@@ -290,12 +300,14 @@ export async function readSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return undefined;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
-  const cached = memoryCache.get(cKey);
+  const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
   if (cached) return cached;
   const resetEpochAtRead = storeResetEpoch;
   const entryEpochAtRead = readEntryMutationEpoch(cKey);
   try {
     const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
+    const parsed = parseStoredEntry(raw);
+    if (parsed?.localUploads?.length) await prepareDraftUploads();
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
@@ -303,16 +315,85 @@ export async function readSyncedComposerDraft(
     if (current || readEntryMutationEpoch(cKey) !== entryEpochAtRead) {
       return current;
     }
-    const parsed = parseStoredEntry(raw);
     if (!parsed || parsed.deviceId !== deviceId || parsed.sessionKey !== sessionKey) return undefined;
     memoryCache.delete(cKey);
     memoryCache.set(cKey, parsed);
     trimMemoryCache(cKey);
     updatePresenceIndex(accountKey, deviceId, sessionKey, parsed);
-    return parsed;
+    return parsed.localUploads?.length ? pruneDraftUploads(parsed) : parsed;
   } catch {
     return undefined;
   }
+}
+
+type UploadChange = (device: string, session: string, id: string, accepted?: ComposerDraftAttachment) => void;
+const uploadListeners = new Set<UploadChange>();
+
+export function subscribeDraftUploads(listener: UploadChange) {
+  uploadListeners.add(listener);
+  return () => { uploadListeners.delete(listener); };
+}
+
+function pruneDraftUploads(entry: SyncedComposerDraftCacheEntry): SyncedComposerDraftCacheEntry | undefined {
+  const { deviceId, sessionKey } = entry;
+  const scope = makeCacheKey(currentAccountKey(), deviceId, sessionKey);
+  const missing = entry.localUploads?.filter(upload => !draftUploadAttachment(scope, upload));
+  if (missing?.length) {
+    retireDraftUploads(deviceId, sessionKey, missing.map(upload => upload.id));
+    return memoryCache.get(scope);
+  }
+  return entry;
+}
+
+onDraftUploadExpiry(() => {
+  for (const entry of [...memoryCache.values()]) {
+    if (entry.localUploads?.length) pruneDraftUploads(entry);
+  }
+});
+
+export function retainDraftUploads(
+  deviceId: string, sessionKey: string, current: readonly RemoteSerializedAttachment[],
+  take: (id: string, claim: (uri: string) => boolean) => void, pending: Set<string>,
+) {
+  const entry = readSyncedComposerDraftSync(deviceId, sessionKey);
+  if (!entry?.skippedHostAttachmentIds?.length) return;
+  const scope = makeCacheKey(currentAccountKey(), deviceId, sessionKey);
+  const uploads = [...entry.localUploads ?? []];
+  current.forEach((item, position) => {
+    if (!pending.has(item.id) || uploads.some(u => u.id === item.id) || entry.attachments.some(a => a.id === item.id)) return;
+    take(item.id, uri => {
+      const upload = claimDraftUpload(scope, item, position, uri);
+      if (!upload) return false;
+      uploads.push(upload);
+      return true;
+    });
+  });
+  if (uploads.length) writeSyncedComposerDraft(deviceId, sessionKey, { ...entry, localUploads: uploads }, { immediate: true });
+}
+
+export function localDraftAttachment(deviceId: string, sessionKey: string, id: string) {
+  const upload = readSyncedComposerDraftSync(deviceId, sessionKey)?.localUploads?.find(item => item.id === id);
+  return upload && draftUploadAttachment(makeCacheKey(currentAccountKey(), deviceId, sessionKey), upload);
+}
+
+export function settleDraftUpload(deviceId: string, sessionKey: string, id: string, result: ComposerDraftMutateResult) {
+  const entry = readSyncedComposerDraftSync(deviceId, sessionKey);
+  const upload = entry?.localUploads?.find(item => item.id === id);
+  const { draft } = result;
+  if (!entry || !upload || upload.expiresAt <= Date.now() || draft?.sessionKey !== sessionKey
+    || draft.revision < entry.revision || !draft.attachments.some(file => confirmsDraftUpload(upload, file))) return;
+  writeSyncedComposerDraft(deviceId, sessionKey, {
+    ...entry, revision: draft.revision, attachments: draft.attachments, updatedAt: Math.max(entry.updatedAt, draft.updatedAt),
+  }, { immediate: true });
+}
+
+export function retireDraftUploads(deviceId: string, sessionKey: string, ids: readonly string[]) {
+  const entry = memoryCache.get(makeCacheKey(currentAccountKey(), deviceId, sessionKey));
+  if (!entry?.skippedHostAttachmentIds?.length || !ids.length) return;
+  writeSyncedComposerDraft(deviceId, sessionKey, {
+    ...entry, localUploads: entry.localUploads?.filter(item => !ids.includes(item.id)),
+    skippedHostAttachmentIds: [...new Set([...entry.skippedHostAttachmentIds, ...ids])],
+  }, { immediate: true });
 }
 
 export function writeSyncedComposerDraft(
@@ -325,6 +406,16 @@ export function writeSyncedComposerDraft(
   if (!accountKey || !deviceId || !sessionKey) return;
   if (entry) entry = visibleDraftEntry(entry);
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const previous = memoryCache.get(cKey)?.localUploads;
+  if (entry?.localUploads?.length) {
+    const { localUploads, attachments } = entry;
+    const uploads = localUploads.filter(upload => !attachments.some(file => confirmsDraftUpload(upload, file)));
+    entry = { ...entry, localUploads: uploads.length ? uploads : undefined,
+      attachments: attachments.filter(file => !uploads.some(upload => upload.id === file.id)) };
+  }
+  const released = previous?.filter(upload => !entry?.localUploads?.some(
+    kept => kept.id === upload.id && kept.expiresAt === upload.expiresAt,
+  ));
   entryMutationEpochs.delete(cKey);
   entryMutationEpochs.set(cKey, ++mutationCounter);
   trimMutationEpochs(cKey);
@@ -332,6 +423,9 @@ export function writeSyncedComposerDraft(
   if (prevTimer) {
     clearTimeout(prevTimer);
     persistTimers.delete(cKey);
+  }
+  if (released?.length) {
+    for (const upload of released) releaseDraftUpload(cKey, upload);
   }
   if (!entry || !hasRetainedEntryState(entry)) {
     memoryCache.delete(cKey);
@@ -342,8 +436,12 @@ export function writeSyncedComposerDraft(
   memoryCache.delete(cKey);
   memoryCache.set(cKey, entry);
   updatePresenceIndex(accountKey, deviceId, sessionKey, entry);
-  if (options?.immediate) {
+  if (options?.immediate || previous?.length || entry.localUploads?.length) {
     flushEntryToStorage(accountKey, deviceId, sessionKey, entry);
+    for (const upload of released ?? []) {
+      const accepted = entry.attachments.find(item => confirmsDraftUpload(upload, item));
+      for (const listener of uploadListeners) listener(deviceId, sessionKey, upload.id, accepted);
+    }
     trimMemoryCache(cKey);
     return;
   }
@@ -463,7 +561,7 @@ export function hasSyncedComposerDraftSync(sessionKey: string, deviceId?: string
   const accountKey = currentAccountKey();
   if (!accountKey || !sessionKey) return false;
   if (deviceId) {
-    return hasVisibleDraftContent(memoryCache.get(makeCacheKey(accountKey, deviceId, sessionKey)));
+    return hasVisibleDraftContent(readSyncedComposerDraftSync(deviceId, sessionKey));
   }
   const devices = presenceByOwnerSession.get(makePresenceKey(accountKey, sessionKey));
   return Boolean(devices && devices.size > 0);

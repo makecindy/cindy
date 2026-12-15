@@ -7,10 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComposerDraftAttachment } from '@cindy/device-link';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { mergeMessageEditDraft } from '@/session/messageEdit';
-import { hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest } from '@/session/syncedComposerDraftStore';
+import {
+  hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest, readSyncedComposerDraft, readSyncedComposerDraftSync,
+  localDraftAttachment,
+} from '@/session/syncedComposerDraftStore';
+import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
+import { DURABLE_OUTBOX_PREFIX, persistDurableUploadResult, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { initializeOutboxFiles, retainComposerUploads, durableOutboxUploadUri } from '@/session/durableOutboxFiles';
+import { claimDraftUpload, initializeDraftUploads } from '@/session/rewindDraftUploads';
 import * as syncedDraft from '@/session/useSyncedComposerDraft';
 import {
   composerDocumentFromSerializedMessage, composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual,
@@ -28,11 +35,55 @@ import * as rewindSource from '@/session/rewindAttachmentSource';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
 const { resetUseSyncedComposerDraftForTest, useRemoteDraftImagePreviews, useSyncedComposerDraft } = syncedDraft;
+const bytes = vi.hoisted(() => new Map<string, string>());
+vi.mock('expo-file-system', () => {
+  class File {
+    uri: string;
+    constructor(...parts: string[]) { this.uri = parts.join('/'); }
+    get name() { return this.uri.split('/').at(-1); }
+    get exists() { return bytes.has(this.uri); }
+    get size() { return bytes.get(this.uri)?.length; }
+    delete() { bytes.delete(this.uri); }
+    moveSync(target: File) {
+      bytes.set(target.uri, bytes.get(this.uri)!);
+      this.delete();
+    }
+  }
+  class Directory {
+    uri: string;
+    constructor(...parts: string[]) { this.uri = parts.join('/'); }
+    exists = true;
+    create() {}
+    list() { return [...bytes.keys()].filter(uri => uri.startsWith(this.uri + '/')).map(uri => new File(uri)); }
+  }
+  return { File, Directory, Paths: { document: 'file:///docs' } };
+});
+vi.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///docs/',
+  makeDirectoryAsync: async () => {},
+  getInfoAsync: async (uri: string) => ({
+    exists: bytes.has(uri) || [...bytes.keys()].some(key => key.startsWith(uri)), size: bytes.get(uri)?.length, isDirectory: uri.endsWith('/'),
+  }),
+  readDirectoryAsync: async (uri: string) => [...new Set([...bytes.keys()].filter(key => key.startsWith(uri))
+    .map(key => decodeURIComponent(key.slice(uri.length).split('/')[0])))],
+  copyAsync: async ({ from, to }: { from: string; to: string }) => {
+    if (!bytes.has(from)) throw new Error('source missing');
+    bytes.set(to, bytes.get(from)!);
+  },
+  deleteAsync: async (uri: string) => { bytes.delete(uri); },
+}));
+vi.mock('@/session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: vi.fn() }));
+const failAdd = vi.hoisted(() => ({ current: false }));
 const disk = vi.hoisted(() => new Map<string, string>());
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
+    getAllKeys: async () => [...disk.keys()],
+    multiGet: async (keys: string[]) => keys.map(key => [key, disk.get(key) ?? null]),
     getItem: async (key: string) => disk.get(key) ?? null,
-    setItem: async (key: string, value: string) => { disk.set(key, value); },
+    setItem: async (key: string, value: string) => {
+      if (failAdd.current && key.startsWith(DURABLE_OUTBOX_PREFIX)) throw new Error('save failed');
+      disk.set(key, value);
+    },
     removeItem: async (key: string) => { disk.delete(key); },
   },
 }));
@@ -87,7 +138,7 @@ const inline = {
 
 function gallery(attachments: RemoteSerializedAttachment[], attachmentPreviews: Record<string, string> = {}) {
   const composerAttachmentPreviews = page('composerAttachmentPreviews', {
-    attachments, attachmentPreviews, ...rewindSource,
+    attachments, attachmentPreviews, ...rewindSource, deviceId: 'host', sessionId: 's1', localDraftAttachment,
   })();
   const images: MobileMessageGalleryImage[] = page('composerGalleryImages', {
     attachments, composerAttachmentPreviews, buildMediaPayload, ...rewindSource, sessionId: session.id,
@@ -100,7 +151,7 @@ function fixture() {
   const b = {
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: vi.fn(() => true),
     deviceIdRef: { current: 'host' }, outboxSessionAliveRef: { current: session.id },
-    hasAttachmentInput: vi.fn(() => false), composerDocumentsEqual, t: (key: string) => key,
+    takeStagedUpload: undefined, hasAttachmentInput: vi.fn(() => false), composerDocumentsEqual, t: (key: string) => key,
     queueEditingRef: { current: null }, messageEditingRef: { current: null as object | null },
     ...rewind, sessionId: session.id, deviceId: 'host', messageActionBusy: null,
     maker: {
@@ -153,14 +204,20 @@ function fixture() {
 }
 
 describe('reopening a rewound draft', () => {
+  const staged = new Map<string, string>();
   const invoke = vi.fn(async (): Promise<unknown> => ({ sessionKey: 's1', draft: null, revision: 4, clearedAt: 1 }));
   let root: ReturnType<typeof createRoot> | undefined;
-  beforeEach(() => {
+  beforeEach(async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     vi.useFakeTimers();
     setMobileAuthOwner('account');
+    failAdd.current = false;
+    await mobileDurableOutbox.activate('');
     disk.clear();
     invoke.mockClear();
+    staged.clear();
+    bytes.clear();
+    await initializeDraftUploads();
   });
   function unmount() {
     act(() => root?.unmount());
@@ -168,10 +225,14 @@ describe('reopening a rewound draft', () => {
   }
   function leave() {
     unmount();
+    for (const uri of staged.values()) bytes.delete(uri);
+    staged.clear();
     resetSyncedComposerDraftStoreForTest();
     resetUseSyncedComposerDraftForTest();
   }
+  const defaultInvoke = invoke.getMockImplementation()!;
   afterEach(() => {
+    invoke.mockImplementation(defaultInvoke);
     leave();
     vi.useRealTimers();
   });
@@ -190,6 +251,10 @@ describe('reopening a rewound draft', () => {
         getCurrentText: () => b.draftRef.current,
         getCurrentAttachments: () => b.attachmentsRef.current,
         hasPendingAttachmentInput: b.hasAttachmentInput,
+        takeStagedUpload: (id, claim) => {
+          const uri = staged.get(id);
+          if (uri && claim(uri)) staged.delete(id);
+        },
         onApplyRemoteText: text => h.applyComposerDocument(textComposerDocument(text), { persist: false }),
         onApplyRemoteAttachments: files => { b.attachmentsRef.current = files; },
         onRemoteCleared: () => { b.attachmentsRef.current = []; },
@@ -366,6 +431,263 @@ describe('reopening a rewound draft', () => {
     expect(invoke).toHaveBeenCalledExactlyOnceWith('host', 'maker:composer-draft:get', ['s1']);
     expect(next.b.draftRef.current).toBe('mine');
     expect((await reopenAndResend()).files).toMatchObject([file]);
+  });
+
+  async function fillDraft(hidden: number, kind: 'png' | 'txt', delay: 'a' | 'b' | undefined = undefined) {
+    const { draft } = await rewindThenUpload();
+    await vi.advanceTimersByTimeAsync(500);
+    leave();
+    const old = Array.from({ length: hidden }, (_, i) => ({ ...draft.attachments[0], id: 'old-' + i }));
+    const snapshot = { ...draft, attachments: [...old] };
+    const key = [...disk.keys()].find(k => k.endsWith(':host:s1'))!;
+    disk.set(key, JSON.stringify({ ...JSON.parse(disk.get(key)!), attachments: old }));
+    let finish!: () => void;
+    const blocked = new Promise<void>(resolve => { finish = resolve; });
+    const writes: string[] = [];
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (...args: unknown[]) => {
+      const [, channel, params] = args as [string, string, [string | { op: string; attachment: ComposerDraftAttachment }]];
+      const mutation = params[0];
+      if (typeof mutation === 'string') return mutation === 's1' ? { ...snapshot, draft: snapshot } : original();
+      writes.push(mutation.op);
+      if (channel !== 'maker:composer-draft:mutate' || mutation.op !== 'addAttachment') throw new Error('unexpected mutation');
+      const { id, name, mimeType, size, ext, category } = mutation.attachment;
+      if (delay === name[0]) await blocked;
+      if (snapshot.attachments.length >= 20) throw Object.assign(new Error('draft attachment limit reached'), { code: 'INVALID_PARAMS' });
+      const attachment = { id, name, mimeType, size, ext, category, addedAt: 3, ...(category === 'image'
+        ? { mediaUrl: 'cindy-media://blobs/' + name[0].repeat(64) + '.png' }
+        : { stagedPath: '/host/drafts/b.txt' }) };
+      snapshot.attachments.push(attachment);
+      snapshot.revision++;
+      return { applied: true, draft: { ...snapshot, attachments: [...snapshot.attachments] }, revision: snapshot.revision, attachment };
+    });
+    const next = await open('host', 's1', true, 'uploading');
+    next.b.hasAttachmentInput.mockReturnValue(false);
+    async function pick(name: string) {
+      const upload = buildMobileUploadedAttachment({ ossKey: 'new/' + name, name, size: 3, sha256: name[0].repeat(64) })!;
+      const uri = 'file:///docs/outbox-attachment-stage/test/' + encodeURIComponent(upload.id).replace(/\./g, '%2E');
+      staged.set(upload.id, uri);
+      bytes.set(uri, 'x-' + name[0]);
+      next.b.attachmentsRef.current.push(upload);
+      await act(async () => {
+        next.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      return upload;
+    }
+    const a = await pick('a.png');
+    const b = await pick('b.' + kind);
+    return { next, a, b, snapshot, writes, finish, old };
+  }
+
+  it.each([18, 19].flatMap(count => (['png', 'txt'] as const).map(kind => ({ count, kind }))))(
+    'keeps the replacement after $count skipped host uploads ($kind)', async ({ count, kind }) => {
+      const { a, b, snapshot, writes, old } = await fillDraft(count, kind);
+      expect(readSyncedComposerDraftSync('host', 's1')?.localUploads?.map(upload => upload.id) ?? []).toEqual(count === 19 ? [b.id] : []);
+      const expected = [a.name, b.name];
+      for (const connected of [false, true]) {
+        leave();
+        const next = await open();
+        if (connected) await next.render({ connected: true });
+        const files = next.b.attachmentsRef.current;
+        const delivery = await prepareDelivery(files);
+        expect(await deliver(delivery)).toEqual(expected);
+        expect(files.map(f => f.name)).toEqual(expected);
+        expect(files[0].url).toContain('cindy-media://');
+        if (count === 19) expect(bytes.get(files[1].path)).toBe('x-b');
+        else expect(files[1].path).toContain(kind === 'txt' ? '/host/drafts/' : 'cindy-media://');
+      }
+      expect(snapshot.attachments.slice(0, count)).toEqual(old);
+      expect(writes).toEqual(['addAttachment', 'addAttachment']);
+    },
+  );
+
+  async function prepareDelivery(files: RemoteSerializedAttachment[]) {
+    const item = buildOutboxItem({
+      sessionId: 's1', clientId: 'delivery', text: 'review', permissionModeAtSend: 'ask',
+      readyAttachments: files, claimedUploads: [],
+    });
+    const record: DurableOutboxRecord = {
+      accountId: getMobileAuthOwner().accountKey, deviceId: 'host', createdAt: Date.now(), version: 1,
+      state: 'queued', item, uploads: [], draftHandoff: { before: emptyComposerDocument(), after: emptyComposerDocument() },
+    };
+    await retainComposerUploads(record, () => undefined, () => new Error('unreadable'));
+    expect(JSON.stringify(record)).not.toContain('file:///docs/rewind-draft-uploads');
+    return record;
+  }
+
+  async function deliver(record: DurableOutboxRecord) {
+    for (const upload of record.uploads) {
+      const uri = durableOutboxUploadUri(record, upload);
+      expect(bytes.get(uri)).toBe('x-' + upload.name[0]);
+      const attachment = buildMobileUploadedAttachment({ ...upload, ossKey: 'sent/' + upload.name, sha256: 'f'.repeat(64) })!;
+      await persistDurableUploadResult(record, upload.slot, attachment, async patch => Object.assign(record, patch));
+    }
+    const sent = await buildQueuedMessageForEngine({ listAgentSkills: vi.fn() }, session, record.item.text,
+      new Date(createdAt), record.item.clientId, { attachments: outboxItemAttachments(record.item) });
+    const persisted = JSON.parse(sent.persistedContent);
+    expect(sent.chatMessage.images).toEqual(persisted.images);
+    expect(sent.chatMessage.files ?? []).toEqual(persisted.files);
+    expect(JSON.stringify(sent)).not.toContain('file://');
+    return sent.files!.map(item => item.name);
+  }
+
+  it.each(['png', 'txt'] as const)('transfers only the retained %s to the durable outbox', async kind => {
+    const { a, b, old, snapshot, writes } = await fillDraft(19, kind);
+    leave();
+    const current = await open();
+    const inputs = current.b.attachmentsRef.current;
+    const uri = inputs[1].path;
+    bytes.delete(uri);
+    await expect(prepareDelivery(inputs)).rejects.toThrow('unreadable');
+    bytes.set(uri, 'x-b');
+    const record = await prepareDelivery(inputs);
+    expect(record.item.attachmentSlots[1]).toBeNull();
+    expect(record.uploads).toHaveLength(1);
+    expect(bytes.get(uri)).toBe('x-b');
+    await mobileDurableOutbox.activate(record.accountId);
+    failAdd.current = true;
+    await expect(mobileDurableOutbox.add(record)).rejects.toThrow('save failed');
+    expect(bytes.get(uri)).toBe('x-b');
+    expect(mobileDurableOutbox.getSnapshot()).toHaveLength(0);
+    failAdd.current = false;
+    await mobileDurableOutbox.add(record);
+    leave();
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(record.accountId);
+    await mobileDurableOutbox.reconcileDrafts();
+    const [committed] = mobileDurableOutbox.getSnapshot();
+    expect(committed.draftHandoff).toBeUndefined();
+    expect(bytes.has(uri)).toBe(false);
+    const orphan = durableOutboxUploadUri(record, { ...record.uploads[0], fileName: 'slot-9-abc.png' });
+    bytes.set(orphan, 'orphan');
+    delete (globalThis as { __cindyOutboxFilesInitialized?: Promise<void> }).__cindyOutboxFilesInitialized;
+    await initializeOutboxFiles();
+    expect(bytes.has(orphan)).toBe(false);
+    vi.setSystemTime(Date.now() + 86_400_001);
+    await initializeDraftUploads();
+    expect(await deliver(committed)).toEqual([a.name, b.name]);
+    const after = await open('host', 's1', true);
+    expect(after.b.attachmentsRef.current).toEqual([]);
+    expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+    expect(writes).toEqual(['addAttachment', 'addAttachment']);
+  });
+
+  it.each(['removed', 'cleared', 'accepted', 'rejected', 'expired'] as const)(
+    'settles a late upload when %s without touching a different task', async mode => {
+      const { a, b, finish, snapshot, writes, next } = await fillDraft(19, 'txt', 'b');
+      const local = localDraftAttachment('host', 's1', b.id)!;
+      expect(bytes.get(local.path)).toBe('x-b');
+      if (mode === 'removed') next.b.syncedComposerDraftRef.current!.syncRemovedAttachment(b.id);
+      if (mode === 'cleared') next.b.syncedComposerDraftRef.current!.clearSyncedDraft();
+      if (mode === 'expired') await vi.advanceTimersByTimeAsync(86_400_000);
+      if (mode !== 'rejected') snapshot.attachments.shift();
+      expect(bytes.has(local.path)).toBe(mode === 'accepted' || mode === 'rejected');
+      leave();
+      const away = await open('host', 's2');
+      await act(async () => { finish(); await vi.advanceTimersByTimeAsync(500); });
+      expect(away.b.attachmentsRef.current).toEqual([]);
+      expect(bytes.has(local.path)).toBe(mode === 'rejected');
+      leave();
+      const back = await open();
+      const names = mode === 'cleared' ? [] : mode === 'accepted' || mode === 'rejected' ? [a.name, b.name] : [a.name];
+      expect(back.b.attachmentsRef.current.map(f => f.name)).toEqual(names);
+      if (mode === 'accepted') expect(back.b.attachmentsRef.current[1].path).toBe('/host/drafts/b.txt');
+      await back.render({ connected: true });
+      expect(back.b.attachmentsRef.current.map(f => f.name)).toEqual(names);
+      expect(writes).toEqual(['addAttachment', 'addAttachment']);
+    },
+  );
+
+  it('preserves the picked order when the second upload takes the last slot first', async () => {
+    const { a, b, finish, old, snapshot } = await fillDraft(19, 'png', 'a');
+    const first = localDraftAttachment('host', 's1', a.id)!;
+    expect(bytes.get(first.path)).toBe('x-a');
+    expect(localDraftAttachment('host', 's1', b.id)).toBeUndefined();
+    leave();
+    const next = await open('host', 's1', true);
+    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(500); });
+    expect(next.b.attachmentsRef.current.map(f => f.id)).toEqual([a.id, b.id]);
+    expect(await deliver(await prepareDelivery(next.b.attachmentsRef.current))).toEqual([a.name, b.name]);
+    expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+  });
+
+  it('keeps skipped local and host uploads out of a newer draft', async () => {
+    const { b } = await fillDraft(19, 'png');
+    const local = localDraftAttachment('host', 's1', b.id)!;
+    leave();
+    const next = await open('host', 's1', true, 'typing');
+    expect(next.b.attachmentsRef.current).toEqual([]);
+    next.applyComposerDocument(textComposerDocument('newer'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(bytes.has(local.path)).toBe(false);
+    leave();
+    expect((await open()).b.attachmentsRef.current).toEqual([]);
+  });
+
+  it('keeps the first deadline through retries and an unusable host reference', async () => {
+    const { b, next, snapshot } = await fillDraft(19, 'png');
+    const local = localDraftAttachment('host', 's1', b.id)!;
+    const deadline = readSyncedComposerDraftSync('host', 's1')!.localUploads![0].expiresAt;
+    await vi.advanceTimersByTimeAsync(60_000);
+    const attachment = { ...snapshot.attachments[0], id: b.id, name: b.name, size: b.size, mediaUrl: 'https://example.invalid/raw.png' };
+    const draft = { ...snapshot, revision: snapshot.revision + 1, attachments: [...snapshot.attachments.slice(1), attachment] };
+    invoke.mockImplementationOnce(async () => ({ applied: true, draft, revision: draft.revision, attachment }));
+    next.b.syncedComposerDraftRef.current!.syncUploadedAttachment(b);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(readSyncedComposerDraftSync('host', 's1')!.localUploads![0].expiresAt).toBe(deadline);
+    leave();
+    const back = await open();
+    expect(back.b.attachmentsRef.current[1].path).toBe(local.path);
+    expect(bytes.get(local.path)).toBe('x-b');
+    vi.setSystemTime(deadline);
+    expect(localDraftAttachment('host', 's1', b.id)).toBeUndefined();
+    expect(bytes.has(local.path)).toBe(false);
+  });
+
+  it('does not adopt a picked file, another stage or a partial copy', async () => {
+    const { a } = await fillDraft(18, 'png');
+    const original = 'file:///photos/original.png';
+    const other = 'file:///docs/outbox-attachment-stage/test/other';
+    const partial = staged.get(a.id)!;
+    for (const uri of [original, other, partial]) {
+      const value = uri === partial ? 'x' : 'x-a';
+      bytes.set(uri, value);
+      expect(claimDraftUpload('host', a, 0, uri)).toBeUndefined();
+      expect(bytes.get(uri)).toBe(value);
+    }
+  });
+
+  it.each(['active', 'startup'])('never extends the first 24-hour deadline (%s)', async mode => {
+    const { b, next } = await fillDraft(19, 'png');
+    const local = localDraftAttachment('host', 's1', b.id)!;
+    const deadline = readSyncedComposerDraftSync('host', 's1')!.localUploads![0].expiresAt;
+    expect(deadline - Date.now()).toBe(86_400_000 - 500);
+    await next.render({ connected: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    next.applyComposerDocument(textComposerDocument('edit'));
+    await vi.advanceTimersByTimeAsync(500);
+    leave();
+    setMobileAuthOwner('another');
+    expect(await readSyncedComposerDraft('host', 's1')).toBeUndefined();
+    setMobileAuthOwner('account');
+    expect(await readSyncedComposerDraft('other', 's1')).toBeUndefined();
+    const live = await open();
+    await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+    expect(bytes.get(local.path)).toBe('x-b');
+    expect(readSyncedComposerDraftSync('host', 's1')!.localUploads![0].expiresAt).toBe(deadline);
+    expect(live.b.attachmentsRef.current).toHaveLength(2);
+    if (mode === 'startup') {
+      leave();
+      vi.clearAllTimers();
+      vi.setSystemTime(deadline);
+      await initializeDraftUploads();
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(live.b.attachmentsRef.current.map(file => file.name)).toEqual(['a.png']);
+    }
+    expect(bytes.has(local.path)).toBe(false);
+    expect((await reopenAndResend()).files?.map(file => file.name)).toEqual(['a.png']);
   });
 
   async function rewindThenUpload() {

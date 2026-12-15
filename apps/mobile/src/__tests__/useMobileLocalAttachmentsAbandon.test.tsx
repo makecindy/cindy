@@ -197,6 +197,24 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.expansion().active).toBe(false);
   });
 
+  it('transfers a staged upload once and leaves the picker file alone', async () => {
+    const harness = mount('session-a');
+    act(() => harness.first.enqueueUploads([imageCandidate('pick.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    const id = 'att-pick.png';
+    const claim = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    harness.latest().takeStagedUpload('unknown', claim);
+    harness.latest().takeStagedUpload(id, claim);
+    expect(harness.latest().getUploadedSource(id)?.uri).toBe('file:///stage/att-pick.png');
+    harness.latest().takeStagedUpload(id, claim);
+    harness.latest().takeStagedUpload(id, claim);
+    expect(claim.mock.calls).toEqual([['file:///stage/att-pick.png'], ['file:///stage/att-pick.png']]);
+    expect(harness.latest().getUploadedSource(id)).toBeUndefined();
+    harness.rerender('session-b');
+    expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///stage/att-pick.png', expect.anything());
+  });
+
   it('keeps upload identity resolvable after source cleanup and releases it with the attachment', async () => {
     const harness = mount('session-a');
     runtime.durablePreviewUri = 'file:///durable/pasted.png';

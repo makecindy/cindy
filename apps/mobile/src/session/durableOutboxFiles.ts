@@ -2,6 +2,9 @@ import * as FileSystem from "expo-file-system/legacy";
 import { Directory } from "expo-file-system";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DURABLE_OUTBOX_PREFIX, isLoadableOutboxRecord, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
+import type { RemoteSerializedAttachment } from './types';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { localDraftAttachment, readSyncedComposerDraftSync } from './syncedComposerDraftStore';
 import type { MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
 import { isAttachmentOssRef } from './attachmentOssRef';
 import { isPeerAttachmentRef } from '@cindy/device-link';
@@ -68,6 +71,42 @@ export async function retainOutboxFile(
   });
   const target = durableOutboxUploadUri(record, upload);
   return { ...upload, size: await copyRetainedBytes(source.uri, target, source.size) };
+}
+
+export async function retainComposerUploads(
+  record: DurableOutboxRecord,
+  getSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined,
+  missing: () => Error,
+) {
+  const { deviceId, item, accountId, draftHandoff } = record;
+  const { sessionId, attachmentSlots } = item;
+  if (getMobileAuthOwner().accountKey !== accountId) throw missing();
+  const draft = readSyncedComposerDraftSync(deviceId, sessionId);
+  if (draftHandoff && draft?.skippedHostAttachmentIds?.length) {
+    draftHandoff.replacementIds = attachmentSlots.flatMap(file => file ? [file.id] : []);
+  }
+  const slots = [...attachmentSlots];
+  const slotMeta = [...item.slotMeta];
+  for (const [slot, file] of attachmentSlots.entries()) {
+    if (!file) continue;
+    if (getMobileAuthOwner().accountKey !== accountId) throw missing();
+    const local = localDraftAttachment(deviceId, sessionId, file.id);
+    if (local) {
+      if (local.size !== file.size || local.name !== file.name || (file.path.startsWith('file:') && file.path !== local.path)) throw missing();
+      const upload = await retainOutboxFile(record, slot, {
+        ...local, uri: local.path, kind: local.category === 'image' ? 'image' : 'file',
+      });
+      record.uploads.push(upload);
+      slots[slot] = null;
+      slotMeta[slot] = { kind: upload.kind, name: upload.name,
+        previewUri: upload.kind === 'image' ? durableOutboxUploadUri(record, upload) : null };
+      continue;
+    }
+    const source = getSource(file.id);
+    if (source) record.uploads.push(await retainOutboxFile(record, slot, source));
+    else if (file.path.startsWith('file:') || outboxAttachmentNeedsLocalBytes(file)) throw missing();
+  }
+  record.item = { ...item, attachmentSlots: slots, slotMeta };
 }
 
 const runtime = globalThis as typeof globalThis & {

@@ -104,7 +104,7 @@ import {
   isDurableOutboxCreationHeld,
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
-import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
+import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, retainComposerUploads } from '@/session/durableOutboxFiles';
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
@@ -115,7 +115,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { removeCachedRewindAttachments } from '@/session/syncedComposerDraftStore';
+import { localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -1663,6 +1663,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
     getUploadedSource,
+    takeStagedUpload,
     insertUploadedAttachment,
     getUploadedAttachmentId,
     releaseUploadedSources,
@@ -5647,6 +5648,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
     hasPendingAttachmentInput: hasAttachmentInput,
+    takeStagedUpload,
     onApplyRemoteText: (text) => {
       const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
       if (next !== composerDocumentRef.current) {
@@ -7493,6 +7495,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
+    if (!useDurableOutbox && !independent && attachmentsRef.current.some(file => file.path.startsWith('file:'))) {
+      sendInFlightRef.current = false;
+      setSending(false);
+      setError(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
+      return;
+    }
     const outboxClientId = useDurableOutbox ? reservedClientId ?? createOutboxClientId() : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
@@ -7719,13 +7727,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
-          for (let slot = 0; slot < readyAttachments.length; slot++) {
-            const source = getUploadedSource(readyAttachments[slot].id);
-            if (!source && !outboxAttachmentNeedsLocalBytes(readyAttachments[slot])) continue;
-            if (!source) throw new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
-            record.uploads.push(await retainOutboxFile(record, item.attachmentSlots.findIndex(
-                    (attachment) => attachment?.id === readyAttachments[slot].id), source));
-          }
+          if (readyAttachments.length) await retainComposerUploads(record, getUploadedSource,
+            () => new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 })));
           for (const { localId, source } of pendingSources) {
             record.uploads.push(await retainOutboxFile(record, item.slotByLocalId[localId]!, source));
           }
@@ -7764,6 +7767,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
+          if (record.draftHandoff?.replacementIds) retireDraftUploads(deviceId, sessionId, record.draftHandoff.replacementIds);
           if (readyAttachments.length) removeCachedRewindAttachments(deviceId, sessionId, readyAttachments.map(file => file.id));
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
@@ -8263,12 +8267,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerAttachmentPreviews = useMemo(() => {
     let previews: Record<string, string> | undefined;
     for (const file of attachments) {
+      if (file.category === 'image' && file.path.startsWith('file:') && !attachmentPreviews[file.id]
+        && deviceId && localDraftAttachment(deviceId, sessionId, file.id)?.path === file.path) {
+        previews ??= { ...attachmentPreviews };
+        previews[file.id] = file.path;
+      }
       if (attachmentPreviews[file.id] || !isInlineRewindImage(file)) continue;
       previews ??= { ...attachmentPreviews };
       previews[file.id] = `data:${file.mimeType};base64,${file.base64}`;
     }
     return previews ?? attachmentPreviews;
-  }, [attachments, attachmentPreviews]);
+  }, [attachments, attachmentPreviews, deviceId, sessionId]);
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';

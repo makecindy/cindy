@@ -80,6 +80,7 @@ export interface UseMobileLocalAttachmentsResult {
   getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
+  takeStagedUpload: (id: string, claim: (uri: string) => boolean) => void;
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
   getUploadedAttachmentId: (localId: string) => string | undefined;
   releaseUploadedSources: (ids: readonly string[]) => void;
@@ -595,6 +596,14 @@ export function useMobileLocalAttachments(
         if (other.index > order.index) { position = i; break; }
       }
       return [...current.slice(0, position), attachment, ...current.slice(position)];
+    },
+    takeStagedUpload: (id, claim) => {
+      const source = uploadedSourcesRef.current.get(id);
+      if (!source || !stagingUrisRef.current.has(source.uri) || !isAttachmentScopeActive()) return;
+      if (claim(source.uri)) {
+        stagingUrisRef.current.delete(source.uri);
+        uploadedSourcesRef.current.delete(id);
+      }
     },
     getUploadedSource: (id) => uploadedSourcesRef.current.get(id),
     getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.localId === localId)?.[0],
