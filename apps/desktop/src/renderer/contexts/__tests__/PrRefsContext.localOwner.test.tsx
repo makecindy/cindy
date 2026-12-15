@@ -2684,6 +2684,96 @@ it('clears stale refreshError on bulk recovery, preserves mid-load pushes, and p
   }
 });
 
+const localReconnectRef = {
+  id: 'local-ref',
+  sessionId: 'session-local',
+  owner: 'makecindy',
+  repo: 'cindy',
+  prNumber: 77,
+  url: 'https://github.com/makecindy/cindy/pull/77',
+  firstSeenAt: 1,
+  lastSeenAt: 1,
+};
+
+it('replays a local push read interrupted by GitHub reconnect and discards its old result', async () => {
+  let onRefsChanged: ((data: { sessionId: string }) => void) | undefined;
+  let onConnected: (() => void) | undefined;
+  let resolveOldRead!: (refs: (typeof localReconnectRef)[]) => void;
+  const listPrRefs = vi.fn()
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveOldRead = resolve; }))
+    .mockResolvedValueOnce([]);
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: async () => [localReconnectRef],
+      listPrRefs,
+      onPrRefsChanged: (cb: typeof onRefsChanged) => {
+        onRefsChanged = cb;
+        return () => undefined;
+      },
+      onGithubConnected: (cb: typeof onConnected) => {
+        onConnected = cb;
+        return () => undefined;
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<PrRefsProvider><RefCount /></PrRefsProvider>);
+  expect(await screen.findByText('1')).toBeTruthy();
+  await act(async () => {
+    onRefsChanged?.({ sessionId: localReconnectRef.sessionId });
+    expect(listPrRefs).toHaveBeenCalledOnce();
+    onConnected?.();
+  });
+  expect(listPrRefs.mock.calls).toEqual([['session-local'], ['session-local']]);
+  expect(screen.getByText('0')).toBeTruthy();
+  await act(async () => { resolveOldRead([localReconnectRef]); });
+  expect(screen.getByText('0')).toBeTruthy();
+});
+
+it('reloads nonempty local refs evicted by a bulk retry when a consumer registers', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let onRefsChanged: ((data: { sessionId: string }) => void) | undefined;
+  const listAllPrRefs = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce([]);
+  const listPrRefs = vi.fn().mockResolvedValue([localReconnectRef]);
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs,
+      listPrRefs,
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: (cb: typeof onRefsChanged) => {
+        onRefsChanged = cb;
+        return () => undefined;
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function RegisterConsumer() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => registerPrConsumer(localReconnectRef.sessionId), [registerPrConsumer]);
+    return null;
+  }
+
+  const tree = (register: boolean) => (
+    <PrRefsProvider>
+      <RefCount />
+      {register && <RegisterConsumer />}
+    </PrRefsProvider>
+  );
+  const { rerender } = render(tree(false));
+  await act(async () => {});
+  await act(async () => { onRefsChanged?.({ sessionId: localReconnectRef.sessionId }); });
+  expect(screen.getByText('1')).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(listAllPrRefs).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('0')).toBeTruthy();
+
+  rerender(tree(true));
+  await act(async () => {});
+  expect(listPrRefs.mock.calls).toEqual([['session-local'], ['session-local']]);
+  expect(screen.getByText('1')).toBeTruthy();
+});
+
 it('caps burst onPrRefsChanged local pushes at 8 concurrent reads and drains all queued sessions', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   let onRefsChanged: ((data: { sessionId: string }) => void) | undefined;

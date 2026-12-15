@@ -8,7 +8,7 @@ export const LOCAL_OVERLOAD_BACKOFF_BASE_MS = 2_000;
 export const LOCAL_OVERLOAD_BACKOFF_MAX_MS = 60_000;
 export const LOCAL_SESSION_PERIODIC_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_LOCAL_SESSION_BACKOFF_ENTRIES = 256;
-const MAX_LOCAL_FETCHED_AT_ENTRIES = 4_096;
+const MAX_LOCAL_EMPTY_REF_ENTRIES = 4_096;
 
 export function computeExponentialBackoffMs(
   failures: number,
@@ -90,9 +90,9 @@ function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, limit: number):
 export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): LocalPrRefsScheduler {
   const maxConcurrency = ports.maxConcurrency ?? MAX_LOCAL_REF_READS;
   const nowFn = ports.now ?? Date.now;
-  const inFlight = new Set<string>();
+  const inFlight = new Map<string, { sessionId: string; gen: number; task: PendingLocalRefTask }>();
   const pending = new Map<string, PendingLocalRefTask>();
-  const fetchedAt = new Map<string, number>();
+  const confirmedEmpty = new Map<string, true>();
   const sessionPeriodicBackoff = new Map<string, { failures: number; retryAt: number }>();
   let overload = { failures: 0, retryAt: 0, epoch: 0 };
   let overloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -152,7 +152,7 @@ export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): Lo
     const refsFailed = ports.hasRefreshError(sessionId);
     if (!task.force) {
       if (ports.hasCachedRefs(sessionId) && !refsFailed) return;
-      if (!refsFailed && fetchedAt.has(sessionId)) return;
+      if (!refsFailed && confirmedEmpty.has(sessionId)) return;
     }
     const gen = ports.getOwnerGen();
     const key = `${gen}\0${sessionId}`;
@@ -188,7 +188,7 @@ export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): Lo
       return;
     }
 
-    inFlight.add(key);
+    inFlight.set(key, { sessionId, gen, task });
     void (async () => {
       try {
         const refs = await ports.listPrRefs(sessionId);
@@ -197,7 +197,11 @@ export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): Lo
           resetOverloadBackoff();
         }
         sessionPeriodicBackoff.delete(sessionId);
-        setBoundedEntry(fetchedAt, sessionId, nowFn(), MAX_LOCAL_FETCHED_AT_ENTRIES);
+        if (refs.length === 0) {
+          setBoundedEntry(confirmedEmpty, sessionId, true, MAX_LOCAL_EMPTY_REF_ENTRIES);
+        } else {
+          confirmedEmpty.delete(sessionId);
+        }
         ports.onSuccess(sessionId, refs, task.periodic);
       } catch (err) {
         if (gen === ports.getOwnerGen() && ports.isActive() && !ports.isScoped(sessionId)) {
@@ -288,7 +292,7 @@ export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): Lo
       recordOverloadFailure();
     },
     markSessionCoveredByBulk(sessionId) {
-      setBoundedEntry(fetchedAt, sessionId, nowFn(), MAX_LOCAL_FETCHED_AT_ENTRIES);
+      confirmedEmpty.delete(sessionId);
       sessionPeriodicBackoff.delete(sessionId);
       const queued = pending.get(sessionId);
       if (queued && !queued.fromPush) {
@@ -318,14 +322,20 @@ export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): Lo
     },
     resetForOwnerChange() {
       pending.clear();
-      fetchedAt.clear();
+      confirmedEmpty.clear();
       sessionPeriodicBackoff.clear();
       resetOverloadBackoff();
     },
     resetForReconnect() {
+      const gen = ports.getOwnerGen();
       for (const [sessionId, task] of pending) {
         if (!task.fromPush) {
           pending.delete(sessionId);
+        }
+      }
+      for (const read of inFlight.values()) {
+        if (read.gen === gen && read.task.fromPush) {
+          mergePending(read.sessionId, read.task);
         }
       }
       sessionPeriodicBackoff.clear();

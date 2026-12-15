@@ -1414,8 +1414,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       !(typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) &&
       !(nativeWindowHiddenRef.current ?? isWindowHidden());
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
-      ownerGenRef.current += 1;
       localRefsScheduler.resetForReconnect();
+      ownerGenRef.current += 1;
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
@@ -1424,6 +1424,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();
+      localRefsScheduler.drain();
       for (const [sessionId, entry] of prConsumers.current) {
         refreshConsumer(sessionId, entry.deviceId);
       }
