@@ -235,7 +235,7 @@ import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assem
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
-import { createWave4RuntimeOwners } from './agent/wave4/runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
@@ -257,6 +257,7 @@ import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from '../../desktop/src/main/maker-ipc/orcaLeadReviewContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
 import { removeTurnChangeSetsForSession } from '../../desktop/src/main/turn-change-set/store.js';
 import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/session-model-interface.js';
@@ -1652,7 +1653,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(reportClientId ? { reportClientId } : {}),
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       onReportRejected }));
-  const confirmations = wave4.bindConfirmations(createHostConfirmations({ current: toolOwnerCurrent }));
+  const confirmations = wave4.bindConfirmations(createHostConfirmations({
+    current: toolOwnerCurrent,
+    onRegistered: createWave4WindowRegistrar(wave4.registerSessionWindow),
+  }));
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
     runtime: 'host',
@@ -2161,6 +2165,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     agentGraph.autoReview.setContextResolver(createHostReviewContextResolver({
       acceptedInput: (id: string) => inputQueue.acceptedInputProvenance(id),
       orcaWorkerApproval,
+      reviewOrcaLead: createOrcaLeadReviewContext({
+        getOwner: () => toolOwnerCurrent() ? getCurrentDbClientSnapshot() : null,
+        getSession: id => agentGraph?.maker.getSession(id),
+        drainLeadHistory: id => inputQueue.drainHistory(id),
+      }),
     }));
     attachAgentsToMakerMemory(makerMemory, agentGraph.instances);
     offMakerSessionClosed = runtimeSelection.attachMaker(agentGraph.maker);
@@ -5144,7 +5153,8 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
 }) : null;
 
 const service = createHostService(serverDeps);
-const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient, declareStartupResume,
+const nativeWindowPublicKey = await receiveHostWindowKey(instanceId);
+const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey, platformClient: () => platformClient, declareStartupResume,
   ...(localModeCutover ? { localMode: localModeCutover.localMode } : {}),
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');

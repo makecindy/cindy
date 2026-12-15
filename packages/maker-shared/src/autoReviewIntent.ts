@@ -1,3 +1,10 @@
+export const AUTO_REVIEW_LEAD_REVOKED = Symbol("autoReviewLeadRevoked");
+
+export interface OrcaLeadRevocation {
+  readonly workerSessionId: string;
+  readonly scope: string;
+}
+
 export type AutoReviewUserIntent =
   | string
   | {
@@ -5,6 +12,7 @@ export type AutoReviewUserIntent =
       readonly currentUserMessage: string;
       readonly historyOmitted?: true;
       readonly currentUserReferences?: AutoReviewUserReferences;
+      readonly [AUTO_REVIEW_LEAD_REVOKED]?: OrcaLeadRevocation;
     };
 
 export interface AutoReviewUserReferences {
@@ -384,6 +392,10 @@ export function createAutoReviewIntentProjection() {
     if (current?.clientId) texts.set(current.clientId, current.text);
     for (const message of history) {
       if (message.role !== "user" || !message.clientId) continue;
+      if (isSharedGuest(message)) {
+        texts.delete(message.clientId);
+        continue;
+      }
       const meta = message.agentMeta;
       if (
         typeof meta?.autoReviewUserText === "string" &&
@@ -481,8 +493,16 @@ export function createAutoReviewIntentProjection() {
     return hasAmbiguousAnswer(active);
   }
 
+  function hasSharedTaskAuthor(meta: Record<string, unknown> | null | undefined): boolean {
+    return meta != null && Object.hasOwn(meta, "sharedTaskAuthor");
+  }
+
+  function isSharedGuest(message: AutoReviewHistoryMessage): boolean {
+    return message.role === "user" && hasSharedTaskAuthor(message.agentMeta);
+  }
+
   function isSynthetic(message: AutoReviewHistoryMessage): boolean {
-    if (message.role !== "user") return false;
+    if (message.role !== "user" || isSharedGuest(message)) return false;
     const meta = message.agentMeta;
     const receipt = meta?.autoReviewUserText;
     return !!(meta?.autoResume || meta?.contextRebuild ||
@@ -522,7 +542,7 @@ export function createAutoReviewIntentProjection() {
   function isThirdPartyMeta(meta: Record<string, unknown> | null | undefined): boolean {
     return Boolean(
       meta?.sourcePlugin ||
-      meta?.sharedTaskAuthor ||
+      hasSharedTaskAuthor(meta) ||
       meta?.feishuGuestScope ||
       meta?.channelGuestInput,
     );
@@ -633,6 +653,11 @@ export function createAutoReviewIntentProjection() {
         continue;
       }
       if (message.role !== "user") continue;
+      if (isSharedGuest(message)) {
+        intent = "";
+        if (current?.clientId && message.clientId === current.clientId) replayed = true;
+        continue;
+      }
       if (current && message.clientId === current.clientId) {
         const receipt = message.agentMeta?.autoReviewUserText;
         if ((typeof receipt === "string" ? receipt : verifiedOwnerRequestText(receipt)) !== latest) return "";
@@ -711,6 +736,11 @@ export function createAutoReviewIntentProjection() {
     };
     const times = new Set<number>();
     for (const m of [...history].sort((a, b) => eventTime(a) - eventTime(b))) {
+      if (isSharedGuest(m)) {
+        intent = "";
+        omitted = true;
+        continue;
+      }
       const receipt = m.agentMeta?.autoReviewUserText;
       const authored =
         typeof receipt === "string" ||
@@ -740,8 +770,7 @@ export function createAutoReviewIntentProjection() {
           omitted = true;
         }
       } else if (m.role === "user") {
-        const relayed = !m.agentMeta?.sourcePlugin && !m.agentMeta?.sharedTaskAuthor
-          ? verifiedOwnerRequestText(receipt) : undefined;
+        const relayed = !m.agentMeta?.sourcePlugin ? verifiedOwnerRequestText(receipt) : undefined;
         if (typeof receipt === "string" && receipt.startsWith("[UI_ACTION_TRIGGER]"))
           omitted = true;
         if (
@@ -785,6 +814,7 @@ export function createAutoReviewIntentProjection() {
     verifiedOwnerRequestText,
     restore: restoreAutoReviewUserIntent,
     ambiguousAnswers,
+    isSharedGuest,
     isSynthetic,
     isScopedTurnStart,
     isThirdPartyMeta,
