@@ -71,6 +71,31 @@ export interface MobileLocalAttachmentUploadDeps {
   isRetryableError?(error: unknown): boolean;
 }
 
+interface MobileAttachmentUploadPreview extends Pick<MobileLocalAttachmentUploadCandidate,
+  'kind' | 'name' | 'incomingShareOrder' | 'replacesAttachmentId'> {
+  localId: string;
+  failed: boolean;
+  retryableFailure?: boolean;
+  previewUri: string;
+}
+
+export function removeReplacedAttachmentsFromSnapshot(
+  snapshot: RemoteSerializedAttachment[],
+  uploads: readonly Pick<MobileLocalAttachmentUploadCandidate, 'replacesAttachmentId'>[],
+): string[] {
+  if (snapshot.length === 0 || uploads.length === 0) return [];
+  const replaced = new Set(uploads.map((upload) => upload.replacesAttachmentId));
+  const removed: string[] = [];
+  for (let index = snapshot.length - 1; index >= 0; index--) {
+    const attachment = snapshot[index]!;
+    if (replaced.has(attachment.id)) {
+      removed.push(attachment.id);
+      snapshot.splice(index, 1);
+    }
+  }
+  return removed;
+}
+
 export interface PreparedOutboxAttachment {
   localId: string;
   source: MobileLocalAttachmentUploadCandidate;
@@ -101,7 +126,7 @@ export interface MobileLocalAttachmentUploadController {
   pendingCount(): number;
   claim(localIds: readonly string[]): void;
   unclaim(localIds: readonly string[]): void;
-  claimableTasks(): Array<{ localId: string; failed: boolean; retryableFailure?: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string; incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'] }>;
+  claimableTasks(): MobileAttachmentUploadPreview[];
   dispose(): void;
 }
 
@@ -587,15 +612,7 @@ export function createMobileLocalAttachmentUploadController(
     },
 
     claimableTasks() {
-      const out: Array<{
-        localId: string;
-        failed: boolean;
-        retryableFailure?: boolean;
-        kind: MobileLocalAttachmentKind;
-        previewUri: string;
-        name: string;
-        incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'];
-      }> = [];
+      const out: MobileAttachmentUploadPreview[] = [];
       for (const task of tasks.values()) {
         if (task.discarded || task.claimed) continue;
         out.push({
@@ -606,6 +623,7 @@ export function createMobileLocalAttachmentUploadController(
           previewUri: task.candidate.uri,
           name: task.candidate.name,
           ...(task.candidate.incomingShareOrder ? { incomingShareOrder: task.candidate.incomingShareOrder } : {}),
+          ...(task.candidate.replacesAttachmentId ? { replacesAttachmentId: task.candidate.replacesAttachmentId } : {}),
         });
       }
       return out;

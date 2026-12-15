@@ -12,7 +12,7 @@ import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackground
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
-import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
+import { incomingShareSlotOrder, removeReplacedAttachmentsFromSnapshot } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
@@ -148,7 +148,7 @@ function existingHarness(args = 'target') {
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
     resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
-    attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
+    attachmentPreviews: {}, incomingShareSlotOrder, removeReplacedAttachmentsFromSnapshot, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}) }, rememberSentAttachmentPreviews: noop,
@@ -732,6 +732,36 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.sending).toBe(false);
     expect(h.release).toHaveBeenCalledTimes(2);
     expect(h.bindings.invalidateHistoryRecoveryNavigation).toHaveBeenCalledTimes(2);
+  });
+
+  it('queues only the annotated upload when following a Goal with a marked photo', async () => {
+    const h = existingHarness();
+    await h.run();
+    const original = {
+      id: 'original', name: 'photo.jpg', path: 'cindy-oss-attach://photo.jpg',
+      category: 'image', mimeType: 'image/jpeg', ext: '.jpg', size: 1024,
+    };
+    const source = {
+      kind: 'image', uri: 'file:///marked.jpg', name: 'marked.jpg', size: 2048, replacesAttachmentId: original.id,
+    };
+    const remove = vi.fn();
+    const retain = vi.fn(async (_record: unknown, slot: number) => ({ slot }));
+    Object.assign(h.bindings, {
+      getPendingUploadCount: () => 1, getUploadedSource: () => undefined, outboxAttachmentNeedsLocalBytes: () => false,
+      beginOutboxAttachmentHandoff: async () => ({
+        prepare: async () => [{ localId: 'marked', source }], release: vi.fn(),
+      }),
+      removeRemoteFileAttachment: remove, retainOutboxFile: retain,
+    });
+    h.bindings.attachmentsRef.current = [original];
+    h.bindings.composerDocumentRef.current = textComposerDocument('see arrow');
+    await h.run();
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ attachmentSlots: [null], slotByLocalId: { marked: 0 } }),
+    }), expect.any(Function));
+    expect(retain).toHaveBeenCalledExactlyOnceWith(expect.anything(), 0, source);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(original.id);
+    expect(remove).toHaveBeenCalledAfter(h.bindings.mobileDurableOutbox.add);
   });
 
   it.each([false, true])('preserves the bot resource on a follow-up after Goal, array route params=%s', async arrayParams => {
