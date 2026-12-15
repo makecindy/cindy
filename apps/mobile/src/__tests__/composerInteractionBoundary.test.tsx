@@ -6,6 +6,7 @@ import { useComposerResize, type UseComposerResizeInput } from '@/session/useCom
 import { useContextSheetDrag, type UseContextSheetDragInput } from '@/session/useContextSheetDrag';
 
 const runtime = vi.hoisted(() => ({
+  os: 'android', screenWidth: 960,
   js: [] as Array<() => void>,
   ui: [] as Array<() => void>,
   deferUI: false,
@@ -16,7 +17,11 @@ const runtime = vi.hoisted(() => ({
   reactions: new Set<() => void>(),
   textFrame: null as null | { pageX: number; pageY: number; width: number; height: number },
 }));
-vi.mock('react-native', () => ({ PanResponder: { create: vi.fn(() => ({ panHandlers: {} })) } }));
+vi.mock('react-native', () => ({
+  Platform: { get OS() { return runtime.os; } },
+  Dimensions: { get: () => ({ width: runtime.screenWidth, height: 1200 }) },
+  PanResponder: { create: vi.fn(() => ({ panHandlers: {} })) },
+}));
 vi.mock('expo-constants', () => ({
   default: { executionEnvironment: 'bare' }, ExecutionEnvironment: { StoreClient: 'storeClient' },
 }));
@@ -113,6 +118,8 @@ function nativeFrameReceiver() {
 }
 
 beforeEach(() => {
+  runtime.os = 'android';
+  runtime.screenWidth = 960;
   runtime.js = [];
   runtime.ui = [];
   runtime.deferUI = false;
@@ -640,6 +647,60 @@ function mountSheet() {
 }
 
 describe('sheet UI gesture lifecycle', () => {
+  it.each([12, 240])('discards an Android tablet drag after the split grows, even at %idp on release', (end) => {
+    const harness = mountSheet();
+    harness.input.heights = { half: 320, full: 356 };
+    harness.rerender();
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: 12 });
+    harness.input.heights = { half: 616, full: 640 };
+    harness.rerender();
+    if (end !== 12) gesture.update({ translationY: end });
+    gesture.finalize({ translationY: end }, true);
+    flushJS();
+    expect(harness.input.onDismiss).not.toHaveBeenCalled();
+    expect(harness.input.onSnapChange).not.toHaveBeenCalled();
+    expect(styleOf(harness.result.animatedStyle).height).toBe(616);
+
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: 260 });
+    gesture.finalize({ translationY: 260 }, true);
+    flushJS();
+    expect(harness.input.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('does not turn an old pull into expansion when the tablet split shrinks after a half snap', () => {
+    const harness = mountSheet();
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: 10 });
+    gesture.finalize({ translationY: 10 }, true);
+    flushJS();
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: -80 });
+    harness.input.heights = { half: 320, full: 356 };
+    harness.rerender();
+    gesture.finalize({ translationY: -80 }, true);
+    flushJS();
+    expect(harness.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('half');
+    expect(styleOf(harness.result.animatedStyle).height).toBe(320);
+  });
+
+  it.each([['android', 390], ['ios', 960]] as const)('keeps ordinary dismiss gestures on %s at %idp', (os, width) => {
+    runtime.os = os;
+    runtime.screenWidth = width;
+    const harness = mountSheet();
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: 280 });
+    harness.input.heights = { half: 420, full: 720 };
+    harness.rerender();
+    gesture.finalize({ translationY: 280 }, true);
+    flushJS();
+    expect(harness.input.onDismiss).toHaveBeenCalledOnce();
+  });
+
   it.each([0, 2])('retains the external snap when a drag returns to %ipx displacement', (distance) => {
     const harness = mountSheet();
     runtime.animationHeight = 450;
@@ -725,6 +786,24 @@ describe('sheet UI gesture lifecycle', () => {
     expect(styleOf(harness.result.animatedStyle).height).toBe(harness.input.heights.full);
     flushJS();
     expect(harness.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
+  });
+
+  it.each([[12, 'half'], [-40, 'full']] as const)('uses the new origin for a %idp drag started after a tablet resize was queued', (dy, target) => {
+    const harness = mountSheet();
+    harness.input.heights = { half: 320, full: 356 };
+    harness.rerender();
+    runtime.deferUI = true;
+    harness.input.heights = { half: 616, full: 640 };
+    harness.rerender();
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: dy });
+    for (const job of runtime.ui.splice(0)) job();
+    gesture.finalize({ translationY: dy }, true);
+    flushJS();
+    expect(harness.input.onDismiss).not.toHaveBeenCalled();
+    expect(harness.input.onSnapChange).toHaveBeenCalledExactlyOnceWith(target);
+    expect(styleOf(harness.result.animatedStyle).height).toBe(harness.input.heights[target]);
   });
 
   it('geometry queued on JS does not overwrite a newly started UI drag', () => {
