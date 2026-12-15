@@ -4,7 +4,7 @@ import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBa
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHash, createHmac, randomUUID, scryptSync } from 'node:crypto';
+import { createHmac, randomUUID, scryptSync } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -416,7 +416,7 @@ function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
 const CREDENTIAL_FINGERPRINT_SALT = 'cindy.provider-usage.persisted-key.v1';
 
 function credentialFingerprint(key: string): string {
-  const memoKey = createHash('sha256').update(key).digest('hex');
+  const memoKey = createHmac('sha256', quotaRefSecret).update(key).digest('hex');
   const cached = credentialFingerprints.get(memoKey);
   if (cached !== undefined) {
     credentialFingerprints.delete(memoKey);
