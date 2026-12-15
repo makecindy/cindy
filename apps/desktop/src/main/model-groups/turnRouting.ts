@@ -420,7 +420,7 @@ export async function evaluateModelGroupBeforeSend(
       || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
     return { action: 'keep', reason: 'current-optimal' };
   }
-  if (!nativeAccountMismatch && (disabledInAutoRoute || closedLocalSource)) {
+  if (!nativeAccountMismatch && (disabledInAutoRoute || (closedLocalSource && autoSwitchOn))) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const key = modelGroupCandidateKey(route.candidates[idx]);
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
