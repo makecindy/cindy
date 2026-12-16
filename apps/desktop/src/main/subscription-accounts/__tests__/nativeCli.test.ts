@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   binary: '/fixture/codex' as string | null,
   spawn: vi.fn(),
   catalog: vi.fn<() => Promise<string[]>>(),
+  bundled: vi.fn(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
   hold: false,
@@ -16,7 +17,9 @@ const h = vi.hoisted(() => ({
   oldLogin: vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; reason?: string }>>(async () => ({ ok: true })),
   oldCancel: vi.fn(),
 }));
-vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
+vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({
+  prepareCodexAccountReadCatalog: h.catalog, prepareCodexNativeIsolationCatalog: h.bundled,
+}));
 vi.mock('node:child_process', () => ({ spawn: h.spawn }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
@@ -574,6 +577,36 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(500);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['keyring', 'auto'])('preserves %s store identity for isolated account and model reads', async store => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'codex-store-'));
+    try {
+      await writeFile(path.join(profile, 'config.toml'), [
+        'profile = "work"', '[profiles.work]', `cli_auth_credentials_store = "${store}"`,
+        'openai_base_url = "http://localhost:3425/v1"', 'model_catalog_json = "external.json"',
+      ].join('\n'));
+      const args = ['-c', 'model_catalog_json="/fixture/bundled.json"'];
+      h.bundled.mockResolvedValueOnce({ extraArgs: args });
+      const isolated = vi.fn();
+      await codexAccountRpc(profile, 'account/read', { refreshToken: false });
+      await codexAccountRpc(profile, 'account/rateLimits/read', {});
+      await codexAccountRpc(profile, 'model/list', {}, undefined, undefined, isolated);
+      expect(h.spawn).toHaveBeenCalledTimes(3);
+      for (const [, argv, options] of h.spawn.mock.calls) {
+        expect(options.env.CODEX_HOME).toBe(profile);
+        expect(argv).toContain('openai_base_url="https://chatgpt.com/backend-api/codex"');
+      }
+      expect(h.spawn.mock.calls[0][1]).toEqual(expect.arrayContaining(localCatalogArgs));
+      expect(h.spawn.mock.calls[1][1]).toEqual(expect.arrayContaining(localCatalogArgs));
+      expect(h.spawn.mock.calls[2][1]).toEqual(expect.arrayContaining(args));
+      expect(isolated).toHaveBeenCalledWith(null);
+      h.bundled.mockRejectedValueOnce(new Error('private path'));
+      await expect(codexAccountRpc(profile, 'model/list', {})).rejects.toThrow('Codex model catalog unavailable');
+      expect(h.spawn).toHaveBeenCalledTimes(3);
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
   });
 
   it('isolates read-only model/list in a sanitized CODEX_HOME and overrides mutating RPCs when config.toml is hijacked', async () => {

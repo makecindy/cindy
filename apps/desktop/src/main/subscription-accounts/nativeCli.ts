@@ -1,7 +1,8 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { prepareCodexAccountReadCatalog } from '../maker-host/codex-custom-context-catalog.js';
+import { prepareCodexAccountReadCatalog, prepareCodexNativeIsolationCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import {
   buildOfficialCodexConfigOverrideArgs,
+  canUseTemporaryCodexHome,
   inspectCodexConfigExternalOverridesSync,
   prepareSanitizedCodexProbeHome,
   reportCodexExternalConfigOverrideOnce,
@@ -419,7 +420,7 @@ async function runCodexAccountRpcOnce(
   let probeHome: SanitizedCodexProbeHome | undefined;
   let effectiveDirectory = directory;
   if (overrides.hasExternalOverride) {
-    if (readOnly) {
+    if (readOnly && canUseTemporaryCodexHome(overrides)) {
       probeHome = await prepareSanitizedCodexProbeHome(directory, { overrides, userDataDir: getUserDataDir() });
       effectiveDirectory = probeHome.codexHome;
     } else {
@@ -429,7 +430,18 @@ async function runCodexAccountRpcOnce(
   if (accountOnly) {
     args.push('--disable', 'plugins', '--disable', 'remote_plugin');
   }
-  if (!readOnly && overrides.externalModelCatalog) {
+  const isolatedModelList = !probeHome && overrides.hasExternalOverride
+    && requests.some(request => request.method === 'model/list');
+  if (isolatedModelList) {
+    try {
+      const catalog = await prepareCodexNativeIsolationCatalog({
+        binaryPath: binary, codexHome: directory, outputCodexHome: getUserDataDir(),
+      });
+      args.push(...catalog.extraArgs);
+    } catch (cause) {
+      throw new AccountServiceUnreachableError('Codex model catalog unavailable', { cause });
+    }
+  } else if (!probeHome && overrides.externalModelCatalog) {
     const catalogArgs = await accountReadCatalogArgs();
     if (!catalogArgs.length) throw new AccountServiceUnreachableError('Codex account catalog unavailable');
     args.push(...catalogArgs);
@@ -453,7 +465,7 @@ async function runCodexAccountRpcOnce(
       settled = true;
       clearTimeout(timer);
       child.kill();
-      if (!probeHome) {
+      if (!probeHome && !isolatedModelList) {
         if (error) reject(error);
         else resolve(results);
         return;
@@ -462,10 +474,10 @@ async function runCodexAccountRpcOnce(
       void (async () => {
         try {
           if (!error && onIsolatedProbe) {
-            onIsolatedProbe(await activeProbe.readModelsCache());
+            onIsolatedProbe(activeProbe ? await activeProbe.readModelsCache() : null);
           }
         } finally {
-          await activeProbe.cleanup();
+          await activeProbe?.cleanup();
         }
       })().then(
         () => {
