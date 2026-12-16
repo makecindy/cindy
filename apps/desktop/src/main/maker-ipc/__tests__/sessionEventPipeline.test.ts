@@ -2836,6 +2836,7 @@ describe('usage through the production event pipeline', () => {
       h.emit({ ...done, sessionTurnGeneration: 3, data: { ...done.data, usage: {
         inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0,
       } } });
+      expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledExactlyOnceWith('task', 11635);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
         money: expect.objectContaining({ amount: 0, kind: 'value-estimate' }),
@@ -2908,6 +2909,10 @@ describe('usage through the production event pipeline', () => {
       }));
       h.emit({ ...done, sessionTurnGeneration: 10 });
       expect(writes).toHaveBeenCalledTimes(13);
+      expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
+        ['task', 11635], ['task', 11640], ['task', 11635], ['task', 11635], ['task', 11635],
+        ['task', 2], ['task', 3], ['task', 1500], ['task', 11635],
+      ]);
     } finally {
       await h.dispose();
     }
@@ -2974,6 +2979,7 @@ describe('usage through the production event pipeline', () => {
       }],
     }, { source: 'claude-code' }));
     await microtasks();
+    expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledExactlyOnceWith('task', 150_000);
     expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
       money: expect.objectContaining({ currency: 'USD', kind: 'value-estimate', amount: expect.closeTo(0.5, 6) }),
     }));

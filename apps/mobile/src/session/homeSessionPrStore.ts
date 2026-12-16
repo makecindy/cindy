@@ -9,6 +9,8 @@ import {
 } from '@cindy/maker-shared';
 import type { RemoteResourceBlock } from '@cindy/device-link';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { utf8ByteLength } from './mobileHomeListCache';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
@@ -1009,7 +1011,9 @@ let pendingPersist: { scope: string; userId: string } | null = null;
 let storageEpoch = 0;
 
 function storageKeyForUser(userId: string): string {
-  return `${STORAGE_KEY_PREFIX}${userId}`;
+  const relay = getActiveSelfHostedRelay();
+  if (!relay) return `${STORAGE_KEY_PREFIX}${userId}`;
+  return `${STORAGE_KEY_PREFIX}${userId}.${coldStartRelayKey(relay)}`;
 }
 
 export function hydrateHomeSessionPr(scope: string, userId: string): Promise<void> {
@@ -1084,11 +1088,14 @@ async function writeSnapshot(scope: string, userId: string): Promise<void> {
   if (epoch !== storageEpoch) await AsyncStorage.removeItem(storageKey).catch(() => undefined);
 }
 
-export async function clearHomeSessionPrCache(): Promise<void> {
+function resetHomeSessionPrMemory(): void {
   storageEpoch += 1;
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = null;
   pendingPersist = null;
+  for (const entry of entries.values()) {
+    entry.cancelLoad?.();
+  }
   hydrations.clear();
   entries.clear();
   lastPushSeq.clear();
@@ -1099,6 +1106,17 @@ export async function clearHomeSessionPrCache(): Promise<void> {
   devicePrRefsCache.clear();
   pushSeq = 0;
   prReadSupport.forget();
+  for (const set of listeners.values()) {
+    set.forEach((listener) => listener());
+  }
+}
+
+subscribeSelfHostedRelayRoute(() => {
+  resetHomeSessionPrMemory();
+});
+
+export async function clearHomeSessionPrCache(): Promise<void> {
+  resetHomeSessionPrMemory();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
   if (targets.length > 0) await AsyncStorage.multiRemove(targets).catch(() => undefined);

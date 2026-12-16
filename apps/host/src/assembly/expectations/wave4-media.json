@@ -4,6 +4,7 @@
   ],
   "replyChannels": [
     "appearance-settings:remove-wallpaper",
+    "cindy-media:chat-attachments-clear",
     "cindy-media:report-draft-urls",
     "cindy-media:storage-scan",
     "companion-wallpapers:delete-entry",

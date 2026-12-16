@@ -622,8 +622,8 @@ export function createMessageHandler(
         return;
       }
       const commandLike = isCommandInput(event);
-      const answer = prepare || commandLike ? undefined : findImQuestionReply(im, event);
-      if (answer || (!prepare && isExplicitImQuestionReply(event.text))) {
+      const answer = prepare || commandLike ? undefined : findImQuestionReply(im, event, () => adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority);
+      if (answer) {
         event.delivery?.accept();
         return answer?.().then(() => undefined).catch(() => log.warn('IM question reply failed'));
       }

@@ -62,6 +62,8 @@ export interface InteractionDismissedDeps {
     kind: InteractionRequest['kind'],
     request: InteractionRequest,
     decision: InteractionDecision | Record<string, unknown>,
+    replyClientId?: string,
+    planCancellationSource?: 'system',
   ) => void;
   readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
 }
@@ -159,6 +161,7 @@ export function handleInteractionDismissedEvent(
           entry.kind,
           entry.request,
           persistedDecision,
+          ...(entry.kind === 'plan_review' ? [undefined, 'system'] as const : []),
         );
       }
     }

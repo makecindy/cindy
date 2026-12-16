@@ -3981,9 +3981,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       lastTrackPollAt = pollNow;
       if (suspendGap > QUEUED_DISPATCH_SUSPEND_GAP_MS) {
         queuedAt += suspendGap;
-        const cause = this.runtime.didSystemSuspendSince?.(prevPollAt) === false
-          ? 'event-loop-stall'
-          : 'system-suspend';
+        const suspended = this.runtime.didSystemSuspendSince?.(prevPollAt);
+        const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
         const gapMeta = {
           scheduleId: schedule.id,
           runId: ctx.runId,
@@ -3994,8 +3993,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         };
         if (cause === 'event-loop-stall') {
           this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
-        } else {
+        } else if (cause === 'system-suspend') {
           this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', gapMeta);
+        } else {
+          this.deps.logger.info?.('[runner] absorbed unobserved gap into queued dispatch wait', gapMeta);
         }
       }
       if (dispatched) return;

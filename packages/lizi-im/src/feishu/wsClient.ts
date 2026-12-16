@@ -1020,7 +1020,7 @@ async function processClaimedMessage(
       ? {
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
-      : {}),
+      : { verifiedOwnerRespondentId: senderOpenId }),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),
