@@ -1,8 +1,11 @@
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: ({ children }: { children: ReactNode }) => children, useAdaptiveWindow: () => ({
   regularWidth: true, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
   insets: { top: 0, bottom: 0, left: 0, right: 0 }, ...native.window,
 }) }));
-vi.mock('expo-router', () => ({ useSegments: () => ['sessions', '[sessionId]'] }));
+vi.mock('expo-router', () => ({ useSegments: () => ['sessions', '[sessionId]'], Stack: { Screen: () => null }, useLocalSearchParams: () => ({ groupId: 'group' }) }));
+vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => null }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ AnimationVisibilityProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({ RemoteSessionStoreSubscriptionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/TaskDrawerPresentation', async () => {
@@ -24,6 +27,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rubberBand, SessionListDrawer, useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from '@/session/SessionListDrawer';
 import { SessionFloatingDrawer, SessionTaskDrawerProvider } from '@/session/SessionTaskDrawer';
+import { BotGroupPaneLayout } from '@/session/BotGroupPaneLayout';
 import { motionDuration } from '@/theme/tokens';
 import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import type { MobileHomeProps } from '@/session/HomeSurface';
@@ -31,6 +35,7 @@ import type { useSessionPaneDivider } from '@/session/SessionPaneDivider';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
 const native = vi.hoisted(() => ({ platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
+  queuedJS: null as Array<() => void> | null, back: new Set<() => boolean>(),
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
   timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
 vi.mock('@/session/HomeSurface', async () => {
@@ -144,7 +149,10 @@ vi.mock("react-native", async () => {
         return { remove() {} };
       },
     },
-    BackHandler: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: (_event: string, handler: () => boolean) => {
+      native.back.add(handler);
+      return { remove() { native.back.delete(handler); } };
+    } },
     findNodeHandle: () => null,
     StyleSheet: {
       create: (value: unknown) => value,
@@ -173,7 +181,10 @@ vi.mock("react-native-reanimated", async () => {
     useAnimatedReaction: () => undefined,
     Easing: { bezier: () => undefined },
     cancelAnimation: native.cancel,
-    runOnJS: (fn: unknown) => fn,
+    runOnJS: (fn: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+      if (native.queuedJS) native.queuedJS.push(() => fn(...args));
+      else return fn(...args);
+    },
     withRepeat: (value: number) => value,
     withSpring: (value: number, config: { duration?: number; velocity?: number; overshootClamping?: boolean; stiffness?: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config: { duration: config?.duration ?? 0, ...(config as Record<string, unknown>) }, done }); return value; },
     withTiming: (value: number, config: { duration: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config, done }); return value; },
@@ -246,6 +257,7 @@ describe('shared Home drawer host', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     native.platform = 'ios'; native.isPad = false; native.presentationEnabled = false; native.window = { width: 669, height: 951 };
     native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.modalMounts = 0; native.modalUnmounts = 0; native.modalVisible = null; native.modalOnShow = null; native.modalOnDismiss = null; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
+    native.queuedJS = null; native.back.clear();
     native.attachedGestures = new Set(); native.routeFocused = true; native.routeListeners = {};
     native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
     native.reduceMotion = true; native.timings = [];
@@ -298,6 +310,52 @@ describe('shared Home drawer host', () => {
     await act(async () => root.render(<SessionListDrawer {...props} persistent={!persistent} currentDeviceId="mac" currentBotId="bot" />));
     expect(native.home?.highlightSidebarSelection).toBe(platform === 'ios' && isPad && !persistent);
   });
+  function renderAndroidGroup(width: number) {
+    native.platform = 'android';
+    native.residentAvailable = native.sharedAvailable = false;
+    native.window = { width, height: 800 };
+    act(() => root.render(<BotGroupPaneLayout>{covered => <span data-covered={covered} />}</BotGroupPaneLayout>));
+  }
+
+  it('keeps Android group navigation and Back available when a queued drawer pull arrives after docking', () => {
+    renderAndroidGroup(669);
+    const pending: Array<() => void> = [];
+    native.queuedJS = pending;
+    const pull = native.pans.open!;
+    act(() => pull.start({ translationX: 48 }));
+    native.queuedJS = null;
+    expect(pending).toHaveLength(1);
+    renderAndroidGroup(1000);
+    act(() => pull.finalize());
+    act(() => pending[0]());
+    const navigate = vi.fn();
+    act(() => native.home!.runNavigation!(navigate));
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(native.back.size).toBe(0);
+    expect(container.querySelector('[data-covered]')!.getAttribute('data-covered')).toBe('false');
+    expect(container.querySelector('[data-accessibility-importance="no-hide-descendants"]')).toBeNull();
+  });
+
+  it('ignores a queued cancellation from before docking without closing a fresh Android drawer', () => {
+    renderAndroidGroup(669);
+    const pull = native.pans.open!;
+    act(() => pull.start({ translationX: 48 }));
+    const pending: Array<() => void> = [];
+    native.queuedJS = pending;
+    act(() => pull.end({ translationX: 48, velocityX: 0 }));
+    native.queuedJS = null;
+    expect(pending).toHaveLength(2);
+    renderAndroidGroup(1000);
+    renderAndroidGroup(669);
+    const next = native.pans.open!;
+    act(() => next.start({ translationX: 180 }));
+    act(() => next.end({ translationX: 180, velocityX: 0 }));
+    expect(container.querySelector('[data-testid="sessionDrawer.scrim"]')).not.toBeNull();
+    act(() => pending.forEach(callback => callback()));
+    expect(container.querySelector('[data-testid="sessionDrawer.scrim"]')).not.toBeNull();
+    expect(native.back.size).toBe(1);
+  });
+
   it('sizes the first floating frame from the live window, including reopen after rotation', async () => {
     const render = (open: boolean) => root.render(<SessionListDrawer {...props} aboveSystemBar open={open} />);
     await act(async () => render(true));
