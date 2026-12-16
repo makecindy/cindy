@@ -528,7 +528,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     applying = false
     recordEdit(start: 0)
     let document: [String: Any] = ["version": 1, "nodes": documentNodes()]
-    onDocumentChange(["document": document, "revision": revision])
     emitSelection()
     measure()
     return document

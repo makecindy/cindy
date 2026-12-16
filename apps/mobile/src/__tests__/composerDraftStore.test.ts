@@ -290,6 +290,45 @@ describe('composerDraftStore', () => {
     expect(await drafts.readComposerDocumentDraft(sessionId)).toEqual(latest);
   });
 
+  it.each(['debounce', 'leave flush'] as const)(
+    'keeps the latest native draft across a cold restart after %s while detachment is pending',
+    async (write) => {
+      const drafts = await import('@/session/composerDraftStore');
+      const { textComposerDocument } = await import('@/session/composerDocument');
+      const sessionId = `native-detach-${write}`;
+      const before = textComposerDocument('message A');
+      const latest = textComposerDocument('message A and latest B');
+      const key = drafts.__testing.documentStorageKeyForSession(sessionId);
+      vi.useFakeTimers();
+      try {
+        await drafts.persistComposerDraftBeforeDetach(sessionId, before, () => {});
+        drafts.saveComposerDocumentDraft(sessionId, textComposerDocument('message A and older B'));
+        drafts.saveComposerDocumentDraft(sessionId, latest);
+        drafts.saveComposerDraft(sessionId, 'message A and latest B');
+        expect(drafts.readComposerDocumentDraftSync(sessionId)).toEqual(latest);
+        expect(JSON.parse(store.get(key)!)).toMatchObject(before);
+
+        if (write === 'debounce') {
+          await vi.advanceTimersByTimeAsync(drafts.__testing.persistDebounceMs - 1);
+          expect(JSON.parse(store.get(key)!)).toMatchObject(before);
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
+          await drafts.flushComposerDraftWrites(sessionId);
+        }
+
+        expect(JSON.parse(store.get(key)!)).toMatchObject(latest);
+        // reset-modules: cold launch with the native detach request still pending
+        vi.resetModules();
+        const restarted = await import('@/session/composerDraftStore');
+        expect(await restarted.readComposerDraft(sessionId)).toBe('message A and latest B');
+        expect(await restarted.readComposerDocumentDraft(sessionId)).toEqual(latest);
+        expect(await restarted.readDetachedComposerSend(sessionId, 'account-a', 'device-a')).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('propagates a recovery write failure and retains the last persisted and active drafts', async () => {
     const drafts = await import('@/session/composerDraftStore');
     const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');

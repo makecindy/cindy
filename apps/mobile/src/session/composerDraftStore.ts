@@ -43,7 +43,6 @@ export async function persistComposerDraftBeforeDetach(
     const document = documentDrafts.get(id) ?? before;
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
     guard();
-    cancelPendingDocumentPersist(id);
     draftDetachCheckpoints.set(id, checkpoint);
   }, true);
   return () => {
@@ -318,7 +317,7 @@ export function saveComposerDocumentDraft(
   documentDrafts.set(normalizedSessionId, document);
   trimMapCache(documentDrafts, pendingDocumentPersistTimers);
   clearedDocumentDrafts.delete(normalizedSessionId);
-  if (!detaching) scheduleDocumentPersist(normalizedSessionId, document);
+  scheduleDocumentPersist(normalizedSessionId, document);
 }
 
 export function readComposerDocumentDraftSync(sessionId: string): ComposerDocument | null {
@@ -620,7 +619,7 @@ async function persistDocumentIfCurrent(
   document: ComposerDocument,
 ): Promise<void> {
   const isCurrent = () => documentDrafts.get(normalizedSessionId) === document
-    && !draftDetachCheckpoints.has(normalizedSessionId);
+    && (document.nodes.length > 0 || !draftDetachCheckpoints.has(normalizedSessionId));
   await enqueueStorageOperation(normalizedSessionId, () => persistDraftDocument(normalizedSessionId, document, isCurrent));
 }
 
