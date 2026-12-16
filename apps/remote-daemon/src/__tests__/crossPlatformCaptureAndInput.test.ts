@@ -1,3 +1,4 @@
+import './nodeHelperFixtures.js';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -188,8 +189,7 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
   });
 
   it('wires Windows adapter listDisplays, resolveVideoSource, readFrame, fail-closed checks, and physical-coordinate input', async () => {
-    if (process.platform === 'win32') return;
-    const mediaScript = path.join(tmpRoot, 'fake-win-media');
+    const mediaScript = path.join(tmpRoot, 'fake-win-media.fixture.cjs');
     await fs.writeFile(
       mediaScript,
       `#!${process.execPath}
@@ -218,7 +218,7 @@ process.exit(2);
     );
 
     const inputLog = path.join(tmpRoot, 'win-input.jsonl');
-    const inputScript = path.join(tmpRoot, 'fake-win-input');
+    const inputScript = path.join(tmpRoot, 'fake-win-input.fixture.cjs');
     await fs.writeFile(
       inputScript,
       `#!${process.execPath}
@@ -294,8 +294,7 @@ rl.on('line', (line) => {
   });
 
   it('releases control after the native input helper exits and reacquires on the same viewing lease', async () => {
-    if (process.platform === 'win32') return;
-    const inputScript = path.join(tmpRoot, 'exiting-input');
+    const inputScript = path.join(tmpRoot, 'exiting-input.fixture.cjs');
     await fs.writeFile(inputScript, `#!${process.execPath}
 const readline = require('node:readline');
 process.stdout.write('ready\\n');
@@ -334,8 +333,7 @@ rl.on('line', (line) => {
   });
 
   it('returns only the requested macOS snapshot and rejects unavailable or invalid frames', async () => {
-    if (process.platform === 'win32') return;
-    const capture = path.join(tmpRoot, 'fake-macos-capture');
+    const capture = path.join(tmpRoot, 'fake-macos-capture.fixture.cjs');
     await fs.writeFile(capture, `#!${process.execPath}
 const [mode, display] = process.argv.slice(2);
 if (mode !== '--snapshot') process.exit(2);
@@ -352,8 +350,7 @@ else process.exit(3);
   });
 
   it('continues the same Linux pump after capture exits and after a snapshot changes helper settings', async () => {
-    if (process.platform === 'win32') return;
-    const capture = path.join(tmpRoot, 'restarting-linux-capture');
+    const capture = path.join(tmpRoot, 'restarting-linux-capture.fixture.cjs');
     const marker = path.join(tmpRoot, 'capture-started');
     await fs.writeFile(capture, `#!${process.execPath}
 const fs = require('node:fs');
@@ -437,8 +434,7 @@ process.stdin.on('data', () => {
   });
 
   it('runs LinuxCaptureSession pump (dedup + cursor updates + viewerHidden + teardown) and sends normalized Linux input', async () => {
-    if (process.platform === 'win32') return;
-    const capScript = path.join(tmpRoot, 'fake-linux-capture');
+    const capScript = path.join(tmpRoot, 'fake-linux-capture.fixture.cjs');
     await fs.writeFile(
       capScript,
       `#!${process.execPath}
@@ -555,7 +551,7 @@ process.stdin.on('data', (chunk) => {
     });
 
     const linuxInputLog = path.join(tmpRoot, 'linux-input.jsonl');
-    const linuxInputScript = path.join(tmpRoot, 'fake-linux-input');
+    const linuxInputScript = path.join(tmpRoot, 'fake-linux-input.fixture.cjs');
     await fs.writeFile(
       linuxInputScript,
       `#!${process.execPath}
