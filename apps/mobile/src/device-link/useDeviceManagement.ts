@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { DeviceView } from '@cindy/device-link';
 import type { ApiFetchOptions } from '@/api/client';
 import { DEVICE_LINK_API_BASE_URL, MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
@@ -21,7 +21,11 @@ import {
   reconcileDeviceIdentities,
 } from './deviceIdentityStore';
 import { MAX_DEVICE_NAME_LENGTH, normalizeDeviceDisplayName } from './deviceName';
-import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
 import {
   forgetMobileDeviceCustomIcon,
@@ -52,25 +56,88 @@ async function fetchMockManagement<T>(path: string, options: ApiFetchOptions): P
   return visualMockApiFetch<T>(path, options, true);
 }
 
+const EMPTY_DEVICES: DeviceView[] = [];
+
 export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, view: 'directory' | 'management' = 'directory') {
   const isVisualMock = view === 'management' && MOBILE_VISUAL_MOCK_ENABLED;
   const apiFetch = isVisualMock ? fetchMockManagement : accountFetch;
-  const initialCachedDevices = useRef<DeviceView[] | null>(null);
-  if (initialCachedDevices.current === null) {
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  const scopeKey = `${relayGeneration}`;
+  const readInitialDevices = (): DeviceView[] => {
     const cached = isVisualMock ? null : getCachedDeviceDirectory();
-    initialCachedDevices.current = cached ? reconcileListedDevices([...cached], []) : [];
-  }
-  const [devices, setDevices] = useState<DeviceView[]>(initialCachedDevices.current);
-  const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(initialCachedDevices.current.length > 0);
-  const [error, setError] = useState<string | null>(null);
-  const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
+    return cached ? reconcileListedDevices([...cached], []) : [];
+  };
+  const [devicesState, setDevicesState] = useState<{ scopeKey: string; devices: DeviceView[] }>(() => ({
+    scopeKey,
+    devices: readInitialDevices(),
+  }));
+  const [loadingState, setLoadingState] = useState<{ scopeKey: string; loading: boolean }>(() => ({
+    scopeKey,
+    loading: true,
+  }));
+  const [loadedState, setLoadedState] = useState<{ scopeKey: string; loaded: boolean }>(() => ({
+    scopeKey,
+    loaded: devicesState.devices.length > 0,
+  }));
+  const [errorState, setErrorState] = useState<{ scopeKey: string; error: string | null }>(() => ({
+    scopeKey,
+    error: null,
+  }));
+  const devices = devicesState.scopeKey === scopeKey ? devicesState.devices : EMPTY_DEVICES;
+  const loading = loadingState.scopeKey === scopeKey ? loadingState.loading : true;
+  const loaded = loadedState.scopeKey === scopeKey ? loadedState.loaded : false;
+  const error = errorState.scopeKey === scopeKey ? errorState.error : null;
+  const setDevices = useCallback(
+    (next: DeviceView[] | ((current: DeviceView[]) => DeviceView[])) => {
+      setDevicesState((prev) => {
+        const current = prev.scopeKey === scopeKey ? prev.devices : EMPTY_DEVICES;
+        return {
+          scopeKey,
+          devices: typeof next === 'function' ? next(current) : next,
+        };
+      });
+    },
+    [scopeKey],
+  );
+  const setLoading = useCallback(
+    (next: boolean) => setLoadingState({ scopeKey, loading: next }),
+    [scopeKey],
+  );
+  const setLoaded = useCallback(
+    (next: boolean) => setLoadedState({ scopeKey, loaded: next }),
+    [scopeKey],
+  );
+  const setError = useCallback(
+    (next: string | null) => setErrorState({ scopeKey, error: next }),
+    [scopeKey],
+  );
+  const [renameTargetState, setRenameTargetState] = useState<{ scopeKey: string; target: DeviceView | null }>({
+    scopeKey,
+    target: null,
+  });
   const [renameDraft, setRenameDraft] = useState('');
   const [renameSaving, setRenameSaving] = useState(false);
   const [renameError, setRenameError] = useState<Error | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<DeviceView | null>(null);
+  const [deleteTargetState, setDeleteTargetState] = useState<{ scopeKey: string; target: DeviceView | null }>({
+    scopeKey,
+    target: null,
+  });
   const [deleteSaving, setDeleteSaving] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const renameTarget = renameTargetState.scopeKey === scopeKey ? renameTargetState.target : null;
+  const deleteTarget = deleteTargetState.scopeKey === scopeKey ? deleteTargetState.target : null;
+  const setRenameTarget = useCallback(
+    (target: DeviceView | null) => setRenameTargetState({ scopeKey, target }),
+    [scopeKey],
+  );
+  const setDeleteTarget = useCallback(
+    (target: DeviceView | null) => setDeleteTargetState({ scopeKey, target }),
+    [scopeKey],
+  );
   const devicesRef = useRef<DeviceView[]>(devices);
   devicesRef.current = devices;
   const focusedRef = useRef(focused);
@@ -78,6 +145,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const savingRef = useRef(false);
   const editingRef = useRef(false);
   editingRef.current = renameTarget !== null || deleteTarget !== null;
+  const renameScopeRef = useRef<number | null>(null);
+  const deleteScopeRef = useRef<number | null>(null);
   const requestSeqRef = useRef(0);
   const refreshWaitersRef = useRef<Set<(devices: DeviceView[] | null) => void>>(
     new Set(),
@@ -88,16 +157,39 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
     refreshWaitersRef.current.clear();
     for (const resolve of waiters) resolve(result);
   }, []);
-  const lifetimeRef = useRef({ active: true, owner: getMobileAuthOwner() });
+  const lifetimeRef = useRef({ active: true, owner: getMobileAuthOwner(), relayGeneration });
+  const prevScopeKeyRef = useRef(scopeKey);
   useEffect(() => {
-    const lifetime = { active: true, owner: lifetimeRef.current.owner };
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    prevScopeKeyRef.current = scopeKey;
+    const lifetime = { active: true, owner: getMobileAuthOwner(), relayGeneration };
     lifetimeRef.current = lifetime;
+    if (scopeChanged) {
+      const cached = isVisualMock ? null : getCachedDeviceDirectory();
+      const nextDevices = cached ? reconcileListedDevices([...cached], []) : [];
+      devicesRef.current = nextDevices;
+      savingRef.current = false;
+      editingRef.current = false;
+      renameScopeRef.current = null;
+      deleteScopeRef.current = null;
+      setDevicesState({ scopeKey, devices: nextDevices });
+      setLoadingState({ scopeKey, loading: true });
+      setLoadedState({ scopeKey, loaded: nextDevices.length > 0 });
+      setErrorState({ scopeKey, error: null });
+      setRenameTargetState({ scopeKey, target: null });
+      setRenameDraft('');
+      setRenameSaving(false);
+      setRenameError(null);
+      setDeleteTargetState({ scopeKey, target: null });
+      setDeleteSaving(false);
+      setDeleteError(null);
+    }
     return () => {
       lifetime.active = false;
       requestSeqRef.current += 1;
       settleRefreshWaiters(null);
     };
-  }, [settleRefreshWaiters]);
+  }, [isVisualMock, relayGeneration, scopeKey, settleRefreshWaiters]);
 
   const loadDevices = useCallback((): Promise<DeviceView[] | null> => {
     const lifetime = lifetimeRef.current;
@@ -107,17 +199,20 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       !focusedRef.current ||
       savingRef.current ||
       editingRef.current ||
-      !isMobileAuthOwnerCurrent(owner)
+      owner.switching ||
+      lifetime.relayGeneration !== relayGeneration ||
+      !isMobileAuthOwnerCurrent(owner) ||
+      getSelfHostedRelayRouteGeneration() !== relayGeneration
     ) {
       return Promise.resolve(null);
     }
     const seq = ++requestSeqRef.current;
-    const relayGeneration = getSelfHostedRelayRouteGeneration();
     const isCurrent = () =>
       lifetime.active &&
       focusedRef.current &&
       requestSeqRef.current === seq &&
-      isMobileAuthOwnerCurrent(owner);
+      isMobileAuthOwnerCurrent(owner) &&
+      getSelfHostedRelayRouteGeneration() === relayGeneration;
     setLoading(true);
     setError(null);
     return new Promise<DeviceView[] | null>((resolve) => {
@@ -151,7 +246,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           }
         });
     });
-  }, [apiFetch, settleRefreshWaiters]);
+  }, [apiFetch, isVisualMock, relayGeneration, setDevices, setError, setLoaded, setLoading, settleRefreshWaiters]);
 
   useEffect(() => {
     if (!focused) {
@@ -165,22 +260,26 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       requestSeqRef.current += 1;
       settleRefreshWaiters(null);
     };
-  }, [focused, loadDevices, settleRefreshWaiters]);
+  }, [focused, loadDevices, scopeKey, settleRefreshWaiters]);
 
   const refresh = loadDevices;
 
   const openRename = useCallback(
     (device: DeviceView) => {
       if (loading || savingRef.current || deleteTarget) return;
+      renameScopeRef.current = relayGeneration;
       setRenameTarget(device);
       setRenameDraft(device.name);
       setRenameError(null);
     },
-    [loading, deleteTarget],
+    [loading, deleteTarget, relayGeneration],
   );
 
   const closeRename = useCallback(() => {
-    if (!savingRef.current) setRenameTarget(null);
+    if (!savingRef.current) {
+      renameScopeRef.current = null;
+      setRenameTarget(null);
+    }
   }, []);
 
   const confirmRename = useCallback(
@@ -189,9 +288,13 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       const name = (draft ?? renameDraft).trim();
       const lifetime = lifetimeRef.current;
       const owner = lifetime.owner;
-      const relayGeneration = getSelfHostedRelayRouteGeneration();
+      const openedRelayGeneration = renameScopeRef.current;
       const isCurrent = () =>
-        lifetime.active && isMobileAuthOwnerCurrent(owner);
+        lifetime.active &&
+        openedRelayGeneration === relayGeneration &&
+        lifetime.relayGeneration === relayGeneration &&
+        isMobileAuthOwnerCurrent(owner) &&
+        getSelfHostedRelayRouteGeneration() === relayGeneration;
       if (!isCurrent() || !target || !name || savingRef.current) return;
       if (name === target.name.trim()) {
         setRenameTarget(null);
@@ -242,6 +345,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
                 : item,
             ),
         );
+        renameScopeRef.current = null;
         setRenameTarget(null);
       } catch (cause) {
         if (isCurrent()) setRenameError(new Error(formatRemoteError(cause)));
@@ -252,29 +356,39 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         }
       }
     },
-    [apiFetch, renameDraft, renameTarget],
+    [apiFetch, isVisualMock, relayGeneration, renameDraft, renameTarget, setDevices],
   );
 
   const openDelete = useCallback(
     (device: DeviceView) => {
       if (loading || savingRef.current || renameTarget) return;
+      deleteScopeRef.current = relayGeneration;
       setDeleteError(null);
       setDeleteTarget(device);
     },
-    [loading, renameTarget],
+    [loading, relayGeneration, renameTarget],
   );
 
   const closeDelete = useCallback(() => {
-    if (!savingRef.current) setDeleteTarget(null);
+    if (!savingRef.current) {
+      deleteScopeRef.current = null;
+      setDeleteTarget(null);
+    }
   }, []);
 
   const confirmDelete = useCallback(async () => {
     const target = deleteTarget;
     const lifetime = lifetimeRef.current;
     const owner = lifetime.owner;
-    const isCurrent = () => lifetime.active && isMobileAuthOwnerCurrent(owner);
+    const route = relayGeneration;
+    const openedRelayGeneration = deleteScopeRef.current;
+    const isCurrent = () =>
+      lifetime.active &&
+      openedRelayGeneration === route &&
+      lifetime.relayGeneration === route &&
+      isMobileAuthOwnerCurrent(owner) &&
+      getSelfHostedRelayRouteGeneration() === route;
     if (!isCurrent() || !target || savingRef.current) return false;
-    const route = getSelfHostedRelayRouteGeneration();
     const agentNetGeneration = getMobileAgentNetPreferences().generation;
     const accountDirectory = getActiveSelfHostedRelay() === null && !mobileAgentNetRequiresEncryption();
     savingRef.current = true;
@@ -310,6 +424,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       );
       revokedDevicesStore.clearRevoked(target.deviceId);
       void forgetMobileDeviceCustomIcon(target.deviceId);
+      deleteScopeRef.current = null;
       setDeleteTarget(null);
       return true;
     } catch (cause) {
@@ -357,7 +472,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         setDeleteSaving(false);
       }
     }
-  }, [apiFetch, deleteTarget]);
+  }, [apiFetch, deleteTarget, isVisualMock, relayGeneration, setDevices]);
 
   return {
     devices,
