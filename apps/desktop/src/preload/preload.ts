@@ -7967,6 +7967,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       leadSessionId: string,
       opts: {
         modelGroup?: string;
+        routeTaskEffort?: string;
         workerAgent: 'claude-code' | 'codex';
         delegateTask?: string;
         role?: string;

@@ -73,8 +73,8 @@ describe('Orca team enable progress', () => {
     const developer = Promise.withResolvers<Awaited<ReturnType<typeof createWorker>>>();
     createWorker.mockImplementationOnce(() => tester.promise).mockImplementationOnce(() => developer.promise);
     const planned = [
-      { id: 'first', form: { ...form, workerPermissionMode: 'auto' } },
-      { id: 'tester', form: { ...form, role: 'tester', workerPermissionMode: 'bypassPermissions' } },
+      { id: 'first', form: { ...form, workerPermissionMode: 'auto', modelGroup: 'src:luna', routeTaskEffort: 'low' } },
+      { id: 'tester', form: { ...form, role: 'tester', workerPermissionMode: 'bypassPermissions', modelGroup: 'coding', routeTaskEffort: 'medium' } },
       { id: 'developer', form: { ...form, role: 'developer', workerPermissionMode: 'auto' } },
     ];
     const team = readNewTaskTeamDraft(JSON.parse(JSON.stringify({
@@ -85,6 +85,9 @@ describe('Orca team enable progress', () => {
     expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
     await startNewTaskTeam(leadId, team, 'First note to Lead');
     await vi.waitFor(() => expect(createWorker).toHaveBeenCalledTimes(2));
+    expect(window.electronAPI.maker.enableOrca).toHaveBeenCalledWith(leadId,
+      expect.objectContaining({ modelGroup: 'src:luna', routeTaskEffort: 'low' }));
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ modelGroup: 'coding', routeTaskEffort: 'medium' }));
     expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory).toEqual({ reviewer: { permission: 'auto' } });
     developer.resolve({ workerId: 'developer', workerSessionId: 'developer-session', dispatched: false });
     await vi.waitFor(() => expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.developer?.permission).toBe('auto'));

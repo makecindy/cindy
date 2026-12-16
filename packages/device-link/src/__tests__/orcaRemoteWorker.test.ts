@@ -162,6 +162,15 @@ describe('parseOrcaRemoteWorkerReleaseRequest', () => {
   });
 });
 
+it('carries an optional route effort in the Lead data for normal and worktree Worker opens', () => {
+  const input = { ...base, modelGroup: 'luna', effort: 'high', workingDir: '/project',
+    lead: { ...base.lead, routeTaskEffort: 'low' } };
+  expect(parseOrcaRemoteWorkerOpenRequest(input)).toMatchObject({ effort: 'high', lead: { routeTaskEffort: 'low' } });
+  const worktree = { ...input, action: 'open', workerId: 'worker-1', teamId: 'team-1', leadSessionId: base.lead.leadSessionId };
+  expect(parseOrcaRemoteWorkerWorktreeRequest(worktree)).toMatchObject({ action: 'open', lead: { routeTaskEffort: 'low' } });
+  expect(parseOrcaRemoteWorkerWorktreeRequest({ ...worktree, lead: base.lead })).not.toHaveProperty('lead.routeTaskEffort');
+});
+
 it('only retries the read-only worktree status and rejects write fields on that action', () => {
   const id = { sessionId: 'a', workerId: 'b', teamId: 'c', leadSessionId: 'd' };
   const request = { ...id, action: 'status' };

@@ -1,6 +1,7 @@
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
+import { rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
 import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../newTaskTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
@@ -68,7 +69,7 @@ import { OrcaTeamEnableChatCard, OrcaTeamProgressViewContext } from '../OrcaTeam
 import { useOrcaWorkerCreationDialog } from '../useOrcaWorkerCreationDialog';
 import { WorkerListToolbar } from '../RolePillDropdown';
 import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
-import { snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
+import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from '../workerTeamDraftMemory';
 import { createWorkerDraft } from '../workerFormDraft';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
@@ -339,9 +340,13 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     agentDevice?: { deviceId: string } | null;
     pluginEngines?: { engines: readonly unknown[]; active: { providerId: string; modelId?: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
     modelGroups?: {
+      taskEffort?: { onChange(value: string | null): void };
       active: { type: 'route'; id: string } | null;
       onSelect(selection: { type: 'route'; id: string }): void;
       onAttach?: (selection: { type: 'route'; id: string }) => void;
+      onAttachSourceModel?: (selection: { type: 'route'; id: string }, model: {
+        providerId: string; modelId: string; effort: string;
+      }) => void;
     };
     vendorKey?: string;
   }) => (
@@ -372,6 +377,13 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
         props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' });
         props.modelGroups?.onAttach?.({ type: 'route', id: 'src:merged-dsh:dsh-pro' });
       }} />
+      <button data-testid="pick-merged-luna" onClick={() => {
+        props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null });
+        props.modelGroups?.onAttachSourceModel?.({ type: 'route', id: 'src:luna' }, {
+          providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'high',
+        });
+      }} />
+      <button data-testid="pick-route-low" onClick={() => props.modelGroups?.taskEffort?.onChange('low')} />
       <button data-testid="pick-model-group" onClick={() => props.modelGroups?.onSelect({ type: 'route', id: 'route-aesthetic' })} />
       <button data-testid="pick-remote-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', deviceId: 'agent-pc' })} />
       <button data-testid="pick-claude-model" onClick={() => props.onUnifiedSelect?.({ engine: 'cc', modelId: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fast: false, favoriteUid: null })} />
@@ -9222,6 +9234,78 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('uses the saved team and role route effort for a member on the same computer', () => {
+    const favorite = { role: 'reviewer', agent: 'codex' as const, providerId: 'openai',
+      model: 'gpt-5.4', modelGroup: 'src:luna', effort: 'low' };
+    const restored = restoreWorkerTeamFavoriteMember(favorite);
+    expect(restored).toMatchObject({ modelGroup: 'src:luna', routeTaskEffort: 'low' });
+    const edited = { ...restored, routeTaskEffort: 'medium', modelSettingsEdited: true as const };
+    const roles = rememberTeamRoleEdit(undefined, edited, 'local', 'effort');
+    const inherited = teamRoleDraftDefaults(roles, 'reviewer', 'local', true);
+    expect(inherited).toMatchObject({ modelGroup: 'src:luna', model: 'gpt-5.4', routeTaskEffort: 'medium' });
+    expect(teamRoleDraftDefaults(roles, 'reviewer', 'remote', true)).not.toHaveProperty('routeTaskEffort');
+    const saved = snapshotWorkerTeamMember({ ...restored, ...inherited });
+    expect(restoreWorkerTeamFavoriteMember(saved).routeTaskEffort).toBe('medium');
+    const useDefault = snapshotWorkerTeamMember({ ...restored, routeTaskEffort: null });
+    expect(useDefault).not.toHaveProperty('effort');
+    expect(restoreWorkerTeamFavoriteMember(useDefault).routeTaskEffort).toBeNull();
+  });
+
+  it('sends the explicit merged-route effort even when its concrete fallback has a different default', async () => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }],
+    });
+    const onCreate = vi.fn();
+    const props = { open: true, onClose: vi.fn(), onCreate };
+    const user = userEvent.setup();
+    const first = render(<CreateWorkerPopover {...props} />);
+    await user.click(screen.getByTestId('pick-merged-luna'));
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('src:luna');
+    await user.click(screen.getByTestId('edit-active-effort'));
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
+      modelGroup: 'src:luna', model: 'gpt-5.4', providerId: 'openai', effort: 'high', routeTaskEffort: 'low',
+    }));
+    first.unmount();
+
+    render(<CreateWorkerPopover {...props} />);
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenCalledTimes(2);
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ routeTaskEffort: 'low' }));
+  });
+
+  it('keeps an explicit route effort through long-term memory and clears it when selecting a direct model', async () => {
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    const props = { open: true, onClose: vi.fn(), onCreate,
+      leadModel: { agent: 'claude-code' as const, model: 'claude-opus-5-5', providerId: 'anthropic' } };
+    const first = render(<CreateWorkerPopover {...props} />);
+    await user.click(screen.getByTestId('pick-model-group'));
+    await user.click(screen.getByTestId('pick-route-low'));
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ modelGroup: 'route-aesthetic', effort: 'high', routeTaskEffort: 'low' }));
+    first.unmount();
+
+    const restored = render(<CreateWorkerPopover {...props} />);
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ modelGroup: 'route-aesthetic', routeTaskEffort: 'low' }));
+    restored.unmount();
+
+    render(<CreateWorkerPopover {...props} />);
+    await user.click(screen.getByTestId('pick-claude-model'));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenCalledTimes(3);
+    expect(onCreate.mock.lastCall?.[0]).toMatchObject({ model: 'claude-sonnet-4-6', effort: 'high' });
+    expect(onCreate.mock.lastCall?.[0]).not.toHaveProperty('routeTaskEffort');
+    expect(onCreate.mock.lastCall?.[0]).not.toHaveProperty('modelGroup');
+  });
+
   it('remembers a submitted custom smart route without polluting built-in slots, and handles deleted routes safely', async () => {
     const onCreate = vi.fn();
     const user = userEvent.setup();
@@ -9241,6 +9325,7 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
       modelGroup: 'route-aesthetic',
     }));
+    expect(onCreate.mock.lastCall?.[0]).not.toHaveProperty('routeTaskEffort');
     expect(readWorkerCreationPrefs().codex.model).toBe(DEFAULT_WORKER_CREATION_PREFS.codex.model);
     first.unmount();
 

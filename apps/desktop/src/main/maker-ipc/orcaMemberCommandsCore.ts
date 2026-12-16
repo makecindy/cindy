@@ -2,6 +2,7 @@ import type { EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isOrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode.js';
+import { createLogger } from '../logger.js';
 import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import type { OrcaEnableTeamParams, OrcaLifecycleService } from './orcaLifecycleService.js';
 import type { OrcaTeamService, OrcaWorkerEffort } from './orcaTeamService.js';
@@ -59,10 +60,16 @@ function trimmed(value: unknown) {
   return typeof value === 'string' ? value.trim() || undefined : undefined;
 }
 
+const log = createLogger('orca-worker-create-commands');
+
 function workerRouting(body: Record<string, unknown>) {
   const executionDeviceId = trimmed(body.executionDeviceId);
   const workingDir = trimmed(body.workingDir);
+  if (body.routeTaskEffort !== undefined && typeof body.routeTaskEffort !== 'string') {
+    log.debug('Ignoring invalid Worker route task effort');
+  }
   return {
+    ...(typeof body.routeTaskEffort === 'string' ? { routeTaskEffort: body.routeTaskEffort } : {}),
     modelGroup: parseWorkerModelGroup(body.modelGroup),
     effort: typeof body.effort === 'string' ? body.effort as OrcaWorkerEffort : undefined,
     fast: typeof body.fast === 'boolean' ? body.fast : body.fast === 'ultrafast' ? 'ultrafast' as const : undefined,

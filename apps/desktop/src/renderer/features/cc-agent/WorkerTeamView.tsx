@@ -652,7 +652,9 @@ export function WorkerTeamView({
     const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : modelLabel(values, id);
     const followsCompanion = card.followsCompanionModel ??
       (!!values.selectedBotKey && !values.modelSelectionChosen && !values.modelGroup && !values.pluginEngine);
-    const effort = values.pluginEngine ? values.pluginEngine.effort : values.effort;
+    const effort = values.modelGroup
+      ? (progress ? progress.memberDisplay?.get(id)?.effort : values.routeTaskEffort)
+      : values.pluginEngine ? values.pluginEngine.effort : values.effort;
     const model = followsCompanion
       ? t('orca.teamView.companionModel')
       : [
@@ -661,7 +663,7 @@ export function WorkerTeamView({
           modelName: card.model,
           pluginModelName: values.pluginEngine?.modelId,
         }),
-        !values.modelGroup && effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
+        effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
       ].filter(Boolean).join(' · ');
     const directory = values.executionDeviceId
       ? values.remoteDirMode === 'path' && values.remoteDir

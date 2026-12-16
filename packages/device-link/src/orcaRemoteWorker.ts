@@ -211,6 +211,7 @@ export interface OrcaRemoteWorkerOpenRequest {
     leadSessionId: string;
     leadTitle: string;
     workerLabel: string;
+    routeTaskEffort?: string;
   };
 }
 
@@ -401,6 +402,9 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
       leadSessionId,
       leadTitle: optString(raw.lead.leadTitle) ?? '',
       workerLabel: requiredString(raw.lead.workerLabel, 'lead.workerLabel', 32),
+      ...(modelGroup && raw.lead.routeTaskEffort !== undefined
+        ? { routeTaskEffort: typeof raw.lead.routeTaskEffort === 'string' && raw.lead.routeTaskEffort.length <= 32
+            ? raw.lead.routeTaskEffort : '' } : {}),
     },
   };
 }

@@ -174,6 +174,7 @@ function workerProjectAndModelFields(form: CreateWorkerForm) {
     ...(form.botId ? { botId: form.botId } : {}),
     model: form.model,
     ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
+    ...(form.modelGroup && form.routeTaskEffort ? { routeTaskEffort: form.routeTaskEffort } : {}),
     fast: form.fast,
     providerId: form.providerId ?? undefined,
     workerPermissionMode: form.workerPermissionMode,
