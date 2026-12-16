@@ -93,6 +93,7 @@ function isLegalTermsUpdateRequired(privacyConsentAccepted: boolean): boolean {
   try {
     return readLegalTermsConsentStatus() === 'outdated';
   } catch (err) {
+    if (err instanceof Error && err.name === 'AdmissionError') throw err;
     log.warn('read legal terms consent failed (non-fatal)', err);
     return false;
   }

@@ -114,7 +114,8 @@
       $$task = Get-ScheduledTask -TaskPath '\' -TaskName '${TASK}' -ErrorAction SilentlyContinue; \
       $$expected = [IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), '${PROFILE}\remote-desktop-service\state\node.exe'); \
       $$launcher = [IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher.exe'); \
-      if ($$task -and @($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher)) { \
+      $$launcherV2 = [IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher-v2.exe'); \
+      if ($$task -and @($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher, $$launcherV2)) { \
         Stop-ScheduledTask -InputObject $$task -ErrorAction SilentlyContinue; \
         Unregister-ScheduledTask -InputObject $$task -Confirm:$$false \
       }"`

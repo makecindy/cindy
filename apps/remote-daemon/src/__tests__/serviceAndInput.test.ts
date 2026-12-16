@@ -111,7 +111,7 @@ describe('OS service manager & NativeInputBridge', () => {
     });
     expect(winInstall.registered).toBe(true);
     expect(winInstall.installedVersion).toBe('0.1.0');
-    expect(await fs.readFile(path.join(daemonRoot, 'state', 'cindy-remote-launcher.exe'), 'utf8')).toBe('launcher');
+    expect(await fs.readFile(path.join(daemonRoot, 'state', 'cindy-remote-launcher-v2.exe'), 'utf8')).toBe('launcher');
     expect(await fs.readFile(path.join(daemonRoot, 'state', 'supervisor.mjs'), 'utf8')).toBe('// v0.1.0\n');
     expect(calls[0]?.file).toBe('powershell.exe');
     expect(calls[0]?.args).toContain('-File');
@@ -133,6 +133,10 @@ describe('OS service manager & NativeInputBridge', () => {
       .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
     expect(await fs.readdir(state)).toEqual([path.basename(unit)]);
     expect(runCommand).not.toHaveBeenCalled();
+    const running = path.join(state, 'cindy-remote-launcher.exe');
+    await fs.writeFile(running, 'previous launcher');
+    await expect(migrateWindowsDaemonTask({ ...options, release: { ...release, sha256: 'bad' } }))
+      .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
     runCommand.mockRejectedValueOnce(Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
     await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('spawn failed');
     expect(runCommand).toHaveBeenCalledTimes(1);
@@ -146,13 +150,16 @@ describe('OS service manager & NativeInputBridge', () => {
     const script = await fs.readFile(unit, 'utf8');
     expect(script).toContain('cindy-remote-launcher.exe');
     expect(script).toMatch(/Get-ScheduledTask .* -ErrorAction Stop/);
-    expect(await fs.readdir(state)).toHaveLength(2);
+    expect(script).toContain('cindy-remote-launcher-v2.exe');
+    expect(await fs.readFile(running, 'utf8')).toBe('previous launcher');
+    expect(await fs.readFile(path.join(state, 'cindy-remote-launcher-v2.exe'), 'utf8')).toBe('launcher');
+    expect(await fs.readdir(state)).toHaveLength(3);
   });
 
   it.each(['recovered', 'revoked', 'unavailable'])('limits Windows launcher migration retries: %s', async (outcome) => {
     const state = path.join(tmpRoot, 'state');
     await fs.mkdir(state);
-    await fs.writeFile(path.join(state, 'cindy-remote-launcher.exe'), 'launcher');
+    await fs.writeFile(path.join(state, 'cindy-remote-launcher-v2.exe'), 'launcher');
     const unit = path.join(state, 'cindy-remote-daemon-register.ps1');
     await fs.writeFile(unit, 'old registration');
     let authorized = true;
@@ -178,7 +185,7 @@ describe('OS service manager & NativeInputBridge', () => {
         expect(args.at(-1)).toBe('-MigrateOnly');
       }
       const registration = await fs.readFile(unit, 'utf8');
-      if (outcome === 'recovered') expect(registration).toContain('cindy-remote-launcher.exe');
+      if (outcome === 'recovered') expect(registration).toContain('cindy-remote-launcher-v2.exe');
       else expect(registration).toBe('old registration');
       expect(await fs.readdir(state)).toHaveLength(2);
     } finally {

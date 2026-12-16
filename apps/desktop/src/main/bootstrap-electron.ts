@@ -1464,6 +1464,7 @@ import {
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
+import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
 import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
@@ -7901,8 +7902,7 @@ const registerIpcHandlers = () => {
       registerOrcaSavedTeamsIpc(ipcMain, {
         profileDir: app.getPath('userData'),
         canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
-        enableTools: (import.meta.env.DEV || CURRENT_CINDY_REGION === 'dev')
-          && import.meta.env.VITE_CINDY_ORCA_TEAM_MODE === '1',
+        enableTools: isOrcaTeamModeEnabled(),
         getMainWindow: () => mainWindowRef,
         notify: (channel, revision, owner) => {
           for (const window of BrowserWindow.getAllWindows()) {

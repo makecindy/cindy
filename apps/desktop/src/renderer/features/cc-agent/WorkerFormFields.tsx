@@ -57,9 +57,10 @@ export interface WorkerMemberFieldProps {
   selectedCompanionKey: string | null;
   selectCompanion: (choice: SelectableCompanion | null) => void;
   wrapCompanionNames?: boolean;
+  companionPending?: boolean;
 }
 
-export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, selectCompanion, wrapCompanionNames = false }: WorkerMemberFieldProps) {
+export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, selectCompanion, wrapCompanionNames = false, companionPending }: WorkerMemberFieldProps) {
   const { t } = useTranslation();
   const memberLabelId = useId();
   if (!eligibleCompanions.length && selectedCompanionKey === null) return null;
@@ -130,7 +131,7 @@ export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, se
           return button;
         })}
       </div>
-      {selectedCompanionKey !== null && !selectedCompanion?.supported && (
+      {selectedCompanionKey !== null && !companionPending && !selectedCompanion?.supported && (
         <p role="status" className="mt-2 text-12 text-[var(--warning-fg)]">{t('orca.teamView.companionUnavailable')}</p>
       )}
       {selectedCompanion && (

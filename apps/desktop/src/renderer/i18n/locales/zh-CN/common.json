@@ -12207,6 +12207,7 @@
       "cancellingAction": "正在取消清理…",
       "finalizingAction": "正在完成，请稍候…",
       "cancelHint": "可随时取消；取消后会保留原数据库并继续启动 Cindy。",
+      "recoveryHint": "正在恢复数据库，当前无法取消。",
       "cancellingHint": "正在停止清理，原数据库不会被修改。",
       "finalizingHint": "正在安全替换数据库，请勿关闭 Cindy。"
     },
@@ -17671,6 +17672,7 @@
       "label": "分支",
       "loading": "加载分支中…",
       "loadFailed": "分支列表加载失败，点此重试",
+      "empty": "暂无可选分支，点此刷新",
       "currentTooltip": "当前分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "搜索分支",

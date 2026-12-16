@@ -12269,6 +12269,7 @@
       "cancellingAction": "Cancelling cleanup…",
       "finalizingAction": "Finishing up…",
       "cancelHint": "You can cancel safely. Cindy will keep the original database and continue starting.",
+      "recoveryHint": "Recovering the database. You can’t cancel right now.",
       "cancellingHint": "Stopping cleanup. The original database will not be changed.",
       "finalizingHint": "Safely replacing the database. Do not close Cindy."
     },
@@ -17755,6 +17756,7 @@
       "label": "Branch",
       "loading": "Loading branches…",
       "loadFailed": "Failed to load branches — click to retry",
+      "empty": "No branches available. Click to refresh",
       "currentTooltip": "Current branch",
       "sourceTooltip": "Worktree source branch",
       "searchPlaceholder": "Search branches",
