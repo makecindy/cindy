@@ -118,29 +118,84 @@ describe('fixedDirectoryClearCore P1 regressions', () => {
       let swapped = false;
       let nestedHandleLink = '';
       const realReaddir = fsp.readdir.bind(fsp);
-      pinOverride.current = (root, directory, options) => {
-        const pinned = realPinRef.current!(root, directory, options);
+      const before = fs.lstatSync(nested, { bigint: true });
+      expect(before.ino).not.toBe(0n);
+      let attempted = 0;
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      pinOverride.current = (_root, directory) => {
+        const stat = fs.lstatSync(directory, { bigint: true });
         const linkPath = path.join(fakeProcFdDir, String(nextFd++));
-        fs.symlinkSync(directory, linkPath);
+        fs.symlinkSync(directory, linkPath, linkType);
         if (directory === nested) nestedHandleLink = linkPath;
-        return { path: linkPath, stat: pinned.stat, close: () => pinned.close() };
+        return { path: linkPath, stat, close() {} };
       };
       vi.spyOn(fsp, 'readdir').mockImplementation((async (dirPath: fs.PathLike, ...rest: unknown[]) => {
         const names = await (realReaddir as (...args: unknown[]) => Promise<unknown>)(dirPath, ...rest);
-        if (!swapped && Array.isArray(names) && names.includes('inner.bin')) {
-          swapped = true;
+        if (dirPath === nestedHandleLink && Array.isArray(names) && names.includes('inner.bin')) {
+          attempted++;
           fs.renameSync(nested, displaced);
-          fs.symlinkSync(outsideTarget, nested);
+          fs.symlinkSync(outsideTarget, nested, linkType);
           fs.unlinkSync(nestedHandleLink);
-          fs.symlinkSync(displaced, nestedHandleLink);
+          fs.symlinkSync(displaced, nestedHandleLink, linkType);
+          swapped = true;
         }
         return names;
       }) as typeof fsp.readdir);
 
       await expect(clearPinnedOwnerChatAttachments(profile, 'owner-a', () => {})).rejects.toThrow(/PRECONDITION_FAILED/);
+      expect(attempted).toBe(1);
+      expect(swapped).toBe(true);
+      expect(fs.lstatSync(nested).isSymbolicLink()).toBe(true);
+      expect(fs.statSync(nestedHandleLink, { bigint: true }).ino).toBe(before.ino);
+      expect(fs.lstatSync(displaced, { bigint: true }).ino).toBe(before.ino);
+      expect(fs.statSync(nested, { bigint: true }).ino).not.toBe(before.ino);
+      expect(fs.statSync(nested, { bigint: true }).ino).toBe(fs.lstatSync(outsideTarget, { bigint: true }).ino);
       expect(await fsp.readFile(path.join(outsideTarget, 'protected.txt'), 'utf8')).toBe('safe');
       expect(await fsp.readFile(path.join(displaced, 'inner.bin'), 'utf8')).toBe('inner');
     } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps both directories intact when rename of a pinned child is busy', async () => {
+    const scratch = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'clear-pin-busy-')));
+    const profile = path.join(scratch, 'profile');
+    const nested = path.join(chatAttachmentOwnerCacheRoot(profile, 'owner-a'), 'nested');
+    const displaced = path.join(scratch, 'displaced');
+    const outside = path.join(scratch, 'outside');
+    try {
+      await fsp.mkdir(nested, { recursive: true });
+      await fsp.mkdir(outside);
+      await fsp.writeFile(path.join(nested, 'inner.bin'), 'inner');
+      await fsp.writeFile(path.join(outside, 'protected.txt'), 'safe');
+      const before = fs.lstatSync(nested, { bigint: true });
+      const other = fs.lstatSync(outside, { bigint: true });
+      const read = fsp.readdir.bind(fsp);
+      let attempts = 0;
+      if (process.platform !== 'win32') {
+        vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+          throw Object.assign(new Error('pinned directory'), { code: 'EBUSY' });
+        });
+      }
+      const deletes = trackDeletesAfter(() => attempts > 0);
+      vi.spyOn(fsp, 'readdir').mockImplementation((async (dir: fs.PathLike, ...rest: unknown[]) => {
+        const names = await (read as (...args: unknown[]) => Promise<unknown>)(dir, ...rest);
+        if (Array.isArray(names) && names.includes('inner.bin')) {
+          attempts++;
+          fs.renameSync(nested, displaced);
+        }
+        return names;
+      }) as typeof fsp.readdir);
+      await expect(clearPinnedOwnerChatAttachments(profile, 'owner-a', () => {})).rejects.toMatchObject({ code: 'EBUSY' });
+      expect(attempts).toBe(1);
+      expect(deletes).toEqual({ unlink: 0, rmdir: 0 });
+      expect(fs.existsSync(displaced)).toBe(false);
+      expect(fs.lstatSync(nested, { bigint: true }).ino).toBe(before.ino);
+      expect(fs.lstatSync(outside, { bigint: true }).ino).toBe(other.ino);
+      expect(await fsp.readFile(path.join(nested, 'inner.bin'), 'utf8')).toBe('inner');
+      expect(await fsp.readFile(path.join(outside, 'protected.txt'), 'utf8')).toBe('safe');
+    } finally {
+      vi.restoreAllMocks();
       await fsp.rm(scratch, { recursive: true, force: true });
     }
   });

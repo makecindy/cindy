@@ -721,31 +721,83 @@ test('refuses symlinks, non-directory roots, mid-clear directory swaps and surfa
   assert.equal(await fs.readFile(outsideFile, 'utf8'), 'do-not-delete');
   await fs.rm(ownerRoot, { recursive: true, force: true });
 
-  await fs.mkdir(ownerRoot, { recursive: true });
-  await fs.writeFile(path.join(ownerRoot, 'old.bin'), 'old');
-  const displaced = path.join(f.root, 'displaced-owner');
-  let swapped = false;
-  let swapCalls = 0;
-  await assert.rejects(
-    clearPinnedOwnerChatAttachments(f.businessDir, 'synthetic-a', () => {
-      swapCalls += 1;
-      if (!swapped && swapCalls === 4) {
-        swapped = true;
-        const syncFs = process.getBuiltinModule('node:fs') as typeof import('node:fs');
-        syncFs.renameSync(ownerRoot, displaced);
-        syncFs.mkdirSync(ownerRoot, { recursive: true });
-        syncFs.writeFileSync(path.join(ownerRoot, 'successor.bin'), 'preserve-me');
+  const syncFs = process.getBuiltinModule('node:fs') as typeof import('node:fs');
+  const identity = (dir: string) => {
+    const { dev, ino } = syncFs.lstatSync(dir, { bigint: true });
+    assert.notEqual(ino, 0n);
+    return [dev, ino];
+  };
+  async function exerciseSwap(phase: 'before-pin' | 'after-pin' | 'busy') {
+    const displaced = path.join(f.root, 'displaced-' + phase);
+    const replacement = path.join(f.root, 'replacement-' + phase);
+    await fs.mkdir(ownerRoot);
+    await fs.mkdir(replacement);
+    await fs.writeFile(path.join(ownerRoot, 'old.bin'), 'old');
+    await fs.writeFile(path.join(replacement, 'successor.bin'), 'preserve-me');
+    const original = identity(ownerRoot);
+    const successor = identity(replacement);
+    assert.notDeepEqual(original, successor);
+    const checkpoint = phase === 'before-pin' ? 3 : 4;
+    let checks = 0;
+    let attempts = 0;
+    let moved = false;
+    const rename = phase === 'busy' && process.platform !== 'win32'
+      ? t.mock.method(syncFs, 'renameSync', () => { throw Object.assign(new Error('pinned directory'), { code: 'EBUSY' }); })
+      : undefined;
+    const operation = clearPinnedOwnerChatAttachments(f.businessDir, 'synthetic-a', () => {
+      if (++checks !== checkpoint) return;
+      attempts++;
+      syncFs.renameSync(ownerRoot, displaced);
+      syncFs.renameSync(replacement, ownerRoot);
+      moved = true;
+    });
+    if (phase === 'busy') {
+      try {
+        await assert.rejects(operation, { code: 'EBUSY' });
+      } finally {
+        rename?.mock.restore();
       }
-    }),
-    /PRECONDITION_FAILED/,
-  );
-  assert.equal(await fs.readFile(path.join(ownerRoot, 'successor.bin'), 'utf8'), 'preserve-me');
-  await fs.rm(ownerRoot, { recursive: true, force: true });
+      assert.equal(checks, checkpoint);
+      assert.equal(moved, false);
+      assert.equal(syncFs.existsSync(displaced), false);
+    } else {
+      await assert.rejects(operation, /PRECONDITION_FAILED/);
+      assert.equal(moved, true);
+      assert.notDeepEqual(identity(ownerRoot), original);
+    }
+    assert.equal(attempts, 1);
+    const current = moved ? displaced : ownerRoot;
+    const other = moved ? ownerRoot : replacement;
+    assert.deepEqual(identity(current), original);
+    assert.deepEqual(identity(other), successor);
+    assert.equal(await fs.readFile(path.join(current, 'old.bin'), 'utf8'), 'old');
+    assert.equal(await fs.readFile(path.join(other, 'successor.bin'), 'utf8'), 'preserve-me');
+    assert.equal(await fs.readFile(outsideFile, 'utf8'), 'do-not-delete');
+    await fs.rm(ownerRoot, { recursive: true });
+  }
+  await exerciseSwap('before-pin');
+  await exerciseSwap('busy');
+  if (process.platform !== 'win32') await exerciseSwap('after-pin');
 
   const lockedDir = path.join(ownerRoot, 'locked');
   await fs.mkdir(lockedDir, { recursive: true });
-  await fs.writeFile(path.join(lockedDir, 'stuck.bin'), 'stuck');
-  await fs.chmod(lockedDir, 0o500);
+  const stuck = path.join(lockedDir, 'stuck.bin');
+  await fs.writeFile(stuck, 'stuck');
+  const windows = process.platform === 'win32';
+  if (!windows) await fs.chmod(lockedDir, 0o500);
+  const unlink = syncFs.unlinkSync;
+  let attempted = 0;
+  let attemptedPath = '';
+  const probe = t.mock.method(syncFs, 'unlinkSync', (file: Parameters<typeof unlink>[0]) => {
+    if (path.basename(String(file)) === 'stuck.bin') {
+      attempted++;
+      if (windows) {
+        attemptedPath = path.resolve(String(file));
+        throw Object.assign(new Error('unlink failed at ' + stuck), { code: 'EACCES' });
+      }
+    }
+    return unlink(file);
+  });
   try {
     let caught: unknown;
     try {
@@ -757,8 +809,12 @@ test('refuses symlinks, non-directory roots, mid-clear directory swaps and surfa
     assert.match(caught.message, /INTERNAL/);
     assert.equal(caught.message.includes(f.businessDir), false);
     assert.equal(caught.message.includes(lockedDir), false);
+    assert.equal(attempted, 1);
+    if (windows) assert.equal(attemptedPath, stuck);
+    assert.equal(await fs.readFile(stuck, 'utf8'), 'stuck');
   } finally {
-    await fs.chmod(lockedDir, 0o700);
+    probe.mock.restore();
+    if (!windows) await fs.chmod(lockedDir, 0o700);
   }
 });
 
