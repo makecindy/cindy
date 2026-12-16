@@ -1775,7 +1775,7 @@ async function createWorktreeInner(
         : await timed('detect multibox', () => shouldUseMultibox(baseRepo, { purpose: 'create' }));
       throwIfCreateAborted(signal);
       const pathPreexisted = await pathExists(worktreePath);
-      const branchOrigin: CreatedBranchOrigin | undefined =
+      let branchOrigin: CreatedBranchOrigin | undefined =
         snap.pendingReceipt?.branch
         ?? (useMultibox || reservation
           ? {
@@ -1835,6 +1835,7 @@ async function createWorktreeInner(
         }
       } else {
         const addArgs = buildWorktreeAddArgs(branch, worktreePath, checkoutSource);
+        const sourceCommit = branchOrigin ? null : await revParseCommit(baseRepo, checkoutSource);
         try {
           await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
         } catch (err) {
@@ -1851,6 +1852,7 @@ async function createWorktreeInner(
             return { ok: false, error: classifyError(classifyAny(err)) };
           }
         }
+        branchOrigin ??= { baseRepo, branch, preexisted: false, sourceCommit };
       }
       snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
       if (branchOrigin && !branchOrigin.preexisted) {

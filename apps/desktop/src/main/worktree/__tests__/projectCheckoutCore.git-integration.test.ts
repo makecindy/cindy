@@ -51,6 +51,7 @@ const failure = vi.hoisted(() => ({
   onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
   hideHookCommand: false,
+  shortenHookTimeout: false,
 }));
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
@@ -62,6 +63,9 @@ vi.mock('../gitExec', async (load) => {
     if (args[0].includes('worktree') && args[0].includes('remove')) failure.onRemove?.(args[0], args[1] ?? '');
     if (args[0][0] === 'update-ref' && args[0][1] === '-d' && args[0][2]?.startsWith('refs/heads/')) {
       failure.onWithdrawBranch?.(args[0], args[1] ?? '');
+    }
+    if (failure.shortenHookTimeout && args[0].includes('post-checkout')) {
+      return actual.gitExec(args[0], args[1], { ...args[2], timeoutMs: 1000 });
     }
     return actual.gitExec(...args);
   } };
@@ -123,6 +127,74 @@ async function reserve() {
   if (!snapshot) throw new Error('Missing project snapshot');
   return { id, repo, meta, head, snapshot, request, options };
 }
+
+const localTaskOptions = {
+  trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true,
+};
+
+it('rolls back local task branches after sparse hook timeout and selective checkout failure', async () => {
+  const { id, repo, meta } = await reserve();
+  await fs.mkdir(path.join(repo, '.cindy'));
+  await fs.mkdir(path.join(repo, 'src'));
+  await fs.writeFile(path.join(repo, 'src', 'index.txt'), 'source');
+  await fs.writeFile(path.join(repo, 'CLAUDE.md'), 'instructions');
+  await fs.writeFile(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+    schema_version: 1, profiles: { lite: { sparse_paths: ['src'] } },
+  }));
+  git(repo, 'add', '.cindy/worktree-profiles.json', 'src', 'CLAUDE.md');
+  git(repo, 'commit', '-qm', 'checkout fixtures');
+  git(repo, 'branch', 'cindy/existing');
+  const hook = path.join(repo, '.git', 'hooks', 'post-checkout');
+  const marker = path.join(repo, '.git', 'hook-started');
+  const worktrees = git(repo, 'worktree', 'list', '--porcelain');
+  for (const sparse of [true, false]) {
+    const name = sparse ? 'slow-hook' : 'selective-failure';
+    const sessionId = randomUUID();
+    const branches = git(repo, 'show-ref', '--heads');
+    await fs.writeFile(hook, '#!/bin/sh\necho started >> "$(dirname "$0")/../hook-started"\n'
+      + (sparse ? 'exec sleep 15\n' : 'exit 17\n'), { mode: 0o755 });
+    failure.shortenHookTimeout = sparse;
+    try {
+      const result = await createWorktree({
+        sessionId, baseRepo: repo, sourceBranch: 'main', name, sparseProfile: sparse ? 'lite' : undefined,
+      }, localTaskOptions);
+      expect(result.ok).toBe(false);
+      expect((await fs.readFile(marker, 'utf8')).trim()).toBe('started');
+      await fs.unlink(marker);
+      expect(getForRead(sessionId)).toBeFalsy();
+      expect(getForRead(id)).toEqual(meta);
+      expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
+      expect(fsSync.existsSync(path.join(repo, '.cindy-worktrees', name))).toBe(false);
+      expect(git(repo, 'show-ref', '--heads')).toBe(branches);
+    } finally {
+      failure.shortenHookTimeout = false;
+    }
+  }
+}, 30_000);
+
+it('keeps a concurrent local task branch when git worktree add loses the name race', async () => {
+  const { repo, head } = await reserve();
+  failure.onAdd = () => { git(repo, 'branch', 'cindy/concurrent'); };
+  try {
+    const result = await createWorktree({ sessionId: randomUUID(), baseRepo: repo, name: 'concurrent', sourceBranch: 'main' }, localTaskOptions);
+    expect(result.ok).toBe(false);
+    expect(git(repo, 'rev-parse', 'refs/heads/cindy/concurrent')).toBe(head);
+  } finally {
+    failure.onAdd = null;
+  }
+});
+
+it('keeps a local task branch advanced by a failing checkout hook', async () => {
+  const { repo } = await reserve();
+  git(repo, 'mv', 'project.txt', 'CLAUDE.md');
+  git(repo, 'commit', '-qm', 'instructions');
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'),
+    '#!/bin/sh\ngit commit --allow-empty -qm advanced\nexit 17\n', { mode: 0o755 });
+  const result = await createWorktree({ sessionId: randomUUID(), baseRepo: repo, name: 'advanced', sourceBranch: 'main' }, localTaskOptions);
+  expect(result.ok).toBe(false);
+  expect(git(repo, 'log', '-1', '--format=%s', 'refs/heads/cindy/advanced')).toBe('advanced');
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('branch refs/heads/cindy/advanced');
+});
 
 it('withdraws access to the owner permission mode during a guest turn', async () => {
   const { id, snapshot } = await reserve();
