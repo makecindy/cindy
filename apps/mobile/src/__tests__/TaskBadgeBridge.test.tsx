@@ -300,13 +300,14 @@ it('preserves existing badge while offline or cache-seeded under filters, and cl
   }
 });
 
-it('waits for all online computers even if only one has reported an empty list', async () => {
+it.each([true, false])('waits for the complete roster and every online list (authoritative=%s)', async (authoritative) => {
   await saveHomeViewPreferences({ hideAutomations: true });
-  remoteSessionStore.setDeviceDirectory([
+  const devices = [
     { deviceId: 'mac-studio', name: 'Studio', online: true },
     { deviceId: 'other', name: 'Other', online: true },
     { deviceId: 'phone', name: 'Phone', online: true, isSelf: true },
-  ], true);
+  ];
+  remoteSessionStore.setDeviceDirectory(devices.slice(0, 1), false);
   h.link.getPresenceSnapshots.mockReturnValue([{ deviceId: 'phone', online: true, remoteControlEnabled: true }]);
   const root = createRoot(document.createElement('div'));
   try {
@@ -317,12 +318,28 @@ it('waits for all online computers even if only one has reported an empty list',
     expect(h.badge).not.toHaveBeenCalled();
 
     await act(async () => {
-      remoteSessionStore.upsertDeviceSession('other', 'Other', makeSession('partial'));
+      remoteSessionStore.setDeviceDirectory(devices, authoritative, { complete: true });
+      remoteSessionStore.upsertDeviceSession('other', 'Other', makeSession('partial', { deviceLinkDeviceId: 'other' }));
     });
     expect(h.badge).not.toHaveBeenCalled();
 
     await act(async () => { receiveHomeList('other', 'Other', []); });
     expect(h.badge).toHaveBeenLastCalledWith(0);
+
+    await act(async () => {
+      remoteSessionStore.setDeviceDirectory(devices, false);
+      const task = makeSession('waiting');
+      receiveHomeList('mac-studio', 'Studio', [task]);
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: task.id, phase: 'needs-interaction', attention: true,
+      });
+    });
+    expect(h.badge.mock.calls).toEqual([[0]]);
+
+    await act(async () => {
+      remoteSessionStore.setDeviceDirectory(devices, authoritative, { complete: true });
+    });
+    expect(h.badge.mock.calls).toEqual([[0], [1]]);
   } finally { await act(async () => root.unmount()); }
 });
 

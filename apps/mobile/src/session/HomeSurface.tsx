@@ -2327,6 +2327,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteControlEnabled: device.remoteControlEnabled,
         })),
         directoryAuthoritative,
+        { complete: deviceRosterState === 'complete' },
       );
     }
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, devices, directoryAuthoritative, screenFocused]);

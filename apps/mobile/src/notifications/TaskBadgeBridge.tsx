@@ -52,6 +52,10 @@ function readFilteredBadgeCounts(
   if (filterScope.taskListMode === 'tasks' && filterScope.statusFilter === 'archived') {
     return { waitingCount: 0, unreadCount: 0, runningCount: 0, badgeCount: 0 };
   }
+  const selectedId = filterScope.selectedDeviceId;
+  const directory = remoteSessionStore.getDeviceDirectory();
+  if (selectedId === null && !directory?.complete) return undefined;
+
   const sessions = remoteSessionStore.getHomeSessions();
   const connectionStatus = (deviceId: string) => link.getConnectionState?.(deviceId).status ?? link.status;
   const isReachableOnline = (deviceId: string) =>
@@ -60,8 +64,6 @@ function readFilteredBadgeCounts(
   const isSubscribedOnline = (deviceId: string) =>
     isReachableOnline(deviceId) && link.getSubscriptionIdentity?.(deviceId, ['sessions']) != null;
 
-  const selectedId = filterScope.selectedDeviceId;
-  const directory = remoteSessionStore.getDeviceDirectory();
   const deviceIds = new Set<string>();
   const directoryPeers = new Set<string>();
   const excludedDevices = new Set<string>();
@@ -85,11 +87,11 @@ function readFilteredBadgeCounts(
     for (const snapshot of link.getPresenceSnapshots?.() ?? []) {
       if (snapshot.remoteControlEnabled === false) excludedDevices.add(snapshot.deviceId);
       else if (snapshot.online && (snapshot.remoteControlEnabled === true
-        || directoryPeers.has(snapshot.deviceId) || !directory?.authoritative)) deviceIds.add(snapshot.deviceId);
+        || directoryPeers.has(snapshot.deviceId))) deviceIds.add(snapshot.deviceId);
     }
   }
 
-  let hasReadyPeer = false;
+  const readyPeers = new Set<string>();
   for (const deviceId of deviceIds) {
     if (excludedDevices.has(deviceId) || link.getPresenceAvailability(deviceId) === false) continue;
     const status = connectionStatus(deviceId);
@@ -99,12 +101,14 @@ function readFilteredBadgeCounts(
     if (subscription == null) return undefined;
     if (!isSharedTaskPeer(deviceId) && remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId) !== subscription) return undefined;
     if (sessions.some(session => session.deviceLinkDeviceId === deviceId && session.cacheSeeded)) return undefined;
-    hasReadyPeer = true;
+    readyPeers.add(deviceId);
   }
-  if (!hasReadyPeer && (selectedId !== null || link.status !== 'online' || !directory?.authoritative)) return undefined;
+  if (readyPeers.size === 0 && (selectedId !== null || link.status !== 'online')) return undefined;
 
   const online = sessions.filter(
-    (session) => !!session.deviceLinkDeviceId && isSubscribedOnline(session.deviceLinkDeviceId),
+    (session) => !!session.deviceLinkDeviceId && (selectedId === null
+      ? readyPeers.has(session.deviceLinkDeviceId)
+      : isSubscribedOnline(session.deviceLinkDeviceId)),
   );
   const onlineRows = new Set(online);
   const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(

@@ -2037,6 +2037,7 @@ export interface RemoteDeviceDirectoryEntry {
 export interface RemoteDeviceDirectorySnapshot {
   devices: readonly RemoteDeviceDirectoryEntry[];
   authoritative: boolean;
+  complete: boolean;
 }
 
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
@@ -4091,7 +4092,11 @@ export const remoteSessionStore = {
     return deviceDirectory;
   },
 
-  setDeviceDirectory(devices: readonly RemoteDeviceDirectoryEntry[], authoritative: boolean): void {
+  setDeviceDirectory(
+    devices: readonly RemoteDeviceDirectoryEntry[],
+    authoritative: boolean,
+    { complete = authoritative }: { complete?: boolean } = {},
+  ): void {
     const normalized = devices.map((device) => ({
       deviceId: device.deviceId,
       name: device.name,
@@ -4102,11 +4107,12 @@ export const remoteSessionStore = {
     if (
       deviceDirectory
       && deviceDirectory.authoritative === authoritative
+      && deviceDirectory.complete === complete
       && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
     ) return;
     const identityChanged = deviceDirectory?.authoritative !== authoritative
       || !deviceListsEqual(deviceDirectory.devices, normalized);
-    deviceDirectory = { devices: normalized, authoritative };
+    deviceDirectory = { devices: normalized, authoritative, complete };
     bumpHomeStatusVersion();
     if (shards.size > 1 || (shards.size === 1 && identityChanged)) recomputeSessions();
     else emit();
