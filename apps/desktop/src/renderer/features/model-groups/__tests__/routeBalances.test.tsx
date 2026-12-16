@@ -2292,4 +2292,131 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
     expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBeNull();
   });
+
+  it('dashes standard Codex share models on summary exhaustion and reserves model-scoped guarding for separate Codex buckets', () => {
+    const shareId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const shareDeviceId = `share:${shareId}`;
+    const now = Date.now();
+    const resetsAtMs = now + 2 * HOUR * 1000;
+    const resetsAtSec = Math.floor(resetsAtMs / 1000);
+    const localPool: SubscriptionPoolView = {
+      providerId: 'openai',
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        ...account('local-1', 50, HOUR),
+        accountKey: 'codex:local-1',
+        usage: {
+          codex: {
+            credits: null,
+            buckets: {
+              codex: {
+                limitId: 'codex',
+                limitName: null,
+                updatedAt: now,
+                primary: { usedPercent: 50, windowMinutes: 300, resetsAt: resetsAtSec },
+                secondary: null,
+              },
+              codex_broad: {
+                limitId: 'codex_broad',
+                limitName: 'Codex',
+                updatedAt: now,
+                primary: { usedPercent: 50, windowMinutes: 300, resetsAt: resetsAtSec },
+                secondary: null,
+              },
+              codex_promo: {
+                limitId: 'codex_promo',
+                limitName: 'GPT-6.2-Promo',
+                updatedAt: now,
+                primary: { usedPercent: 20, windowMinutes: 300, resetsAt: resetsAtSec },
+                secondary: null,
+              },
+            },
+          },
+        },
+      }],
+    };
+    const spentShareAccount = {
+      state: 'ready' as const,
+      updatedAt: now,
+      balance: null,
+      windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetsAtMs, windowMinutes: 10_080 }],
+    };
+    const sameModelsRoute: ModelGroupSourceRoute = {
+      id: 'auto:openai-mixed',
+      name: 'OpenAI Mixed',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai', agentDeviceId: shareDeviceId, sameModelsOnly: true }],
+    };
+    const graph = buildRelationGraph({
+      userRoutes: [{
+        id: 'r:mixed',
+        name: 'Mixed',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: shareDeviceId },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex', agentDeviceId: shareDeviceId },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: shareDeviceId },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-promo', agentDeviceId: shareDeviceId },
+        ],
+      }],
+      providerRoutes: [{
+        route: sameModelsRoute,
+        children: [
+          {
+            id: 'src:sol',
+            name: 'GPT-6.2-Sol',
+            strategy: 'expiring',
+            parent: { id: sameModelsRoute.id, name: sameModelsRoute.name, model: 'gpt-6.2-sol' },
+            candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: shareDeviceId }],
+          },
+          {
+            id: 'src:spark',
+            name: 'GPT-5.3-Codex-Spark',
+            strategy: 'expiring',
+            parent: { id: sameModelsRoute.id, name: sameModelsRoute.name, model: 'gpt-5.3-codex-spark' },
+            candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: shareDeviceId }],
+          },
+        ],
+      }],
+      standalone: [],
+      pools: new Map([['openai', localPool]]),
+      remotePools: new Map(),
+      shareQuota: new Map([[shareId, { group: true, partial: false, accounts: [spentShareAccount, spentShareAccount] }]]),
+      providerGroups: {},
+      providerName: () => 'OpenAI',
+      providerIcon: () => null,
+      payAsYouGo: () => false,
+      decisions: [],
+      liveQuota: new Map(),
+      liveNames: new Map(),
+      onOpenRoute: () => {},
+      providerOpener: null,
+      namesOf: (candidate) => ({
+        provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' } } as ProviderView,
+        modelName: candidate.model,
+        sourceName: 'OpenAI',
+        sourceLabel: 'OpenAI',
+        known: true,
+        connected: true,
+      }),
+      t,
+      locale: 'en',
+    });
+    const edgeToAcc0 = (modelFragment: string) => {
+      const source = graph.groups
+        .find((group) => group.key === 'model')!
+        .sources.find((node) => node.candidate?.model === modelFragment)!;
+      return graph.edges.find((edge) => edge.from === source.id && edge.to === `account:${shareDeviceId}\u0000openai\u0000#0`)!;
+    };
+    const providerSource = graph.groups.find((group) => group.key === 'provider')!.sources[0]!;
+    const mixedProviderEdge = graph.edges.find((edge) => edge.from === providerSource.id && edge.to === `account:${shareDeviceId}\u0000openai\u0000#0`)!;
+
+    expect(edgeToAcc0('gpt-6.2-sol').unavailable).toBeTruthy();
+    expect(edgeToAcc0('gpt-5.3-codex').unavailable).toBeTruthy();
+    expect(edgeToAcc0('gpt-5.3-codex-spark').unavailable).toBeUndefined();
+    expect(edgeToAcc0('gpt-6.2-promo').unavailable).toBeUndefined();
+    expect(mixedProviderEdge.unavailable).toBeUndefined();
+  });
 });
