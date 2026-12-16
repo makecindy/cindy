@@ -143,7 +143,7 @@ export function estimateDbSizeBytes(dbFilePath: string): number {
   let total = 0;
   for (const p of [dbFilePath, `${dbFilePath}-wal`]) {
     try {
-      total += fs.statSync(p).size;
+      total += Number(fs.statSync(p, { bigint: true }).size);
     } catch {
     }
   }
@@ -179,7 +179,7 @@ export function pruneIsoBackupsToBudget(
     const p = all[i];
     let size = 0;
     try {
-      size = fs.statSync(p).size;
+      size = Number(fs.statSync(p, { bigint: true }).size);
     } catch {
     }
     const isNewest = p === newest;
@@ -233,7 +233,7 @@ export function tryRestoreWithFallback(dbFilePath: string, drizzleDir?: string):
   const cleanPath = getCleanBackupPath(dbFilePath);
   if (fs.existsSync(cleanPath)) {
     if (tryRestoreFrom(cleanPath, dbFilePath, maxSchema)) {
-      return { source: 'clean', mtime: fs.statSync(cleanPath).mtime };
+      return { source: 'clean', mtime: fs.statSync(cleanPath, { bigint: true }).mtime };
     }
   }
 
@@ -241,7 +241,7 @@ export function tryRestoreWithFallback(dbFilePath: string, drizzleDir?: string):
   for (let i = isoBackups.length - 1; i >= 0; i--) {
     const candidate = isoBackups[i];
     if (tryRestoreFrom(candidate, dbFilePath, maxSchema)) {
-      return { source: 'iso', mtime: fs.statSync(candidate).mtime };
+      return { source: 'iso', mtime: fs.statSync(candidate, { bigint: true }).mtime };
     }
   }
 
