@@ -15,7 +15,7 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
 import { createTeamSubmissionRecorder } from './workerSubmissionMemory';
-import { prependOrcaWorkerOrder } from './lib/workerOrderStore';
+import { prependOrcaWorkerOrder, readWorkerOrderSnapshot, workerOrderKey } from './lib/workerOrderStore';
 
 const log = createLogger('orcaTeamEnableRun');
 
@@ -349,9 +349,12 @@ export const orcaTeamEnableRuns = {
         const batchIds = [...idsByDevice.values()].flat();
         if (batchIds.length === 0) return;
         const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+        const scope = { dataOwnerId: owner.dataOwnerId, leadDeviceId, leadSessionId };
+        const orderKey = workerOrderKey(scope);
+        const previousOrder = readWorkerOrderSnapshot(orderKey);
         const roster = await readOrcaCreationRoster(leadSessionId, leadDeviceId ?? null);
-        if (!isDataOwnerGenerationCurrent(owner)) return;
-        if (!roster || !prependOrcaWorkerOrder({ dataOwnerId: owner.dataOwnerId, leadDeviceId, leadSessionId }, batchIds, roster.workers)) {
+        if (!isDataOwnerGenerationCurrent(owner) || readWorkerOrderSnapshot(orderKey) !== previousOrder) return;
+        if (!roster || !prependOrcaWorkerOrder(scope, batchIds, roster.workers)) {
           log.warn('Could not save the created team Worker order');
         }
       }).catch(() => {

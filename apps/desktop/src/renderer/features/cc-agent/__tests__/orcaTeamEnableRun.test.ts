@@ -9,7 +9,7 @@ import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
 import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
 import type { WorkerInfo } from '../hooks/workerProjectionStore';
-import { getWorkerDisplayOrder, parseWorkerOrder, workerOrderKey } from '../lib/workerOrderStore';
+import { getWorkerDisplayOrder, parseWorkerOrder, workerOrderKey, writeWorkerOrder } from '../lib/workerOrderStore';
 import { startNewTaskTeam } from '../startNewTaskTeam';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
@@ -119,6 +119,31 @@ describe('Orca team enable progress', () => {
       'warn', 'orcaTeamEnableRun', 'Could not save the created team Worker order',
     ));
     expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it('keeps a manual reorder made while the completed team is waiting for its roster', async () => {
+    hostCreation();
+    const leadSessionId = 'team-order-after-drag';
+    const { key, read, setItem } = workerOrderStorage(leadSessionId);
+    Object.assign(window.electronAPI, { maker: { enableOrca: vi.fn(async () => firstCreated(leadSessionId)) } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam).mockResolvedValue(teamWithFirst());
+    const roster = Promise.withResolvers<Awaited<ReturnType<typeof creationState.readOrcaCreationRoster>>>();
+    const readRoster = vi.spyOn(creationState, 'readOrcaCreationRoster').mockReturnValue(roster.promise);
+
+    await startNewTaskTeam(leadSessionId, { version: 1, draft, members }, 'First note to Lead');
+    const completed = await orcaTeamEnableRuns.getSnapshot().runs[0].queue.start();
+    expect(completed.status).toBe('finished');
+    expect(readRoster).toHaveBeenCalledExactlyOnceWith(leadSessionId, null);
+    const manualOrder = ['next-worker', 'first-worker'];
+    expect(writeWorkerOrder(key, manualOrder, new Set(manualOrder))).toBe(true);
+    roster.resolve({
+      teamId: 'old-team', workers: [orderWorker('next-worker', 2), orderWorker('first-worker', 1)],
+    });
+    await roster.promise;
+
+    expect(read()).toEqual(manualOrder);
+    expect(setItem).toHaveBeenCalledOnce();
   });
 
   it.each(['local', 'remote'] as const)('prepends successful additions in panel order when %s finishes first, without reordering retries', async first => {
