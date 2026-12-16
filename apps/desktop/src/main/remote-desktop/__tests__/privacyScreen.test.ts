@@ -166,7 +166,7 @@ import {
   startAwayGuard,
 } from '../awayGuardService';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
-import { ipcMain, powerMonitor, screen } from 'electron';
+import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
@@ -643,6 +643,59 @@ it.each(['gone', 'replacement', 'destroyed', 'duplicate'] as const)(
     expect(f.excluded).toHaveBeenLastCalledWith([]);
   },
 );
+
+it('covers a display added during Mac startup without dropping existing masks', async () => {
+  usePlatform('darwin');
+  const f = fixture(undefined, true);
+  const added = { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } };
+  f.watch.mockImplementationOnce(async () => {
+    state.displays.push(added);
+    return f.monitor;
+  });
+  await f.masks.set(true, () => true);
+  await settle();
+  const visible = state.windows.filter((window) => !window.destroyed);
+  expect(visible).toHaveLength(2);
+  expect(visible.map((window) => window.getBounds())).toEqual([state.displays[0].bounds, added.bounds]);
+  expect(f.excluded).toHaveBeenCalledExactlyOnceWith(visible.map((window) => window.id));
+  expect(f.monitor.stop).not.toHaveBeenCalled();
+  expect(f.stopped).not.toHaveBeenCalled();
+  expect(f.masks.active).toBe(true);
+  await f.masks.extend();
+  expect(state.windows).toHaveLength(2);
+  f.masks.stop();
+  expect(screen.listenerCount('display-metrics-changed')).toBe(0);
+});
+
+it('cleans up an added startup mask if privacy stops before reconciliation finishes', async () => {
+  usePlatform('darwin');
+  const f = fixture(undefined, true);
+  const added = { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } };
+  let finishAddedLoad!: () => void;
+  let spy: { mockRestore(): void } | undefined;
+  f.watch.mockImplementationOnce(async () => {
+    state.displays.push(added);
+    spy = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        finishAddedLoad = resolve;
+      }),
+    );
+    return f.monitor;
+  });
+  try {
+    const starting = f.masks.set(true, () => true);
+    await settle();
+    expect(state.windows).toHaveLength(2);
+    f.masks.stop();
+    finishAddedLoad();
+    await expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(state.windows.every((window) => window.destroyed)).toBe(true);
+    expect(f.masks.active).toBe(false);
+    expect(screen.listenerCount('display-metrics-changed')).toBe(0);
+  } finally {
+    spy?.mockRestore();
+  }
+});
 
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');

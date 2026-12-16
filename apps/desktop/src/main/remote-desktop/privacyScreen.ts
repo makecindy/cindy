@@ -235,7 +235,7 @@ export class PrivacyScreen {
       }
       this.monitor = monitor;
       const visibleIds = process.platform === 'darwin' && this.options.nonActivating
-        ? this.reconcilePreparedMasks(ids)
+        ? await this.reconcilePreparedMasks(ids, html, generation, windowGeneration, taskbar, current, created)
         : ids;
       this.excluded(visibleIds);
       setLocalPrivacyScreenActive(this, true);
@@ -250,9 +250,13 @@ export class PrivacyScreen {
       throw error;
     }
   }
-  private reconcilePreparedMasks(preparedIds: number[]): number[] {
+  private inspectPreparedMasks(): {
+    activeCount: number;
+    removed: BrowserWindow[];
+    missing: Electron.Display[];
+  } {
     const displays = screen.getAllDisplays();
-    const active = new Set(displays.map(display => display.id));
+    const active = new Map(displays.map((display) => [display.id, display]));
     if (!active.size || active.size !== displays.length) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     const ready = new Set<number>();
     const removed: BrowserWindow[] = [];
@@ -266,11 +270,43 @@ export class PrivacyScreen {
       if (window.isDestroyed() || ready.has(id)) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       ready.add(id);
     }
-    if (ready.size !== active.size) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-    if (!removed.length) return preparedIds;
-    for (const window of removed) this.retire(window);
+    if (!ready.size) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    const missing = displays.filter((display) => !ready.has(display.id));
+    return { activeCount: active.size, removed, missing };
+  }
+  private async reconcilePreparedMasks(
+    preparedIds: number[],
+    html: string,
+    generation: number,
+    windowGeneration: number,
+    taskbar: boolean,
+    current: () => boolean,
+    created: BrowserWindow[],
+  ): Promise<number[]> {
+    let state = this.inspectPreparedMasks();
+    let changed = false;
+    if (state.removed.length) {
+      for (const window of state.removed) this.retire(window);
+      changed = true;
+    }
+    if (state.missing.length) {
+      for (const display of state.missing) {
+        await this.createMask(display, html, windowGeneration, taskbar, (window) => {
+          created.push(window);
+          if (generation === this.generation) this.windows.push(window);
+        });
+      }
+      if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      changed = true;
+      state = this.inspectPreparedMasks();
+      if (state.missing.length) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      if (state.removed.length) {
+        for (const window of state.removed) this.retire(window);
+      }
+    }
+    if (!changed) return preparedIds;
     const ids = this.maskWindowIds();
-    if (ids.length !== active.size) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    if (ids.length !== state.activeCount) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     return ids;
   }
   private sessionPartition(): Electron.Session {
