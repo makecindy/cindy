@@ -6951,6 +6951,7 @@ export function MessageStream({
                         canOpenPluginSettings={canOpenPluginSettings}
                         readOnly={readOnly}
                         onDiagnoseError={onDiagnoseError}
+                        ownerDeviceId={ownerDeviceId}
                         askUserFollowUpEntry={
                           msg.role === 'ask_user' && msg.askUserRequestId
                             ? askUserFollowUpIndex.get(msg.askUserRequestId) ?? null
@@ -7161,6 +7162,7 @@ const MessageItem = memo(function MessageItem({
   canOpenPluginSettings,
   readOnly = false,
   onDiagnoseError,
+  ownerDeviceId,
   askUserFollowUpEntry,
   askUserSourceTarget,
   reopenAskFollowUp = false,
@@ -7198,6 +7200,7 @@ const MessageItem = memo(function MessageItem({
   canOpenPluginSettings?: boolean;
   readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
+  ownerDeviceId?: string | null;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
   reopenAskFollowUp?: boolean;
@@ -7370,6 +7373,7 @@ const MessageItem = memo(function MessageItem({
     case 'ask_user':
       return (
         <AskUserQuestionBubble
+          ownerDeviceId={ownerDeviceId}
           message={message}
           sessionId={sessionId}
           readOnly={readOnly}

@@ -1560,13 +1560,16 @@ describe('createContextOverflowRollover', () => {
     return { deps, engine, buildCreateOptsWithStderr, replayUserMessage };
   }
 
-  it('continues an overflowed plugin engine task in a fresh session on the same engine', async () => {
+  it.each([
+    { reason: 'acp-request-failed', message: 'prompt is too long' },
+    { reason: CONTEXT_OVERFLOW_REASON, message: 'The input token count exceeds the maximum number of tokens allowed (1024).' },
+  ])('continues an overflowed plugin engine task in a fresh session on the same engine ($reason)', async error => {
     const { deps, engine, buildCreateOptsWithStderr, replayUserMessage } = pluginEngineOverflow();
     const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
     const rollover = createContextOverflowRollover({ ...deps, replayUserMessage, getRuntimeSession: () => runtime });
     expect(rollover.claim('s1')).toBe('claimed');
 
-    await expect(rollover.tryRecover('s1', { reason: 'acp-request-failed', message: 'prompt is too long' })).resolves.toBe(true);
+    await expect(rollover.tryRecover('s1', error)).resolves.toBe(true);
 
     expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
     expect(deps.closeSession.mock.invocationCallOrder[0]!).toBeLessThan(deps.commitRebuild.mock.invocationCallOrder[0]!);
@@ -1577,6 +1580,23 @@ describe('createContextOverflowRollover', () => {
       agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', fastMode: false,
     }));
     expect(engine).toHaveBeenCalledOnce();
+  });
+
+  it.each(['external owner', 'already rebuilt'] as const)('does not replay a plugin input when recovery is blocked: %s', async mode => {
+    const { deps, engine, replayUserMessage } = pluginEngineOverflow();
+    const rollover = createContextOverflowRollover({
+      ...deps, replayUserMessage,
+      getRuntimeSession: () => ({ isTurnRunning: () => false }),
+      hasExternalRecoveryOwner: () => mode === 'external owner',
+      findLatestRebuildMeta: async () => mode === 'already rebuilt'
+        ? { reason: 'context-overflow', sourceUserClientId: 'accepted' }
+        : null,
+    });
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON })).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(engine).not.toHaveBeenCalled();
   });
 
   it('prepares a fresh plugin session for the IM owner to retry', async () => {

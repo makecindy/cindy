@@ -771,6 +771,8 @@
     "acpExecutorStepInterrupted": "プラグインエンジンで内部実行状態のエラーが発生し、この応答が中断されました。このタスクで再試行または続行すると、新しいエンジンプロセスで再開できます。",
     "companionModelRequired": "仲間のメインコンピューターに利用できるモデルがありません。そのコンピューターの「設定 → モデルプロバイダー → スマートルーティング → 仲間のモデル」で有効なモデルを選び、元のメッセージをもう一度送信してください。",
     "replyFailed": "返信を完了できませんでした",
+    "geminiSwitchSuggestion": "プロバイダーは Gemini への切り替えを推奨しています。モデルを選んでからメッセージを再送してください。",
+    "thirdPartyUsageLimit": "サードパーティモデルの利用上限に達しました",
     "usageLimitReached": "モデルのアカウントは利用上限に達しました",
     "showErrorDetails": "エラーの詳細",
     "hideErrorDetails": "詳細を閉じる",

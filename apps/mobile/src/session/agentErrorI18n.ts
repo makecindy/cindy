@@ -121,6 +121,12 @@ export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopE
   return { kind: raw.kind, count: raw.count };
 }
 
+export function thirdPartyLimitKind(message: string, reason?: unknown): 'gemini-suggested' | 'limit' | null {
+  const match = /^third[- ]party quota reached\b(\. (?:please )?switch to gemini models\b)?/i.exec(message.trim());
+  if (!match || (reason !== 'acp-usage-limit' && !isAccountUsageLimitReachedText(message))) return null;
+  return match[1] ? 'gemini-suggested' : 'limit';
+}
+
 export function localizeAgentError(
   reason: unknown,
   toolLoop: MobileToolLoopErrorDetails | null,
@@ -175,6 +181,9 @@ export function localizeAgentError(
     return provider
       ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })
       : i18n.t('session.tail.modelAccessDenied');
+  }
+  if (thirdPartyLimitKind(message, reason)) {
+    return i18n.t('session.tail.thirdPartyUsageLimit');
   }
   if (reason === 'acp-usage-limit') {
     return provider
