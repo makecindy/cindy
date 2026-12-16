@@ -130,6 +130,15 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
   let loginsInFlight: Promise<GhCliLoginList | null> | null = null;
   const loginTokens = new Map<string, { token: string; expiresAt: number }>();
   const loginTokenInFlight = new Map<string, Promise<string | null>>();
+  let lastTokenFailureLoggedAt = -Infinity;
+
+  function noteLoginTokenFailure(stage: 'exec' | 'spawn', err: unknown): void {
+    const at = now();
+    if (at - lastTokenFailureLoggedAt < 60_000) return;
+    lastTokenFailureLoggedAt = at;
+    const reason = err instanceof Error ? classifyExecError(err) : 'gh-exec-failed';
+    log.warn('gh auth token read failed', { stage, reason });
+  }
 
   function resolveGhBinary(): string {
     return systemGhBinary(platform, existsFn);
@@ -233,11 +242,13 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           ['auth', 'token', '--hostname', 'github.com', '--user', login],
           { timeout: GH_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true },
           (err, stdout) => {
+            if (err) noteLoginTokenFailure('exec', err);
             const token = err ? '' : stdout.trim();
             resolve(token.length > 0 ? token : null);
           },
         );
-      } catch {
+      } catch (err) {
+        noteLoginTokenFailure('spawn', err);
         resolve(null);
       }
     });

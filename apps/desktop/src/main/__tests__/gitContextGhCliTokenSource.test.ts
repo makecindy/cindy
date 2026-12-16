@@ -2,6 +2,9 @@ import { createGlabCliTokenSource } from '../git-context/glabCliTokenSource';
 
 import { describe, it, expect, vi } from 'vitest';
 
+const ghLogWarn = vi.hoisted(() => vi.fn());
+vi.mock('../logger.js', () => ({ createLogger: () => ({ debug: () => {}, info: () => {}, warn: ghLogWarn, error: () => {} }) }));
+
 import { createGhCliTokenSource } from '../git-context/ghCliTokenSource';
 
 type ExecCb = (err: Error | null, stdout: string, stderr: string) => void;
@@ -217,6 +220,25 @@ describe('createGhCliTokenSource', () => {
     const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
 
     expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+  });
+
+  it('候选账号凭证读取失败记录受控诊断并节流，不泄露原始错误', async () => {
+    ghLogWarn.mockClear();
+    let now = 0;
+    const execFileFn = execMock((_f, cb) =>
+      cb(Object.assign(new Error('secret-token-error'), { code: 'ETIMEDOUT' }), '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    expect(ghLogWarn.mock.calls[0][0]).toBe('gh auth token read failed');
+    expect(ghLogWarn.mock.calls[0][1]).toEqual({ stage: 'exec', reason: 'gh-exec-failed' });
+    expect(JSON.stringify(ghLogWarn.mock.calls[0])).not.toContain('secret-token-error');
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    now = 61_000;
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(2);
   });
 
   it('账号列表读准后丢掉已登出账号的 token 缓存', async () => {
