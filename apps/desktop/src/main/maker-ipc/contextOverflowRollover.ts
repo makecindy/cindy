@@ -515,6 +515,7 @@ export interface ContextOverflowRolloverDeps {
   } | null | undefined;
   getRuntimeSession?(sessionId: string): {
     isTurnRunning(): boolean;
+    hasLiveBackgroundWork?(): Promise<boolean>;
     listBackgroundTasks?(): ReadonlyArray<unknown>;
   } | null | undefined;
   rehydrateColdPiRuntimeForWindowVerification?(sessionId: string): Promise<void>;
@@ -1222,7 +1223,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       return false;
     }
     const live = deps.getLiveSession(sessionId);
-    const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
+    const pluginRuntime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : undefined;
+    const runtime = pluginEngine ? pluginRuntime : live;
     if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
       if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
       return false;
@@ -1349,6 +1351,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
       .filter((message) => message.role !== 'error');
     signal.throwIfAborted();
+    if (pluginEngine && invalidMedia) {
+      const busy = await pluginRuntime?.hasLiveBackgroundWork?.();
+      signal.throwIfAborted();
+      if (busy || deps.getRuntimeSession?.(sessionId) !== pluginRuntime || pluginRuntime?.isTurnRunning() ||
+        (pluginRuntime?.listBackgroundTasks?.().length ?? 0) > 0) {
+        if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+        return false;
+      }
+    }
     if (runtime) await deps.closeSession(sessionId);
     signal.throwIfAborted();
     const label = engineLabelForOverflow(sessionRow.agentKind);

@@ -416,6 +416,41 @@ describe('createContextOverflowRollover', () => {
 
   const acpMediaError = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
 
+  it.each([true, false])('defers ACP media recovery until native child work finishes: retry=%s', async retry => {
+    const deps = makeDeps([msg('user', 'FIRST_REQUEST', 'first'), msg('error', acpMediaError, 'err')], 'acp');
+    const runtime = {
+      isTurnRunning: () => false,
+      listBackgroundTasks: () => [],
+      hasLiveBackgroundWork: vi.fn(async () => false).mockResolvedValueOnce(true),
+    };
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: () => runtime });
+    const prepare = () => rollover.prepareUnhealthySession('s', retry ? undefined : 'next', retry);
+    expect(await prepare()).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(await prepare()).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledTimes(1);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not close a replacement ACP runtime after probing media recovery', async () => {
+    const deps = makeDeps([msg('user', 'FIRST_REQUEST', 'first'), msg('error', acpMediaError, 'err')], 'acp');
+    const replacement = { isTurnRunning: () => false };
+    const getRuntimeSession = vi.fn<NonNullable<ContextOverflowRolloverDeps['getRuntimeSession']>>();
+    getRuntimeSession.mockReturnValue({
+      isTurnRunning: () => false,
+      hasLiveBackgroundWork: async () => {
+        getRuntimeSession.mockReturnValue(replacement);
+        return false;
+      },
+    });
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession });
+    expect(await rollover.prepareUnhealthySession('s', 'next')).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('recovers ACP corrupt media once before manual retry or fresh text: %s', async retry => {
     const source = [
       msg('user', 'FIRST_REQUEST', 'first', 1),
@@ -426,7 +461,8 @@ describe('createContextOverflowRollover', () => {
     if (!retry) source.push(msg('user', 'NEXT_REQUEST', 'next', 5));
     const original = JSON.stringify(source);
     const deps = makeDeps(source, 'acp');
-    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: () => retry ? deps.getLiveSession() : undefined });
+    const runtime = retry ? deps.getLiveSession() : undefined;
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: () => runtime });
     expect(await rollover.prepareUnhealthySession('s', retry ? undefined : 'next', retry)).toBe(true);
     const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
     expect(handoff.match(/FIRST_REQUEST/g)).toHaveLength(1);
