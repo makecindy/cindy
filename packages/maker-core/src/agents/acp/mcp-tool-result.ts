@@ -420,7 +420,7 @@ export function createMcpToolResultBucket(
     ? (input: unknown) => canonicalizeJson(input ?? {})
     : canonicalizeMcpToolInput;
   const entries: StoredReceipt[] = [];
-  const seenInvocationIds = new Set<string>();
+  const seenInvocationIds = new Map<string, number>();
   const discardedLegacyKeys = new Set<string>();
   let discardAllLegacyReceipts = false;
   let totalMediaBytes = 0;
@@ -430,6 +430,18 @@ export function createMcpToolResultBucket(
       const expired = entries.shift()!;
       totalMediaBytes -= expired.mediaBytes;
     }
+    for (const [invocationId, recordedAt] of seenInvocationIds) {
+      if (ts - recordedAt > ttlMs) seenInvocationIds.delete(invocationId);
+    }
+  };
+
+  const rememberInvocationId = (invocationId: string, ts: number): void => {
+    if (seenInvocationIds.has(invocationId)) return;
+    if (seenInvocationIds.size >= MAX_SEEN_INVOCATION_IDS) {
+      const oldest = seenInvocationIds.keys().next().value;
+      if (oldest !== undefined) seenInvocationIds.delete(oldest);
+    }
+    seenInvocationIds.set(invocationId, ts);
   };
 
   const removeAt = (index: number): StoredReceipt => {
@@ -450,6 +462,8 @@ export function createMcpToolResultBucket(
   return {
     record(entry: RecordedMcpToolResult): void {
       if (!entry.serverName || !entry.toolName) return;
+      const ts = now();
+      prune(ts);
       const invocationId = entry.invocationId === undefined ? undefined : normalizeInvocationId(entry.invocationId);
       if (invocationId === null) return;
       if (invocationId) {
@@ -458,8 +472,7 @@ export function createMcpToolResultBucket(
           if (duplicate >= 0) removeAt(duplicate);
           return;
         }
-        if (seenInvocationIds.size >= MAX_SEEN_INVOCATION_IDS) return;
-        seenInvocationIds.add(invocationId);
+        rememberInvocationId(invocationId, ts);
       }
       const { processMedia, mediaBytes } = clipReceiptProcessMedia(
         entry.processMedia,
@@ -470,8 +483,6 @@ export function createMcpToolResultBucket(
       if (!invocationId && !inputKey) return;
       const legacyKey = !invocationId ? JSON.stringify([entry.serverName, entry.toolName, inputKey]) : null;
       if (!invocationId && (discardAllLegacyReceipts || discardedLegacyKeys.has(legacyKey!))) return;
-      const ts = now();
-      prune(ts);
       while (entries.length >= maxEntries) {
         const evicted = entries.shift()!;
         totalMediaBytes -= evicted.mediaBytes;
@@ -516,9 +527,7 @@ export function createMcpToolResultBucket(
             entry.invocationId === invocationId && entry.serverName === query.serverName && entry.toolName === query.toolName,
           );
           if (index >= 0) removeAt(index);
-          if (!seenInvocationIds.has(invocationId) && seenInvocationIds.size < MAX_SEEN_INVOCATION_IDS) {
-            seenInvocationIds.add(invocationId);
-          }
+          rememberInvocationId(invocationId, ts);
           return null;
         }
         if (entries.length === 0) return null;
@@ -578,6 +587,9 @@ export function createMcpToolResultBucket(
     clear(): void {
       entries.length = 0;
       totalMediaBytes = 0;
+      seenInvocationIds.clear();
+      discardedLegacyKeys.clear();
+      discardAllLegacyReceipts = false;
     },
     retainedChars() {
       prune(now());

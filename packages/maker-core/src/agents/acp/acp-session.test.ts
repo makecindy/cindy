@@ -9079,3 +9079,112 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
   });
 });
+
+describe('ACP invocation lifecycle', () => {
+  it('accepts a fresh native declaration when reusing a completed tagged MCP tool ID', () => {
+    const bucket = createMcpToolResultBucket();
+    const invocationId = '51bc58bd-97eb-4530-bfaa-1b395d1fa5fa';
+    const input = { value: 'same' };
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input,
+      invocationId,
+      fullText: 'A receipt',
+      isError: false,
+    });
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-invocation-lifecycle',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: new Map(),
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'reused',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: input,
+      status: 'in_progress',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    const firstResult = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'reused',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: input,
+      status: 'completed',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    expect(firstResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'reused',
+      fullText: 'A receipt',
+    });
+    translator.finish({ stopReason: 'end_turn' });
+    translator.beginPrompt();
+
+    const nextUse = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'reused',
+      name: 'Read',
+      kind: 'read',
+      rawInput: { path: '/tmp/report' },
+      status: 'in_progress',
+    });
+    expect(nextUse.some((event) => event.type === 'tool_use')).toBe(true);
+    const nextResult = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'reused',
+      status: 'completed',
+      rawOutput: 'B native result',
+    });
+    expect(nextResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'reused',
+      fullText: 'B native result',
+    });
+  });
+
+  it('reclaims retired invocation owners before the session owner limit', () => {
+    const owners = new Map();
+    let receiptText = '';
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-invocation-cap',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: owners,
+      takeMcpToolResult: (query) => query.invocationId ? { fullText: receiptText, isError: false } : null,
+    });
+    const invocationIdFor = (index: number) => `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
+    let finalResult: ReturnType<typeof translator.handleUpdate> = [];
+
+    for (let index = 0; index <= 4_096; index += 1) {
+      const invocationId = invocationIdFor(index);
+      const toolCallId = `mcp-${index}`;
+      receiptText = `receipt-${index}`;
+      translator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId,
+        name: 'mcp__cindy__ghost_call',
+        rawInput: { index },
+        status: 'in_progress',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      finalResult = translator.handleUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        name: 'mcp__cindy__ghost_call',
+        rawInput: { index },
+        status: 'completed',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      translator.finish({ stopReason: 'end_turn' });
+      translator.beginPrompt();
+    }
+
+    expect(finalResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'mcp-4096',
+      fullText: 'receipt-4096',
+    });
+    expect(owners.size).toBe(4_096);
+    expect(owners.has(invocationIdFor(0))).toBe(false);
+    expect(owners.has(invocationIdFor(4_096))).toBe(true);
+  });
+});

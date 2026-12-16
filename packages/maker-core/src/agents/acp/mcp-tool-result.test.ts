@@ -46,7 +46,7 @@ describe('ACP invocation receipts', () => {
     expect(bucket.take({ ...tool, invocationId: invocationB })).toEqual(receipt('first B'));
     bucket.clear();
     bucket.record({ ...tool, invocationId: invocationB, ...receipt('repeated B') });
-    expect(bucket.take({ ...tool, invocationId: invocationB })).toBeNull();
+    expect(bucket.take({ ...tool, invocationId: invocationB })).toEqual(receipt('repeated B'));
   });
 
   it('does not fall back between tagged and untagged entries, including the legacy singleton fallback', () => {
@@ -79,4 +79,30 @@ describe('ACP invocation receipts', () => {
       expect(bucket.size()).toBe(0);
     },
   );
+
+  it('continues accepting unique invocation receipts after the recent-ID window fills', () => {
+    const bucket = createMcpToolResultBucket();
+    const invocationIdFor = (index: number) => `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
+
+    for (let index = 0; index < 4_096; index += 1) {
+      const invocationId = invocationIdFor(index);
+      bucket.record({ ...tool, invocationId, fullText: String(index), isError: false });
+      bucket.take({ ...tool, invocationId });
+    }
+
+    const invocationId = invocationIdFor(4_096);
+    bucket.record({ ...tool, invocationId, fullText: 'fresh after window', isError: false });
+    expect(bucket.take({ ...tool, invocationId })).toEqual({ fullText: 'fresh after window', isError: false });
+  });
+
+  it('expires invocation deduplication history with the receipt TTL', () => {
+    let time = 0;
+    const bucket = createMcpToolResultBucket({ ttlMs: 5, now: () => time });
+    bucket.record({ ...tool, invocationId: invocationA, fullText: 'first', isError: false });
+    expect(bucket.take({ ...tool, invocationId: invocationA })).toEqual({ fullText: 'first', isError: false });
+
+    time = 6;
+    bucket.record({ ...tool, invocationId: invocationA, fullText: 'after expiry', isError: false });
+    expect(bucket.take({ ...tool, invocationId: invocationA })).toEqual({ fullText: 'after expiry', isError: false });
+  });
 });
