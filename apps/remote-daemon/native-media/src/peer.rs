@@ -59,6 +59,31 @@ async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: 
     capture_keyframe.store(true, Ordering::SeqCst);
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct WindowsFrameDelivery {
+    last_sent: Option<u64>,
+    failures: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsFrameDelivery {
+    fn should_skip(&self, hash: u64, force_keyframe: bool) -> bool {
+        !force_keyframe && self.last_sent == Some(hash)
+    }
+
+    fn record(&mut self, hash: u64, sent: bool, keyframe: &AtomicBool) -> bool {
+        if sent {
+            self.last_sent = Some(hash);
+            self.failures = 0;
+        } else {
+            keyframe.store(true, Ordering::SeqCst);
+            self.failures += 1;
+        }
+        self.failures >= 10
+    }
+}
+
 struct ActiveSession {
     lease: String,
     attempt_id: Option<String>,
@@ -863,7 +888,7 @@ impl MediaHost {
                                     return;
                                 }
                             };
-                            let mut last_hash: Option<u64> = None;
+                            let mut delivery = WindowsFrameDelivery::default();
                             let mut consecutive_errors: u32 = 0;
                             while !stopped_ref.load(Ordering::SeqCst) {
                                 let is_bg = bg_ref.load(Ordering::SeqCst);
@@ -887,11 +912,10 @@ impl MediaHost {
                                         let force_kf = kf_ref.swap(false, Ordering::SeqCst);
                                         let (rgb, hash) =
                                             crate::windows_capture::bgra_to_rgb24_and_hash(&frame.bgra);
-                                        if !force_kf && last_hash == Some(hash) {
+                                        if delivery.should_skip(hash, force_kf) {
                                             tokio::time::sleep(frame_dur).await;
                                             continue;
                                         }
-                                        last_hash = Some(hash);
                                         let enc_clone = Arc::clone(&enc_ref);
                                         let w = frame.width as usize;
                                         let h = frame.height as usize;
@@ -905,16 +929,20 @@ impl MediaHost {
                                         .await
                                         .ok()
                                         .and_then(|r| r.ok());
-                                        if let Some(nal) = encoded {
-                                            if !nal.is_empty() {
-                                                let _ = track_ref
-                                                    .write_sample(&Sample {
-                                                        data: Bytes::from(nal),
-                                                        duration: frame_dur,
-                                                        ..Default::default()
-                                                    })
-                                                    .await;
-                                            }
+                                        let sent = match encoded {
+                                            Some(nal) if !nal.is_empty() => track_ref
+                                                .write_sample(&Sample {
+                                                    data: Bytes::from(nal),
+                                                    duration: frame_dur,
+                                                    ..Default::default()
+                                                })
+                                                .await
+                                                .is_ok(),
+                                            _ => false,
+                                        };
+                                        if delivery.record(hash, sent, &kf_ref) {
+                                            fail_session(&failure_tx, &stopped_ref, "windows-capture-failed");
+                                            break;
                                         }
                                     }
                                     _ => {
@@ -1178,6 +1206,37 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+
+    #[test]
+    fn windows_static_frame_retries_a_lost_keyframe_until_written() {
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert!(!delivery.record(7, true, &keyframe));
+        assert!(delivery.should_skip(7, false));
+        assert!(!delivery.should_skip(7, true));
+        assert!(!delivery.record(7, false, &keyframe));
+        assert!(!delivery.should_skip(7, keyframe.swap(false, Ordering::SeqCst)));
+        assert!(!delivery.record(8, false, &keyframe));
+        assert!(!delivery.should_skip(8, false));
+        keyframe.store(true, Ordering::SeqCst);
+        assert!(!delivery.record(8, true, &keyframe));
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert!(delivery.should_skip(8, false));
+    }
+
+    #[test]
+    fn windows_delivery_stops_after_ten_failures_without_a_successful_write() {
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        for _ in 0..9 {
+            assert!(!delivery.record(1, false, &keyframe));
+        }
+        assert!(!delivery.record(1, true, &keyframe));
+        for _ in 0..9 {
+            assert!(!delivery.record(2, false, &keyframe));
+        }
+        assert!(delivery.record(2, false, &keyframe));
+    }
 
     #[tokio::test]
     async fn loopback_webrtc_h264_video_and_input_datachannel_end_to_end() {
