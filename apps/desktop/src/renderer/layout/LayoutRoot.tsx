@@ -238,6 +238,7 @@ function computeRootWidths(
   anchoredWidth?: number,
   rightTabsWidthScope: RightTabsWidthScope = 'default',
   scopedRightTabsWidth?: number,
+  anchoredOtherPanePixels?: Record<string, number>,
 ): RootWidthState {
   const panelWidths: Record<string, string> = {};
   const splitWidths: Record<string, string> = {};
@@ -257,8 +258,9 @@ function computeRootWidths(
     const savedPixels = !live && node.type === 'pane'
       ? (rightTarget ? rightTarget.preferredWidth : node.preferredWidth)
       : undefined;
+    const preservedPixels = !live && !isRightTabs ? anchoredOtherPanePixels?.[node.id] : undefined;
     const anchoredPixels = anchoredWidth === undefined ? null :
-      Math.max(min, Math.min(savedPixels ?? share * anchoredWidth, anchoredWidth - CHAT_MIN_PX));
+      Math.max(min, Math.min(savedPixels ?? preservedPixels ?? share * anchoredWidth, anchoredWidth - CHAT_MIN_PX));
     const preferred = anchoredPixels === null
       ? savedPixels === undefined ? `${share * 100}cqw` : `${savedPixels}px`
       : isRightTabs
@@ -1073,6 +1075,7 @@ export function LayoutRoot({
         };
       })),
     skipNextNativeCollapseRef,
+    rightTabsWidthScope,
   );
   const rememberSidebarWidth = useRef<() => void>(() => undefined);
   rememberSidebarWidth.current = () => {
@@ -1218,6 +1221,7 @@ export function LayoutRoot({
     scope: RightTabsWidthScope;
     preferredWidth: number | undefined;
     width: number;
+    otherPanePixels?: Record<string, number>;
   } | null>(null);
   const expandedWidth = sidebarPresentation.expandedWidth;
   if (expandedWidth === undefined) widthAnchor.current = null;
@@ -1229,11 +1233,7 @@ export function LayoutRoot({
       preferredWidth: scopedRightTabsWidth,
       width: expandedWidth,
     };
-  } else if (
-    widthAnchor.current.layout !== layout ||
-    widthAnchor.current.scope !== rightTabsWidthScope ||
-    widthAnchor.current.preferredWidth !== scopedRightTabsWidth
-  ) {
+  } else if (widthAnchor.current.layout !== layout) {
     widthAnchor.current = {
       layout,
       expansion: expandedWidth,
@@ -1241,8 +1241,34 @@ export function LayoutRoot({
       preferredWidth: scopedRightTabsWidth,
       width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
     };
+  } else if (
+    widthAnchor.current.scope !== rightTabsWidthScope ||
+    widthAnchor.current.preferredWidth !== scopedRightTabsWidth
+  ) {
+    const prevAnchor = widthAnchor.current;
+    const otherPanePixels: Record<string, number> = {};
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      const measured = measuredPanePx(entry.node);
+      const fallback =
+        prevAnchor.otherPanePixels?.[entry.node.id] ??
+        (entry.node.type === 'pane' && entry.node.preferredWidth !== undefined
+          ? entry.node.preferredWidth
+          : entry.share * prevAnchor.width);
+      otherPanePixels[entry.node.id] = measured ?? fallback;
+    }
+    widthAnchor.current = {
+      layout,
+      expansion: expandedWidth,
+      scope: rightTabsWidthScope,
+      preferredWidth: scopedRightTabsWidth,
+      width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
+      otherPanePixels,
+    };
   }
   const anchoredWidth = widthAnchor.current?.width;
+  const anchoredOtherPanePixels = widthAnchor.current?.otherPanePixels;
   const rootWidths = useMemo(
     () =>
       computeRootWidths(
@@ -1251,8 +1277,17 @@ export function LayoutRoot({
         liveFractions ? undefined : anchoredWidth,
         rightTabsWidthScope,
         scopedRightTabsWidth,
+        liveFractions ? undefined : anchoredOtherPanePixels,
       ),
-    [layout, liveFractions, ghostSyncVersion, anchoredWidth, rightTabsWidthScope, scopedRightTabsWidth],
+    [
+      layout,
+      liveFractions,
+      ghostSyncVersion,
+      anchoredWidth,
+      rightTabsWidthScope,
+      scopedRightTabsWidth,
+      anchoredOtherPanePixels,
+    ],
   );
 
   useEffect(() => {

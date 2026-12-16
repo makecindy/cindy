@@ -1,4 +1,5 @@
 import { createContext, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { RightTabsWidthScope } from './rightTabsWidthPrefs';
 
 export interface SidebarPresentation {
   collapsed: boolean;
@@ -14,10 +15,13 @@ export function useSidebarPresentation(
   ready: boolean,
   expansionWidth: () => number,
   skipNextNativeCollapseRef?: { current: boolean },
+  expansionScope: RightTabsWidthScope = 'default',
 ): SidebarPresentation {
   const [presentation, setPresentation] = useState<SidebarPresentation>({ collapsed, instant: false });
   const expansion = useRef(expansionWidth);
   expansion.current = expansionWidth;
+  const scopeRef = useRef(expansionScope);
+  scopeRef.current = expansionScope;
   const previous = useRef<boolean | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
@@ -35,11 +39,15 @@ export function useSidebarPresentation(
       setPresentation({ collapsed: true, instant: false });
       return;
     }
+    const callResize = (fn: NonNullable<typeof resize>, value: number) =>
+      scopeRef.current !== 'default'
+        ? fn(value, undefined, undefined, scopeRef.current)
+        : fn(value);
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     if (!ready || (wasCollapsed === null && collapsed) || !resize || width <= 0) {
       if (!ready && wasCollapsed === false && resize) {
         preExpandViewport.current = null;
-        void resize(0).catch(() => undefined);
+        void callResize(resize, 0).catch(() => undefined);
       }
       setPresentation({ collapsed, instant: true,
         ...(ready && !collapsed && width > 0 ? { expandedWidth: width } : {}),
@@ -92,7 +100,7 @@ export function useSidebarPresentation(
     };
     window.addEventListener('resize', tryViewport, { signal: listener.signal });
     frame = requestAnimationFrame(poll);
-    void resize(requested).then((delta) => {
+    void callResize(resize, requested).then((delta) => {
       if (!active) return;
       replyAt = performance.now();
       growth = typeof delta === 'number' ? delta : 0;

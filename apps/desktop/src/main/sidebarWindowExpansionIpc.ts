@@ -1,7 +1,11 @@
 import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from './security/trustedAppRenderer';
 import { throwIpcError } from './utils/ipcValidate';
-import { sidebarWindowExpansion } from './sidebarWindowExpansion';
+import { sidebarWindowExpansion, type SidebarExpansionScope } from './sidebarWindowExpansion';
+
+function isSidebarExpansionScope(value: unknown): value is SidebarExpansionScope {
+  return value === 'default' || value === 'partner' || value === 'group';
+}
 
 export function registerSidebarWindowExpansionIpc(): void {
   const expansion = sidebarWindowExpansion;
@@ -20,7 +24,7 @@ export function registerSidebarWindowExpansionIpc(): void {
   };
   BrowserWindow.getAllWindows().forEach(watch);
   app.on('browser-window-created', (_event, win) => watch(win));
-  ipcMain.handle('window-sidebar-expansion', (event, width: unknown, shrink: unknown, adopt: unknown) => {
+  ipcMain.handle('window-sidebar-expansion', (event, width: unknown, shrink: unknown, adopt: unknown, scope: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof width !== 'number' || !Number.isFinite(width) || width < 0 || width > 16000) {
       throwIpcError('INVALID_PARAMS', 'Invalid sidebar expansion width');
@@ -31,14 +35,19 @@ export function registerSidebarWindowExpansionIpc(): void {
     if (adopt !== undefined && typeof adopt !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'Invalid sidebar geometry mode');
     }
+    if (scope !== undefined && !isSidebarExpansionScope(scope)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid sidebar expansion scope');
+    }
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return 0;
     const zoom = win.webContents.getZoomFactor();
     const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
     const nativeShrink = typeof shrink === 'number' ? shrink * scale : undefined;
-    const delta = adopt === true
-      ? expansion.update(win, nativeShrink ?? 0, screen.getDisplayMatching(win.getBounds()).workArea, screen)
-      : expansion.update(win, width * scale, screen.getDisplayMatching(win.getBounds()).workArea, screen);
+    const requested = adopt === true ? (nativeShrink ?? 0) : width * scale;
+    const workArea = screen.getDisplayMatching(win.getBounds()).workArea;
+    const delta = scope === undefined
+      ? expansion.update(win, requested, workArea, screen)
+      : expansion.update(win, requested, workArea, screen, scope);
     return delta / scale;
   });
 }

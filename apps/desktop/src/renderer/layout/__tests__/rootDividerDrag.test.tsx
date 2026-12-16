@@ -16,6 +16,7 @@ import { ContentAvailableWidthProvider, usePanelWidth } from '../paneWidths';
 import {
   clearAllRightTabsPreferredWidths,
   readRightTabsPreferredWidth,
+  writeRightTabsPreferredWidth,
   type RightTabsWidthScope,
 } from '../rightTabsWidthPrefs';
 
@@ -578,7 +579,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     await act(async () => {
       rendered.rerender(renderScoped('partner', false));
     });
-    expect(expand).toHaveBeenLastCalledWith(361);
+    expect(expand).toHaveBeenLastCalledWith(361, undefined, undefined, 'partner');
 
     await act(async () => {
       rendered.rerender(renderScoped('group', true));
@@ -586,7 +587,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     await act(async () => {
       rendered.rerender(renderScoped('group', false));
     });
-    expect(expand).toHaveBeenLastCalledWith(541);
+    expect(expand).toHaveBeenLastCalledWith(541, undefined, undefined, 'group');
   });
 
   it('双击分割线仅重置当前场景宽度，清空分桶宽度后即时回到默认比例', () => {
@@ -674,5 +675,130 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     expect(screen.getByTestId('w-right-tabs').textContent).toBe(
       'clamp(120px, 360px, calc(100cqw - 400px))',
     );
+  });
+
+  it('通过真实 SidebarWindowExpansion 控制器在伙伴收起后展开群聊，按各自场景外扩而不沿用伙伴缓存宽度', async () => {
+    const viewport = window.innerWidth;
+    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    const native = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: (next: typeof bounds) => {
+        bounds = next;
+        window.innerWidth = next.width;
+      },
+    } as unknown as BrowserWindow;
+    const controller = new SidebarWindowExpansion();
+    window.innerWidth = bounds.width;
+    window.electronAPI.windowSidebarExpansion = async (width, _shrink, _adopt, scope) =>
+      controller.update(native, width, { x: 0, y: 0, width: 3000, height: 1200 }, undefined, scope);
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    writeRightTabsPreferredWidth('group', 540);
+
+    try {
+      const rendered = render(renderScoped('partner', true, 800));
+      const root = screen.getByTestId('layout-root-content');
+      root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
+      const flushFrames = () => {
+        act(() => {
+          frames.splice(0).forEach((callback) => callback(0));
+        });
+      };
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1161);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1341);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1161);
+    } finally {
+      raf.mockRestore();
+      window.innerWidth = viewport;
+    }
+  });
+
+  it('含第三方面板的展开伙伴布局在原生窗口扩宽保存宽度重锚定时，保持第三方面板像素宽不变', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    const rendered = render(renderScoped('partner', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false, 1200));
+    });
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 598);
+    mockPaneWidth('right-tabs', 560);
+    act(() => nativeResized());
+
+    await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(560));
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
   });
 });

@@ -67,3 +67,15 @@ it('only reports explicit horizontal resizing, not programmatic/fullscreen chang
   events.get('resized')!();
   expect(send).toHaveBeenCalledOnce();
 });
+
+it('validates and forwards optional expansion scope before accessing native windows', () => {
+  const handle = mocks.handle.mock.calls[0][1];
+  for (const invalid of ['unknown', 123, null, {}]) {
+    expect(() => handle({}, 360, undefined, undefined, invalid)).toThrow();
+  }
+  expect(mocks.from).not.toHaveBeenCalled();
+  const win = { isDestroyed: () => false, getBounds: () => ({}), webContents: { getZoomFactor: () => 1 } };
+  mocks.from.mockReturnValue(win);
+  handle({}, 541, undefined, undefined, 'group');
+  expect(mocks.update).toHaveBeenCalledWith(win, 541, {}, expect.anything(), 'group');
+});
