@@ -1426,6 +1426,81 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['saved', 'restart', 'offline', 'deleted', 'older snapshot', 'older clear'] as const)('hands off the latest deferred edit: %s', async mode => {
+    const sessionKey = 'waiting-for-device';
+    const key = ownerPrefix + sessionKey;
+    const original = plainTextToComposerDocument('original');
+    const text = mode === 'deleted' ? null : plainTextToComposerDocument('edited');
+    expect(writePersistedComposerDraft(key, original, Date.now() - 200)).toBe(true);
+    let device: string | null = null;
+    const options = { resolveRemoteSessionDeviceId: () => device, isKnownLocalSession: () => false };
+    let bridge = createBridge(options);
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    activeText.set(sessionKey, text);
+    bridge.stageLocalTextEdit(sessionKey, text);
+    const draft = { sessionKey, text: text ? 'edited' : '', attachments: [], revision: 1, updatedAt: Date.now() };
+    if (mode === 'offline') localMutate.mockRejectedValueOnce(new Error('offline'));
+    else localMutate.mockResolvedValueOnce({ applied: true, revision: 1, draft });
+    await bridge.pushText(sessionKey, text);
+    if (mode === 'older snapshot' || mode === 'older clear') {
+      const updatedAt = draft.updatedAt - 100;
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1, deviceId: 'mac-mini', sessionKey, updatedAt, revision: 0,
+        ...(mode === 'older clear' ? { pendingClear: { reason: 'sent', clearedAt: updatedAt }, text: null }
+          : { dirtyText: true, text: original }),
+      })).toBe(true);
+    }
+    device = 'mac-mini';
+    if (mode === 'restart') {
+      bridge.resetForTest();
+      activeText.clear();
+      bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+    }
+    const writes: string[] = [];
+    remoteInvoke.mockImplementation(async (_, channel, [mutation]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        if (mutation.op === 'clear') return { applied: true, revision: 1, draft: null, clearedAt: mutation.updatedAt };
+        writes.push(mutation.text);
+      }
+      return { applied: true, revision: 1, draft: { ...draft, text: writes.at(-1) ?? '' } };
+    });
+    await bridge.syncRemoteDraft(device, sessionKey);
+    expect(writes).toEqual([draft.text]);
+    expect(activeText.get(sessionKey)).toEqual(text);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
+  it.each(['newer', 'covered', 'other device', 'higher revision', 'pending clear'] as const)(
+    'limits remote tombstone cleanup to the covered snapshot: %s', async mode => {
+      const sessionKey = 'remote-sess-shared';
+      const original = plainTextToComposerDocument('sent');
+      const newer = plainTextToComposerDocument('other window');
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      activeText.set(sessionKey, original);
+      const response = Promise.withResolvers<unknown>();
+      remoteInvoke.mockReturnValueOnce(response.promise);
+      const pending = bridge.pushText(sessionKey, original);
+      const clearedAt = Date.now() + 1;
+      const snapshot = {
+        v: 1 as const, deviceId: mode === 'other device' ? 'another' : 'mac-mini', sessionKey,
+        updatedAt: mode === 'newer' ? clearedAt + 1 : clearedAt, revision: mode === 'higher revision' ? 8 : 0,
+        dirtyText: true, text: newer,
+        ...(mode === 'pending clear' ? { pendingClear: { reason: 'sent' as const, clearedAt: clearedAt + 1 } } : {}),
+      };
+      expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, snapshot)).toBe(true);
+      response.resolve({ applied: false, revision: 7, draft: null, clearedAt });
+      await pending;
+      expect(activeText.get(sessionKey)).toBeNull();
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual(mode === 'covered' ? [] : [{ localKey: sessionKey, snapshot }]);
+      bridge.resetForTest();
+      activeText.clear();
+      await createBridge().hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(mode === 'covered' || mode === 'other device' ? undefined : newer);
+    },
+  );
+
   it('does not resend text rejected by a newer remote tombstone after a restart', async () => {
     const sessionKey = 'remote-sess-cleared';
     const text = plainTextToComposerDocument('already sent');

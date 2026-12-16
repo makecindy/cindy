@@ -175,24 +175,15 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
   }));
 }
 
-export function clearMigratedPersistedComposerDrafts(
-  ownerPrefix: string,
-  sessionIds: readonly string[],
-  through?: number,
-): void {
+export function clearMigratedComposerDraft(ownerScopedKey: string, through: number): void {
   const store = storage();
   if (!store) return;
-  for (const sessionId of sessionIds) {
-    try {
-      const key = storageKeyFor(`${ownerPrefix}${sessionId}`);
-      if (through !== undefined) {
-        const raw = store.getItem(key);
-        const draft = raw && parseStored(raw);
-        if (!draft || draft.updatedAt > through) continue;
-      }
-      store.removeItem(key);
-    } catch {
-    }
+  try {
+    const key = storageKeyFor(ownerScopedKey);
+    const raw = store.getItem(key);
+    const draft = raw && parseStored(raw);
+    if (draft && draft.updatedAt <= through) store.removeItem(key);
+  } catch {
   }
 }
 
@@ -417,11 +408,22 @@ export function writePersistedRemoteComposerDraft(
   return false;
 }
 
-export function removePersistedRemoteComposerDraft(ownerScopedKey: string): void {
+export function removePersistedRemoteComposerDraft(
+  ownerScopedKey: string,
+  clear?: { deviceId: string; sessionKey: string; revision: number; clearedAt?: number },
+): void {
   const store = storage();
   if (!store) return;
+  const key = remoteStorageKeyFor(ownerScopedKey);
   try {
-    store.removeItem(remoteStorageKeyFor(ownerScopedKey));
+    if (clear) {
+      const raw = store.getItem(key);
+      const current = raw && parseStoredRemoteSnapshot(raw);
+      if (!current || current.deviceId !== clear.deviceId || current.sessionKey !== clear.sessionKey ||
+          current.revision > clear.revision || (clear.clearedAt !== undefined &&
+            Math.max(current.updatedAt, current.pendingClear?.clearedAt ?? 0) > clear.clearedAt)) return;
+    }
+    store.removeItem(key);
   } catch {
   }
 }
