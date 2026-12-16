@@ -61,7 +61,7 @@ describe('useSectionLocateReveal', () => {
     expect(getPendingProjectFocus()).toBeNull();
   });
 
-  it('clears the request without expanding when loaded and the target is still absent, and never expands later', () => {
+  it('keeps the session-only request pending while the target is absent after load, then expands when it arrives late', () => {
     const onExpand = vi.fn();
     act(() => {
       requestProjectFocus('', { sessionId: 's1' });
@@ -70,8 +70,22 @@ describe('useSectionLocateReveal', () => {
       initialProps: { loaded: true, hasTarget: false, shouldExpand: true, onExpand },
     });
     expect(onExpand).not.toHaveBeenCalled();
-    expect(getPendingProjectFocus()).toBeNull();
+    expect(getPendingProjectFocus()).not.toBeNull();
     rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('clears the request once the machine scope resolved and the target row rendered elsewhere', () => {
+    const onExpand = vi.fn();
+    act(() => {
+      requestProjectFocus('', { sessionId: 's1' });
+    });
+    const { rerender } = renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
+      initialProps: { loaded: false, hasTarget: false, shouldExpand: true, onExpand },
+    });
+    expect(getPendingProjectFocus()).not.toBeNull();
+    rerender({ loaded: true, hasTarget: true, shouldExpand: false, onExpand });
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).toBeNull();
   });
@@ -89,5 +103,87 @@ describe('useSectionLocateReveal', () => {
     rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  describe('real section order: main effects run before pinned, only the owner consumes', () => {
+    const mountBoth = (main: SectionLocateRevealArgs, pinned: SectionLocateRevealArgs) => {
+      renderHook(({ mainProps, pinnedProps }: { mainProps: SectionLocateRevealArgs; pinnedProps: SectionLocateRevealArgs }) => {
+        useSectionLocateReveal(mainProps);
+        useSectionLocateReveal(pinnedProps);
+      }, { initialProps: { mainProps: main, pinnedProps: pinned } });
+    };
+
+    it('a pinned target is consumed by the pinned section, not dropped by the earlier main consume', () => {
+      consumePendingProjectFocus();
+      const mainExpand = vi.fn();
+      const pinnedExpand = vi.fn();
+      act(() => { requestProjectFocus('', { sessionId: 's1' }); });
+      mountBoth(
+        { loaded: true, hasTarget: false, shouldExpand: true, onExpand: mainExpand },
+        { loaded: true, hasTarget: true, shouldExpand: true, onExpand: pinnedExpand },
+      );
+      expect(mainExpand).not.toHaveBeenCalled();
+      expect(pinnedExpand).toHaveBeenCalledTimes(1);
+      expect(getPendingProjectFocus()).toBeNull();
+    });
+
+    it('a main target is consumed by the main section and a late pinned render never re-fires', () => {
+      consumePendingProjectFocus();
+      const mainExpand = vi.fn();
+      const pinnedExpand = vi.fn();
+      act(() => { requestProjectFocus('', { sessionId: 's1' }); });
+      mountBoth(
+        { loaded: true, hasTarget: true, shouldExpand: true, onExpand: mainExpand },
+        { loaded: true, hasTarget: false, shouldExpand: true, onExpand: pinnedExpand },
+      );
+      expect(mainExpand).toHaveBeenCalledTimes(1);
+      expect(pinnedExpand).not.toHaveBeenCalled();
+      expect(getPendingProjectFocus()).toBeNull();
+    });
+
+    it('an absent target stays pending in both sections until it arrives late in the main list', () => {
+      consumePendingProjectFocus();
+      const mainExpand = vi.fn();
+      const pinnedExpand = vi.fn();
+      act(() => { requestProjectFocus('', { sessionId: 's1' }); });
+      const { rerender } = renderHook(({ mainProps, pinnedProps }: { mainProps: SectionLocateRevealArgs; pinnedProps: SectionLocateRevealArgs }) => {
+        useSectionLocateReveal(mainProps);
+        useSectionLocateReveal(pinnedProps);
+      }, {
+        initialProps: {
+          mainProps: { loaded: false, hasTarget: false, shouldExpand: true, onExpand: mainExpand },
+          pinnedProps: { loaded: false, hasTarget: false, shouldExpand: true, onExpand: pinnedExpand },
+        },
+      });
+      expect(getPendingProjectFocus()).not.toBeNull();
+      rerender({
+        mainProps: { loaded: true, hasTarget: false, shouldExpand: true, onExpand: mainExpand },
+        pinnedProps: { loaded: true, hasTarget: false, shouldExpand: true, onExpand: pinnedExpand },
+      });
+      expect(mainExpand).not.toHaveBeenCalled();
+      expect(pinnedExpand).not.toHaveBeenCalled();
+      expect(getPendingProjectFocus()).not.toBeNull();
+      rerender({
+        mainProps: { loaded: true, hasTarget: true, shouldExpand: true, onExpand: mainExpand },
+        pinnedProps: { loaded: true, hasTarget: false, shouldExpand: true, onExpand: pinnedExpand },
+      });
+      expect(mainExpand).toHaveBeenCalledTimes(1);
+      expect(pinnedExpand).not.toHaveBeenCalled();
+      expect(getPendingProjectFocus()).toBeNull();
+    });
+
+    it('keeps a working-directory request pending while the machine scope resolves, in both sections', () => {
+      consumePendingProjectFocus();
+      const mainExpand = vi.fn();
+      const pinnedExpand = vi.fn();
+      act(() => { requestProjectFocus('/some/project'); });
+      mountBoth(
+        { loaded: true, hasTarget: false, shouldExpand: true, onExpand: mainExpand },
+        { loaded: true, hasTarget: false, shouldExpand: true, onExpand: pinnedExpand },
+      );
+      expect(mainExpand).not.toHaveBeenCalled();
+      expect(pinnedExpand).not.toHaveBeenCalled();
+      expect(getPendingProjectFocus()).not.toBeNull();
+    });
   });
 });

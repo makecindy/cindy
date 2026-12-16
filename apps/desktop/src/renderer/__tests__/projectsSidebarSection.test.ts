@@ -35,8 +35,13 @@ describe('Projects sidebar section', () => {
   });
 
   it('leaves session-only requests for the section locate hook', () => {
+    const projectFocusHookSource = readFileSync(
+      resolve(__dirname, '..', 'features', 'cc-agent', 'hooks', 'useSidebarProjectFocus.ts'),
+      'utf8',
+    );
     expect(projectsSectionSource).toContain('useSectionLocateReveal({');
-    expect(sidebarUpperSource).toContain('if (!targetDir && opensSession) return;');
+    expect(projectFocusHookSource).toContain('if (!targetDir && opensSession) return;');
+    expect(sidebarUpperSource).toContain('useSidebarProjectFocus({');
     expect(projectsSectionSource).not.toContain('locateRevealNonce');
   });
 
