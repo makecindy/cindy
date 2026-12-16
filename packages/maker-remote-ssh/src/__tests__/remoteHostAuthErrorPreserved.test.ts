@@ -148,4 +148,28 @@ describe('RemoteHost concurrent connect preserves resolveAuth error code', () =>
       expect(host.snapshot()).toMatchObject({ status: 'failed', lastError: guidance });
     },
   );
+
+  it.each(['preflight', 'ssh2'] as const)(
+    'prefers per-attempt ConnectOpts.formatAgentUnavailableError on %s agent failure',
+    async (stage) => {
+      const cause = Object.assign(
+        new Error('Failed to connect to agent'),
+        stage === 'ssh2' ? { level: 'agent' } : { code: 'SSH_AGENT_UNAVAILABLE' },
+      );
+      if (stage === 'preflight') vi.mocked(resolveAuth).mockRejectedValueOnce(cause);
+      else vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent', pinnedIdentityFiles: [] });
+      h.connectError = cause;
+      const attemptGuidance = 'localized per-attempt guidance with # xdt-maker:auth=key';
+      const host = new RemoteHost({ ...HOST_CONFIG, authMethod: 'agent' }, {
+        logger: noopLogger,
+        formatAgentUnavailableError: () => 'constructor default guidance',
+      });
+      await expect(host.connect({ formatAgentUnavailableError: () => attemptGuidance })).rejects.toMatchObject({
+        code: 'SSH_AGENT_UNAVAILABLE',
+        message: attemptGuidance,
+        cause,
+      });
+      expect(host.snapshot()).toMatchObject({ status: 'failed', lastError: attemptGuidance });
+    },
+  );
 });

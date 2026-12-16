@@ -6,6 +6,7 @@ import {
   DAEMON_PREPARE_ALREADY_READY, DAEMON_PREPARE_DISPATCHED, probeSshCodexDaemon, startSshCodexDaemonIfStopped,
 } from '../../../desktop/src/main/maker-host/codex-remote-transport.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import type { createHostSshPool } from './pool.js';
 import { captureSshActionTarget, waitForAction, type SharedAction } from './explicit-action.js';
 
@@ -102,11 +103,16 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
     }
   }
 
-  return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => {
+  return async (
+    id: string,
+    signal?: AbortSignal,
+    checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply'],
+    uiLocale?: SupportedLocale,
+  ) => {
     const admitted = pool.captureAdmission();
     checkBeforeReply?.(async () => pool.assertReplyIdentity);
     signal?.throwIfAborted();
-    const host = await pool.connectForExplicitAction(id, signal);
+    const host = await pool.connectForExplicitAction(id, signal, uiLocale);
     admitted();
     const { identity, assertTarget } = await captureSshActionTarget(pool, host);
     admitted();

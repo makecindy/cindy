@@ -2,9 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync, statSync } from 'node:fs';
 import {
   ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
-  readSshConfigDetailed, redactSshSensitiveText, type HostConfig, type ReadSshConfigOptions, type RemoteHost,
+  readSshConfigDetailed, redactSshSensitiveText, type AgentUnavailableReason, type HostConfig,
+  type ReadSshConfigOptions, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
+import { createMainI18n } from '../../../desktop/src/main/i18n.js';
+import { formatAgentUnavailableErrorWith } from '../../../desktop/src/main/remote-ssh/agentUnavailableErrorCore.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   captureHostSshReplyIdentity, createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts,
 } from './host-key-store.js';
@@ -109,8 +113,13 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     }
   }
 
+  const hostI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const formatAgentUnavailableError = (reason?: AgentUnavailableReason, locale?: SupportedLocale) =>
+    formatAgentUnavailableErrorWith(hostI18n.t, reason, locale);
+
   const pool = new ConnectionPool({
     logger, hostKeys: trust, captureDialAdmission,
+    formatAgentUnavailableError: reason => formatAgentUnavailableError(reason),
     captureReconnectTarget: config => captureConfiguredTarget(config.id,
       () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed'), config),
     async requestPassphrase(config, signal) {
@@ -128,7 +137,13 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   });
   const connecting = new Map<string, { abort: AbortController; callers: number; interactive: boolean }>();
 
-  async function connect(id: string, signal: AbortSignal, assertAdmitted: () => void, interactive: boolean) {
+  async function connect(
+    id: string,
+    signal: AbortSignal,
+    assertAdmitted: () => void,
+    interactive: boolean,
+    uiLocale?: SupportedLocale,
+  ) {
     const check = () => { assertAdmitted(); signal.throwIfAborted(); };
     check();
     const config = await readTarget(id);
@@ -161,6 +176,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       await host.connect({
         allowFirstTrust: false,
         signal,
+        ...(uiLocale ? { formatAgentUnavailableError: reason => formatAgentUnavailableError(reason, uiLocale) } : {}),
         confirmHostKey: interactive ? async (candidate, isCurrent, attemptSignal) => {
           const confirmation = await ask({
             method: 'ssh.hostKey', ...target, previous: candidate.expected, fingerprint: candidate.fingerprint,
@@ -187,7 +203,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     }
   }
 
-  async function open(id: string, interactive: boolean, requestSignal?: AbortSignal) {
+  async function open(id: string, interactive: boolean, requestSignal?: AbortSignal, uiLocale?: SupportedLocale) {
     const assertAdmitted = captureDialAdmission();
     const generation = connecting.get(id) ?? { abort: new AbortController(), callers: 0, interactive };
     if (generation.interactive !== interactive) {
@@ -197,7 +213,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     generation.callers++;
     const signal = AbortSignal.any([lifetime.signal, generation.abort.signal, ...(requestSignal ? [requestSignal] : [])]);
     try {
-      return await connect(id, signal, assertAdmitted, interactive);
+      return await connect(id, signal, assertAdmitted, interactive, uiLocale);
     } finally {
       if (--generation.callers === 0 && connecting.get(id) === generation) connecting.delete(id);
     }
@@ -223,13 +239,13 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       check();
       if (connectionFieldsChanged(config, current)) throw targetChanged();
     },
-    async connect(id: string, requestSignal?: AbortSignal) {
-      return (await open(id, true, requestSignal)).snapshot();
+    async connect(id: string, requestSignal?: AbortSignal, uiLocale?: SupportedLocale) {
+      return (await open(id, true, requestSignal, uiLocale)).snapshot();
     },
-    async connectForCatalog(id: string, signal?: AbortSignal) {
+    async connectForCatalog(id: string, signal?: AbortSignal, uiLocale?: SupportedLocale) {
       const assertAdmitted = captureDialAdmission();
       const host = await waitForAction(catalogConnections, id, signal, shared =>
-        catalogProbe.run(true, () => open(id, false, shared)));
+        catalogProbe.run(true, () => open(id, false, shared, uiLocale)));
       assertAdmitted();
       signal?.throwIfAborted();
       if (pool.get(id) !== host || host.getStatus() !== 'ready') {
@@ -237,8 +253,8 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       }
       return host;
     },
-    connectForExplicitAction: (id: string, signal?: AbortSignal) =>
-      waitForAction(explicitConnections, id, signal, shared => open(id, true, shared)),
+    connectForExplicitAction: (id: string, signal?: AbortSignal, uiLocale?: SupportedLocale) =>
+      waitForAction(explicitConnections, id, signal, shared => open(id, true, shared, uiLocale)),
     captureActionTarget: (config: HostConfig) => captureConfiguredTarget(config.id, targetChanged, config),
     capturePreferenceTarget: (id: string) => captureConfiguredTarget(id,
       () => createIpcError('PRECONDITION_FAILED', 'SSH configuration changed; reload before editing')),

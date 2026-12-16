@@ -65,6 +65,7 @@ export interface ConnectOpts {
   allowFirstTrust?: boolean;
   signal?: AbortSignal;
   confirmHostKey?: (candidate: HostKeyCandidate, isCurrent: () => boolean, signal: AbortSignal) => Promise<boolean>;
+  formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
 }
 
 function unverifiedHostError(): Error {
@@ -1303,6 +1304,7 @@ export class RemoteHost {
     this.verifiedHostKey = null;
     this.lastAuthError = null;
 
+    const formatAgentUnavailable = options?.formatAgentUnavailableError ?? this.formatAgentUnavailableError;
     let auth: ResolvedAuth;
     let assertReconnectCurrent: (() => void) | undefined;
     try {
@@ -1321,7 +1323,7 @@ export class RemoteHost {
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
-        ? agentUnavailableError(err as Error, this.formatAgentUnavailableError,
+        ? agentUnavailableError(err as Error, formatAgentUnavailable,
           (err as Error & { agentUnavailableReason?: AgentUnavailableReason }).agentUnavailableReason)
         : err;
       const msg = (authError as Error).message;
@@ -1428,7 +1430,7 @@ export class RemoteHost {
         }
         settled = true;
         agentError = !this.hostKeyError && (err as Error & { level?: string }).level === 'agent'
-          ? agentUnavailableError(err, this.formatAgentUnavailableError,
+          ? agentUnavailableError(err, formatAgentUnavailable,
             attemptConfig.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined)
           : undefined;
         this.lastAuthFailure = !this.hostKeyError && !agentError && isAuthFailure(err.message)

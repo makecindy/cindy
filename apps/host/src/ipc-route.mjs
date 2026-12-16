@@ -22,7 +22,7 @@ import {
   readHostIpcFocusRequest,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
-import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
+import { readGhostDisplayLocale, usesHostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
@@ -162,7 +162,7 @@ export function createHostIpcRoute(deps) {
     if (paging && (!callerDocument || typeof paging.clientVersion !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/.test(paging.clientVersion)
       || typeof paging.connection !== 'string'
       || !Number.isSafeInteger(paging.sequence) || paging.sequence < 1)) return reject(400, 'INVALID_PARAMS', 'Invalid model page');
-    const uiLocale = trustedNativeClient && (paging || usesGhostDisplayLocale(channel))
+    const uiLocale = trustedNativeClient && (paging || usesHostDisplayLocale(channel))
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const requestReplyChecks = [];
     const ctx = Object.freeze({

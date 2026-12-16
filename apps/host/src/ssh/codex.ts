@@ -11,6 +11,7 @@ import { createRemoteAgentFileOps } from '../../../desktop/src/main/maker-host/r
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 import { remoteCodexProvider } from '../../../desktop/src/main/maker-host/ssh-codex-models.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { createHostCodexDaemonPreparation } from './codex-daemon.js';
 import type { createHostSshPool } from './pool.js';
 import { assertSshDispatchHost } from './task-dispatch.js';
@@ -98,10 +99,10 @@ export function createHostSshCodex(pool: Pool) {
     listReadyProviders,
     prepareDaemon: createHostCodexDaemonPreparation(pool, (host, socketPath, check, signal) =>
       withSignedInDaemon(host, socketPath, check, signal, async () => {})),
-    async listProviders(id: string, signal?: AbortSignal): Promise<ProviderView[]> {
+    async listProviders(id: string, signal?: AbortSignal, uiLocale?: SupportedLocale): Promise<ProviderView[]> {
       const check = pool.captureAdmission();
       signal?.throwIfAborted();
-      const host = await pool.connectForCatalog(id, signal);
+      const host = await pool.connectForCatalog(id, signal, uiLocale);
       let disconnected = false;
       const stop = host.onStatus(status => { if (status.status !== 'ready') disconnected = true; });
       const assertCurrent = () => {
