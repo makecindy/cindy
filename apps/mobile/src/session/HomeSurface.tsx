@@ -294,6 +294,7 @@ import {
   resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
+  buildMobileHomeFilterIndex,
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
   mobileHomeSessionItems,
@@ -2988,14 +2989,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       searchQuery, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   const projectFilterUniverse = useMemo(
-    () => buildMobileHomePresentation({
+    () => buildMobileHomeFilterIndex({
       inboxMode: taskListMode === 'inbox',
       projectAliases,
       devices: deviceModels,
       selectedDeviceId,
       sessions: homeSessions,
-      statusFilter: 'all',
-      unnamedLabel: t('session.menu.unnamedTitle'),
     }),
     [deviceModels, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
@@ -4452,27 +4451,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const pluginHarnessOptions = useMemo(() => {
     void pluginEngineCacheVersion;
     const titles = new Map<string, string | undefined>();
-    const visit = (item: RemoteSessionListItem) => {
-      for (const { session } of item.automationGroup?.items ?? [item]) {
-        const key = sessionHarnessKey(session);
-        if (!isPluginHarnessKey(key) || titles.get(key)) continue;
-        const remote = session as RemoteSession;
-        const engine = resolveCachedPluginEngine(remote.deviceLinkDeviceId, remote.providerId, remote.agentDeviceId);
-        titles.set(key, engine?.name);
-      }
-    };
-    for (const project of projectFilterUniverse.projects) {
-      for (const item of project.sessions) visit(item);
+    for (const session of projectFilterUniverse.sessions) {
+      const key = sessionHarnessKey(session);
+      if (!isPluginHarnessKey(key) || titles.get(key)) continue;
+      const remote = session as RemoteSession;
+      const engine = resolveCachedPluginEngine(remote.deviceLinkDeviceId, remote.providerId, remote.agentDeviceId);
+      titles.set(key, engine?.name);
     }
-    for (const item of projectFilterUniverse.chats) visit(item);
-    for (const item of projectFilterUniverse.pinned) visit(item);
     const fallback = t('devices.list.menu.filterVendor.acp');
     return [...titles].map(([key, title]) => ({ key, title: title || fallback }))
       .sort((left, right) => left.title.localeCompare(right.title) || left.key.localeCompare(right.key));
   }, [pluginEngineCacheVersion, projectFilterUniverse, t]);
   const homeDisplayPullDownActions = useMemo(
     () => buildHomeDisplayPullDownActions({
-      dialogueCount: projectFilterUniverse.chats.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      dialogueCount: projectFilterUniverse.dialogueCount,
       projects: projectFilterUniverse.projects.map((project) => ({
         count: project.sessionCount,
         key: project.key,
@@ -4485,7 +4477,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       state: displayMenuState,
       t,
     }),
-    [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.chats, projectFilterUniverse.projects, selectedDeviceId, t],
+    [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.dialogueCount, projectFilterUniverse.projects, selectedDeviceId, t],
   );
   const handleDisplayAction = useCallback((id: string) => {
     const patch = homeDisplayActionPatch(id, displayMenuState);

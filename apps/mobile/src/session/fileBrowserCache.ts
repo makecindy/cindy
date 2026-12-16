@@ -1,3 +1,4 @@
+import { createFilePreviewQueue } from "./filePreviewQueue";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isSharedTaskPeer } from "@cindy/device-link";
 import { useEffect, useState } from "react";
@@ -91,9 +92,7 @@ export function storeCachedListing(
 }
 
 const snippetMemory = new Map<string, string | null>();
-const snippetInflight = new Map<string, Promise<string | null>>();
-let snippetActive = 0;
-const snippetQueue: Array<() => void> = [];
+const snippets = createFilePreviewQueue(DOC_SNIPPET_CONCURRENCY);
 
 function snippetKey(workdir: string, relPath: string, mtimeMs: number): string {
   return `${workdir}\u0000${relPath}\u0000${mtimeMs}`;
@@ -117,68 +116,45 @@ export function getCachedDocSnippetSync(
   return snippetMemory.get(snippetKey(workdir, relPath, mtimeMs));
 }
 
-function withSnippetSlot<T>(task: () => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const run = () => {
-      snippetActive += 1;
-      task()
-        .then(resolve, reject)
-        .finally(() => {
-          snippetActive -= 1;
-          snippetQueue.shift()?.();
-        });
-    };
-    if (snippetActive < DOC_SNIPPET_CONCURRENCY) run();
-    else snippetQueue.push(run);
-  });
-}
-
 export function loadDocSnippet(
   maker: Pick<MobileMakerTransport, "fileBrowser">,
   workdir: string,
   relPath: string,
   mtimeMs: number,
   sizeBytes: number,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const cacheWorkdir = JSON.stringify([maker.fileBrowser.cacheScope, workdir]);
   const key = snippetKey(cacheWorkdir, relPath, mtimeMs);
   const cached = snippetMemory.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
-  const pending = snippetInflight.get(key);
-  if (pending) return pending;
-
-  const task = (async (): Promise<string | null> => {
+  const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
+  const lookup = async () => {
     if (sizeBytes > DOC_SNIPPET_MAX_FILE_BYTES) {
       setBoundedLru(snippetMemory, key, null, SNIPPET_MEMORY_MAX_ENTRIES);
       return null;
     }
-    const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
     const persisted = await AsyncStorage.getItem(storageKey).catch(() => null);
-    if (persisted !== null) {
-      setBoundedLru(snippetMemory, key, persisted, SNIPPET_MEMORY_MAX_ENTRIES);
-      return persisted;
+    if (persisted === null) return undefined;
+    setBoundedLru(snippetMemory, key, persisted, SNIPPET_MEMORY_MAX_ENTRIES);
+    return persisted;
+  };
+  return snippets.load(key, signal, async () => {
+    const res = await maker.fileBrowser.readFile(workdir, relPath, { acceptGzip: true });
+    if (!res.ok) {
+      if (res.code === "BINARY_FILE" || res.code === "OVERSIZE") {
+        setBoundedLru(snippetMemory, key, null, SNIPPET_MEMORY_MAX_ENTRIES);
+      }
+      return null;
     }
-    const snippet = await withSnippetSlot(async () => {
-      const res = await maker.fileBrowser.readFile(workdir, relPath, {
-        acceptGzip: true,
-      });
-      if (!res.ok) return null;
-      const content =
-        res.data.contentEncoding === "gzip"
-          ? decodeGzipBase64Text(res.data.content)
-          : res.data.content;
-      return content.slice(0, DOC_SNIPPET_MAX_CHARS);
-    });
+    const content = res.data.contentEncoding === "gzip"
+      ? decodeGzipBase64Text(res.data.content)
+      : res.data.content;
+    const snippet = content.slice(0, DOC_SNIPPET_MAX_CHARS);
     setBoundedLru(snippetMemory, key, snippet, SNIPPET_MEMORY_MAX_ENTRIES);
-    if (snippet !== null) persistSnippet(storageKey, snippet);
+    persistSnippet(storageKey, snippet);
     return snippet;
-  })()
-    .catch(() => null)
-    .finally(() => {
-      snippetInflight.delete(key);
-    });
-  snippetInflight.set(key, task);
-  return task;
+  }, lookup);
 }
 
 export function useDocSnippet(
@@ -194,32 +170,30 @@ export function useDocSnippet(
     relPath,
     mtimeMs,
   );
-  const [snippet, setSnippet] = useState<string | null>(() =>
-    enabled ? (snippetMemory.get(key) ?? null) : null,
-  );
+  const [result, setResult] = useState(() => ({ key, snippet: enabled ? snippetMemory.get(key) ?? null : null }));
 
   useEffect(() => {
     if (!enabled || !workdir || !relPath) return undefined;
-    let cancelled = false;
+    const controller = new AbortController();
     const cached = snippetMemory.get(key);
     if (cached !== undefined) {
-      setSnippet(cached);
+      setResult({ key, snippet: cached });
       return undefined;
     }
     const timer = setTimeout(() => {
-      void loadDocSnippet(maker, workdir, relPath, mtimeMs, sizeBytes).then(
+      void loadDocSnippet(maker, workdir, relPath, mtimeMs, sizeBytes, controller.signal).then(
         (value) => {
-          if (!cancelled) setSnippet(value);
+          if (!controller.signal.aborted) setResult({ key, snippet: value });
         },
       );
     }, 200);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [enabled, key, maker, mtimeMs, relPath, sizeBytes, workdir]);
 
-  return snippet;
+  return result.key === key ? result.snippet : null;
 }
 
 export interface CachedPreviewText {
@@ -229,39 +203,41 @@ export interface CachedPreviewText {
   content?: string;
 }
 
-const previewTextMemory = new Map<string, CachedPreviewText>();
+const previewTextMemory = new Map<string, { mtimeMs: number; sizeBytes?: number; value: CachedPreviewText }>();
 
 export function getCachedPreviewText(
   scope: string,
   workdir: string,
   relPath: string,
-  _mtimeMs: number,
+  mtimeMs: number,
   deviceId: string,
+  sizeBytes?: number,
 ): CachedPreviewText | null {
   if (isSharedTaskPeer(deviceId)) return null;
   workdir = JSON.stringify([scope, workdir]);
   const key = snippetKey(workdir, relPath, 0);
   const value = previewTextMemory.get(key);
-  if (!value) return null;
+  if (!value || value.mtimeMs !== mtimeMs || value.sizeBytes !== sizeBytes) return null;
   previewTextMemory.delete(key);
   previewTextMemory.set(key, value);
-  return value;
+  return value.value;
 }
 
 export function storeCachedPreviewText(
   scope: string,
   workdir: string,
   relPath: string,
-  _mtimeMs: number,
+  mtimeMs: number,
   value: CachedPreviewText | null,
   deviceId: string,
+  sizeBytes?: number,
 ): void {
   if (isSharedTaskPeer(deviceId)) return;
   workdir = JSON.stringify([scope, workdir]);
   const key = snippetKey(workdir, relPath, 0);
   previewTextMemory.delete(key);
   if (value === null) return;
-  previewTextMemory.set(key, value);
+  previewTextMemory.set(key, { mtimeMs, sizeBytes, value });
   while (previewTextMemory.size > PREVIEW_TEXT_MAX_ENTRIES) {
     const oldest = previewTextMemory.keys().next().value;
     if (oldest === undefined) break;

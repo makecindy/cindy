@@ -210,6 +210,7 @@ import {
   liftRehydrateSuppressionOnExplicitOpen,
   updateRehydrateSuppressionOnLinkClose,
 } from '@/device-link/linkClose';
+import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
 import {
   assertMobilePrReadAllowed,
@@ -1770,7 +1771,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         const handlers = sessionLinks.handlers(deviceId);
         queueMicrotask(() => {
           if (disposed || !mobileAgentNetSession(deviceId)) return;
-          if (!isScopedPeer(deviceId)) sessionUpgrade?.noteSessionReady(deviceId);
+          if (!isScopedPeer(deviceId)) {
+            sessionUpgrade?.noteSessionReady(deviceId);
+            if (scopeCurrent() && client === clientRef.current) notifyPeerDeliveryRecovery(deviceId);
+          }
           if (
             !backgroundReleaseInFlightRef.current
             && getEffectiveAppState() === 'active'

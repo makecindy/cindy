@@ -102,6 +102,9 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/usePluginEngines')>(),
   usePluginEngines: (enabled: boolean) => enabled ? mocks.engines : [],
+  usePluginEngineIdentity: (providerId: string | undefined) => ({
+    name: mocks.engines.find(engine => providerId?.split('@')[0] === engine.providerId)?.name ?? 'Plugin engine',
+  }),
 }));
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -506,6 +509,36 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.openPluginSettings' }));
     expect(screen.getByText(path)).toBeTruthy();
   });
+
+  it.each([
+    ['local settings', true, 'settings.html', 'open-plugin-settings', true],
+    ['no settings page', true, undefined, 'open-plugin-settings', false],
+    ['remote settings', false, 'settings.html', 'open-plugin-settings', false],
+    ['missing action', true, 'settings.html', undefined, false],
+  ] as const)('displays the localized plugin message and validates the settings action for %s',
+    (_name, canOpenPluginSettings, settingsHtml, action, showSettings) => {
+      mocks.settingsHtml = settingsHtml;
+      const url = 'https://example.invalid/connection';
+      function Location() {
+        const { pathname, search } = useLocation();
+        return <span>{pathname + search}</span>;
+      }
+      render(<MemoryRouter>
+        <ErrorMessageCard reason="acp-action-required" message="Default guidance"
+          providerId={boundProvider} canOpenPluginSettings={canOpenPluginSettings}
+          actionRequired={{ action, userMessages: { en: `Review ${url}` } }} onRetry={vi.fn()} />
+        <Location />
+      </MemoryRouter>);
+      expect(screen.getByText(`Example Worker: Review ${url}`)).toBeTruthy();
+      expect(screen.queryByRole('link', { name: url })).toBeNull();
+      expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
+      const button = screen.queryByRole('button', { name: 'chat.errorBanner.openNamedPluginSettings' });
+      expect(Boolean(button)).toBe(showSettings);
+      if (button) {
+        fireEvent.click(button);
+        expect(screen.getByText('/plugins?ghost=org%3Aexample&section=settings&device=local')).toBeTruthy();
+      }
+    });
 
   it('localizes a recorded plugin login error without adding a generic retry', () => {
     render(<MemoryRouter><ErrorMessageCard message="Plugin diagnostic" reason="acp-auth-required"

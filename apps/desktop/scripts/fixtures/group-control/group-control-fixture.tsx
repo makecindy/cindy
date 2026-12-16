@@ -49,6 +49,7 @@ interface GroupData {
   bodyAnswer?: boolean;
   remoteLimits?: boolean;
   modelFailures?: boolean;
+  effortFailure?: boolean;
   name: string;
   members: Array<{ botId: string; name: string }>;
   messages: number;
@@ -553,6 +554,16 @@ void mountPage({
       subscription('dismissDeviceStatus')(closeDeviceStatusModal);
     }
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.effortFailure) {
+      Object.assign(group, {
+        serverBacked: true,
+        messages: [message({ id: 'ask', sequence: 1, isSelf: true, title: 'Design review', content: '@Nova', createdAt: T0 })],
+        executionFailures: [{ executionId: 'attempt', epoch: 1, sourceMessageId: 'ask', botId: 'b', botName: 'Nova',
+          code: 'RUNTIME_ERROR', planId: null, updatedAt: T0 + MINUTE,
+          localDiagnostic: { stage: 'dispatch', errorCode: 'BOT_EFFORT_UNSUPPORTED', recordedAt: T0 + MINUTE,
+            summary: 'The selected reasoning effort is not supported by this model.' } }],
+      });
+    }
     if (data.modelFailures) {
       Object.assign(group, {
         serverBacked: true,

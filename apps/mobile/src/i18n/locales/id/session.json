@@ -591,6 +591,7 @@
     "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
     "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
     "worktreeShortLabel": "worktree",
+    "branchAndWorkspace": "Branch dan ruang kerja",
     "worktreeSourceBranch": "Branch sumber",
     "selectWorktreeBranchA11y": "Pilih branch sumber worktree. Saat ini: {{branch}}",
     "worktreeBranchesLoading": "Memuat branch…",
