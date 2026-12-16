@@ -12207,6 +12207,7 @@
       "cancellingAction": "正在取消清理…",
       "finalizingAction": "即將完成，請稍候…",
       "cancelHint": "可隨時取消；取消後會保留原資料庫並繼續啟動 Cindy。",
+      "recoveryHint": "正在復原資料庫，目前無法取消。",
       "cancellingHint": "正在停止清理，原資料庫不會被修改。",
       "finalizingHint": "正在安全替換資料庫，請勿關閉 Cindy。"
     },
@@ -14309,6 +14310,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} 未能在等待期限內開始處理，這次請求已結束。\n請這位夥伴的所屬成員檢查電腦上的 Cindy 是否正常執行、網路是否連線。"
         },
+        "effortRecovery": {
+          "buddy": "{{name}} 的模型不支援所選的推理強度。\n在夥伴設定中重新選擇模型或推理強度，再 @ 這位夥伴。",
+          "group": "{{name}} 的模型不支援所選的推理強度。\n在「本群執行設定」中重新選擇模型或推理強度，再 @ 這位夥伴。"
+        },
         "modelUnavailableRecovery": {
           "assistant": "請發起請求的成員在群組設定中確認自己的執行電腦，在該電腦的「新建任務」中選擇可用模型或智慧路由，再到新話題重試。",
           "buddy": "請在夥伴設定中選擇已連線的可用模型後重新傳送。",
@@ -14826,6 +14831,13 @@
             "runtimeSectionTitle": "本群執行設定",
             "guestSectionTitle": "群成員提問與權限",
             "scopeCaption": "修改後會在本群下一則回覆生效，僅套用於目前這台電腦。",
+            "scopeCaptionRemote": "修改後會在本群下一則回覆生效，僅作用於 {{device}}。",
+            "scopeCaptionRemoteUnknown": "修改後會在本群下一則回覆生效，僅作用於夥伴所在電腦。",
+            "remoteOfflineNotice": "{{device}} 目前離線，暫無法修改本群執行與細粒度權限設定。",
+            "remoteControlOffNotice": "{{device}} 未開啟遠端控制，暫無法修改本群執行與細粒度權限設定。",
+            "remoteUnsupportedNotice": "將 {{device}} 上的 Cindy 更新至最新版本後，可在此修改完整的本群執行與權限設定。",
+            "remoteLoadFailedNotice": "暫時無法連線 {{device}} 取得本群執行設定。",
+            "remoteRetry": "重試",
             "statusPaused": "群成員已暫停",
             "statusReadOnly": "僅可查閱關聯專案",
             "statusAuto": "最高自動核准",
@@ -17694,6 +17706,7 @@
       "label": "分支",
       "loading": "載入分支中…",
       "loadFailed": "分支列表載入失敗，點此重試",
+      "empty": "暫無可選分支，點此重新整理",
       "currentTooltip": "當前分支",
       "sourceTooltip": "worktree 來源分支",
       "searchPlaceholder": "搜尋分支",
@@ -18863,6 +18876,7 @@
       "viewBalance": "檢視餘額",
       "pluginEngineSignIn": "前往登入",
       "pluginLoginRequired": "{{pluginName}} 需要登入。請在插件設定中完成登入後再試一次。",
+      "openNamedPluginSettings": "開啟 {{pluginName}} 設定",
       "openPluginSettings": "開啟插件設定",
       "viewBalanceTitle": "開啟「用量和計費」檢視餘額並儲值",
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",
@@ -24372,8 +24386,7 @@
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "分支無法使用",
       "companionModel": "夥伴自帶模型",
-      "leadMemberUpdates": "Lead 後續會收到成員異動，也能查看完整名單",
-      "viewProgress": "查看進度",
+      "viewTeam": "查看團隊",
       "retryFailed": "重試建立失敗的成員",
       "taskComputer": "任務所在電腦",
       "append": {
@@ -27787,7 +27800,7 @@
       "billingRecovery": "餘額不足，測試連線成功後恢復",
       "quotaResetOn": "配額用完，{{time}} 重設",
       "quotaResetTime": "配額用完，{{time}} 重設",
-      "weightHint": "按比例分配時，比例數值越大分到的任務越多，1\u2060–\u20601000。",
+      "weightHint": "按比例分配時，比例數值越大分到的任務越多，1⁠–⁠1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
@@ -27938,6 +27951,7 @@
       "defaultHint": "夥伴預設都用它，新建的和從別台電腦接過來的夥伴也用它。",
       "ownTitle": "單獨設定的夥伴",
       "ownTitleWithRest_other": "單獨設定的夥伴 · 其餘 {{count}} 位用預設",
+      "chooseDefaultFirst": "請先選擇預設模型。",
       "addOwn": "為一位夥伴單獨設定",
       "allFollow": "現在所有夥伴都用預設模型。",
       "otherComputers": "其他電腦上的夥伴",

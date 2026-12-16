@@ -337,14 +337,16 @@ it('a provider with several accounts shows one mixed balance, its members and th
 it('opens on the current selection source and maker sub-tab, and lets the user switch freely',async()=>{
   const entry=(modelId:string)=>({...test.entries[0],modelId,displayName:modelId,
     capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:modelId}}});
-  test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','unknown-model'].map(entry);
+  test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','minimax-m4','MiniMax-M3.1-Flash','unknown-model'].map(entry);
   const unified={scope:JSON.stringify(['user','device']),agents:['codex'] as const,loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true)};
   await mount(undefined,{activeModelId:'google/gemini-a',selectedProviderId:'account',unified},{keepInitialFilter:true});
   expect(test.view.filter).toBe('account');
-  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google']);
-  expect(test.view.subTabs.tabs.map((tab:any)=>tab.symbol ?? tab.providerMark?.logoKind)).toEqual(['all','anthropic','openai','google']);
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google','minimax']);
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.symbol ?? tab.providerMark?.logoKind)).toEqual(['all','anthropic','openai','google','minimax']);
   expect(test.view.subTabs.active).toBe('google');
   expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['google/gemini-a','google/gemini-b']);
+  await act(async()=>test.view.subTabs.onSelect('minimax'));
+  expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['minimax-m4','MiniMax-M3.1-Flash']);
   await act(async()=>test.view.onFilter('all'));
   expect(test.view.filter).toBe('all');
   expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);

@@ -5,6 +5,8 @@ import {
   isTransientRemoteError,
   withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { normalizeMobileAgentCapabilities, type MobileAgentCapabilities } from '@/session/agentCapabilities';
 import {
   buildAgentCapabilitiesCacheKey,
@@ -46,6 +48,10 @@ export async function loadMobileAgentCapabilities(options: {
   const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agentKind) : null;
   const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
   if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+  const owner = getMobileAuthOwner();
+  const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration;
 
   try {
     let attemptGeneration = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
@@ -77,6 +83,7 @@ export async function loadMobileAgentCapabilities(options: {
     if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
     const result = normalizeMobileAgentCapabilities(raw);
     if (!result) throw new Error('Capabilities unavailable');
+    if (!isScopeCurrent()) throw new Error('Capabilities read superseded');
     if (deviceId) commitAgentCapabilities(deviceId, agentKind, attemptGeneration, result, raw);
     return result;
   } catch (error) {
@@ -85,6 +92,7 @@ export async function loadMobileAgentCapabilities(options: {
       && cacheKey
       && isRetryableAgentCapabilitiesError(error)
       && (!isCurrent || isCurrent())
+      && isScopeCurrent()
     ) {
       const retained = getCachedAgentCapabilities(cacheKey);
       if (retained) return retained;

@@ -546,6 +546,32 @@ describe('remote Agent catalogs with provider shares', () => {
     expect(latestB.find((c) => c.deviceId === 'share:share-1')?.name).toBe('来自 Magi 的分享 · 暂时离线');
   });
 
+  it('reconciles roster updates in place without flashing empty devices and seeds cached roster on reopen', async () => {
+    const props = { enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] as string[] };
+    await render(props);
+    expect(latest.map((catalog) => catalog.deviceId)).toEqual(['studio', 'share:share-1']);
+
+    let resolveRoster!: (value: unknown) => void;
+    link.readDeviceList.mockImplementationOnce(() => new Promise((resolve) => { resolveRoster = resolve; }));
+    link.connectionEpoch = 2;
+    await act(async () => { root.render(<Probe {...props} />); });
+    expect(latest.map((catalog) => catalog.deviceId)).toEqual(['studio', 'share:share-1']);
+
+    await act(async () => {
+      resolveRoster({ devices: [device('controlled', 'Home Mac'), device('studio', 'Studio Mac')] });
+      await Promise.resolve();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    expect(latest.map((catalog) => catalog.deviceId)).toEqual(['studio', 'share:share-1']);
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    link.readDeviceList.mockImplementationOnce(() => new Promise(() => undefined));
+    await act(async () => { root.render(<Probe {...props} />); });
+    expect(latest.map((catalog) => catalog.deviceId)).toContain('studio');
+    expect(latest.find((catalog) => catalog.deviceId === 'studio')?.providers.map((p) => p.id)).toEqual(['studio-provider']);
+  });
+
   it('skips unresponsive peers so healthy peers behind them load immediately and fetches once recovered', async () => {
     resetDeviceResponsivenessTracking();
     const deadPeers = ['dead-1', 'dead-2', 'dead-3', 'dead-4'];

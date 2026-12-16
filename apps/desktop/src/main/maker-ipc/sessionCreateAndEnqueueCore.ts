@@ -11,6 +11,11 @@ import { isBelowReserveUnavailable } from '../../shared/modelGroups.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
+
+const log = createLogger('maker-ipc:session-create-and-enqueue');
 
 export interface SessionCreateAndEnqueueExistingRow {
   id: string;
@@ -442,6 +447,10 @@ async function resolveWorktreePlan(
     detected = await ports.detectWorktreeCwd!(worktree.workingDir);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const code = isIpcError(error) ? error.code : workdirDiagnosticErrorCode(error);
+    if (code !== 'ENOENT' && !(error instanceof Error && error.name === 'AbortError')) {
+      log.warn('session create worktree probe failed %j', { code });
+    }
     throwIpcError(
       'PRECONDITION_FAILED',
       `[WORKTREE_UNAVAILABLE] ${message || 'Worktree directory probe failed'}`,
@@ -963,7 +972,9 @@ export async function runSessionCreateAndEnqueue(
           modelGroupPrebound ? { skipBind: true } : undefined,
         );
         modelRouteApplied = true;
-      } catch {
+      } catch (error) {
+        const code = modelGroupSettlementFailureCode(error);
+        if (code) log.warn('session create model group settlement failed %j', { apply: code });
         modelRouteApplied = false;
       }
       ports.assertOwnerCurrent();
@@ -1053,6 +1064,11 @@ function throwRetryableSessionStateError(error: unknown, detail: string): never 
     throw error;
   }
   throwIpcError('INTERNAL', `REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: ${detail}`);
+}
+
+function modelGroupSettlementFailureCode(error: unknown): string | undefined {
+  if (error instanceof Error && error.name === 'AbortError') return;
+  return isIpcError(error) ? error.code : extractSafeTransportErrorCode(error);
 }
 
 export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
@@ -1219,8 +1235,12 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
     async applyModelGroupBinding(sessionId, route, resolved, options) {
       const decisionId = asNonEmptyString(resolved.decisionId);
       const tasks: Promise<unknown>[] = [];
+      let commitFailure: string | undefined;
+      let bindFailure: string | undefined;
       if (decisionId) {
-        tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch(() => undefined));
+        tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch((error: unknown) => {
+          commitFailure = modelGroupSettlementFailureCode(error);
+        }));
       }
       const routeObj = asRecord(resolved.route);
       if (!options?.skipBind && resolved.outcome === 'routed' && routeObj) {
@@ -1246,10 +1266,18 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
                   : {}),
               },
             ])
-            .catch(() => undefined),
+            .catch((error: unknown) => {
+              bindFailure = modelGroupSettlementFailureCode(error);
+            }),
         );
       }
       await Promise.all(tasks);
+      if (commitFailure || bindFailure) {
+        log.warn('session create model group settlement failed %j', {
+          ...(commitFailure ? { commit: commitFailure } : {}),
+          ...(bindFailure ? { bind: bindFailure } : {}),
+        });
+      }
     },
     async checkProviderAuth(agentKind) {
       if (agentKind === 'acp') return { authenticated: true };

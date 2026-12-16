@@ -641,6 +641,13 @@ it('keeps Linux whole-desktop coordinates normalized and releases input before r
     ]);
     c.child.stdout.emit('data', Buffer.from('ok\n'));
     await flush();
+    host.input([{ kind: 'text', text: 'bad\ud83dtext' }]);
+    await flush();
+    const loneLine = String(c.child.stdin.write.mock.calls.at(-1)![0]);
+    expect(loneLine).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    expect(JSON.parse(loneLine)).toEqual([{ kind: 'text', text: 'bad\ufffdtext' }]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
     const released = host.release();
     expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
     await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');

@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildMobileScheduleInput, createMobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
+import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import {
   AutomationModelPickerSheet,
   automationDraftModelLabel,
@@ -84,6 +85,7 @@ describe('AutomationModelPickerSheet', () => {
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    resetAgentCapabilitiesCache();
     h.picker = null;
     h.resolveHostModelGroup.mockReset();
     host = document.createElement('div');

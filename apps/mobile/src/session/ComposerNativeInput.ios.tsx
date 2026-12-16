@@ -1,5 +1,5 @@
 import { requireNativeView, requireOptionalNativeModule } from "expo";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useTheme } from '@/theme';
@@ -11,6 +11,7 @@ import type {
 } from "./ComposerRichInput";
 import {
   composerDocumentProjectedText,
+  emptyComposerDocument,
   parseStoredComposerDocument,
   type ComposerDocument,
   type ComposerNode,
@@ -30,6 +31,11 @@ type NativeHandle = {
   focus(): Promise<void>;
   blur(): Promise<void>;
   setDocument(document: Payload, offset: number, focus: boolean): Promise<void>;
+  detachDraftForSend(text: string, expectedRevision: number): Promise<number | null>;
+  detachDraftAfterEdits(text: string, expectedRevision: number): Promise<{
+    document: unknown;
+    revision: number;
+  } | null>;
   insertNodes(
     nodes: Payload["nodes"],
     revision: number,
@@ -72,9 +78,12 @@ type Props = ViewProps & {
 const nativeComposerModule = requireOptionalNativeModule<{
   available?: boolean;
   keyboardRecovery?: boolean;
+  detachDraftForSend?: boolean;
+  detachDraftAfterEdits?: boolean;
   caretPosition?: boolean;
 }>("CindyComposer");
 export const nativeComposerAvailable = !!nativeComposerModule;
+export const nativeComposerEarlyEditsAvailable = nativeComposerModule?.detachDraftAfterEdits === true;
 const nativeKeyboardRecoveryAvailable =
   nativeComposerModule?.keyboardRecovery === true;
 const NativeInput = nativeComposerAvailable
@@ -94,6 +103,8 @@ export const ComposerNativeInput = forwardRef<
   const rememberedSelection = useRef<{ draft: string; start: number; end: number } | null>(null);
   const mounted = useRef(true);
   const pendingImages = useRef(new Set<string>());
+  const onChangeDocumentRef = useRef(props.onChangeDocument);
+  onChangeDocumentRef.current = props.onChangeDocument;
   const onBlurRef = useRef(props.onBlur);
   onBlurRef.current = props.onBlur;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
@@ -124,6 +135,41 @@ export const ComposerNativeInput = forwardRef<
     };
   }, []);
   useImperativeHandle(ref, () => ({
+    ...(nativeComposerEarlyEditsAvailable ? {
+      captureDraftDetachForSend(expected: ComposerDocument) {
+        const editor = native.current;
+        const expectedRevision = revision.current;
+        const text = composerDocumentProjectedText(expected);
+        return async () => {
+          const detached = await editor?.detachDraftAfterEdits(text, expectedRevision);
+          if (!detached) return false;
+          if (mounted.current && revision.current < detached.revision) {
+            const document = parseStoredComposerDocument(detached.document);
+            if (!document) return false;
+            rememberedSelection.current = null;
+            revision.current = detached.revision;
+            current.current = document;
+            onChangeDocumentRef.current(document);
+          }
+          return true;
+        };
+      },
+    } : {}),
+    ...(nativeComposerModule?.detachDraftForSend === true ? {
+      async detachDraftForSend(expected: ComposerDocument) {
+        const acknowledged = await native.current?.detachDraftForSend(
+          composerDocumentProjectedText(expected), revision.current,
+        );
+        if (typeof acknowledged !== 'number') return false;
+        if (mounted.current && revision.current < acknowledged) {
+          const empty = emptyComposerDocument();
+          revision.current = acknowledged;
+          current.current = empty;
+          onChangeDocumentRef.current(empty);
+        }
+        return true;
+      },
+    } : {}),
     getSelection(draft) {
       const remembered = rememberedSelection.current;
       if (remembered?.draft === draft)
@@ -152,8 +198,8 @@ export const ComposerNativeInput = forwardRef<
       rememberedSelection.current = null;
       void native.current?.setDocument(
         payload(document),
-        nativeComposerNodes(document).reduce(
-          (n, x) => n + (x.node.type === "text" ? x.node.text.length : 1),
+        document.nodes.reduce(
+          (n, node) => n + (node.type === "text" ? node.text.length : 1),
           0,
         ),
         true,
@@ -184,11 +230,16 @@ export const ComposerNativeInput = forwardRef<
       );
     },
   }), []);
-  if (!NativeInput) return null;
   const remembered = rememberedSelection.current;
-  const documentPayload = payload(props.document);
-  if (remembered && remembered.draft === composerDocumentProjectedText(props.document))
-    documentPayload.caret = composerOffsetToNative(props.document, remembered.end);
+  const caret = remembered && remembered.draft === composerDocumentProjectedText(props.document)
+    ? composerOffsetToNative(props.document, remembered.end) : undefined;
+  const ack = revision.current;
+  const documentPayload = useMemo<Payload>(() => ({
+    ack,
+    nodes: nativeComposerNodes(props.document),
+    ...(caret === undefined ? {} : { caret }),
+  }), [ack, caret, props.document]);
+  if (!NativeInput) return null;
   return (
     <Animated.View
       onTouchCancel={keyboardRecovery.onTouchCancel}
@@ -215,7 +266,7 @@ export const ComposerNativeInput = forwardRef<
         placeholderColor={props.theme.placeholder}
         onDocumentChange={({ nativeEvent }) => {
           const document = parseStoredComposerDocument(nativeEvent.document);
-          if (!document || nativeEvent.revision < revision.current) return;
+          if (!document || nativeEvent.revision <= revision.current) return;
           rememberedSelection.current = null;
           revision.current = nativeEvent.revision;
           current.current = document;
