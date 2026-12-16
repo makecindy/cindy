@@ -15,7 +15,7 @@ import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertTaskActionCurrent } from './taskActionAuthorization.js';
-import { isIpcError } from '../../shared/ipc-errors.js';
+import { forkRequestIpcError } from './forkRequestErrorCore.js';
 
 import { MAKER_INVOKE } from './channels.js';
 
@@ -116,22 +116,7 @@ export function registerMakerForkIpc(): void {
         try {
           return await forkTaskAtMessage(request.sourceSessionId, request.messageClientId, request);
         } catch (error) {
-          if (isIpcError(error)) throw error;
-          const code = (error as { code?: string }).code;
-          const message = error instanceof Error ? error.message : '';
-          const remote = remoteAgentErrorCode(message);
-          if (remote) throwIpcError('PRECONDITION_FAILED', `[${remote}] The native history is unavailable`);
-          if (code === 'SOURCE_NOT_FOUND' || code === 'MESSAGE_NOT_FOUND') throwIpcError('NOT_FOUND', 'The fork source is unavailable');
-          if (code === 'NOT_USER_MESSAGE') throwIpcError('INVALID_PARAMS', 'Choose a user message or reply');
-          if (code === 'UNSUPPORTED_HISTORY') throwIpcError('FORK_UNSUPPORTED_HISTORY', 'This history cannot be forked');
-          if (code === 'CODEX_FORK_STATE_UNAVAILABLE') {
-            throwIpcError(code, message || 'The native history is unavailable');
-          }
-          if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
-            throwIpcError(code, 'The native history is unavailable');
-          }
-          log.warn('fork request failed before a confirmed result', { code });
-          throwIpcError('PRECONDITION_FAILED', 'Could not prepare this fork request');
+          throw forkRequestIpcError(error, code => log.warn('fork request failed', { code }));
         }
       }
       const sid = requireString(sourceSessionId, 'sourceSessionId');

@@ -407,6 +407,11 @@ describe('Sidebar navigation rows and More', () => {
     expect(sessions.style.clipPath).toBe('inset(56px 0 0)');
     expect(scroller.style.scrollPaddingTop).toBe('32px');
 
+    const setPropertySpy = vi.spyOn(scroller.style, 'setProperty');
+    fireEvent.scroll(scroller);
+    expect(setPropertySpy).not.toHaveBeenCalled();
+    setPropertySpy.mockRestore();
+
     unmount();
     expect(scroller.style.scrollPaddingTop).toBe('4px');
     expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('');

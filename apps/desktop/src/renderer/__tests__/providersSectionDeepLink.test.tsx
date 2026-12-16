@@ -164,8 +164,11 @@ vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
 import { updateCustomProvider } from '@/lib/customProviders';
 
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import '@/components/settings/ModelGroupsSection';
+import '@/components/settings/OtherModelSettings';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { __testing as localProviderGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
+import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 
@@ -233,6 +236,7 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
 }
 
 beforeEach(() => {
+  dataOwnerTesting.reset();
   taskState.rows = [];
   taskState.useAttribution = false;
   routingState.useReal = false;
@@ -2037,10 +2041,6 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
-    await Promise.all([
-      import('../components/settings/ModelGroupsSection'),
-      import('../components/settings/OtherModelSettings'),
-    ]);
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');

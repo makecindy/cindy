@@ -109,6 +109,7 @@ interface GhostPluginDetailViewProps {
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -153,6 +154,7 @@ export function GhostPluginDetailView({
   panelStatus,
   enabledOverride,
   onBack,
+  onShowDetails,
   onReviewChanged,
   backLabel,
   relatedCatalog,
@@ -291,6 +293,7 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
+      onShowDetails={onShowDetails}
       pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
@@ -356,6 +359,7 @@ export function GhostPluginDetailView({
     >
         <PluginDetailHeader
           renderDetails={renderDetails}
+          onReviews={openReviews}
           id={detail.id}
           name={detail.name}
           description={summary}
@@ -714,7 +718,7 @@ export function GhostPluginDetailView({
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
           {!remote ? <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} /> : null}
-          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={enabled} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}

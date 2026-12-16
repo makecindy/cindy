@@ -23,6 +23,7 @@ export interface SubscriptionPoolScheduling {
   urgency: number | null;
   fiveHourTight: boolean;
   headroom?: number | null;
+  minWindowLeft?: number | null;
 }
 
 export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolScheduling | null {
@@ -36,8 +37,11 @@ export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolS
     || (value.accounts > 0 && value.full)) return null;
   const headroom = typeof value.headroom === 'number' && Number.isFinite(value.headroom)
     ? Math.min(100, Math.max(0, value.headroom)) : null;
+  const minWindowLeft = typeof value.minWindowLeft === 'number' && Number.isFinite(value.minWindowLeft)
+    ? Math.min(100, Math.max(0, value.minWindowLeft)) : undefined;
   return { version: 1, accounts: value.accounts, running: value.running, totalRunning: value.totalRunning,
-    full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom };
+    full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom,
+    ...(minWindowLeft !== undefined ? { minWindowLeft } : {}) };
 }
 export const CODEX_POOL_RESET_PREFIX = 'openai-account:';
 export function codexResetScope(accountId: string): string {

@@ -105,20 +105,14 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
       (previous.request.target.pluginId === value.request.target.pluginId ||
         previous.request.target.pluginId === null && operation.receipt?.pluginId === value.request.target.pluginId) &&
       previous.request.target.version === entry.summary.version;
-    if (terminal(operation)) {
-      clearPendingCommit(entry.owner, previous.operationId);
-      if (operation.status === 'succeeded' && samePackage) {
-        value.request = previous.request;
-        value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
-        accept(operation, previous.operationId);
-        return;
-      }
-    } else {
-      if (!samePackage) throwIpcError('INTERNAL', 'Previous submission result is not confirmed');
-      value.request = previous.request;
-      value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
-      accept(operation, previous.operationId);
+    if (!samePackage) {
+      if (terminal(operation)) clearPendingCommit(entry.owner, previous.operationId);
+      throwIpcError('INTERNAL', 'Previous submission belongs to another package');
     }
+    value.request = previous.request;
+    value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
+    accept(operation, previous.operationId);
+    if (terminal(operation)) return;
   }
   if (!value.operation) {
     const response = await writer.prepare(value.request, entry.idempotencyKey);
@@ -158,13 +152,16 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   }
   assertCurrent();
   const operationId = value.operation!.operationId;
-  const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
-  values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
-    installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
-  writePendingCommits(entry.owner, values);
   value.stage = 'processing';
-  if (!scope || previous?.operationId !== operationId || value.operation?.status === 'awaiting_upload') await writer.commit(operationId);
-  else await assertWrite();
+  if (previous) {
+    await assertWrite();
+  } else {
+    const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
+    values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
+      installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
+    writePendingCommits(entry.owner, values);
+    await writer.commit(operationId);
+  }
   for (let attempt = 0; attempt < 8; attempt++) {
     assertCurrent();
     accept(await api.operation(operationId), operationId);

@@ -95,6 +95,48 @@ function childProcess() {
   };
 }
 describe('native input lifecycle', () => {
+  it('keeps focus notices separate from input acknowledgements and maps input to the new display', async () => {
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const displays = vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
+      { id: 1, bounds: { x: 0, y: 0, width: 3008, height: 1692 } },
+      { id: 4, bounds: { x: 3008, y: 277, width: 1736, height: 1133 } },
+    ] as ReturnType<typeof screen.getAllDisplays>);
+    const native = childProcess();
+    const notify = vi.fn();
+    const ack = (line: string) => native.child.stdout.emit('data', Buffer.from(line));
+    const host = new DesktopInputHost(vi.fn(), {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        void Promise.resolve().then(() => ack('ready\n'));
+        return native.typed;
+      },
+    }, undefined, notify);
+    try {
+      await host.start('1');
+      const switching = host.switchInput('4');
+      await flush();
+      ack('focus 7 4\nok\n');
+      expect(notify).toHaveBeenCalledWith('4', 7);
+      expect(await switching).toBe(true);
+      const delivered = host.input([{ kind: 'move', x: 0, y: 0 }], 8);
+      await flush();
+      expect(JSON.parse(native.child.stdin.write.mock.calls.at(-1)![0])).toEqual([
+        { kind: 'move', x: 3008, y: 277, windowSequence: 8 },
+      ]);
+      ack('ok\n');
+      await delivered;
+      const moved = host.moveWindowHere('4');
+      await flush();
+      ack('unmoved\n');
+      expect(await moved).toBe(false);
+    } finally {
+      host.stop();
+      native.exit();
+      displays.mockRestore();
+      await flush();
+    }
+  });
   it.each([
     ['win32', 'error input_desktop 5\n', 'DESKTOP_INPUT_UNAVAILABLE'],
     ['darwin', 'permission\n', 'DESKTOP_ACCESSIBILITY_REQUIRED'],
@@ -597,6 +639,13 @@ it('keeps Linux whole-desktop coordinates normalized and releases input before r
       { kind: 'key', code: 'KeyA', down: true },
       { kind: 'key', code: 'KeyA', down: false },
     ]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    host.input([{ kind: 'text', text: 'bad\ud83dtext' }]);
+    await flush();
+    const loneLine = String(c.child.stdin.write.mock.calls.at(-1)![0]);
+    expect(loneLine).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    expect(JSON.parse(loneLine)).toEqual([{ kind: 'text', text: 'bad\ufffdtext' }]);
     c.child.stdout.emit('data', Buffer.from('ok\n'));
     await flush();
     const released = host.release();

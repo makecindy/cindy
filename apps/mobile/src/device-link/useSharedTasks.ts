@@ -13,7 +13,8 @@ import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkSharedTaskState } from './deviceLinkStateStore';
+import { useDeviceLinkActions } from './useDeviceLinkActions';
 import { useSharedTaskApi } from './useSharedTaskApi';
 import { filterVisibleSharedTasks, leaveHiddenSharedTask } from './sharedTaskVisibility';
 import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
@@ -21,7 +22,8 @@ import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
 export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { accountGeneration, isAuthenticated } = useAuth();
   const api = useSharedTaskApi();
-  const { openLink, closeLink, invoke, status: primaryStatus, sharedTaskAvailable, sharedTaskConnection, getPresenceAvailability } = useDeviceLink();
+  const { openLink, closeLink, invoke, getPresenceAvailability } = useDeviceLinkActions();
+  const { status: primaryStatus, sharedTaskAvailable, sharedTaskConnection } = useDeviceLinkSharedTaskState();
   const status = sharedTaskConnection?.status ?? primaryStatus;
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
   useEffect(() => {

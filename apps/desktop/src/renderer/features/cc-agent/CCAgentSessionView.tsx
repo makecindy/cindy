@@ -1,4 +1,9 @@
+import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
+import { SessionHistorySearch } from './SessionHistorySearch';
+import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
+import { WinterSnow } from '@/components/xmas/WinterDecor';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -34,8 +39,8 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 import {
   Profiler,
   useCallback,
-  useId,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -55,7 +60,7 @@ import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
-import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   findPluginEngine,
@@ -99,6 +104,7 @@ import {
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -144,6 +150,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
+import { TaskComposerPet } from '@/cindy-brain/ComposerPetSlot';
 import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas, usePluginComposerSnapshotSubscribers } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
@@ -195,11 +202,15 @@ import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/fe
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
+import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { requestNewWorkerWhenPanelVisible } from './lib/newWorkerShortcut';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
+import { getRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
 import { TakeoverMask } from '@/components/new-chat/TakeoverMask';
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
@@ -365,7 +376,8 @@ import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPrefer
 import * as sessionService from '@/lib/sessionService';
 import { emitRefresh } from '@/lib/sessionsBus';
 import type { Session } from '@/lib/ccAgent.types';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
+import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
 import {
   buildCreateOptsForCurrentSession,
@@ -380,6 +392,7 @@ import {
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { LiveCompanionAvatar, type LiveCompanionAvatarCompanion } from '@/features/bots/animated-avatar/LiveCompanionAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
 import { BotOpeningPending } from '@/features/bots/BotOpeningPending';
@@ -391,22 +404,18 @@ import {
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
-import {
-  hasChatTaskFocusTarget,
-  requestChatTaskFocus,
-  subscribeChatTaskFocus,
-} from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
-import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
   formatWorktreeCreationProgress,
   useWorktreeCreation,
   worktreeCreationStore,
 } from '@/lib/worktreeCreationStore';
+import { resolveCreationStatusFooterMode } from './lib/creationStatusFooter';
 import {
   composerWorkingDirPath,
   formatWorktreeChipText,
@@ -500,8 +509,9 @@ import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { startNewTaskTeam } from './startNewTaskTeam';
+import { canShowOrcaLeadComposerTeam, OrcaLeadComposerTeam } from './OrcaLeadComposerTeam';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun, type OrcaTeamFirstRequest } from './OrcaTeamEnableDialog';
-import { OrcaTeamProgressViewContext } from './OrcaTeamEnableChatCard';
+import { OrcaTeamCardActionsContext } from './OrcaTeamEnableChatCard';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { createOrcaEnableRequest } from './orcaMemberCreation';
@@ -974,6 +984,7 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
+        viewVisible={props.viewVisible !== false}
         renderPage={jump ? undefined : (session) => <PluginSessionContent
           key={JSON.stringify([session.deviceLinkDeviceId, session.id])}
           session={session} ownsRoute={props.routeOwner ?? !props.sessionIdProp}
@@ -983,6 +994,51 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       </CindyMakeSessionGate>
     </SessionRouteOriginGate>
   );
+}
+
+function useSubagentRunsPresent(
+  sessionId: string | undefined,
+  remoteDeviceId: string | undefined,
+  awaitingCreation: boolean,
+  ownsWindowRoute: boolean,
+  visible: boolean,
+) {
+  const waiting = useIsSecondaryWindowWaitingForAssignment();
+  const viewVisible = visible && !waiting;
+  const poll = useRemoteSubagentPoll(waiting ? undefined : remoteDeviceId, sessionId);
+  const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
+  const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;
+
+  useEffect(() => {
+    if (awaitingCreation || !ownsWindowRoute || !viewVisible || !sessionId) return;
+    const requestOwner = getDataOwnerGeneration();
+    return startSubagentTabDiscovery({
+      sessionId,
+      deviceId: remoteDeviceId ?? null,
+      listLocal: () => window.electronAPI.localDb.subagentRuns.list({ sessionId }),
+      remotePoll: poll.current,
+      listRemote: async (deviceId, scheduling) =>
+        (await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:subagent-runs:list', [
+          { sessionId },
+        ], scheduling)) as SubagentRunsListResponse,
+      subscribeLocalChanges: (onChanged) =>
+        window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
+          if (!isCurrentSubagentRunsChange(payload, ownerStamp, sessionId)) return;
+          onChanged();
+        }),
+      subscribeRemoteChanges: (onChanged) =>
+        window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
+          if (push.deviceId !== remoteDeviceId || push.channel !== 'local-db:subagent-runs:changed') return;
+          if ((push.payload as { sessionId?: unknown } | null)?.sessionId !== sessionId) return;
+          if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+          onChanged();
+        }),
+      registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
+      isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
+      onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
+    });
+  }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
+  return subagentRunsPresent;
 }
 
 function CCAgentSessionContent({
@@ -1024,6 +1080,7 @@ function CCAgentSessionContent({
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
@@ -1116,16 +1173,6 @@ function CCAgentSessionContent({
     const reveal = parseOrcaWorkersRevealState(location.state);
     return reveal?.leadSessionId && reveal.leadSessionId !== sessionId ? null : reveal;
   }, [location.state, sessionId]);
-  const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
-    clientId: string;
-    requestId: number;
-  } | null>(null);
-  const requestFocusMessage = useCallback((clientId: string) => {
-    setFocusedMessageTarget((current) => ({
-      clientId,
-      requestId: (current?.requestId ?? 0) + 1,
-    }));
-  }, []);
   const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
@@ -1137,11 +1184,11 @@ function CCAgentSessionContent({
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
-    setFocusedMessageTarget(null);
   }, [sessionId]);
   const isCompactRail = compact ?? location.pathname.startsWith('/cc-agent/files/');
   const isOrcaMode = orcaMode ?? location.pathname.startsWith('/cc-agent/orca/');
-  const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));
+  const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);
+  const ownsRoute = paneFocused && isPrimarySessionView;
   const forkKeyboardAnchor = useForkAtMessage({ sessionId });
   const ownsHardwareTaskActions =
     paneFocused &&
@@ -1167,7 +1214,7 @@ function CCAgentSessionContent({
     return registerForegroundSession(sessionId, element);
   }, [containerRef, sessionId, viewVisible]);
   const localSessionFromList = useCCSessionById(sessionId);
-  const { refreshSessions, patchLocal: patchLocalSession } = useCCSessionActions();
+  const { patchLocal: patchLocalSession } = useCCSessionActions();
 
   const [serverSession, setServerSession] = useState<Session | null>(null);
   const [, bumpSessionPatchVersion] = useState(0);
@@ -1196,7 +1243,7 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
-  const readOnly = readOnlyProp || !!session?.taskMove || !!session && isArchivedOrcaWorkerSession(session);
+  const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || !!session && isArchivedOrcaWorkerSession(session);
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -1217,19 +1264,34 @@ function CCAgentSessionContent({
     search.set('settingsPage', 'voice');
     navigate(`${location.pathname}?${search.toString()}`);
   }, [botChatIdentity, location.pathname, location.search, navigate]);
-  const hasBotAvatar = Boolean(botChatIdentity);
   const botAvatarId = botChatIdentity?.id;
   const botAvatarName = botChatIdentity?.name;
   const botAvatarValue = botChatIdentity?.avatar;
   const botAvatarColor = botChatIdentity?.avatarColor;
   const botAvatarDeviceId = botChatIdentity?.deviceId;
+  const botCompanionIdentity = useMemo<LiveCompanionAvatarCompanion | null>(
+    () => (botAvatarId
+      ? {
+          id: botAvatarId,
+          deviceId: botAvatarDeviceId,
+          name: botAvatarName ?? '',
+          avatar: botAvatarValue,
+          avatarColor: botAvatarColor,
+        }
+      : null),
+    [botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
+  );
   const botAssistantAvatar = useMemo(
-    () => (botChatIdentity ? <BotAvatar bot={botChatIdentity} size="sm" /> : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- BotAvatar only reads avatar identity fields
-    [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
+    () => (botCompanionIdentity ? <BotAvatar bot={botCompanionIdentity} size="sm" /> : null),
+    [botCompanionIdentity],
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
+  const creationStatusFooterMode = resolveCreationStatusFooterMode({
+    showCreationStatusFooter,
+    localCreationPreviewKind: localCreationPreview?.kind,
+    worktreeCreation,
+  });
   const officialWorktree = useWorktreeForSession(sessionId);
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
@@ -1271,6 +1333,18 @@ function CCAgentSessionContent({
     wasRemoteSessionRef.current = false;
   }
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const botLiveAssistantAvatar = useMemo(
+    () => (botCompanionIdentity ? (
+      <LiveCompanionAvatar
+        companion={botCompanionIdentity}
+        sessionId={sessionId}
+        remoteDeviceId={remoteDeviceId}
+        visible={viewVisible}
+        size="sm"
+      />
+    ) : null),
+    [botCompanionIdentity, sessionId, remoteDeviceId, viewVisible],
+  );
   const localTaskComposer = !!confirmedSessionId && session?.id === confirmedSessionId &&
     !remoteDeviceId && !session.remoteHostId && !session.deviceLinkDeviceId;
   const showTrailingPluginStatusbar = localTaskComposer && hasTrailingPluginStatusbar;
@@ -1280,7 +1354,10 @@ function CCAgentSessionContent({
     (voiceCall.deviceId ?? null) === (voiceTargetDeviceId ?? null);
   const voiceModeOpen = voiceCall.open && voiceCallMatchesSession;
   const activeVoiceCallId = voiceCallMatchesSession ? voiceCall.callId : null;
-  const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
+  const sessionBinding = useSessionBinding(
+    remoteDeviceId ? undefined : sessionId,
+    hideRuntimeControls && currentServerSession?.source === 'bot' ? currentServerSession.imAttached : undefined,
+  );
   const rightSidebarDeviceLinkDeviceId =
     remoteDeviceId ?? session?.deviceLinkDeviceId ?? (session ? null : undefined);
   const composerBotMentions = useTaskBotMentions(
@@ -1291,42 +1368,14 @@ function CCAgentSessionContent({
   const sideChatBlockedKey = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId)
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
   const subagentRunStatuses = useSubagentRunStatusIndex({
-    sessionId,
+    sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
-    enabled: rightSidebarDeviceLinkDeviceId !== undefined,
+    enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
   });
 
-  const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
-  const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;
-
-  useEffect(() => {
-    if (awaitingCreation || !ownsWindowRoute || !viewVisible || !sessionId) return;
-    const requestOwner = getDataOwnerGeneration();
-    return startSubagentTabDiscovery({
-      sessionId,
-      deviceId: remoteDeviceId ?? null,
-      listLocal: () => window.electronAPI.localDb.subagentRuns.list({ sessionId }),
-      listRemote: async (deviceId) =>
-        (await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:subagent-runs:list', [
-          { sessionId },
-        ])) as SubagentRunsListResponse,
-      subscribeLocalChanges: (onChanged) =>
-        window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
-          if (!isCurrentSubagentRunsChange(payload, ownerStamp, sessionId)) return;
-          onChanged();
-        }),
-      subscribeRemoteChanges: (onChanged) =>
-        window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
-          if (push.deviceId !== remoteDeviceId || push.channel !== 'local-db:subagent-runs:changed') return;
-          if ((push.payload as { sessionId?: unknown } | null)?.sessionId !== sessionId) return;
-          if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-          onChanged();
-        }),
-      registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
-      isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
-      onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
-    });
-  }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
+  const subagentRunsPresent = useSubagentRunsPresent(
+    sessionId, remoteDeviceId, awaitingCreation, ownsWindowRoute, viewVisible,
+  );
 
   useEffect(() => {
     if (!viewVisible || !remoteDeviceId || !sessionId || !remoteProjectsStore.getCreationPreview(sessionId)) return;
@@ -1358,7 +1407,7 @@ function CCAgentSessionContent({
   const remoteModelMemoryScopeKey = remoteDeviceId && sessionId ? `session:${sessionId}` : null;
 
   useEffect(() => {
-    if (!remoteDeviceId || !remoteModelMemoryScopeKey) return;
+    if (!remoteDeviceId || !remoteModelMemoryScopeKey || isSharedTaskPeer(remoteDeviceId)) return;
     const deviceId = remoteDeviceId;
     const scopeKey = remoteModelMemoryScopeKey;
     const agent = dbToMakerAgentKind(session?.agentKind);
@@ -1369,14 +1418,21 @@ function CCAgentSessionContent({
       if (!cancelled) replaceScope(scopeKey, snapshot);
     };
 
-    window.electronAPI.deviceLink
-      .invoke(deviceId, 'maker:get-new-maker-defaults', [agent])
-      .then((value) => {
-        const defaults = value as { providerModelMemory?: RemoteModelMemorySnapshot } | null;
-        applySnapshot(defaults?.providerModelMemory);
-      })
-      .catch(() => {
-      });
+    const cachedDefaults = getRemoteDraftDefaults(deviceId, agent);
+    if (cachedDefaults?.providerModelMemory !== undefined) {
+      applySnapshot(cachedDefaults.providerModelMemory);
+    }
+
+    if (!awaitingCreation) {
+      window.electronAPI.deviceLink
+        .invoke(deviceId, 'maker:get-new-maker-defaults', [agent])
+        .then((value) => {
+          const defaults = value as { providerModelMemory?: RemoteModelMemorySnapshot } | null;
+          applySnapshot(defaults?.providerModelMemory);
+        })
+        .catch(() => {
+        });
+    }
 
     const off = window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
       if (push.deviceId !== deviceId || push.channel !== 'maker:new-maker-draft:changed') return;
@@ -1393,7 +1449,7 @@ function CCAgentSessionContent({
       off();
       clearScope(scopeKey);
     };
-  }, [remoteDeviceId, remoteModelMemoryScopeKey, session?.agentKind]);
+  }, [remoteDeviceId, remoteModelMemoryScopeKey, session?.agentKind, awaitingCreation]);
 
   const remoteModelMemoryOverride = useMemo<ModelMemoryAccessors | undefined>(() => {
     if (!remoteDeviceId || !remoteModelMemoryScopeKey) return undefined;
@@ -1478,8 +1534,14 @@ function CCAgentSessionContent({
     }
   }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
-  const { confirm: confirmRebalance } = useConfirmDialog();
+  const { confirm: confirmSessionAction } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
+
+  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
+  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
+  const isBotSearch = Boolean(botChatIdentity);
+  const { focusedMessageTarget, requestFocusMessage, readingLocation, resumeTimeline, jumpToSearchHit } =
+    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
 
   useEffect(() => {
     if (!sessionId || !searchJump) return;
@@ -1493,48 +1555,7 @@ function CCAgentSessionContent({
       }
       return;
     }
-    let cancelled = false;
-    const currentState = makerChatStore.getSnapshot(sessionId);
-    if (canFocusWithoutJumpLoad(currentState, searchJump.messageClientId)) {
-      requestFocusMessage(searchJump.messageClientId);
-      clearSearchJumpState();
-      return;
-    }
-    const targetStillInWindow = (): boolean =>
-      makerChatStore
-        .getSnapshot(sessionId)
-        .messages.some((message) => message.clientId === searchJump.messageClientId);
-    const finishWithFallback = (): void => {
-      if (targetStillInWindow()) {
-        requestFocusMessage(searchJump.messageClientId);
-      } else {
-        toast.error(t('ccAgent.search.jumpFailed'));
-      }
-      clearSearchJumpState();
-    };
-    const loadAround =
-      searchJump.messageIdKind === 'clientId'
-        ? makerChatStore.loadAroundMessageClientId
-        : makerChatStore.loadAroundMessage;
-    void loadAround(sessionId, searchJump.messageId, { radius: 60 })
-      .then((message) => {
-        if (cancelled) return;
-        if (message) {
-          requestFocusMessage(message.clientId);
-          clearSearchJumpState();
-          return;
-        }
-        finishWithFallback();
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          log.warn('Failed to load search hit context:', err);
-          finishWithFallback();
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+    return jumpToSearchHit(searchJump, clearSearchJumpState);
   }, [
     clearSearchJumpState,
     isOrcaLeadSessionView,
@@ -1542,48 +1563,12 @@ function CCAgentSessionContent({
     isCompactRail,
     location.key,
     ownsWindowRoute,
-    requestFocusMessage,
+    jumpToSearchHit,
     searchJump,
     session,
     sessionId,
-    t,
     workerRouteChecked,
   ]);
-
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId) => {
-      if (cancelled || focusSessionId !== sessionId) return;
-      if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-        requestFocusMessage(clientId);
-        return;
-      }
-      void makerChatStore
-        .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
-        .then((message) => {
-          if (cancelled) return;
-          if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-            requestFocusMessage(message?.clientId ?? clientId);
-            return;
-          }
-          toast.error(t('ccAgent.search.jumpFailed'));
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-            requestFocusMessage(clientId);
-            return;
-          }
-          log.warn('Failed to load chat task focus context:', err);
-          toast.error(t('ccAgent.search.jumpFailed'));
-        });
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [requestFocusMessage, sessionId, t]);
 
   useEffect(() => {
     if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail) return;
@@ -1854,8 +1839,9 @@ function CCAgentSessionContent({
   }, [sessionId]);
 
   const handleTitleUpdate = useCallback(() => {
-    refreshSessions();
-  }, [refreshSessions]);
+    if (remoteDeviceId) return;
+    sessionsStore.refreshInBackground('active', 'session-title-update');
+  }, [remoteDeviceId]);
 
   const {
     agentSwitchIntent: storedAgentSwitchIntent,
@@ -1877,10 +1863,12 @@ function CCAgentSessionContent({
     reconnectHandoff,
     toolLoop,
     outputLimit,
+    actionRequired,
     insertSystemCard,
     updateSystemCardData,
     error,
     usageLimitRecovery,
+    errorSourceProviderId,
     usageLimitWait,
     networkRecoveryWait,
     cancelUsageLimitWait,
@@ -2226,9 +2214,9 @@ function CCAgentSessionContent({
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
-      && !remoteSessionUnavailable && !awaitingCreation ? pluginEngineDeviceId : undefined,
-    viewVisible ? (pluginEngineTask ? true : 'once') : false,
-    viewVisible,
+      && !remoteSessionUnavailable ? pluginEngineDeviceId : undefined,
+    !awaitingCreation && viewVisible ? 'once' : false,
+    !awaitingCreation && viewVisible,
   );
   const refreshPluginEngineCatalogue = pluginEngineDeviceId ? remotePluginCatalogue.refresh : undefined;
   const pluginEngines = remotePluginCatalogue.engines ?? localPluginEngines;
@@ -2303,10 +2291,10 @@ function CCAgentSessionContent({
   const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer ||
     (!!selfDeviceId && pendingAgentDeviceId === selfDeviceId && !!remoteDeviceId));
   const agentPluginCatalogue = useRemotePluginEngines(
-    pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable && !awaitingCreation
+    pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable
       ? activePluginEngineCatalogueKey : undefined,
-    pluginEngineTask && viewVisible,
-    viewVisible,
+    !awaitingCreation && pluginEngineTask && viewVisible ? 'once' : false,
+    !awaitingCreation && viewVisible,
   );
   const refreshAgentPluginCatalogue = activePluginEngineCatalogueHost ? agentPluginCatalogue.read : agentPluginCatalogue.refresh;
   const agentDevicePluginEngines = pluginEngineAgentDeviceId
@@ -2541,6 +2529,13 @@ function CCAgentSessionContent({
   );
   const { providers: deviceProviders } = useDeviceProviders(catalogDeviceId);
   const providers = catalogDeviceId ? deviceProviders : localProviders;
+  const errorPluginEngines = pluginEngineAgentDeviceId ? agentDevicePluginEngines : pluginEngines;
+  const errorProviderDirectory = useMemo(
+    () => errorPluginEngines?.length
+      ? [...providers, ...errorPluginEngines.map(engine => ({ id: engine.providerId, name: engine.name }))]
+      : providers,
+    [errorPluginEngines, providers],
+  );
   const { availableVendors: localRuntimeVendors } = useAvailableAgents();
   const savedRuntimeRoute = session?.runtimeEffective;
   const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
@@ -2555,7 +2550,12 @@ function CCAgentSessionContent({
       getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
       chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
   const allowGatewaySilentSwitch = !!silentSwitchTarget;
-  const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
+  const needTaskAccountProviderCatalog =
+    !!taskAccountDeviceId &&
+    !(pluginEngineTask && !agentSwitchIntent && !pluginEngineHostProviderIdFromProviderId(usageChipProviderId));
+  const taskAccountCatalog = useDeviceProviders(
+    needTaskAccountProviderCatalog ? taskAccountDeviceId : undefined,
+  );
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
         session?.remoteHostId, providers.find(provider => provider.id === usageChipProviderId),
@@ -2605,7 +2605,7 @@ function CCAgentSessionContent({
     },
     [navigate, rightSidebarDeviceLinkDeviceId, session?.deviceLinkDeviceName, sessionId, t],
   );
-  const liveErrorSourceProviderId = useLiveErrorSourceProvider(
+  const legacyLiveErrorSourceProviderId = useLiveErrorSourceProvider(
     error,
     sessionId,
     session?.providerId ?? null,
@@ -2711,6 +2711,12 @@ function CCAgentSessionContent({
     () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
     [pendingQueue],
   );
+  const mergeableRunLengths = useMemo(() => {
+    if (readOnly || remoteDeviceId || queueAbortPending || queueInteractionLocks.length) return new Map<string, number>();
+    const locked = new Set([...queueEditLocks, ...steeringQueueClientIds]);
+    if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
+    return manualQueueMergeRunLengths(pendingQueue, locked);
+  }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
     pendingPlanReview: Boolean(pendingPlanReview),
     isRunning: agentStatus.isRunning,
@@ -2755,6 +2761,14 @@ function CCAgentSessionContent({
     () => findErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
   );
+  const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
+    && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
+  const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
+    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
+  const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
+  const liveUsageLimitRecovery = !usageLimitRecovery?.resetAtMs && boundAcpResetAt !== undefined
+    ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
   const dismissedErrorTailMsg = useMemo(
     () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
@@ -2933,7 +2947,7 @@ function CCAgentSessionContent({
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
-    const switchToOffer = async (): Promise<boolean> => {
+    const switchToOffer = async (current: () => boolean): Promise<boolean> => {
       if (!modelGroupsTaskDeviceId) {
         const result = await window.electronAPI.modelGroups.applySwitchOffer({
           sessionId,
@@ -2944,6 +2958,7 @@ function CCAgentSessionContent({
           log.warn('model group switch offer apply unavailable; using the picker path', err);
           return null;
         });
+        if (!current()) return false;
         if (result !== null) return result === 'switched';
       }
       if (!await isModelGroupSwitchOfferCurrent(
@@ -2952,7 +2967,7 @@ function CCAgentSessionContent({
         modelGroupsTaskDeviceId,
         providerGroupExhausted,
         isSafetyRefusalOffer,
-      )) return false;
+      ) || !current()) return false;
       let applied: boolean;
       if (offer.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
@@ -2962,7 +2977,7 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
           ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
-        });
+        }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) return false;
@@ -2971,30 +2986,56 @@ function CCAgentSessionContent({
           providerId: offer.providerId,
           modelId: offer.model,
           ...(offer.effort ? { effort: offer.effort as Effort } : {}),
+          ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
           ...(!session?.remoteHostId ? { agentDeviceId: offer.agentDeviceId ?? null } : {}),
         });
       }
-      if (applied) {
-        if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-        else await bindModelGroupSession(sessionId, offer.selection, offer);
-      }
-      return applied;
+      if (!applied || !current()) return false;
+      const bound = modelGroupsTaskDeviceId
+        ? await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer)
+        : await bindModelGroupSession(sessionId, offer.selection, offer);
+      return bound && current();
     };
     const targetLabel = modelGroupSwitchOfferModelLabel(offer, modelGroupSwitchLocationName, t);
     return {
       label: t('modelGroups.switchOffer.action', { model: targetLabel }),
       onSwitch: async () => {
-        updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-        const applied = await switchToOffer();
-        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
-        return applied;
+        if (hasPendingAgentSwitchOperation(sessionId) || hasPendingAgentSendDispatch(sessionId)) return false;
+        const version = sessionNavigationVersionRef.current;
+        const owner = getDataOwnerGeneration();
+        const current = () => version === sessionNavigationVersionRef.current && isDataOwnerGenerationCurrent(owner)
+          && (getStickySessionDeviceId(sessionId) ?? null) === modelGroupsTaskDeviceId;
+        if (!current()) return false;
+        const finish = beginAgentSwitchOperation(sessionId);
+        try {
+          updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
+          const applied = await switchToOffer(current);
+          if (!current()) return false;
+          if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
+          return applied;
+        } finally {
+          finish();
+        }
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
-  const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
+  const claudeSessionOwnerRecovery = useClaudeSessionOwnerRecovery({
+    session,
+    refused: !readOnly && !hideRuntimeControls && !remoteWritesBlocked && !isStreaming && !agentStatus.isRunning
+      && (error
+        ? isClaudeSessionOwnerRefusedError(error, errorReason)
+        : !!errorTailMsg && isClaudeSessionOwnerRefusedError(errorTailText, errorTailMsg.errorReason)),
+    messages,
+    copySupported: canNavigateSession && !botChatIdentity && !isSharedTaskPeer(remoteDeviceId)
+      && realSessionCaps?.fork?.supported !== false,
+    taskDeviceId: remoteDeviceId ?? null,
+    locationName: modelGroupSwitchLocationName,
+    pick: sessionModelPickRef,
+  });
+  const modelGroupsInTask = !hideRuntimeControls && !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
-    modelGroupsInTask ? modelGroupsTaskDeviceId : null, modelGroupsInTask && viewVisible,
+    modelGroupsInTask ? modelGroupsTaskDeviceId : null, modelGroupsInTask && viewVisible && !awaitingCreation,
   );
   const modelGroupsConfig = modelGroupsTaskDeviceId ? deviceTaskModelGroups.config : localTaskModelGroups.config;
   const sessionManagedBinding = session?.modelGroupBinding ?? null;
@@ -3053,18 +3094,27 @@ function CCAgentSessionContent({
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
   );
-  const detachTaskModelGroup = useCallback(() => {
-    if (!sessionId || hasPendingAgentSwitchOperation(sessionId)) return false;
+  const detachTaskModelGroup = useCallback(async () => {
+    if (!sessionId || hasPendingAgentSwitchOperation(sessionId) || hasPendingAgentSendDispatch(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
-    if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
-    clearStagedSafetyRefusalModelSwitch();
-    const req = modelGroupsTaskDeviceId
-      ? unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
-      : unbindModelGroupSession(sessionId);
-    void req.then((unbound) => {
-      if (unbound) toast.success(t('modelGroups.picker.detached'));
-    }).finally(finishSwitch);
-    return true;
+    const version = sessionNavigationVersionRef.current;
+    const owner = getDataOwnerGeneration();
+    try {
+      const unbound = modelGroupsTaskDeviceId
+        ? await unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
+        : await unbindModelGroupSession(sessionId);
+      if (sessionNavigationVersionRef.current !== version || !isDataOwnerGenerationCurrent(owner)) return false;
+      if (!unbound) {
+        toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+        return false;
+      }
+      if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
+      clearStagedSafetyRefusalModelSwitch();
+      toast.success(t('modelGroups.picker.detached'));
+      return true;
+    } finally {
+      finishSwitch();
+    }
   }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, clearStagedSafetyRefusalModelSwitch, t]);
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
@@ -3075,6 +3125,8 @@ function CCAgentSessionContent({
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
       const navigationVersion = sessionNavigationVersionRef.current;
+      const owner = getDataOwnerGeneration();
+      const current = () => sessionNavigationVersionRef.current === navigationVersion && isDataOwnerGenerationCurrent(owner);
       const sshHostId = session?.remoteHostId || undefined;
       const fallbackName = (modelGroupsConfig ? findModelGroupRoute(modelGroupsConfig, selection)?.name : undefined) || '';
       const resolveOptions = { existingSession: true as const, throwOnError: true as const, ...(sshHostId ? { sshHostId } : {}) };
@@ -3084,12 +3136,12 @@ function CCAgentSessionContent({
           ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, resolveOptions)
           : await resolveModelGroup(selection, context, undefined, resolveOptions);
       } catch (err) {
-        if (sessionNavigationVersionRef.current === navigationVersion) {
+        if (current()) {
           toast.warning(modelGroupSwitchFailedText(err, fallbackName, t, 'resolve'));
         }
         return false;
       }
-      if (sessionNavigationVersionRef.current !== navigationVersion) return false;
+      if (!current()) return false;
       if (!result || result.outcome !== 'routed') {
         toast.warning(modelGroupSwitchUnavailableText(result, fallbackName, t, uiLocale, modelGroupSwitchLocationName));
         return false;
@@ -3100,6 +3152,7 @@ function CCAgentSessionContent({
         const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
+        if (!current()) return false;
         if (!stage.staged) {
           toast.warning(stage.error !== undefined
             ? modelGroupSwitchFailedText(stage.error, result.groupName || fallbackName, t, 'stage')
@@ -3140,13 +3193,19 @@ function CCAgentSessionContent({
           ...(!sshHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
         });
       }
-      if (!applied) return false;
-      setDetachedBindingKey(null);
+      if (!applied || !current()) return false;
       const bindOptions = context?.taskEffort && context.effort
         ? { taskEffort: true as const, taskEffortLevel: context.effort }
         : { taskEffort: false as const };
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
-      else await bindModelGroupSession(sessionId, selection, result, bindOptions);
+      const bound = modelGroupsTaskDeviceId
+        ? await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions)
+        : await bindModelGroupSession(sessionId, selection, result, bindOptions);
+      if (!current()) return false;
+      if (!bound) {
+        toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+        return false;
+      }
+      setDetachedBindingKey(null);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
@@ -3294,8 +3353,8 @@ function CCAgentSessionContent({
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
   useEffect(() => {
-    if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();
-  }, [sessionId, session, interruptedFromSession]);
+    if (sessionId && session && !interruptedFromSession && !hideRuntimeControls) refreshPendingAlerts();
+  }, [sessionId, session, interruptedFromSession, hideRuntimeControls]);
   const prevSyntheticPendingRef = useRef<{ sessionId: string | undefined; pending: boolean }>({
     sessionId: undefined,
     pending: false,
@@ -3474,7 +3533,7 @@ function CCAgentSessionContent({
   const [collabWorker, setCollabWorker] = useState<CollabWorkerKind>('codex');
   const [enableBusy, setEnableBusy] = useState(false);
   const [requestEnableOrcaMember] = useState(createOrcaEnableRequest);
-  const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'single'>(false);
   const collabEnabled = isOrcaLeadSessionView;
   const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;
   const leadAgentKind = normalizeOrcaDisplayAgentKind(session?.agentKind);
@@ -3679,6 +3738,10 @@ function CCAgentSessionContent({
   const collabProjectionLeadId = collabEnabled ? collabSessionId : undefined;
   useWorkerProjectionOwner(collabProjectionLeadId);
   const collabWorkerProjection = useWorkerProjection(collabProjectionLeadId);
+  const showLeadTeamEntry = canShowOrcaLeadComposerTeam(session, rightSidebarDeviceLinkDeviceId,
+    (isPrimarySessionView || (isOrcaMode && showRsbToggle)) && viewVisible
+      && !readOnly && !remoteSessionUnavailable && !awaitingCreation
+      && session?.id === collabSessionId);
   useEffect(() => {
     if (!collabProjectionLeadId) return;
     const activeWorker = collabWorkerProjection.workers[0];
@@ -3745,7 +3808,7 @@ function CCAgentSessionContent({
     form: CreateWorkerForm, createdLeadId: string, remoteProject = false, orcaDeviceId?: string,
   ) => {
     if (botChatIdentity) {
-      void sessionsStore.forceRefresh('active');
+      sessionsStore.refreshInBackground('active', 'orca-companion-enabled');
       if (!isCompactRail) {
         void revealOrcaWorkersWithRetry({
           reveal: () => revealOrcaWorkersTab(createdLeadId),
@@ -3771,7 +3834,7 @@ function CCAgentSessionContent({
       return;
     }
     if (remoteProject) setCreateWorkerOpen(false);
-    void sessionsStore.forceRefresh('active');
+    sessionsStore.refreshInBackground('active', 'orca-enabled');
     if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
   }, [botChatIdentity, collabSessionId, companionLaunchContext, isCompactRail, navigate]);
 
@@ -3783,10 +3846,10 @@ function CCAgentSessionContent({
     }
   }, [canNavigateSession, collabSessionId, paneFocused, teamEnableRun, teamProgressViewId, viewVisible]);
 
-  const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
-    allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
-    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
-  );
+  const collabEnableEligible = allowCollabToggle && !enableBusy && !collabEnabled && !readOnly
+    && session?.status === 'active' && session.id === collabSessionId;
+  const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
+    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode;
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -3797,7 +3860,7 @@ function CCAgentSessionContent({
     requestEnableOrcaMember({ ...request, companion: companionEnable }), [companionEnable, requestEnableOrcaMember]);
   const onTeamFirstCreated = (result: { leadSessionId: string }, form: CreateWorkerForm) => {
     if (mountedTeamLead.current !== collabSessionId) {
-      void sessionsStore.forceRefresh('active');
+      sessionsStore.refreshInBackground('active', 'orca-team-first-created-unmounted');
       return;
     }
     setCollabWorker(normalizeDbAgentKind(form.agent) === 'cc' ? 'cc' : 'codex');
@@ -3918,9 +3981,11 @@ function CCAgentSessionContent({
       modelId: string,
       effort?: string,
       expectedRevision?: number,
-      options?: { taskChoice?: true },
+      options?: { taskChoice?: true; alreadyLocked?: boolean },
     ): Promise<boolean> => {
       if (!sessionId || !session?.providerId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
+      if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
+      const finish = options?.alreadyLocked ? undefined : beginAgentSwitchOperation(sessionId);
       try {
         const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
         const result = await api.setModel(
@@ -3942,6 +4007,8 @@ function CCAgentSessionContent({
         log.warn('plugin engine set-model failed', err);
         toast.error(t('newChat.pluginEngines.modelChangeFailed'));
         return false;
+      } finally {
+        finish?.();
       }
     },
     [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
@@ -4042,9 +4109,9 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision);
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { alreadyLocked: true });
       }
-      await switchTo();
+      if ((await switchTo()).sameEngineSuperseded) return false;
       noteSafetyRefusalModelSwitched(selection.modelId);
       if (makerChatStore.getSnapshot(sessionId).agentStatus.isRunning) {
         toast.success(t('newChat.chatInput.agentSwitch.deferred', {
@@ -4446,6 +4513,14 @@ function CCAgentSessionContent({
           slashDispatch.message,
         );
         const updated = await updateQueueItemContent(clientId, {
+          confirmAttachmentEdit: async associations => (await confirmSessionAction({
+            title: t('newChat.pendingQueue.confirmAttachmentEdit'),
+            description: associations.length
+              ? [t('newChat.pendingQueue.checkAttachmentGroups'), ...associations].join('\n\n')
+              : t('newChat.pendingQueue.attachToWholeEdit'),
+            confirmText: t('common.save'),
+            textClassName: 'whitespace-pre-wrap break-words',
+          })) && isCurrentQueueComposerEdit(edit),
           content: contentForSave,
           files,
           ...(hasComposerVoiceDictation(edit.draftKey) ? { voiceDictation: true } : {}),
@@ -4486,6 +4561,8 @@ function CCAgentSessionContent({
       }
     },
     [
+      confirmSessionAction,
+      t,
       activeQueueComposerEdit,
       attachmentState,
       cancelQueueComposerEdit,
@@ -5167,20 +5244,10 @@ function CCAgentSessionContent({
         return submission;
       }
 
-      if (sessionId && session?.status === 'archived') {
-        if (deferredSkill) {
-          await sessionService.setStatus(sessionId, 'active', remoteDeviceId
-            ? { kind: 'device-link', deviceId: remoteDeviceId } : { kind: 'local' });
-          emitRefresh();
-        }
-        setServerSession((prev) => (prev ? { ...prev, status: 'active' } : prev));
-        patchLocalSession(sessionId, { status: 'active' });
-        if (!deferredSkill) sessionService
-          .setStatus(sessionId, 'active')
-          .then(() => emitRefresh())
-          .catch((err) => {
-            log.error('[auto-unarchive on send]', err);
-          });
+      if (deferredSkill && sessionId && session?.status === 'archived') {
+        await sessionService.setStatus(sessionId, 'active', remoteDeviceId
+          ? { kind: 'device-link', deviceId: remoteDeviceId } : { kind: 'local' });
+        emitRefresh();
       }
 
       if (deferredSkill) {
@@ -5210,7 +5277,7 @@ function CCAgentSessionContent({
         recordRebalance = await offerSessionRebalance({
           sessionId,
           ...(remoteDeviceId ? { hostDeviceId: remoteDeviceId } : {}),
-          confirm: confirmRebalance,
+          confirm: confirmSessionAction,
           t,
         });
       }
@@ -5249,25 +5316,10 @@ function CCAgentSessionContent({
           ? { firstMessageIdentity: opts.firstMessageIdentity }
           : {}),
       };
-      if (deliveryMode === 'steer') {
-        const followStartGeneration = readSendFollowCancelGeneration(sessionId);
-        if (sessionId) requestFollowLatest(sessionId, followStartGeneration);
-        const accepted = await steerMessage(
-          message,
-          model,
-          effort,
-          permissionMode,
-          session.workingDir,
-          files,
-          mentions,
-          sendOptions,
-        );
-        if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
-        return accepted;
-      }
       const followStartGeneration = readSendFollowCancelGeneration(sessionId);
       if (sessionId) requestFollowLatest(sessionId, followStartGeneration);
-      const accepted = await sendMessage(
+      const dispatch = deliveryMode === 'steer' ? steerMessage : sendMessage;
+      const accepted = await dispatch(
         message,
         model,
         effort,
@@ -5277,6 +5329,10 @@ function CCAgentSessionContent({
         mentions,
         sendOptions,
       );
+      if (accepted && sessionId && session.status === 'archived') {
+        emitRefresh();
+        void refreshServerSession();
+      }
       if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
       return accepted;
     },
@@ -5292,7 +5348,7 @@ function CCAgentSessionContent({
       canNavigateSession,
       navigationMode,
       onSessionNavigate,
-      patchLocalSession,
+      refreshServerSession,
       sendMessage,
       steerMessage,
       requestFollowLatest,
@@ -5305,7 +5361,7 @@ function CCAgentSessionContent({
       displayAgentKind,
       agentSwitchIntent,
       pluginEngineSwitchIntent,
-      confirmRebalance,
+      confirmSessionAction,
       remoteDeviceId,
       catalogDeviceId,
       controlledModelRoute.catalogHostDeviceId,
@@ -5893,7 +5949,7 @@ function CCAgentSessionContent({
           });
           if (remoteCollab.ok) {
             deferredUiAssignment = remoteCollab.deferredUiAssignment;
-            void sessionsStore.forceRefresh('active');
+            sessionsStore.refreshInBackground('active', 'pending-first-message-collab');
             void revealOrcaWorkersTab(sessionId).catch((revealErr) => {
               log.warn('revealOrcaWorkersTab after pending collab failed', revealErr);
             });
@@ -6083,7 +6139,7 @@ function CCAgentSessionContent({
           });
           if (remoteCollab.ok) {
             deferredUiAssignment = remoteCollab.deferredUiAssignment;
-            void sessionsStore.forceRefresh('active');
+            sessionsStore.refreshInBackground('active', 'pending-goal-collab');
             void revealOrcaWorkersTab(sessionId).catch((revealErr) => {
               log.warn('revealOrcaWorkersTab after pending goal collab failed', revealErr);
             });
@@ -6123,7 +6179,7 @@ function CCAgentSessionContent({
   const learnCardsRestoredRef = useRef<string | null>(null);
   const learnRestoreKey = sessionId ? `${sessionId}:${remoteDeviceId ?? ''}` : null;
   useEffect(() => {
-    if (!sessionId || !historyLoaded || !learnRestoreKey) return;
+    if (!sessionId || !historyLoaded || !learnRestoreKey || hideRuntimeControls) return;
     if (learnCardsRestoredRef.current === learnRestoreKey) return;
     let cancelled = false;
     void (async () => {
@@ -6144,10 +6200,10 @@ function CCAgentSessionContent({
     return () => {
       cancelled = true;
     };
-  }, [historyLoaded, insertSystemCard, sessionId, learnRestoreKey]);
+  }, [historyLoaded, insertSystemCard, sessionId, learnRestoreKey, hideRuntimeControls]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || hideRuntimeControls) return;
     const off = subscribeLearnEvents(sessionId, (payload) => {
       if (payload.type !== 'state-changed') return;
       if (payload.run.sessionId !== sessionId && payload.run.originSessionId !== sessionId) return;
@@ -6157,7 +6213,7 @@ function CCAgentSessionContent({
       }
     });
     return off;
-  }, [insertSystemCard, sessionId]);
+  }, [insertSystemCard, sessionId, hideRuntimeControls]);
 
   useEffect(() => {
     pendingConsumedRef.current = false;
@@ -6386,7 +6442,6 @@ function CCAgentSessionContent({
     shareSelectionStore.exitIfNotSession(sessionId);
   }, [sessionId]);
 
-  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
   const firstMessagePreview = creationPreview?.message ?? (worktreeCreation?.status === 'creating' ? worktreeCreation.message : undefined);
   const sideChatMessages = useMemo(
     () => computeSideChatVisibleMessages(
@@ -6497,7 +6552,13 @@ function CCAgentSessionContent({
     const hideRetryDelivery = retained?.retryBlockedByByokBinding === true
       && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model
         && (currentRetryRoute.providerId ?? null) === (retained.item.createOpts.providerId ?? null)));
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
+    const mergeCount = mergeableRunLengths.get(message.clientId) ?? 0;
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} viewerAccountId={authUser?.id ?? null} index={visibleIndex} count={visiblePendingQueue.length}
+      mergeCount={retained ? 0 : mergeCount} onMerge={all => {
+        const ids = visiblePendingQueue.slice(visibleIndex + 1 - (all ? mergeCount : 2), visibleIndex + 1).map(item => item.clientId);
+        if (sessionId) void makerChatStore.mergeQueueItems(sessionId, ids)
+          .catch(() => toast.error(t('newChat.pendingQueue.mergeUnavailable')));
+      }}
       stopIndex={queueStopIndex} onHold={setQueueHold} onReleaseHold={() => setQueueHold(null)}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
@@ -6529,8 +6590,35 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
-  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+  const composerBlocked = !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
+    pendingPermission ||
+    (pendingAskUser && askUserViewerState !== 'minimized') ||
+    pendingPluginSetup ||
+    (pendingIssueConfirm && !remoteDeviceId) ||
+    pendingRenameSessionsConfirm ||
+    (pendingGhostGrantConfirm && !remoteDeviceId));
+  const takeoverMask = sessionId && (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) ? (
+    <TakeoverMask
+      sessionId={sessionId}
+      channel={sessionBinding.identity?.channel ?? 'feishu'}
+      userId={sessionBinding.identity?.userId ?? null}
+      displayName={sessionBinding.displayName}
+      unavailable={sessionBinding.unavailable}
+      onAlreadyDetached={sessionBinding.refresh}
+    />
+  ) : null;
+  const petScope = localTaskComposer && viewVisible && sessionId && composerDraftKey === sessionId && !getSessionDeviceId(sessionId) &&
+    (composerBlocked || (!takeoverMask && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive))
+    ? sessionId : null;
+  const petWaiting = composerBlocked || pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm ||
+    pendingRemoteDesktopConfirmation || pendingInputHandoff || waitingRemoteStart || queuedWaiting ||
+    credentialSwitchWait || usageLimitWait || networkRecoveryWait;
+  const reselectFailedModel = !composerBlocked && !hideRuntimeControls && !readOnly && !remoteWritesBlocked
+    && !sessionBinding.unavailable && !sessionHandoffPreparing && !awaitingSessionCreation && !creationFailed
+    && !activeQueueComposerEdit && session?.source !== 'review'
+    && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
     ? sharedTaskRecovery.openModelPicker : undefined;
+  const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
               ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
@@ -6559,15 +6647,18 @@ function CCAgentSessionContent({
                   onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
                   modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                   onChooseComputer={sharedTaskRecovery.askAgain}
-                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : undefined}
+                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : claudeSessionOwnerRecovery.switchBack}
+                  onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
+                  usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
+                  actionRequired={errorTailMsg?.actionRequired}
                   onContinue={handleErrorTailContinue}
                   onDismiss={handleErrorTailDismiss}
                   onSilentStopContinue={handleSilentStopContinue}
@@ -6580,6 +6671,7 @@ function CCAgentSessionContent({
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                   errorSourceProviderId={errorTailMsg?.errorProviderId ?? null}
+                  errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], errorTailMsg?.errorProviderId)?.name}
                   onSwitchToClaudeSubscription={
                     canSwitchToClaudeSubscription ? handleSwitchToClaudeSubscription : undefined
                   }
@@ -6644,10 +6736,11 @@ function CCAgentSessionContent({
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
-                errorReason={errorReason}
+                errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
+                actionRequired={actionRequired}
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
@@ -6660,8 +6753,9 @@ function CCAgentSessionContent({
                 usageLimitWait={usageLimitWait}
                 networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
-                usageLimitRecovery={usageLimitRecovery}
-                modelGroupSwitch={modelGroupSwitch}
+                usageLimitRecovery={liveUsageLimitRecovery}
+                modelGroupSwitch={claudeSessionOwnerRecovery.switchBack ?? modelGroupSwitch}
+                onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                 providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}
@@ -6676,6 +6770,7 @@ function CCAgentSessionContent({
                 }
                 onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                 errorSourceProviderId={liveErrorSourceProviderId}
+                errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], liveErrorSourceProviderId)?.name}
                 silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
                 onForkStripEncrypted={
                   !readOnly && canNavigateSession && !isSharedTaskPeer(remoteDeviceId) ? handleForkStripEncrypted : undefined
@@ -6713,11 +6808,18 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
+  const teamCardActionsEnabled = viewVisible && !readOnly && !remoteWritesBlocked;
+  const teamCardActions = useMemo(
+    () => teamCardActionsEnabled ? { viewId: teamProgressViewId } : null,
+    [teamCardActionsEnabled, teamProgressViewId],
+  );
   const messageStreamEl = (
-    <OrcaTeamProgressViewContext.Provider value={viewVisible && !readOnly && !remoteWritesBlocked ? teamProgressViewId : null}>
+    <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
+      readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
+      onResumeTimeline={resumeTimeline}
       liveSessionId={confirmedSessionId}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}
@@ -6755,13 +6857,17 @@ function CCAgentSessionContent({
       agentKind={session?.agentKind}
       remoteHostId={session?.remoteHostId ?? null}
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
-      errorProviderDirectory={providers}
+      viewerAccountId={authUser?.id ?? null}
+      catalogDeviceId={controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId}
+      errorProviderDirectory={errorProviderDirectory}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
+      canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       readOnly={readOnly || remoteWritesBlocked}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       workingDir={session?.workingDir ?? ''}
       assistantAvatar={botAssistantAvatar}
+      liveAssistantAvatar={botLiveAssistantAvatar}
       simplifiedBotConversation={Boolean(botChatIdentity)}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
@@ -6769,6 +6875,7 @@ function CCAgentSessionContent({
       activeErrorClientId={bannerErrorClientId}
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}
+      onReselectFailedModel={!isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined}
       activeVoiceCallId={activeVoiceCallId}
       historyVisibleAfter={sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined}
       onAskInSideChat={!readOnly && sessionId && !sideChatBlockedKey
@@ -6805,7 +6912,7 @@ function CCAgentSessionContent({
     />
     </MessageReadAloudContext.Provider>
     </BotChatQuoteProvider>
-    </OrcaTeamProgressViewContext.Provider>
+    </OrcaTeamCardActionsContext.Provider>
   );
 
   const quickSend = useMemo<SessionQuickSend>(() => ({
@@ -6868,7 +6975,8 @@ function CCAgentSessionContent({
         setWorkdir={setRightSidebarWorkdir}
       />
       <section
-        className="relative flex h-full w-full flex-col bg-content-area"
+        className={cn(christmasActive && 'winter-panel', 'relative flex h-full w-full flex-col bg-content-area')}
+        data-pet-bounds=""
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
         onDragEnter={(e) => {
@@ -6935,6 +7043,7 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {ownsRoute && christmasActive && <WinterSnow />}
         {ownsRoute && session ? (
           botChatIdentity ? (
             <BotSessionContentHeaderRegistration bot={botChatIdentity} />
@@ -7011,7 +7120,7 @@ function CCAgentSessionContent({
         ) : null}
 
         {creationPreview?.editAfterFailure && <div role="alert" className="flex items-center justify-center gap-2 text-13 text-muted-foreground">
-          {t('ccAgent.draft.createSessionFailed')}
+          {creationPreview.failureMessage ?? t('ccAgent.draft.createSessionFailed')}
           <Button variant="secondary" onClick={creationPreview.editAfterFailure}>{t('ccAgent.draft.directoryRecovery.edit')}</Button>
         </div>}
         {remoteLoading === 'loading' && <RemoteSessionLoading />}
@@ -7173,7 +7282,7 @@ function CCAgentSessionContent({
               data-chat-composer-stack
             >
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
-              {!readOnly && !session?.remoteHostId && (
+              {!hideRuntimeControls && !readOnly && !session?.remoteHostId && (
                 <PluginUiEnablePrompt key={`${sessionId}:${remoteDeviceId ?? agentDeviceId ?? 'local'}`} deviceId={remoteDeviceId ?? agentDeviceId ?? undefined} />
               )}
               <div className="contents" data-plugin-ui-keep-visible>
@@ -7296,26 +7405,12 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
+              {!hideRuntimeControls && !isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
               ) : null}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
-              pendingPermission ||
-              (pendingAskUser && askUserViewerState !== 'minimized') ||
-              pendingPluginSetup ||
-              (pendingIssueConfirm && !remoteDeviceId) ||
-              pendingRenameSessionsConfirm ||
-              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) && sessionId ? (
-                <TakeoverMask
-                  sessionId={sessionId}
-                  channel={sessionBinding.identity?.channel ?? 'feishu'}
-                  userId={sessionBinding.identity?.userId ?? null}
-                  displayName={sessionBinding.displayName}
-                  unavailable={sessionBinding.unavailable}
-                  onAlreadyDetached={sessionBinding.refresh}
-                />
-              ) : remoteMakeCards.blocked ? (
+              <TaskComposerPet scope={petScope} activity={petWaiting ? 'waiting' : isAgentBusy ? 'running' : error ? 'failed' : 'idle'}>
+              {composerBlocked ? null : takeoverMask && !takeoverPicker ? takeoverMask : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
               ) : cindyMakeComposerPhase ? (
                 <CindyMakeComposerMask
@@ -7342,6 +7437,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <>
+                {takeoverMask}
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
@@ -7353,9 +7449,13 @@ function CCAgentSessionContent({
                   sessionModelPickRef={sessionModelPickRef}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
+                  key={takeoverPicker ? 'takeover-picker' : 'composer'}
+                  modelPickerOnly={takeoverPicker}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
-                  onModelPickerRequestConsumed={sharedTaskRecovery.consumeModelPickerRequest}
-                  onModelPickerIdleClose={handleModelPickerIdleClose}
+                  onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
+                  onModelPickerIdleClose={takeoverPicker
+                    ? () => sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest)
+                    : handleModelPickerIdleClose}
                   topSlot={cindyMakeRecoveryId && session ? (
                     <CindyMakeEditingActions
                       key={`${session.id}:${cindyMakeRecoveryId}`}
@@ -7384,6 +7484,7 @@ function CCAgentSessionContent({
                   }
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
+                  awaitingCreation={awaitingCreation}
                   pluginComposerSnapshot={composerSnapshotSubscribers && localTaskComposer && viewVisible && paneFocused && !readOnly
                     && session.source !== 'review'
                     ? { subscribers: composerSnapshotSubscribers, contextTokens: agentStatus.contextTokens } : undefined}
@@ -7479,6 +7580,22 @@ function CCAgentSessionContent({
                   denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
+                  leadTeamEntry={showLeadTeamEntry && collabSessionId && rightSidebarDeviceLinkDeviceId !== undefined ? (
+                    <OrcaLeadComposerTeam
+                      key={JSON.stringify([collabSessionId, rightSidebarDeviceLinkDeviceId])}
+                      leadSessionId={collabSessionId}
+                      leadTitle={session?.title || leadPaneLabel}
+                      deviceId={rightSidebarDeviceLinkDeviceId}
+                      roster={collabWorkerProjection}
+                      leadModel={leadModelDefaultFromSession(session)}
+                      leadPermissionMode={session?.permissionMode}
+                      leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
+                      actualLeadAgentDeviceId={session?.agentDeviceId ?? null}
+                      remoteAgentDevices={remoteAgentDevices}
+                      catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
+                      excludeBotId={leadCompanion?.id ?? null}
+                    />
+                  ) : undefined}
                   collaboration={
                     (allowCollabToggle || (orcaMode && collabEnabled))
                       ? {
@@ -7534,6 +7651,7 @@ function CCAgentSessionContent({
                 />
                 </>
               )}
+              </TaskComposerPet>
 
               {!botChatIdentity ? (
                 <div
@@ -7543,15 +7661,15 @@ function CCAgentSessionContent({
                       && !hasPluginStatusbar && !showTrailingPluginStatusbar && 'invisible',
                   )}
                 >
-                  {showCreationStatusFooter ? (
+                  {creationStatusFooterMode === 'preview-status' ? (
                     <span role="status" className="inline-flex items-center gap-1.5 text-12 text-muted-foreground">
                       <Spinner size={12} />
                       {localCreationPreview?.kind === 'worktree'
                         ? t('ccAgent.layout.worktreeCreating')
                         : t('goal.newGoalDialog.starting')}
                     </span>
-                  ) : worktreeCreation?.status === 'creating' ? (
-                    <div className="flex min-w-0 items-center gap-1.5">
+                  ) : creationStatusFooterMode === 'worktree-progress' && worktreeCreation?.status === 'creating' ? (
+                    <div role="status" className="flex min-w-0 items-center gap-1.5">
                       <Spinner size={12} className="text-[var(--workingdir-icon)]" />
                       <span className="block min-w-0 truncate text-12 font-medium leading-none text-[var(--workingdir-text)]">
                         {t('ccAgent.layout.worktreeCreating', '正在创建 worktree')}
@@ -7677,7 +7795,7 @@ function CCAgentSessionContent({
                       </Tip>
                     )}
                     <TaskMixedBalanceScope source={taskMixedBalance}>{(mixedBalance) => (<>
-                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
+                    {pluginUsageKey && viewVisible && !awaitingCreation && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
                       && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
@@ -7687,7 +7805,7 @@ function CCAgentSessionContent({
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
                         hostedForDeviceId={hostedForDeviceId}
-                        taskSessionId={sessionId}
+                        taskSessionId={confirmedSessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
                         sessionInitialCostUsd={session?.totalCostUsd ?? null}
                         sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
@@ -7701,7 +7819,7 @@ function CCAgentSessionContent({
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
                         modelName={taskMixedModelName}
                         providerId={usageChipProviderId}
-                        sessionId={sessionId}
+                        sessionId={confirmedSessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
                         sessionInitialCostUsd={session?.totalCostUsd ?? null}
                         sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
@@ -7718,7 +7836,7 @@ function CCAgentSessionContent({
                       visible={viewVisible}
                       reportedOnly={pluginEngineTask}
                       isRunning={agentStatus.isRunning}
-                      sessionId={sessionId}
+                      sessionId={confirmedSessionId}
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={providersContextValue}
                       disabled={readOnly || !session}
@@ -7772,6 +7890,12 @@ function CCAgentSessionContent({
       ref={containerRef}
       className={cn('relative h-full w-full', isCompact && 'chat-rail-compact')}
     >
+      {viewVisible && paneFocused && sessionId && navigationMode !== 'sidebar-embedded' && (
+        <SessionHistorySearch key={sessionId} sessionId={sessionId}
+          fromMsInclusive={sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined}
+          historyRevision={isStreaming ? undefined : timelineMessages}
+          botConversation={Boolean(botChatIdentity)} />
+      )}
       <SessionNavigationModeProvider
         mode={navigationMode}
         onSessionNavigate={onSessionNavigate}
@@ -7785,7 +7909,7 @@ function CCAgentSessionContent({
             providerId={taskAccountProviderId}
             routeProviderId={usageChipProviderId}
             deviceId={taskAccountDeviceId}
-            sessionId={sessionId}
+            sessionId={confirmedSessionId}
             nativeSessionId={session?.sdkSessionId}
             refreshKey={agentStatus.isRunning}
           >
@@ -7797,7 +7921,21 @@ function CCAgentSessionContent({
         viewId={teamProgressViewId}
         viewVisible={viewVisible}
         eligible={teamEnableEligible}
-        leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
+        leadName={botChatIdentity?.name || leadPaneLabel}
+        taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
+        onSwitchToSingle={(activeLeadId) => {
+          if (!activeLeadId) {
+            if (collabEnableEligible && collabPolicy.enabled && !collabPolicy.loading) {
+              setCreateWorkerOpen('single');
+            }
+            return;
+          }
+          const owner = getDataOwnerGeneration();
+          const isCurrent = () => mountedTeamLead.current === collabSessionId && isDataOwnerGenerationCurrent(owner);
+          void revealOrcaWorkersTab(activeLeadId).then(route => {
+            if (route === 'attached' && isCurrent()) return requestNewWorkerWhenPanelVisible(activeLeadId, isCurrent);
+          }).catch(error => log.warn('Could not open the single Worker form', error));
+        }}
         enableFirst={enableTeamFirst}
         onFirstCreated={onTeamFirstCreated}
         companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}
@@ -7807,7 +7945,8 @@ function CCAgentSessionContent({
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
           leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
         } : undefined}
-        open={createWorkerOpen}
+        open={Boolean(createWorkerOpen)}
+        openInSingleMode={createWorkerOpen === 'single'}
         onClose={() => setCreateWorkerOpen(false)}
         onCreate={form => {
           if (!collabSessionId) return;
@@ -8206,6 +8345,8 @@ export function RunningStatusBar({
         key={shimmerCycle}
         onAnimationEnd={handleShimmerEnd}
         data-running-status-text
+        data-pet-status={displayStatus === t('ccAgent.agentStatus.waitingRemoteResponse') ? 'waiting'
+          : displayStatus === t('ccAgent.agentStatus.working') ? 'working' : 'other'}
         className={cn(
           'truncate text-13 font-medium',
           statusActive && shimmerText && 'status-bar-shimmer',

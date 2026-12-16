@@ -53,9 +53,11 @@
       "today": "오늘 {{time}}",
       "yesterday": "어제 {{time}}",
       "empty": "폴더가 비어 있습니다",
-      "summaryMixed": "폴더 {{dirs}}개, 파일 {{files}}개",
-      "summaryDirs": "폴더 {{count}}개",
-      "summaryFiles": "파일 {{count}}개",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "폴더 {{count}}개",
+      "summaryDirs_other": "폴더 {{count}}개",
+      "summaryFiles_one": "파일 {{count}}개",
+      "summaryFiles_other": "파일 {{count}}개",
       "workdir": "작업 디렉터리"
     },
     "preview": {
@@ -106,6 +108,8 @@
     "fetchingPdf": "컴퓨터에서 PDF를 가져오는 중…",
     "androidPdfHint": "Android에서는 아직 Cindy 안에서 PDF를 미리 볼 수 없습니다. 아래 「내보내기 / 공유」를 눌러 PDF 리더를 선택하세요.",
     "unsupportedType": "이 형식은 휴대폰에서 아직 미리 볼 수 없습니다",
+    "unsupportedVideoFormat": "이 동영상 형식은 iOS에서 직접 재생할 수 없습니다. 연결된 컴퓨터의 Cindy를 업데이트하거나 원본 파일을 내보내세요.",
+    "playbackFailed": "이 미디어를 재생할 수 없습니다. 다시 시도하거나 원본 파일을 내보내세요.",
     "oversize": "파일이 미리보기 한도({{size}})를 초과했습니다. 원본을 다운로드해 확인하세요",
     "oversizeUnknown": "너무 큼",
     "binaryFile": "바이너리 파일이라 텍스트로 미리 볼 수 없습니다",

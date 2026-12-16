@@ -1,0 +1,859 @@
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
+import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
+import {
+  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, isManagedStartFailure, profileWitnessScope,
+  sameCheckpointRecord, spawnNotStartedError, verifyAdoptedRebootRoute, type RecoveryWitness,
+} from './profileHandoverRecoveryCore.js';
+import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import {
+  authenticateCutoverClient, cutoverScope, retirementFileIdentity, type CutoverEndpoint,
+} from './host-cutover-launch.js';
+import { linuxCutoverPaths, linuxDesktopTarget, readLinuxCutover, type LinuxPaths } from './linuxCutoverBinding.js';
+import {
+  resolveVerifiedWindowsPhysicalPath,
+  sameVerifiedWindowsPhysicalPath,
+} from './windowsPhysicalPathCore.js';
+
+type Context = Readonly<{
+  packaged: boolean;
+  managed: boolean;
+  platform: NodeJS.Platform;
+  region: 'global' | 'cn';
+  version: string;
+  appData: string;
+  source: string;
+  boot: string;
+  machine: string;
+  windowsEnabled?: boolean;
+}>;
+type Owner = Readonly<{ dataOwnerId: string | null; generation: number }>;
+type Target = Readonly<Context & { target: string; sourceScope: string; argument: '--handover-to-host' }>;
+type Retirement = Readonly<{ id: string; boot: string; owner: string; generation: number }>;
+type TransportSnapshot = {
+  transport: Retirement & { scope: string; identity: string };
+  reboot: null | { scope: string; machine: string; boot: string; fingerprint: string; clean?: string | null };
+};
+type Checkpoint = Readonly<Retirement & {
+  binding: string;
+  witnessBoot?: string;
+  fingerprint: string | null;
+  started: boolean;
+  recovery?: RecoveryWitness;
+}>;
+type Stage = 'binding' | 'lock' | 'retirement' | 'timeout' | 'exit' | 'witness' | 'checkpoint'
+  | 'startup' | 'endpoint' | 'authentication';
+export type ProfileHandoverResult =
+  | { stage: Stage | 'disabled' | 'owner_required' | 'forwarded' | 'awaiting_system_reboot' }
+  | { stage: 'authenticated'; profile: string; endpoint: Readonly<CutoverEndpoint> };
+
+export interface ProfileHandoverPorts {
+  current(): Context;
+  owner(): Owner;
+  holdsDesktopSingleton(): boolean;
+  now(): number;
+  lock(source: string): Promise<{ assertCurrent(): void; release(): void } | null>;
+  forward(target: Target): Promise<void>;
+  retire(target: Target, owner: Owner, deadline: AbortSignal): Promise<void>;
+  waitForDesktopExit(target: Target, deadline: AbortSignal): Promise<void>;
+  readMacReceipt(file: string): TransportSnapshot;
+  preflight(target: Target, deadline: AbortSignal): Promise<{ code: string; receipt: string; fingerprint: string }>;
+  load(source: string): Checkpoint | null;
+  publishOutsideProfile(source: string, checkpoint: Checkpoint): Promise<void>;
+  hostState(target: Target): 'absent' | 'running' | 'stopped';
+  start(target: Target, deadline: AbortSignal): Promise<void>;
+  waitForAdmission(target: Target, deadline: AbortSignal): Promise<Readonly<CutoverEndpoint>>;
+}
+
+type ResumePorts = Omit<ProfileHandoverPorts, 'owner' | 'holdsDesktopSingleton' | 'retire' | 'waitForDesktopExit'> & {
+  exited: true;
+};
+const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const hash = /^[0-9a-f]{64}$/;
+function requireMatch(ok: unknown): asserts ok {
+  if (!ok) throw new Error('HANDOVER_UNVERIFIED');
+}
+
+const physicalPathIo = { lstatSync, realpathSync };
+
+function verifyPhysicalPath(targetPath: string, kind: 'file' | 'directory', platform: NodeJS.Platform = process.platform) {
+  try {
+    return resolveVerifiedWindowsPhysicalPath(physicalPathIo, targetPath, { kind, platform }).canonical;
+  } catch {
+    throw new Error('HANDOVER_UNVERIFIED');
+  }
+}
+
+function assertSamePhysicalFile(left: string, right: string, platform: NodeJS.Platform = process.platform) {
+  try {
+    sameVerifiedWindowsPhysicalPath(physicalPathIo, left, right, { kind: 'file', platform });
+  } catch {
+    throw new Error('HANDOVER_UNVERIFIED');
+  }
+}
+
+function verifiedSource(raw: string, expected: string, platform: NodeJS.Platform) {
+  if (platform !== 'win32') {
+    requireMatch(raw === expected);
+    return raw;
+  }
+  try {
+    return sameVerifiedWindowsPhysicalPath(physicalPathIo, raw, expected, { kind: 'directory', platform }).canonical;
+  } catch {
+    throw new Error('HANDOVER_UNVERIFIED');
+  }
+}
+
+function physical(path: string, platform: NodeJS.Platform = process.platform) {
+  return cutoverScope(verifyPhysicalPath(path, 'directory', platform));
+}
+
+function receipt(ports: Pick<ProfileHandoverPorts, 'readMacReceipt'>, plan: Target, fingerprint?: string, witnessBoot?: string): Retirement {
+  if (plan.platform === 'linux') {
+    const row = readLinuxCutover(linuxCutoverPaths(plan.appData, plan.region));
+    requireMatch(typeof row.generation === 'number');
+    return { ...row, generation: row.generation };
+  }
+  const file = join(plan.source, 'handover-reboot.sqlite');
+  const identity = retirementFileIdentity(file, 1n, plan.platform === 'win32');
+  const { transport, reboot } = ports.readMacReceipt(file);
+  requireMatch(retirementFileIdentity(file, 1n, plan.platform === 'win32') === identity && transport.identity === identity &&
+    transport.scope === plan.sourceScope && /^[a-f0-9]{48}$/.test(transport.id));
+  if (fingerprint !== undefined) {
+    const stat = lstatSync(plan.source, { bigint: true });
+    const scope = digest([[plan.source, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)], null]);
+    requireMatch(hash.test(fingerprint) && reboot && reboot.scope === scope && reboot.machine === plan.machine &&
+      reboot.boot === (witnessBoot ?? transport.boot) && reboot.fingerprint === fingerprint);
+  }
+  return transport;
+}
+
+function readEndpoint(profile: string): CutoverEndpoint {
+  const file = join(profile, 'host-endpoint.json');
+  const stat = lstatSync(file, { bigint: true });
+  requireMatch(stat.isFile() && stat.nlink === 1n && stat.size <= 16_384n);
+  const current: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  requireMatch(current && typeof current === 'object' &&
+    'pid' in current && typeof current.pid === 'number' && Number.isSafeInteger(current.pid) && current.pid > 0 &&
+    'instanceId' in current && typeof current.instanceId === 'string' && /^[a-f0-9-]{36}$/.test(current.instanceId) &&
+    'baseUrl' in current && typeof current.baseUrl === 'string' && /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(current.baseUrl));
+  const endpoint = current as CutoverEndpoint;
+  const url = new URL(endpoint.baseUrl);
+  requireMatch(url.origin === endpoint.baseUrl && url.port && Number(url.port) > 0);
+  return endpoint;
+}
+
+function sameEndpoint(a: CutoverEndpoint, b: CutoverEndpoint) {
+  return a.pid === b.pid && a.instanceId === b.instanceId && a.baseUrl === b.baseUrl;
+}
+
+function endpointMatches(profile: string, expected: CutoverEndpoint) {
+  requireMatch(sameEndpoint(readEndpoint(profile), expected));
+}
+
+type HostEndpointProbe =
+  | { status: 'absent' }
+  | { status: 'stale'; endpoint: CutoverEndpoint }
+  | { status: 'live'; endpoint: CutoverEndpoint };
+
+async function probeHostEndpoint(profile: string): Promise<HostEndpointProbe> {
+  if (!present(join(profile, 'host-endpoint.json'))) return { status: 'absent' };
+  let endpoint: CutoverEndpoint;
+  try { endpoint = readEndpoint(profile); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'absent' };
+    throw recoveryFailure('ENDPOINT');
+  }
+  try {
+    await authenticateCutoverClient(profile, endpoint);
+    endpointMatches(profile, endpoint);
+    return { status: 'live', endpoint };
+  } catch (error) {
+    if (recoveryStage(error) === 'OFFLINE') return { status: 'stale', endpoint };
+    throw error;
+  }
+}
+
+export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | ResumePorts) {
+  let pending: Promise<ProfileHandoverResult> | undefined;
+  async function run(): Promise<ProfileHandoverResult> {
+    let stage: Stage = 'binding';
+    try {
+      const initial = { ...ports.current() };
+      const { packaged, managed, platform, version, region, source: rawSource, machine, boot } = initial;
+      if (!packaged || !managed || (platform !== 'darwin' && platform !== 'linux' && !(platform === 'win32' && initial.windowsEnabled === true))) return { stage: 'disabled' };
+      const currentPaths = () => linuxCutoverPaths(managedAppData(initial), region);
+      const paths = currentPaths();
+      const source = verifiedSource(rawSource, paths.source, platform);
+      requireMatch(version.trim() && version === version.trim() &&
+        hash.test(machine) && boot.startsWith(platform + ':') &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot.slice(platform.length + 1)) &&
+        !boot.endsWith(':00000000-0000-0000-0000-000000000000'));
+      const target = platform === 'linux' ? paths.target : source;
+      const sourceScope = physical(source);
+      const plan: Target = Object.freeze({ ...initial, source, sourceScope, target, argument: '--handover-to-host' });
+      let targetScope = lstatSync(target, { bigint: true, throwIfNoEntry: false }) && physical(target);
+      const check = () => {
+        const now = ports.current();
+        requireMatch((Object.keys(initial) as (keyof Context)[]).every(key => now[key] === initial[key]) &&
+          source === verifiedSource(rawSource, currentPaths().source, platform) &&
+          sourceScope === physical(source) && (!targetScope || physical(target) === targetScope));
+      };
+      stage = 'lock';
+      const lock = await ports.lock(source);
+      if (!lock) {
+        check();
+        await ports.forward(plan);
+        check();
+        return { stage: 'forwarded' };
+      }
+      try {
+        const guard = () => { lock.assertCurrent(); check(); };
+        async function bounded<T>(action: (signal: AbortSignal) => Promise<T>) {
+          guard();
+          const start = ports.now();
+          const limit = 'exited' in ports ? 60_000 : 10_000;
+          const controller = new AbortController();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { controller.abort(); reject(new Error()); }, limit);
+          });
+          try {
+            const result = await Promise.race([action(controller.signal), timeout]);
+            const elapsed = ports.now() - start;
+            if (!(elapsed >= 0 && elapsed < limit)) controller.abort();
+            controller.signal.throwIfAborted();
+            guard();
+            return result;
+          } finally {
+            clearTimeout(timer);
+            if (controller.signal.aborted) stage = 'timeout';
+          }
+        }
+        guard();
+        stage = 'checkpoint';
+        const binding = () => digest([platform, version, region, machine, sourceScope, targetScope]);
+        const publish = async (next: Checkpoint) => {
+          guard();
+          await ports.publishOutsideProfile(source, Object.freeze(next));
+          guard();
+          const stored = ports.load(source);
+          requireMatch(sameCheckpointRecord(stored, next));
+        };
+        const saved = ports.load(source);
+        if (saved === null) {
+          stage = 'retirement';
+          requireMatch(!isHostProfileAdopted(source) && ports.hostState(plan) === 'absent');
+          let original: Retirement | undefined;
+          if (!('exited' in ports)) {
+            const owner = Object.freeze({ ...ports.owner() });
+            if (!owner.dataOwnerId?.trim()) return { stage: 'owner_required' };
+            requireMatch(Number.isSafeInteger(owner.generation) && ports.holdsDesktopSingleton());
+            const existing = platform === 'linux' ? paths.receipt : join(source, 'handover-reboot.sqlite');
+            requireMatch(!lstatSync(existing, { bigint: true, throwIfNoEntry: false }));
+            await bounded(signal => ports.retire(plan, owner, signal));
+            const after = ports.owner();
+            requireMatch(ports.holdsDesktopSingleton() && after.dataOwnerId === owner.dataOwnerId &&
+              after.generation === owner.generation);
+            targetScope ??= physical(target);
+            const row = receipt(ports, plan);
+            original = row;
+            requireMatch(row.owner === owner.dataOwnerId && row.generation === owner.generation && row.boot === boot);
+            stage = 'exit';
+            await bounded(signal => ports.waitForDesktopExit(plan, signal));
+            requireMatch(!ports.holdsDesktopSingleton());
+          }
+          const { id, owner: account, generation, boot: closed } = receipt(ports, plan);
+          requireMatch(account.trim() && Number.isSafeInteger(generation) && generation >= 0 && closed.startsWith(platform + ':'));
+          if (original) requireMatch(original.id === id && original.owner === account && original.generation === generation && closed === boot);
+          let witnessBoot = closed;
+          let fingerprint: string | null = null;
+          if (platform !== 'linux') {
+            stage = 'witness';
+            const previous = 'exited' in ports && ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
+            if (previous) {
+              witnessBoot = previous.boot;
+              fingerprint = previous.fingerprint;
+            } else {
+              witnessBoot = boot;
+              const result = await bounded(signal => ports.preflight(plan, signal));
+              requireMatch(result.code === 'WRITER_RESTART_REQUIRED' && result.receipt === id && hash.test(result.fingerprint));
+              fingerprint = result.fingerprint;
+            }
+          }
+          const verify = () => {
+            const row = receipt(ports, plan, fingerprint ?? undefined, witnessBoot);
+            requireMatch(row.id === id && row.owner === account && row.generation === generation && row.boot === closed);
+          };
+          verify();
+          stage = 'checkpoint';
+          await publish({ id, owner: account, generation, boot: closed, witnessBoot, binding: binding(), fingerprint, started: false });
+          verify();
+          if (witnessBoot === boot) return { stage: 'awaiting_system_reboot' };
+        }
+        const stored = saved ?? ports.load(source);
+        requireMatch(stored);
+        const checkpoint = Object.freeze({ ...stored });
+        requireMatch(targetScope && checkpoint.binding === binding() && typeof checkpoint.started === 'boolean' &&
+          (platform !== 'linux' ? typeof checkpoint.fingerprint === 'string' && hash.test(checkpoint.fingerprint)
+            : checkpoint.fingerprint === null));
+        const verify = (withWitness: boolean) => {
+          guard();
+          const row = receipt(ports, plan, withWitness ? checkpoint.fingerprint ?? undefined : undefined, checkpoint.witnessBoot);
+          requireMatch(row.id === checkpoint.id && row.boot === checkpoint.boot && row.owner === checkpoint.owner &&
+            row.generation === checkpoint.generation && row.owner && Number.isSafeInteger(row.generation));
+        };
+        if (boot === (checkpoint.witnessBoot ?? checkpoint.boot)) {
+          requireMatch(!checkpoint.started && ports.hostState(plan) === 'absent');
+          verify(true);
+          return { stage: 'awaiting_system_reboot' };
+        }
+        stage = 'startup';
+        const state = ports.hostState(plan);
+        verify(state === 'absent');
+        let endpoint: Readonly<CutoverEndpoint>;
+        if (state === 'absent') {
+          requireMatch(!checkpoint.started && !isHostProfileAdopted(target));
+          await publish({ ...checkpoint, started: true });
+          verify(true);
+          requireMatch(ports.hostState(plan) === 'absent');
+          try {
+            await bounded(signal => ports.start(plan, signal));
+            stage = 'endpoint';
+            endpoint = Object.freeze({ ...await bounded(signal => ports.waitForAdmission(plan, signal)) });
+          } catch (error) {
+            if (isManagedStartFailure(error)) {
+              guard();
+              const endpointFile = join(target, 'host-endpoint.json');
+              const snap = platform === 'linux' ? null : ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+              const rollback = evaluateFirstStartRollback({
+                failure: error,
+                platform,
+                adopted: isHostProfileAdopted(target),
+                hostState: ports.hostState(plan),
+                endpointPresent: present(endpointFile),
+                ledgerStage: recoveryStage(unavailableHost(target)),
+                machine,
+                expectedScope: platform === 'linux' ? '' : profileWitnessScope(source, platform),
+                expectedWitnessBoot: checkpoint.witnessBoot ?? checkpoint.boot,
+                expectedFingerprint: checkpoint.fingerprint,
+                witness: snap?.reboot ?? null,
+              });
+              if (rollback !== 'block') {
+                verify(true);
+                await publish({ ...checkpoint, started: false });
+                verify(true);
+                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target));
+                return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
+              }
+              stage = 'startup';
+            }
+            throw error;
+          }
+        } else {
+          requireMatch(state === 'running');
+          stage = 'endpoint';
+          endpoint = Object.freeze({ ...await bounded(signal => ports.waitForAdmission(plan, signal)) });
+        }
+        const ready = () => {
+          verify(false);
+          requireMatch(ports.hostState(plan) === 'running' && isHostProfileAdopted(target));
+          if (platform === 'linux') requireMatch(linuxDesktopTarget(paths, source) === target);
+          endpointMatches(target, endpoint);
+        };
+        ready();
+        stage = 'authentication';
+        const grant = await authenticateCutoverClient(target, endpoint);
+        ready();
+        requireMatch(grant.scope === targetScope);
+        return { stage: 'authenticated', profile: target, endpoint };
+      } finally { lock.release(); }
+    } catch { return { stage }; }
+  }
+  return () => pending ??= Promise.resolve().then(run).finally(() => { pending = undefined; });
+}
+
+const readClose = 'SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2';
+const readTable = "SELECT name FROM sqlite_master WHERE type='table' AND name=?";
+const readWindows = 'SELECT * FROM windows_reboot WHERE id=1';
+const readMac = 'SELECT * FROM reboot WHERE id=1';
+
+export function readManagedReceipt(raw: string, windows: boolean): TransportSnapshot {
+  const file = windows ? verifyPhysicalPath(raw, 'file', 'win32') : raw;
+  const key = retirementFileIdentity(file, 1n, windows);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
+    const rows = db.prepare(readClose).all();
+    const transport = rows[0];
+    requireMatch(rows.length === 1 && transport.identity === key && transport.scope === physical(dirname(file)) &&
+      typeof transport.owner === 'string' && transport.owner.trim() && Number.isSafeInteger(transport.generation) &&
+      Number(transport.generation) >= 0 && typeof transport.id === 'string' && /^[a-f0-9]{48}$/.test(transport.id) &&
+      typeof transport.boot === 'string' && transport.boot.startsWith(windows ? 'win32:' : 'darwin:'));
+    const reboot = db.prepare(readTable).get(windows ? 'windows_reboot' : 'reboot')
+      ? db.prepare(windows ? readWindows : readMac).get() ?? null : null;
+    if (reboot) {
+      requireMatch(typeof reboot.boot === 'string' && reboot.boot.startsWith(windows ? 'win32:' : 'darwin:') &&
+        typeof reboot.fingerprint === 'string' && hash.test(reboot.fingerprint) && typeof reboot.machine === 'string' &&
+        typeof reboot.scope === 'string' && (!windows ||
+          (reboot.receipt === createHash('sha256').update(JSON.stringify(transport)).digest('hex') &&
+            (reboot.clean === null || typeof reboot.clean === 'string'))));
+    }
+    requireMatch(key === retirementFileIdentity(file, 1n, windows) &&
+      (!windows || file === verifyPhysicalPath(raw, 'file', 'win32')));
+    return { transport, reboot } as TransportSnapshot;
+  } finally { db.close(); }
+}
+
+type Installation = Pick<Context, 'platform' | 'version' | 'source' | 'appData' | 'region'>;
+type Phase = 'coordinate' | 'preflight' | 'start';
+function locations(input: Installation) {
+  const { platform, version, region, source: rawSource } = input;
+  const paths = linuxCutoverPaths(managedAppData(input), region);
+  const source = verifiedSource(rawSource, paths.source, platform);
+  requireMatch(['darwin', 'linux', 'win32'].includes(platform) && version && version.trim() === version);
+  const linux = platform === 'linux';
+  return { paths, target: linux ? paths.target : source,
+    file: linux ? paths.receipt : join(source, 'handover-reboot.sqlite') };
+}
+
+const present = (path: string) => !!lstatSync(path, { bigint: true, throwIfNoEntry: false });
+export function managedBinding(input: Installation) {
+  const { target, paths, file } = locations(input);
+  const row = input.platform === 'linux' ? readLinuxCutover(paths) : readManagedReceipt(file, input.platform === 'win32').transport;
+  return digest([input.platform, input.version, input.region, physical(input.source, input.platform), physical(target), row.id, row.boot, row.owner, row.generation]);
+}
+
+function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' | 'pending' {
+  try {
+    requireMatch(linuxDesktopTarget(paths, paths.source) === paths.target);
+    return 'sealed';
+  } catch (error) {
+    if (!allowPending || !(error instanceof AdmissionError) || error.code !== 'WRITER_RESTART_REQUIRED' ||
+        present(join(paths.target, 'host-endpoint.json')) || recoveryStage(unavailableHost(paths.target)) !== 'PENDING') throw error;
+    return 'pending';
+  }
+}
+
+export async function managedRoute(input: Installation, result?: string) {
+  const { paths, target, file } = locations(input);
+  if (result && result !== 'CLIENT') {
+    if (result === 'REBOOT') {
+      const checkpoint = loadCheckpoint(input);
+      if (isHostProfileAdopted(target)) {
+        requireMatch(input.platform !== 'linux');
+        const probe = await probeHostEndpoint(target);
+        const { transport, reboot } = readManagedReceipt(file, input.platform === 'win32');
+        requireMatch(reboot && verifyAdoptedRebootRoute({
+          platform: input.platform,
+          endpointStatus: probe.status,
+          ledgerStage: recoveryStage(unavailableHost(target)),
+          expectedScope: profileWitnessScope(target, input.platform),
+          expectedBinding: digest([input.platform, input.version, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]),
+          transport,
+          witness: reboot,
+          checkpoint,
+        }));
+        throw recoveryFailure('REBOOT');
+      }
+      requireMatch(checkpoint && !checkpoint.started);
+      if (input.platform === 'linux') {
+        const row = readLinuxCutover(paths);
+        requireMatch(checkpoint.id === row.id && checkpoint.boot === row.boot && checkpoint.fingerprint === null);
+      } else {
+        const { transport, reboot } = readManagedReceipt(file, input.platform === 'win32');
+        requireMatch(reboot && (input.platform !== 'win32' || reboot.clean === null) &&
+          checkpoint.id === transport.id && checkpoint.boot === transport.boot &&
+          checkpoint.fingerprint === reboot.fingerprint && checkpoint.witnessBoot === reboot.boot &&
+          checkpoint.binding === digest([input.platform, input.version, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]));
+      }
+      throw recoveryFailure('REBOOT');
+    }
+    if (result === 'OFFLINE') throw recoveryFailure('OFFLINE');
+    if (result === 'BUSY') throw recoveryFailure('BUSY');
+    throw recoveryFailure('VERIFY');
+  }
+  if (isHostProfileAdopted(target)) {
+    if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
+    const probe = await probeHostEndpoint(target);
+    if (probe.status === 'live') return 'attach';
+    if (result) throw recoveryFailure('OFFLINE');
+    return 'coordinate';
+  }
+  if (result) throw recoveryFailure('VERIFY');
+  return present(file) ? 'coordinate' : 'retire';
+}
+
+function bundle(resources: string, input: Installation) {
+  const canonicalResources = verifyPhysicalPath(resources, 'directory', input.platform);
+  const root = join(canonicalResources, 'cindy-host');
+  const node = join(root, 'bin', input.platform === 'win32' ? 'node.exe' : 'node');
+  const main = join(root, 'bin', 'host.mjs');
+  const desktop = join(dirname(canonicalResources), input.platform === 'darwin' ? 'MacOS/Cindy' : input.platform === 'win32' ? 'Cindy.exe' : 'Cindy');
+  const manifest = join(root, 'release.json');
+  const verifiedManifest = verifyPhysicalPath(manifest, 'file', input.platform);
+  const verifiedNode = verifyPhysicalPath(node, 'file', input.platform);
+  const verifiedMain = verifyPhysicalPath(main, 'file', input.platform);
+  const verifiedDesktop = verifyPhysicalPath(desktop, 'file', input.platform);
+  const release = JSON.parse(readFileSync(verifiedManifest, 'utf8'));
+  requireMatch(release.version === input.version && release.platform === input.platform && release.arch === process.arch &&
+    release.region === input.region && !release.environment);
+  return { node: verifiedNode, main: verifiedMain, desktop: verifiedDesktop };
+}
+
+function cleanEnvironment() {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (/^(?:CINDY_HOST_|XDT_USER_DATA_DIR|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)/i.test(name)) delete env[name];
+  }
+  return env;
+}
+
+function hostChild(input: Installation, resources: string, phase: Phase, binding: string) {
+  const { node, main } = bundle(resources, input);
+  requireMatch(binding === managedBinding(input));
+  const env = { ...cleanEnvironment(), CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
+    CINDY_HOST_DATA_DIR: locations(input).target, CINDY_HOST_PORT: '0', CINDY_MANAGED_HANDOVER: '1' };
+  const args = [main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
+  if (phase === 'coordinate') args.push('--retiring-pid=' + process.pid);
+  return spawn(node, args, { detached: true, windowsHide: true, stdio: 'ignore', env });
+}
+
+let retirement: { input: Installation; resources: string; scope: string; owner?: Owner; check: () => void } | undefined;
+export function hasManagedRetirement() { return !!retirement; }
+export function requestManagedRetirement(owner: Owner) {
+  if (!retirement || retirement.owner || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
+  retirement.owner = { ...owner };
+  return true;
+}
+export function pendingManagedRetirement(profile: string, owner: Owner) {
+  if (!retirement?.owner || retirement.owner.dataOwnerId !== owner.dataOwnerId || retirement.owner.generation !== owner.generation) return;
+  const { input, resources, scope, check } = retirement;
+  check();
+  const checkProfile = () => requireMatch(physical(verifiedSource(profile, input.source, input.platform)) === scope);
+  checkProfile();
+  return async () => {
+    check();
+    checkProfile();
+    const child = hostChild(input, resources, 'coordinate', managedBinding(input));
+    await once(child, 'spawn');
+    child.unref();
+  };
+}
+
+export async function enterManagedDesktop(input: Installation, resources: string, verify: () => Promise<() => void>, result?: string) {
+  try {
+    const check = await verify();
+    const route = await managedRoute(input, result);
+    check();
+    if (route === 'attach') return route;
+    assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
+    if (route === 'retire') {
+      retirement = { input, resources, scope: physical(input.source, input.platform), check };
+      return route;
+    }
+    const child = hostChild(input, resources, 'coordinate', managedBinding(input));
+    await once(child, 'spawn');
+    child.unref();
+    return route;
+  } catch (error) {
+    if (error instanceof AdmissionError) throw error;
+    throw recoveryFailure('VERIFY');
+  }
+}
+
+export function validateManagedServe(input: Installation, target: string, packaged: boolean,
+  argv: string[], env: NodeJS.ProcessEnv) {
+  const [command, handover, mode, binding, retiring] = argv;
+  requireMatch(packaged && env.CINDY_MANAGED_HANDOVER === '1' && env.CINDY_HOST_REGION === input.region &&
+    env.CINDY_HOST_APP_DATA_DIR === input.appData && env.CINDY_HOST_DATA_DIR === target && locations(input).target === target &&
+    command === 'serve' && handover === '--handover-to-host' && binding === '--profile-binding=' + managedBinding(input));
+  const phase = (['coordinate', 'preflight', 'start'] as const).find(value => mode === '--managed-handover=' + value);
+  requireMatch(phase && argv.length === (phase === 'coordinate' ? 5 : 4));
+  if (phase === 'coordinate') requireMatch(/^--retiring-pid=[1-9]\d{0,9}$/.test(retiring));
+  if (phase === 'preflight') requireMatch(input.platform !== 'linux' && !isHostProfileAdopted(target) &&
+    !readManagedReceipt(locations(input).file, input.platform === 'win32').reboot);
+  if (phase === 'start' && !isHostProfileAdopted(target)) requireMatch(loadCheckpoint(input)?.started === true);
+  return { phase, pid: Number(retiring?.slice('--retiring-pid='.length)), binding: binding.slice('--profile-binding='.length) };
+}
+
+export async function waitForRetiringDesktop(pid: number, signal: AbortSignal) {
+  requireMatch(Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff && pid !== process.pid);
+  for (;;) {
+    signal.throwIfAborted();
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+      throw error;
+    }
+    await delay(100, undefined, { signal });
+  }
+}
+
+function managedAppData(input: Installation) {
+  return input.platform === 'win32' ? verifyPhysicalPath(input.appData, 'directory', 'win32') : input.appData;
+}
+
+export function acquireManagedLock(input: Installation) {
+  const appData = managedAppData(input);
+  const path = join(appData, '.cindy-handover-' + input.region + '.sqlite');
+  function identity() {
+    requireMatch(appData === managedAppData(input));
+    const stat = lstatSync(path, { bigint: true });
+    requireMatch(stat.isFile() && stat.nlink === 1n && stat.ino && realpathSync.native(path) === path);
+    return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  }
+  const before = present(path) && identity();
+  const lock = createSqliteExclusiveFileLock(path, file => {
+    const db = new DatabaseSync(file);
+    return { exec: sql => db.exec(sql), pragma: sql => db.exec('PRAGMA ' + sql), close: () => db.close() };
+  });
+  if (!lock.tryAcquire()) return null;
+  try {
+    const key = identity();
+    requireMatch(!before || before === key);
+    return { assertCurrent() { requireMatch(lock.isHeld() && key === identity()); }, release: lock.release };
+  } catch (error) { lock.release(); throw error; }
+}
+
+function checkpointPath(input: Installation) {
+  const { paths, file } = locations(input);
+  const id = input.platform === 'linux' ? readLinuxCutover(paths).id : readManagedReceipt(file, input.platform === 'win32').transport.id;
+  return join(managedAppData(input), '.cindy-handover-' + input.region + '-' + digest([id]) + '.json');
+}
+
+function loadCheckpoint(input: Installation): Checkpoint | null {
+  const path = checkpointPath(input);
+  if (!present(path)) return null;
+  const entry = lstatSync(path, { bigint: true });
+  requireMatch(entry.isFile() && entry.nlink === 1n && entry.size <= 16384n);
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+type ChildPorts = {
+  preflight(signal: AbortSignal): Promise<number | null>;
+  start(): Promise<Pick<ReturnType<typeof spawn>, 'pid' | 'exitCode' | 'signalCode'>>;
+};
+
+export async function runManagedCoordinator(input: Context, pid: number, binding: string, processes: ChildPorts) {
+  const { paths, file, target } = locations(input);
+  requireMatch(input.managed && input.packaged && (input.platform !== 'win32' || input.windowsEnabled));
+  const lock = acquireManagedLock(input);
+  if (!lock) return;
+  let result: 'VERIFY' | 'CLIENT' | 'BUSY' | 'REBOOT' | 'OFFLINE';
+  try {
+    await waitForRetiringDesktop(pid, AbortSignal.timeout(45_000));
+    const check = () => { lock.assertCurrent(); requireMatch(binding === managedBinding(input)); };
+    check();
+    const checkpoint = checkpointPath(input);
+    const endpointFile = join(target, 'host-endpoint.json');
+    const windows = input.platform === 'win32';
+    const probe = await probeHostEndpoint(target);
+    const stale = probe.status === 'stale' ? probe.endpoint : undefined;
+    const initialLive = probe.status === 'live';
+    let launched: Awaited<ReturnType<ChildPorts['start']>> | undefined;
+    const ports: ResumePorts = {
+      exited: true, current: () => input, now: () => performance.now(),
+      async lock() { return { assertCurrent: check, release: check }; },
+      async forward() { throw recoveryFailure('BUSY'); },
+      readMacReceipt: path => readManagedReceipt(path, windows),
+      async preflight(_, signal) {
+        check();
+        const code = await processes.preflight(signal);
+        requireMatch(code === 75);
+        check();
+        const { transport, reboot } = readManagedReceipt(file, windows);
+        requireMatch(reboot && reboot.boot === input.boot);
+        return { code: 'WRITER_RESTART_REQUIRED', receipt: transport.id, fingerprint: reboot.fingerprint };
+      },
+      load: () => loadCheckpoint(input),
+      async publishOutsideProfile(_, record) {
+        check();
+        const staged = stageExclusiveFileSync(checkpoint, JSON.stringify(record), 0o600);
+        check();
+        renameSync(staged, checkpoint);
+      },
+      hostState: () => {
+        if (!present(endpointFile)) return 'absent';
+        if (launched) {
+          try {
+            const current = readEndpoint(target);
+            return current.pid === launched.pid && (!stale || current.instanceId !== stale.instanceId)
+              ? 'running' : 'absent';
+          } catch { return 'absent'; }
+        }
+        if (stale) {
+          try {
+            return sameEndpoint(readEndpoint(target), stale) ? 'absent' : 'running';
+          } catch { return 'stopped'; }
+        }
+        return initialLive ? 'running' : 'stopped';
+      },
+      async start(_, signal) {
+        check();
+        signal.throwIfAborted();
+        requireMatch(!launched);
+        if (present(endpointFile)) requireMatch(stale && sameEndpoint(readEndpoint(target), stale));
+        launched = await processes.start();
+        requireMatch(launched.pid);
+      },
+      async waitForAdmission(_, signal) {
+        for (;;) {
+          check();
+          if (present(endpointFile)) {
+            let candidate: CutoverEndpoint | undefined;
+            try { candidate = readEndpoint(target); }
+            catch (error) {
+              if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+            }
+            if (candidate && (!launched || (candidate.pid === launched.pid && (!stale || candidate.instanceId !== stale.instanceId)))) {
+              endpointMatches(target, candidate);
+              return candidate;
+            }
+          }
+          if (launched && launched.exitCode === 75 && !launched.signalCode) {
+            const staleOnly = !present(endpointFile) || (!!stale && sameEndpoint(readEndpoint(target), stale));
+            requireMatch(staleOnly);
+            throw exitRebootError(75);
+          }
+          requireMatch(launched && launched.exitCode === null && !launched.signalCode);
+          await delay(100, undefined, { signal });
+        }
+      },
+    };
+    if (isHostProfileAdopted(target)) {
+      const plan = { ...input, source: windows ? target : input.source, target, sourceScope: physical(input.source, input.platform), argument: '--handover-to-host' } as const;
+      if (input.platform === 'linux') verifyLinuxTarget(paths, probe.status === 'absent');
+      if (probe.status === 'live') {
+        check();
+        result = 'CLIENT';
+      } else {
+        const signal = AbortSignal.timeout(30_000);
+        try {
+          await ports.start(plan, signal);
+          const endpoint = await ports.waitForAdmission(plan, signal);
+          await authenticateCutoverClient(target, endpoint);
+          endpointMatches(target, endpoint);
+          if (input.platform === 'linux') verifyLinuxTarget(paths, false);
+          check();
+          const prior = loadCheckpoint(input);
+          if (prior?.recovery) {
+            const { recovery: _cleared, ...cleaned } = prior;
+            await ports.publishOutsideProfile(input.source, cleaned);
+            requireMatch(sameCheckpointRecord(loadCheckpoint(input), cleaned));
+          }
+          result = 'CLIENT';
+        } catch (error) {
+          if (isManagedStartFailure(error) && error.kind === 'spawn-not-started') {
+            check();
+            requireMatch(!launched && ports.hostState(plan) === 'absent');
+            result = 'OFFLINE';
+          } else if (isManagedStartFailure(error) && error.kind === 'exit-reboot' && launched) {
+            check();
+            const snap = input.platform === 'linux' ? null : readManagedReceipt(file, windows);
+            const expectedBinding = digest([input.platform, input.version, input.region, input.machine, physical(input.source, input.platform), physical(target)]);
+            const existing = loadCheckpoint(input);
+            const decision = snap ? evaluateAdoptedReboot({
+              platform: input.platform,
+              adopted: isHostProfileAdopted(target),
+              hostState: ports.hostState(plan),
+              ledgerStage: recoveryStage(unavailableHost(target)),
+              exitCode: launched.exitCode,
+              signalCode: launched.signalCode,
+              currentBoot: input.boot,
+              machine: input.machine,
+              expectedScope: profileWitnessScope(target, input.platform),
+              expectedBinding,
+              transport: snap.transport,
+              witness: snap.reboot,
+              existingCheckpoint: existing,
+            }) : { allow: false as const };
+            requireMatch(decision.allow && snap);
+            const next: Checkpoint = {
+              id: snap.transport.id,
+              owner: snap.transport.owner,
+              generation: snap.transport.generation,
+              boot: snap.transport.boot,
+              witnessBoot: existing?.witnessBoot ?? snap.transport.boot,
+              binding: expectedBinding,
+              fingerprint: existing?.fingerprint ?? decision.recovery.fingerprint,
+              started: true,
+              recovery: decision.recovery,
+            };
+            await ports.publishOutsideProfile(input.source, next);
+            check();
+            requireMatch(sameCheckpointRecord(loadCheckpoint(input), next));
+            const rechecked = readManagedReceipt(file, windows);
+            requireMatch(rechecked.reboot && rechecked.reboot.boot === decision.recovery.boot &&
+              rechecked.reboot.fingerprint === decision.recovery.fingerprint &&
+              (!windows || rechecked.reboot.clean === null));
+            result = 'REBOOT';
+          } else {
+            throw error;
+          }
+        }
+      }
+    } else {
+      const outcome = await createProfileHandoverLauncher(ports)();
+      check();
+      result = outcome.stage === 'awaiting_system_reboot' ? 'REBOOT'
+        : outcome.stage === 'authenticated' ? 'CLIENT'
+          : outcome.stage === 'endpoint' ? 'OFFLINE' : outcome.stage === 'timeout' ? 'BUSY' : 'VERIFY';
+    }
+  } catch (error) {
+    const stage = recoveryStage(error);
+    result = stage === 'BUSY' ? 'BUSY' : stage === 'OFFLINE' ? 'OFFLINE' : 'VERIFY';
+  }
+  finally { lock.release(); }
+  return result;
+}
+
+export async function managedServe(layout: { packaged: boolean; version: string }, appData: string, region: string,
+  target: string, readBoot: () => Promise<{ machine: string; boot: string }>) {
+  requireMatch(region === 'cn' || region === 'global');
+  const input = { region, appData, platform: process.platform, version: layout.version,
+    source: linuxCutoverPaths(appData, region).source } as const;
+  const { phase, pid, binding } = validateManagedServe(input, target, layout.packaged, process.argv.slice(2), process.env);
+  const resources = dirname(dirname(dirname(process.argv[1])));
+  const install = bundle(resources, input);
+  assertSamePhysicalFile(process.execPath, install.node, input.platform);
+  assertSamePhysicalFile(process.argv[1], install.main, input.platform);
+  if (phase === 'coordinate') {
+    if (process.platform === 'darwin' && process.uptime() < 1.1) await delay(1100);
+    const result = await runManagedCoordinator({ ...input, ...await readBoot(), managed: true, packaged: true, windowsEnabled: true },
+      pid, binding, {
+        async preflight(signal) {
+          const child = hostChild(input, resources, 'preflight', binding);
+          const [code] = await once(child, 'exit', { signal });
+          return code;
+        },
+        async start() {
+          const child = hostChild(input, resources, 'start', binding);
+          try {
+            await once(child, 'spawn');
+          } catch (error) {
+            if (child.pid === undefined) throw spawnNotStartedError(error);
+            throw error;
+          }
+          child.unref();
+          return child;
+        },
+      });
+    if (result) {
+      const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
+        detached: true, stdio: 'ignore', env: cleanEnvironment(),
+      });
+      await once(next, 'spawn');
+      next.unref();
+    }
+    process.exit(0);
+  }
+  return phase;
+}

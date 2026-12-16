@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import Database from 'better-sqlite3';
@@ -21,10 +21,12 @@ export interface RetirementEvidence {
   feishu: TransportState;
 }
 
+export type LockedWalIndex = (database: string) => { before?: BigIntStats; after: BigIntStats } | undefined;
+
 export interface ProfileCutover {
   target: string;
   importSource?: string;
-  verifyRetirement(profile: string): Promise<RetirementEvidence>;
+  verifyRetirement(profile: string, lockedWalIndex?: LockedWalIndex): Promise<RetirementEvidence>;
   assertCurrent(): void;
   prepareProfile?(profile: string): Promise<ImportedProfile>;
   sealRetirement?(): void;
@@ -32,20 +34,24 @@ export interface ProfileCutover {
 
 function accountFileIdentity(path: string): string {
   const stat = lstatSync(path, { bigint: true });
-  if (!stat.isFile() || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
   return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
 }
 
-export function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
+export async function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
   const scan = createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true });
   let imported: ImportedProfile | undefined;
   const locks: Database.Database[] = [];
   const accountDatabases = new Map<string, string>();
-  return acquireHostAdmission(profile, {
-    assertWritable() {
-      cutover?.assertCurrent();
-      if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
-    },
+  const indexes = new Map<string, NonNullable<ReturnType<LockedWalIndex>>>();
+  const lockedWalIndex: LockedWalIndex = path => {
+    const locked = accountDatabases.get(path);
+    if (locked === undefined) return;
+    if (locked !== accountFileIdentity(path)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    return indexes.get(path);
+  };
+  const occupancy = await acquireHostAdmission(profile, {
+    assertWritable: () => cutover?.assertCurrent(),
     async verifyRetirement(root) {
       if (!cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       cutover.assertCurrent();
@@ -61,7 +67,7 @@ export function admitHostProfile(profile: string, drizzleDir: string, cutover?: 
         }
         if ((await createDesktopScanner(source, undefined, undefined, { includeClients: true, readOnly: true })()).length) throw new AdmissionError('WRITER_STILL_RUNNING');
       }
-      const evidence = await cutover.verifyRetirement(root);
+      const evidence = await cutover.verifyRetirement(root, lockedWalIndex);
       if (evidence.profile !== root || evidence.inventory !== 'complete') throw new AdmissionError('HANDOVER_UNVERIFIED');
       for (const pid of evidence.writerPids) {
         if (!Number.isSafeInteger(pid) || pid <= 0) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -81,10 +87,11 @@ export function admitHostProfile(profile: string, drizzleDir: string, cutover?: 
     },
     async prepareProfile(root) { imported = await cutover?.prepareProfile?.(root); },
     sealRetirement() {
+      const canonicalRoot = realpathSync(profile);
       const files = readdirSync(profile, { withFileTypes: true }).filter(entry =>
         /^cindy-.+\.db$/.test(entry.name) && !isHostLeaseDatabaseName(entry.name));
       if (files.length !== accountDatabases.size) throw new AdmissionError('HANDOVER_UNVERIFIED');
-      if (files.some(entry => !entry.isFile() || accountDatabases.get(entry.name) !== accountFileIdentity(join(profile, entry.name))))
+      if (files.some(entry => !entry.isFile() || accountDatabases.get(join(canonicalRoot, entry.name)) !== accountFileIdentity(join(profile, entry.name))))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       cutover?.assertCurrent();
       if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
@@ -101,18 +108,41 @@ export function admitHostProfile(profile: string, drizzleDir: string, cutover?: 
         const file = join(root, entry.name);
         const identity = accountFileIdentity(file);
         if (imported && imported.files.get(entry.name) !== identity) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const indexPath = file + '-shm';
+        const before = lstatSync(indexPath, { bigint: true, throwIfNoEntry: false });
+        if (before && (!before.isFile() || before.nlink !== 1n)) throw new AdmissionError('HANDOVER_UNVERIFIED');
         const db = new Database(file, { fileMustExist: true, timeout: 0 });
         locks.push(db);
         if (identity !== accountFileIdentity(file)) throw new AdmissionError('HANDOVER_UNVERIFIED');
-        accountDatabases.set(entry.name, identity);
         try { db.exec('BEGIN IMMEDIATE'); }
         catch (error) {
           if (['SQLITE_BUSY', 'SQLITE_LOCKED'].includes((error as { code?: string }).code ?? ''))
             throw new AdmissionError('WRITER_STILL_RUNNING');
           throw error;
         }
+        if (identity !== accountFileIdentity(file)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        accountDatabases.set(file, identity);
+        if (db.pragma('journal_mode', { simple: true }) === 'wal') {
+          const after = lstatSync(indexPath, { bigint: true, throwIfNoEntry: false });
+          if (after?.isFile() && after.nlink === 1n) indexes.set(file, { before, after });
+        }
       }
       for (const db of locks) prepareMigrationRuntimeManifest(db.name, drizzleDir, readMigrationStartVersion(db), true, imported?.publishManifest, db);
     },
-  }, cutover !== undefined).finally(() => { for (const db of locks) db.close(); });
+  }, cutover !== undefined).finally(() => {
+    try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }
+  });
+  const lease = occupancy.admission;
+  return {
+    release: occupancy.release,
+    admission: lease && {
+      profile: lease.profile,
+      release: lease.release,
+      assertDeliveryCurrent: lease.assertCurrent,
+      assertCurrent() {
+        lease.assertCurrent();
+        if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
+      },
+    },
+  };
 }

@@ -3,11 +3,12 @@ import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActionSheetIOS, Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
+import { Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import { playHaptic } from '@/platform/haptics';
+import { showActionMenu } from '@/platform/chrome/showActionMenu';
 import { copyMessageText } from './messageActions';
 import { BotGroupLinkLongPressContext, useSuppressMessageLongPress } from './botGroupMessageGestureContext';
 import { HighlightedCodeText } from './HighlightedCodeText';
@@ -33,6 +34,7 @@ import type { MessagePayload } from './messagePayload';
 import { ChatFilePathContext } from './chatFilePathContext';
 import { SessionQuickSendProvider, useSessionQuickSend } from './SessionQuickSendContext';
 import { MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { presentNativeActionMenu } from './nativeModalPresentation';
 
 type Styles = ReturnType<typeof makeStyles>;
 type BodyOptions = {
@@ -325,6 +327,9 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   const { t } = useTranslation();
   const tRef = useRef(t);
   tRef.current = t;
+  const { mode } = useTheme();
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const styles = useGroupReadingStyles();
   const suppressMessageLongPress = useSuppressMessageLongPress();
   const openLinkActionSheet = useCallback((url: string) => {
@@ -335,21 +340,37 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     const copyLabel = tr('interaction.inputHandoff.qr.copyLink');
     const cancelLabel = tr('session.common.cancel');
     const previewTitle = url.length > 96 ? `${url.slice(0, 95)}…` : url;
-    if (Platform.OS === 'ios' && ActionSheetIOS?.showActionSheetWithOptions) {
-      ActionSheetIOS.showActionSheetWithOptions(
-        { title: previewTitle, options: [openLabel, copyLabel, cancelLabel], cancelButtonIndex: 2 },
-        (buttonIndex) => {
-          if (buttonIndex === 0) void Linking.openURL(url).catch(() => undefined);
-          else if (buttonIndex === 1) void copyMessageText(url);
-        },
-      );
-      return;
-    }
-    Alert.alert(previewTitle, undefined, [
-      { text: openLabel, onPress: () => { void Linking.openURL(url).catch(() => undefined); } },
-      { text: copyLabel, onPress: () => { void copyMessageText(url); } },
-      { text: cancelLabel, style: 'cancel' },
-    ]);
+    const runAction = (action: 'open' | 'copy') => {
+      if (action === 'open') void Linking.openURL(url).catch(() => undefined);
+      else void copyMessageText(url);
+    };
+    const present = (dismiss: () => void) => {
+      if (Platform.OS === 'ios') {
+        const uiStyle = modeRef.current === 'dark' || modeRef.current === 'light' ? modeRef.current : undefined;
+        void showActionMenu({
+          title: previewTitle,
+          items: [
+            { key: 'open', label: openLabel },
+            { key: 'copy', label: copyLabel },
+          ],
+          cancelLabel,
+          ...(uiStyle ? { userInterfaceStyle: uiStyle } : {}),
+        }).then((result) => {
+          dismiss();
+          if (result.kind === 'action') runAction(result.key);
+        }, () => {
+          dismiss();
+        });
+        return;
+      }
+      Alert.alert(previewTitle, undefined, [
+        { text: openLabel, onPress: () => { dismiss(); runAction('open'); } },
+        { text: copyLabel, onPress: () => { dismiss(); runAction('copy'); } },
+        { text: cancelLabel, style: 'cancel', onPress: dismiss },
+      ], { onDismiss: dismiss });
+    };
+    if (Platform.OS === 'ios' || Platform.OS === 'android') presentNativeActionMenu(present);
+    else present(() => {});
   }, []);
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
   const width = useWindowWidth();

@@ -32,7 +32,9 @@ import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
+  excludeClosedOwnedShares,
   filterVisibleSharedTasks,
+  subscribeOwnedShareClosure,
   handleSharedTaskHostPresence,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
@@ -124,7 +126,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
           bypassRemoteDisabledCooldown,
           devices: devicesRef.current,
         });
-        if (current()) setOwned(visible);
+        if (current()) setOwned(excludeClosedOwnedShares(visible));
         return items.length;
       } catch {
         return null;
@@ -140,6 +142,11 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
     };
     window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
     document.addEventListener('visibilitychange', visibilityChanged);
+    const offClosure = subscribeOwnedShareClosure(() => {
+      if (!current()) return;
+      setOwned(excludeClosedOwnedShares);
+      poller.refresh();
+    });
     const offRecovery = subscribeSharedTaskPeerRecovery(() => {
       if (current()) poller.refresh();
     });
@@ -179,6 +186,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       poller.dispose();
       window.removeEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
       document.removeEventListener('visibilitychange', visibilityChanged);
+      offClosure();
       offRecovery();
       offPresence?.();
       offStatus?.();

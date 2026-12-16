@@ -26,7 +26,8 @@ describe('mobile optimistic composer while session is not ready', () => {
     const send = source.slice(source.indexOf('  async function send(options:'));
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeGreaterThan(0);
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeLessThan(send.indexOf('const documentAtSend ='));
-    expect(source).toContain('reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([');
+    const recovery = source.match(/void reconcileMobileOutboxDrafts[^\n]*/)?.[0];
+    expect(recovery).toBe("void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then((recoveredSendAt) => Promise.all([");
   });
 
   it('keeps the composer out of the read-only slot while gating remote controls separately', () => {
@@ -254,10 +255,16 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('separates the interrupted metadata fence from the full read-ack sync gate', () => {
     const source = readSource(SCREEN);
+    const metadataReadStart = source.indexOf('const fetchSessionMetadata = () => {');
+    const metadataReadEnd = source.indexOf('const storedMessagesAtStart =', metadataReadStart);
+    expect(metadataReadStart).toBeGreaterThan(-1);
+    expect(metadataReadEnd).toBeGreaterThan(metadataReadStart);
+    const metadataRead = source.slice(metadataReadStart, metadataReadEnd);
 
     expect(source).toContain('const [sessionMetadataSyncedKey, setSessionMetadataSyncedKey]');
-    expect(source).toContain('const fetchSessionMetadata = () => runConnectionScopedSessionMetadataRead(');
-    expect(source).toContain('setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);');
+    expect(metadataRead).toContain('const modelReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);');
+    expect(metadataRead).toContain('return runConnectionScopedSessionMetadataRead(');
+    expect(metadataRead).toContain('setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);');
     expect(source).toContain(
       'sessionMetadataSyncedForConnection: sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`',
     );

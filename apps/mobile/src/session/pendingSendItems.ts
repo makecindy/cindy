@@ -40,6 +40,7 @@ import { parseOrcaPersistedMessage, readOrcaPersistedSource } from '@/session/or
 
 export type MobilePendingSendPhase =
   | 'queued'
+  | 'saving'
   | 'sending'
   | 'settling'
   | 'accepted'
@@ -521,7 +522,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) return;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
-    const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
+    const waitingFor = !item.savingLocally && !item.failed && !item.dispatching && !item.deliveryAccepted
       ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
       : null;
     const dispatchedOutbox = Boolean(
@@ -537,7 +538,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       text: item.quotesEncoded ? stripChatQuoteMarkerLines(item.text) : item.text,
       sentInlineTokens: buildPendingSentInlineTokens(item),
       phase: item.historyConfirmation || item.failed ? 'failed'
-        : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
+        : item.savingLocally ? 'saving' : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
       ...(item.historyConfirmation ? { historyConfirmation: item.historyConfirmation } : {}),
       ...(item.historyAnchor ? { historyAnchor: item.historyAnchor } : {}),
       ...(item.timelineAnchor ? { timelineAnchor: item.timelineAnchor } : {}),
@@ -611,7 +612,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
 }
 
 export function pendingSendSpins(phase: MobilePendingSendPhase): boolean {
-  return phase === 'sending' || phase === 'settling' || phase === 'uploading';
+  return phase === 'saving' || phase === 'sending' || phase === 'settling' || phase === 'uploading';
 }
 
 export function pendingSendPreparationKey(

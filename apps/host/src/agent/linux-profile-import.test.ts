@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { acquireHostAdmission, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { openLinuxCutover } from './linux-production-cutover.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 
 test('a private import publishes only the source snapshot and retains foreign target data', { skip: process.platform !== 'linux' }, async t => {
@@ -229,5 +232,227 @@ for (const interrupted of ['Host', 'Desktop']) {
     const receipt = JSON.parse(await fs.readFile(join(target, '.host-profile-import'), 'utf8'));
     assert.equal(receipt.entries.some((entry: { name: string }) => /-(wal|shm)$/.test(entry.name)), false);
     if (interrupted === 'Desktop') assert.ok((await fs.stat(join(source, dbName + '-wal'))).size > 0);
+  });
+}
+
+test('an adopted source is refused on first import, resume, and finish while a target adoption marker is allowed', { skip: process.platform !== 'linux' }, async t => {
+  const noopGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  for (const withBusinessFile of [false, true]) {
+    const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-adopted-source-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = join(root, 'legacy');
+    const target = join(root, 'target');
+    await fs.mkdir(source);
+    await fs.mkdir(target);
+    if (withBusinessFile) await fs.writeFile(join(source, 'settings.json'), '{"ok":true}');
+    const adopted = await acquireHostAdmission(source, noopGate, true);
+    adopted.release();
+    await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+    assert.deepEqual(await fs.readdir(target), []);
+  }
+
+  const resumeRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-adopted-resume-'));
+  t.after(() => fs.rm(resumeRoot, { recursive: true, force: true }));
+  const resumeSource = join(resumeRoot, 'legacy');
+  const resumeTarget = join(resumeRoot, 'target');
+  await fs.mkdir(resumeTarget);
+  for (const group of ['a', 'b']) {
+    await fs.mkdir(join(resumeSource, group), { recursive: true });
+    await fs.writeFile(join(resumeSource, group, 'settings'), 'original');
+  }
+  await assert.rejects(importLinuxProfileOnce(resumeSource, resumeTarget, () => {
+    if (existsSync(join(resumeTarget, 'a'))) throw Error('interrupted');
+  }), /interrupted/);
+  const resumeAdopted = await acquireHostAdmission(resumeSource, noopGate, true);
+  resumeAdopted.release();
+  await assert.rejects(importLinuxProfileOnce(resumeSource, resumeTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(existsSync(join(resumeTarget, 'b')), false);
+
+  const finishRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-adopted-finish-'));
+  t.after(() => fs.rm(finishRoot, { recursive: true, force: true }));
+  const finishSource = join(finishRoot, 'legacy');
+  const finishTarget = join(finishRoot, 'target');
+  await fs.mkdir(finishSource);
+  await fs.mkdir(finishTarget);
+  await fs.writeFile(join(finishSource, 'settings.json'), '{"ok":true}');
+  const canonicalTarget = await fs.realpath(finishTarget);
+  await fs.writeFile(join(finishTarget, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({ version: 1, profile: canonicalTarget }));
+  await fs.writeFile(join(finishTarget, `.${WRITER_ADMISSION_MARKER_FILE}.12345-0123456789abcdef.tmp`), '{"partial":');
+  const imported = await importLinuxProfileOnce(finishSource, finishTarget, () => {});
+  assert.equal(await fs.readFile(join(finishTarget, 'settings.json'), 'utf8'), '{"ok":true}');
+  const lateAdopted = await acquireHostAdmission(finishSource, noopGate, true);
+  lateAdopted.release();
+  assert.throws(() => imported.finish(), { code: 'HANDOVER_UNVERIFIED' });
+
+  const cleanRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-target-marker-'));
+  t.after(() => fs.rm(cleanRoot, { recursive: true, force: true }));
+  const cleanSource = join(cleanRoot, 'legacy');
+  const cleanTarget = join(cleanRoot, 'target');
+  await fs.mkdir(cleanSource);
+  await fs.mkdir(cleanTarget);
+  await fs.writeFile(join(cleanSource, 'settings.json'), '{"fresh":true}');
+  const canonicalCleanTarget = await fs.realpath(cleanTarget);
+  await fs.writeFile(join(cleanTarget, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({ version: 1, profile: canonicalCleanTarget }));
+  const okImport = await importLinuxProfileOnce(cleanSource, cleanTarget, () => {});
+  okImport.finish();
+  assert.equal(await fs.readFile(join(cleanTarget, 'settings.json'), 'utf8'), '{"fresh":true}');
+  assert.deepEqual(JSON.parse(await fs.readFile(join(cleanTarget, WRITER_ADMISSION_MARKER_FILE), 'utf8')), {
+    version: 1,
+    profile: canonicalCleanTarget,
+  });
+
+  const mvRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-pre-mv-'));
+  t.after(() => fs.rm(mvRoot, { recursive: true, force: true }));
+  const mvSource = join(mvRoot, 'legacy');
+  const mvTarget = join(mvRoot, 'target');
+  await fs.mkdir(mvSource);
+  await fs.mkdir(mvTarget);
+  await fs.writeFile(join(mvSource, 'settings.json'), '{"ok":true}');
+  const canonicalMvSource = await fs.realpath(mvSource);
+  let afterRecordChecks = 0;
+  let mvAdopted = false;
+  await assert.rejects(importLinuxProfileOnce(mvSource, mvTarget, () => {
+    if (!existsSync(join(mvTarget, '.host-profile-import'))) return;
+    afterRecordChecks += 1;
+    if (afterRecordChecks === 5 && !mvAdopted) {
+      mvAdopted = true;
+      writeFileSync(join(mvSource, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({ version: 1, profile: canonicalMvSource }));
+    }
+  }), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(mvAdopted, true);
+  assert.equal(existsSync(join(mvTarget, 'settings.json')), false);
+
+  const manifestRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-pre-manifest-'));
+  t.after(() => fs.rm(manifestRoot, { recursive: true, force: true }));
+  const manifestSource = join(manifestRoot, 'legacy');
+  const manifestTarget = join(manifestRoot, 'target');
+  await fs.mkdir(manifestSource);
+  await fs.mkdir(manifestTarget);
+  const sourceAccount = join(manifestSource, 'cindy-owner.db');
+  const accountDb = new DatabaseSync(sourceAccount);
+  accountDb.exec('CREATE TABLE data(value)');
+  accountDb.close();
+  const canonicalManifestSource = await fs.realpath(manifestSource);
+  let inPublishManifest = false;
+  let manifestAdopted = false;
+  const publishedImport = await importLinuxProfileOnce(manifestSource, manifestTarget, () => {
+    if (!inPublishManifest || manifestAdopted) return;
+    const receipt = JSON.parse(readFileSync(join(manifestTarget, '.host-profile-import'), 'utf8'));
+    if (receipt.pendingFence) {
+      manifestAdopted = true;
+      writeFileSync(join(manifestSource, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({
+        version: 1,
+        profile: canonicalManifestSource,
+      }));
+    }
+  });
+  inPublishManifest = true;
+  assert.throws(() => publishedImport.publishManifest(join(manifestTarget, 'cindy-owner.db'), {
+    version: 2,
+    legacyBaselineVersion: 0,
+    migrations: [],
+  }), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(manifestAdopted, true);
+  assert.equal(existsSync(join(manifestTarget, 'cindy-owner.db.migration-runtime.json')), false);
+});
+
+for (const storage of ['account', 'settings']) {
+  test('switchover matrix resumes the independent import and fences old registration: ' + storage, {
+    skip: process.platform !== 'linux' || process.getuid?.() === 0,
+  }, async t => {
+    const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cutover-retry-')));
+    const paths = linuxCutoverPaths(root, process.env.CINDY_HOST_REGION || 'global');
+    const registry = join(paths.source, '.dev-instances');
+    const original = process.env.CINDY_HOST_APP_DATA_DIR;
+    process.env.CINDY_HOST_APP_DATA_DIR = root;
+    t.after(async () => {
+      if (original === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = original;
+      await fs.chmod(registry, 0o700);
+      await fs.rm(root, { recursive: true, force: true });
+    });
+    const drizzle = join(root, 'drizzle');
+    await fs.mkdir(drizzle);
+    await fs.writeFile(join(drizzle, '0000_test.sql'), 'SELECT 1');
+    await fs.mkdir(registry, { recursive: true, mode: 0o700 });
+    const name = storage === 'account' ? 'cindy-history.db' : 'settings.json';
+    const sourceFile = join(paths.source, name);
+    if (storage === 'account') {
+      const db = new DatabaseSync(sourceFile);
+      try { db.exec("PRAGMA journal_mode=WAL; CREATE TABLE history(message); INSERT INTO history VALUES ('from Desktop')"); }
+      finally { db.close(); }
+    } else await fs.writeFile(sourceFile, JSON.stringify(['from Desktop']));
+    const source = await fs.readFile(join(paths.source, name));
+    publishLinuxRetirement(paths, paths.source, 'linux:01234567-89ab-4cde-8123-0123456789ab', 'local-v1', 1);
+    const startNs = (await fs.stat(registry, { bigint: true })).mtimeNs + 1n;
+    const clock = async () => ({ startNs, boot: 'linux:recovery' });
+    const first = await openLinuxCutover(paths, clock);
+    let published = false;
+    try {
+      await assert.rejects(admitHostProfile(paths.target, drizzle, { ...first.cutover, async prepareProfile(target) {
+        await first.cutover.prepareProfile!(target);
+        published = true;
+        throw Object.assign(Error('interrupted after publication'), { code: 'ENOSPC' });
+      } }), { code: 'HANDOVER_UNVERIFIED' });
+    } finally { first.release(); }
+    assert.equal(published, true);
+    assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'WRITER_RESTART_REQUIRED' });
+    const target = join(paths.target, name);
+    const id = (await fs.lstat(target, { bigint: true })).ino;
+    assert.notEqual(id, (await fs.lstat(join(paths.source, name), { bigint: true })).ino);
+    for (const messages of [['from Desktop'], ['from Desktop', 'from Host']]) {
+      const next = await openLinuxCutover(paths, clock);
+      try {
+        const host = await admitHostProfile(paths.target, drizzle, next.cutover);
+        try {
+          host.admission!.assertCurrent();
+          assert.equal(linuxDesktopTarget(paths, paths.source), paths.target);
+          await assert.rejects(fs.writeFile(join(registry, 'old.json.tmp'), '{}', { flag: 'wx' }), { code: 'EACCES' });
+          if (storage === 'account') {
+            const db = new DatabaseSync(target);
+            try {
+              assert.deepEqual(db.prepare('SELECT message FROM history ORDER BY rowid').all().map(row => row.message), messages);
+              if (messages.length === 1) db.exec("INSERT INTO history VALUES('from Host')");
+            } finally { db.close(); }
+          } else {
+            assert.deepEqual(JSON.parse(await fs.readFile(target, 'utf8')), messages);
+            if (messages.length === 1) await fs.writeFile(target, JSON.stringify([...messages, 'from Host']));
+          }
+        } finally { host.release(); }
+      } finally { next.release(); }
+      assert.equal((await fs.lstat(target, { bigint: true })).ino, id);
+      assert.deepEqual(await fs.readFile(join(paths.source, name)), source);
+    }
+  });
+}
+
+for (const damage of ['escaped link', 'corrupt WAL', 'unreadable file']) {
+  test('switchover matrix rejects a damaged Linux source before publication: ' + damage, {
+    skip: process.platform !== 'linux' || process.getuid?.() === 0,
+  }, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'cutover-damaged-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = join(root, 'old'), target = join(root, 'new');
+    await fs.mkdir(source);
+    await fs.mkdir(target);
+    const outside = join(root, 'outside');
+    await fs.writeFile(outside, 'external bytes');
+    const file = join(source, 'cindy-old.db');
+    const db = new DatabaseSync(file);
+    try { db.exec("PRAGMA journal_mode=WAL; CREATE TABLE history(message)"); } finally { db.close(); }
+    const bytes = await fs.readFile(file);
+    if (damage === 'escaped link') await fs.symlink('../outside', join(source, 'attachment'));
+    if (damage === 'unreadable file') await fs.writeFile(join(source, 'attachment'), 'protected', { mode: 0 });
+    if (damage === 'corrupt WAL') await fs.writeFile(file + '-wal', 'damaged committed WAL');
+    await assert.rejects(importLinuxProfileOnce(source, target, () => {}), {
+      code: damage === 'unreadable file' ? 'EACCES' : 'HANDOVER_UNVERIFIED',
+    });
+    assert.deepEqual(await fs.readdir(target), []);
+    assert.deepEqual(await fs.readFile(file), bytes);
+    assert.equal(await fs.readFile(outside, 'utf8'), 'external bytes');
+    if (damage === 'corrupt WAL') assert.equal(await fs.readFile(file + '-wal', 'utf8'), 'damaged committed WAL');
   });
 }

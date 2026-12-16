@@ -40,6 +40,9 @@ vi.mock('../host', () => ({
   myPluginSubmission: vi.fn(),
   myPluginReleases: harness.releases,
 }));
+const frame = { parent: null };
+const trustedEvent = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false, on: vi.fn() } };
+const scope = { assertCurrent: expect.any(Function) };
 beforeAll(async () => {
   (await import('../registerIpc')).registerPluginContributionsIpc();
 });
@@ -51,18 +54,18 @@ describe('personal contribution IPC', () => {
     const handler = harness.handlers.get('plugin-contributions:releases')!;
     const result = { releases: [], nextCursor: null, queriedAt: '2026-10-16T00:00:00.000Z' };
     harness.releases.mockResolvedValue(result);
-    await expect(handler({}, { pluginId: 'plugin', cursor: 'page-2' })).resolves.toEqual(result);
-    expect(harness.releases).toHaveBeenCalledWith('plugin', 'page-2');
+    await expect(handler(trustedEvent, { pluginId: 'plugin', cursor: 'page-2' })).resolves.toEqual(result);
+    expect(harness.releases).toHaveBeenCalledWith('plugin', 'page-2', scope);
     for (const invalid of [
       { pluginId: 'plugin', membershipId: 'other' },
       { pluginId: 'plugin', cursor: 'x'.repeat(4097) },
       { pluginId: '' },
     ])
-      await expect(handler({}, invalid)).rejects.toThrow('INVALID_PARAMS');
+      await expect(handler(trustedEvent, invalid)).rejects.toThrow('INVALID_PARAMS');
     harness.trusted.mockImplementationOnce(() => {
       throw new Error('[PERMISSION_DENIED] untrusted');
     });
-    await expect(handler({}, { pluginId: 'plugin' })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(handler(trustedEvent, { pluginId: 'plugin' })).rejects.toThrow('PERMISSION_DENIED');
     expect(harness.releases).toHaveBeenCalledTimes(1);
   });
   it('passes only the exact instance identifier and a Host-owned manual source', async () => {
@@ -90,14 +93,14 @@ describe('personal contribution IPC', () => {
       throw new Error('[PERMISSION_DENIED] untrusted');
     });
     await expect(
-      harness.handlers.get('plugin-contributions:detail')!({}, { pluginId: 'plugin' }),
+      harness.handlers.get('plugin-contributions:detail')!(trustedEvent, { pluginId: 'plugin' }),
     ).rejects.toThrow('PERMISSION_DENIED');
     expect(harness.detail).not.toHaveBeenCalled();
   });
   it('rejects extra authority fields and forwards failures to the redaction boundary', async () => {
     const handler = harness.handlers.get('plugin-contributions:detail')!;
     await expect(
-      handler({}, { pluginId: 'plugin', membershipId: 'another-member' }),
+      handler(trustedEvent, { pluginId: 'plugin', membershipId: 'another-member' }),
     ).rejects.toThrow('INVALID_PARAMS');
     expect(harness.detail).not.toHaveBeenCalled();
     const failure = new Error('private transport detail');
@@ -105,7 +108,7 @@ describe('personal contribution IPC', () => {
     harness.failure.mockImplementationOnce(() => {
       throw new Error('[INTERNAL] Community contribution request failed');
     });
-    await expect(handler({}, { pluginId: 'plugin' })).rejects.toThrow(
+    await expect(handler(trustedEvent, { pluginId: 'plugin' })).rejects.toThrow(
       '[INTERNAL] Community contribution request failed',
     );
     expect(harness.failure).toHaveBeenCalledWith(failure);
@@ -117,37 +120,37 @@ it('cancels only the exact displayed release and rejects extra caller identity',
   const input = { pluginId: 'plugin', release: { releaseId: 'release', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' } };
   harness.cancelReview.mockResolvedValue({ reviewStatus: 'cancelled' });
   const cancel = harness.handlers.get('plugin-contributions:cancel-review')!;
-  await expect(cancel({}, input)).resolves.toMatchObject({ reviewStatus: 'cancelled' });
-  expect(harness.cancelReview).toHaveBeenCalledWith(input.pluginId, input.release);
-  await expect(cancel({}, { ...input, membershipId: 'other' })).rejects.toThrow('INVALID_PARAMS');
-  await expect(cancel({}, { ...input, release: { ...input.release, revision: 'bad' } })).rejects.toThrow('INVALID_PARAMS');
+  await expect(cancel(trustedEvent, input)).resolves.toMatchObject({ reviewStatus: 'cancelled' });
+  expect(harness.cancelReview).toHaveBeenCalledWith(input.pluginId, input.release, undefined, scope);
+  await expect(cancel(trustedEvent, { ...input, membershipId: 'other' })).rejects.toThrow('INVALID_PARAMS');
+  await expect(cancel(trustedEvent, { ...input, release: { ...input.release, revision: 'bad' } })).rejects.toThrow('INVALID_PARAMS');
   expect(harness.cancelReview).toHaveBeenCalledTimes(1);
 });
 
 it('validates review-read receipts and rejects remote subject overrides before reading or acknowledging', async () => {
   const list = harness.handlers.get('plugin-contributions:review-updates')!;
   harness.reviews.mockResolvedValue([]);
-  await expect(list({}, undefined)).resolves.toEqual([]);
-  await expect(list({}, { membershipId: 'other' })).rejects.toThrow('INVALID_PARAMS');
+  await expect(list(trustedEvent, undefined)).resolves.toEqual([]);
+  await expect(list(trustedEvent, { membershipId: 'other' })).rejects.toThrow('INVALID_PARAMS');
   const mark = harness.handlers.get('plugin-contributions:mark-review-read')!;
-  await mark({}, { pluginId: 'plugin', key: 'exact-decision' });
-  expect(harness.markRead).toHaveBeenCalledExactlyOnceWith('plugin', 'exact-decision');
-  await expect(mark({}, { pluginId: 'plugin', key: 'exact', authority: 'other' })).rejects.toThrow('INVALID_PARAMS');
-  await expect(mark({}, { pluginId: 'plugin', key: 'x'.repeat(1025) })).rejects.toThrow('INVALID_PARAMS');
+  await mark(trustedEvent, { pluginId: 'plugin', key: 'exact-decision' });
+  expect(harness.markRead).toHaveBeenCalledExactlyOnceWith('plugin', 'exact-decision', scope);
+  await expect(mark(trustedEvent, { pluginId: 'plugin', key: 'exact', authority: 'other' })).rejects.toThrow('INVALID_PARAMS');
+  await expect(mark(trustedEvent, { pluginId: 'plugin', key: 'x'.repeat(1025) })).rejects.toThrow('INVALID_PARAMS');
   harness.trusted.mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
-  await expect(mark({}, { pluginId: 'plugin', key: 'exact' })).rejects.toThrow('PERMISSION_DENIED');
+  await expect(mark(trustedEvent, { pluginId: 'plugin', key: 'exact' })).rejects.toThrow('PERMISSION_DENIED');
   expect(harness.markRead).toHaveBeenCalledTimes(1);
 });
 
 
 it('validates anonymity preferences without accepting a caller-supplied author identity', async () => {
   const handler = harness.handlers.get('plugin-contributions:set-anonymity')!;
-  await handler({}, { pluginId: 'plugin', anonymous: false });
-  expect(harness.setAnonymity).toHaveBeenCalledExactlyOnceWith('plugin', false);
+  await handler(trustedEvent, { pluginId: 'plugin', anonymous: false });
+  expect(harness.setAnonymity).toHaveBeenCalledExactlyOnceWith('plugin', false, scope);
   for (const input of [{ pluginId: 'plugin', anonymous: 'false' }, { pluginId: 'plugin', anonymous: false, membershipId: 'other' }])
-    await expect(handler({}, input)).rejects.toThrow('INVALID_PARAMS');
+    await expect(handler(trustedEvent, input)).rejects.toThrow('INVALID_PARAMS');
   expect(harness.setAnonymity).toHaveBeenCalledTimes(1);
   harness.trusted.mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
-  await expect(handler({}, { pluginId: 'plugin', anonymous: true })).rejects.toThrow('PERMISSION_DENIED');
+  await expect(handler(trustedEvent, { pluginId: 'plugin', anonymous: true })).rejects.toThrow('PERMISSION_DENIED');
   expect(harness.setAnonymity).toHaveBeenCalledTimes(1);
 });

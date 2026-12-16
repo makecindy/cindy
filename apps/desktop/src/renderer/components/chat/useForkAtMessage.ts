@@ -8,6 +8,7 @@ import { forkAtMessage, getForkCapabilities, requestFork } from '@/lib/sessionSe
 import { forkChoiceKey, createForkRequestId, teamForkFailure, shouldForgetForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { ForkTargetPicker } from './ForkTargetPicker';
 import { saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import type { AttachedFile } from '@/lib/fileTypes';
 import type { JSONContent } from '@tiptap/core';
 import { emitRefresh as emitSessionsRefresh } from '@/lib/sessionsBus';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
@@ -46,6 +47,8 @@ interface UseForkAtMessageOptions {
   forkBlocked?: boolean;
   draftText?: string;
   draftDocument?: JSONContent | null;
+  draftAttachments?: AttachedFile[];
+  confirmation?: { title: string; description: string; confirmText: string };
 }
 
 export interface ForkAtMessageRunOptions {
@@ -59,6 +62,8 @@ export function useForkAtMessage({
   forkBlocked,
   draftText,
   draftDocument,
+  draftAttachments,
+  confirmation,
 }: UseForkAtMessageOptions): (options?: ForkAtMessageRunOptions) => Promise<void> {
   const { t } = useTranslation();
   const { confirm, confirmThree } = useConfirmDialog();
@@ -122,9 +127,9 @@ export function useForkAtMessage({
         cancelText: t('chat.messageActionBar.forkCancel'),
       }) : undefined;
       const confirmed = choice === undefined ? await confirm({
-        title: t('chat.messageActionBar.forkConfirmTitle'),
-        description: t('chat.messageActionBar.forkConfirmDescription'),
-        confirmText: t('chat.messageActionBar.forkConfirm'),
+        title: confirmation?.title ?? t('chat.messageActionBar.forkConfirmTitle'),
+        description: confirmation?.description ?? t('chat.messageActionBar.forkConfirmDescription'),
+        confirmText: confirmation?.confirmText ?? t('chat.messageActionBar.forkConfirm'),
         cancelText: t('chat.messageActionBar.forkCancel'),
         autoFocusConfirm: true,
       }) : choice !== 'cancel';
@@ -262,10 +267,10 @@ export function useForkAtMessage({
       if (!newSession || !current()) return;
       const draftDoc =
         draftDocument === undefined ? textToTiptapDoc(draftText ?? '') : draftDocument;
-      if (draftDoc) {
+      if (draftDoc || draftAttachments?.length) {
         saveComposerDraft(newSession.id, {
           text: draftDoc,
-          attachments: [],
+          attachments: draftAttachments ?? [],
         });
       }
       emitSessionsRefresh();
@@ -323,6 +328,8 @@ export function useForkAtMessage({
     forkBlocked,
     draftText,
     draftDocument,
+    draftAttachments,
+    confirmation,
     confirm,
     confirmThree,
     navigate,

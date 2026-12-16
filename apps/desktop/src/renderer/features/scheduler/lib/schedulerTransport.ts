@@ -96,11 +96,13 @@ export function updateScheduleOnDevice(
   scheduleId: string,
   patch: UpdateScheduleInput,
 ): Promise<Schedule> {
+  const clearAgentDevice = patch.modelAgentDeviceId === '' && patch.agentDeviceId === undefined
+    && Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId') && (!patch.targetSessionId || patch.persistentSession);
   return routeDeviceCall(
     deviceId,
     () => window.electronAPI.maker.schedule.update(scheduleId, patch) as Promise<Schedule>,
     'maker:schedule:update',
-    [scheduleId, patch],
+    [scheduleId, clearAgentDevice ? { ...patch, agentDeviceId: null } : patch],
   );
 }
 

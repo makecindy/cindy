@@ -76,7 +76,7 @@ it.each([false, true])(
       runMigrationReplay(db, {
         drizzleDir: path.resolve('drizzle'),
         onMigrationStart(migration) {
-          if (migration.seq !== 178) return;
+          if (migration.seq !== 181) return;
           db.exec(`INSERT INTO sessions(id,created_at,updated_at) VALUES ('baseline-lead',1,1),('baseline-worker',1,1);
         INSERT INTO orca_teams(id,lead_session_id,created_at,updated_at) VALUES ('baseline-team','baseline-lead',1,1);
         INSERT INTO orca_workers(id,session_id,team_id,role,created_at,updated_at) VALUES ('baseline-link','baseline-worker','baseline-team','tester',1,1);
@@ -455,7 +455,11 @@ it.each([false, true])(
   },
 );
 
-it.each([177, 178, 179])('upgrades team fork preview %i without replacing checkpoints', async version => {
+it.each([
+  [177,177,false], [177,178,false], [177,179,false],
+  [178,178,false], [178,179,false], [178,180,false], [178,181,false],
+  [177,177,true], [177,178,true],
+] as const)('upgrades team fork preview %i through %i, scripted=%s', async (startSeq, version, scripted) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-'));
   const db = createBetterSqliteDatabase(path.join(root, 'test.db'));
   try {
@@ -463,18 +467,24 @@ it.each([177, 178, 179])('upgrades team fork preview %i without replacing checkp
       process.platform + '-' + process.arch, process.platform === 'darwin' ? 'vec0.dylib' : process.platform === 'win32' ? 'vec0.dll' : 'vec0.so'));
     const drizzleDir = path.resolve('drizzle');
     const migrations = listPendingMigrations(drizzleDir, -1);
-    runMigrationReplay(db, { drizzleDir, pending: migrations.filter(m => m.seq <= 176) });
+    runMigrationReplay(db, { drizzleDir, pending: migrations.filter(m => m.seq < startSeq) });
     db.exec("INSERT INTO sessions(id,created_at,updated_at) VALUES ('preview',1,1); INSERT INTO orca_teams(id,lead_session_id,created_at,updated_at) VALUES ('preview-team','preview',1,1)");
-    const preview = migrations.filter(m => m.seq >= 178 && m.seq <= version + 1)
-      .map(m => ({ ...m, seq: m.seq - 1, fileName: String(m.seq - 1).padStart(4, '0') + m.fileName.slice(4) }));
+    const preview = migrations.filter(m => m.seq >= 181 && m.seq <= version + 181 - startSeq)
+      .map(m => ({ ...m, seq: m.seq - 181 + startSeq, fileName: String(m.seq - 181 + startSeq).padStart(4, '0') + m.fileName.slice(4) }));
     runMigrationReplay(db, { drizzleDir, pending: preview });
     const checkpoints = db.prepare('SELECT * FROM orca_fork_checkpoints');
     const before = checkpoints.all();
     expect(before).toHaveLength(1);
     const manifest = createMigrationRuntimeManifest(drizzleDir);
-    manifest.migrations = manifest.migrations.filter(m => m.seq <= 176).concat(preview.map(m => ({
+    manifest.migrations = manifest.migrations.filter(m => m.seq < startSeq).concat(preview.map(m => ({
       seq: m.seq, fileName: m.fileName, scriptHash: null, sqlHash: createHash('sha256').update(fs.readFileSync(m.sqlPath)).digest('hex'),
     })));
+    if (scripted) {
+      const first = manifest.migrations.find(m => m.seq === 177)!;
+      first.sqlHash = '6b4ca0236a6043d67a16d2d86b0da57e00288b7239c0bd8941cf95fcee392f61';
+      first.scriptHash = 'ea6b10ccbe42659a79d80c5a7a8cc29370750ab0e538b9c86e5c3df66f0bea77';
+      db.prepare('UPDATE migration_history SET content_hash=? WHERE seq=177').run(first.sqlHash);
+    }
     const file = migrationRuntimeManifestPath(db.name);
     const start = (interrupt = false) => runSchemaStartupPolicy({
       sharedPassive: false, checkCompatibility: () => ({ compatible: true }),
@@ -491,7 +501,7 @@ it.each([177, 178, 179])('upgrades team fork preview %i without replacing checkp
     await expect(start()).rejects.toThrow();
     fs.writeFileSync(file, known);
     const lastMigration = preview.at(-1)!;
-    const hash = createHash('sha256').update(fs.readFileSync(lastMigration.sqlPath)).digest('hex');
+    const hash = manifest.migrations.find(m => m.seq === lastMigration.seq)!.sqlHash;
     db.prepare('UPDATE migration_history SET content_hash=? WHERE seq=?').run('invalid', version);
     await expect(start()).rejects.toThrow('Unexpected team fork preview migration identity');
     expect(fs.readFileSync(file, 'utf8')).toBe(known);
@@ -501,8 +511,10 @@ it.each([177, 178, 179])('upgrades team fork preview %i without replacing checkp
     expect((await start()).ready).toBe(true);
     expect((await start()).ready).toBe(true);
     expect(checkpoints.all()).toEqual(before);
-    expect(db.prepare('SELECT file_name FROM migration_history WHERE seq>=177 ORDER BY seq').all())
-      .toEqual(migrations.filter(m => m.seq >= 177).map(m => ({ file_name: m.fileName })));
+    expect(db.prepare('SELECT file_name,content_hash FROM migration_history WHERE seq>=177 ORDER BY seq').all())
+      .toEqual(migrations.filter(m => m.seq >= 177).map(m => ({
+        file_name: m.fileName, content_hash: createHash('sha256').update(fs.readFileSync(m.sqlPath)).digest('hex'),
+      })));
     expect(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='trigger' AND name LIKE 'review_start_receipts_%'").get()).toEqual({ n: 2 });
     expect(runMigrationReplay(db, { drizzleDir }).applied).toEqual([]);
   } finally {

@@ -23,6 +23,8 @@ import { markAppContentWindow } from '../../windowFocusClassifier';
 import { configureOwnerContext } from '../../ownerContext';
 import { registerMakerForkIpc } from '../fork';
 import { MAKER_INVOKE } from '../channels';
+import { forkError } from '../../maker-orchestration/sessionBranchCreationCore';
+import { extractIpcError } from '../../../shared/ipcError';
 
 describe('side chat IPC caller boundary', () => {
   const channels = [MAKER_INVOKE.SIDE_CHAT, MAKER_INVOKE.SIDE_CHAT_LIST];
@@ -101,6 +103,33 @@ describe('side chat IPC caller boundary', () => {
       await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () => invoke(channel, {})))
         .resolves.toEqual(channel === channels[0] ? { id: 'child', source: 'side-chat' } : [{ id: 'child', source: 'side-chat' }]);
     }
+  });
+
+  it('preserves wire IPC prefixes when side chat creation fails with forkError codes', async () => {
+    const invokeFailure = async (): Promise<Error> => {
+      try {
+        await invoke(channels[0], event());
+      } catch (err) {
+        expect(err).toBeInstanceOf(Error);
+        return err as Error;
+      }
+      throw new Error('Expected side chat invocation to reject');
+    };
+
+    mocks.create.mockRejectedValueOnce(forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply'));
+    const noAssistant = await invokeFailure();
+    expect(extractIpcError(new Error(noAssistant.message))).toEqual({
+      code: 'NO_PRIOR_ASSISTANT',
+      message: 'Wait for the first completed reply',
+    });
+
+    mocks.create.mockRejectedValueOnce(forkError('CODEX_FORK_STATE_UNAVAILABLE', 'codex archived'));
+    const codexFailed = await invokeFailure();
+    expect(extractIpcError(new Error(codexFailed.message))).toEqual({
+      code: 'PRECONDITION_FAILED',
+      message: 'Could not create a side chat from this history',
+    });
+    expect(mocks.broadcast).not.toHaveBeenCalled();
   });
 
   it.each(['wrong-channel', 'shared-task'])('rejects %s remote context on both routes', async kind => {

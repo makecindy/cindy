@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildMobileScheduleInput, createMobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
+import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import {
   AutomationModelPickerSheet,
   automationDraftModelLabel,
@@ -84,6 +85,7 @@ describe('AutomationModelPickerSheet', () => {
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    resetAgentCapabilitiesCache();
     h.picker = null;
     h.resolveHostModelGroup.mockReset();
     host = document.createElement('div');
@@ -213,5 +215,19 @@ describe('AutomationModelPickerSheet', () => {
     expect(buildMobileScheduleInput({ ...draft, ...onChange.mock.lastCall?.[0] })).toMatchObject({
       targetSessionId: 'sess-1', modelGroup: 'route-daily',
     });
+  });
+
+  it('does not pass claude-code capabilities when the active draft targets codex', async () => {
+    const draft = { ...createMobileScheduleDraft(), agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
+    await act(async () => root.render(createElement(AutomationModelPickerSheet, {
+      visible: true,
+      deviceId: 'mac-codex',
+      deviceName: 'Studio Mac',
+      draft,
+      onChange: vi.fn(),
+      onClose: vi.fn(),
+    })));
+    expect(h.picker.agentKind).toBe('codex');
+    expect(h.picker.capabilities).toBeNull();
   });
 });

@@ -142,6 +142,22 @@ describe('session list SQL preview extract', () => {
     db.close();
   });
 
+  it('skips rewound rows when choosing the preview', () => {
+    const db = openPreviewDb();
+    try {
+      db.prepare('INSERT INTO sessions (id) VALUES (?)').run('s1');
+      const insert = db.prepare(
+        `INSERT INTO messages (id, session_id, role, content, rewind_at, created_at) VALUES (?, 's1', ?, ?, ?, ?)`,
+      );
+      insert.run('kept', 'user', JSON.stringify({ text: 'kept question' }), null, 1);
+      insert.run('rewound', 'assistant', JSON.stringify('rewound reply'), 5, 2);
+
+      expect(db.prepare(extractSql).get('s1')).toEqual({ preview: 'kept question', role: 'user' });
+    } finally {
+      db.close();
+    }
+  });
+
   it('fallback message count is the exact row total', () => {
     const db = openPreviewDb();
     db.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');

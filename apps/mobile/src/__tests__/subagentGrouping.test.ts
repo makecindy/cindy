@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as agentTask from '@cindy/maker-shared/agent-task';
 import { buildMessageRenderItems } from '@cindy/maker-shared/message-render';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -74,6 +75,34 @@ function collectSourceIds(items: readonly MobileMessageRenderItem[]): string[] {
 }
 
 describe('subagent grouping (buildMobileMessageRenderItems)', () => {
+  it('classifies only visible Agent result IDs while preserving ordinary tool output and Agent timing', () => {
+    const checked = vi.spyOn(agentTask, 'isSubagentResultError');
+    try {
+      const tool = childTool('Read', 'filter-agent', '2026-01-01T00:00:02.000Z');
+      const items = buildMobileMessageRenderItems([
+        agentToolUse('filter-agent', { createdAt: '2026-01-01T00:00:01.000Z' }),
+        tool,
+        msg({ role: 'tool_result', toolUseId: tool.toolUseId,
+          content: [{ type: 'text', text: 'ordinary tool output (not Agent metadata)' }],
+          createdAt: '2026-01-01T00:00:03.000Z' }),
+        msg({ role: 'tool_result', toolUseId: 'offscreen-agent-id',
+          content: '<tool_use_error>off-screen result</tool_use_error>',
+          createdAt: '2026-01-01T00:00:04.000Z' }),
+        msg({ role: 'tool_result', toolUseId: null,
+          content: { toolUseId: 'filter-agent', text: '<tool_use_error>Agent launch failed</tool_use_error>' },
+          createdAt: '2026-01-01T00:00:05.000Z' }),
+      ]);
+      const [group] = subagentGroups(items);
+      expect(group).toMatchObject({ status: 'failed', durationMs: 4000 });
+      expect(collectSourceIds(group.childItems)).toContain(tool.id);
+      expect(checked.mock.calls.map(([text]) => text)).toEqual([
+        '<tool_use_error>Agent launch failed</tool_use_error>',
+      ]);
+    } finally {
+      checked.mockRestore();
+    }
+  });
+
   it.each([
     { streaming: false, autoResume: false },
     { streaming: true, autoResume: false },

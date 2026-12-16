@@ -152,7 +152,7 @@ export function SessionContentHeader({
   );
   const session = routeSessionById.get(sessionProp.id) ?? sessionProp;
   const sharedGuest = isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
-  const { runningSessionIds } = useSessionRunningStatus(session.id);
+  const { runningSessionIds } = useSessionRunningStatus(session.id, { registerViewed: false });
   const { confirm: confirmDialog, confirmThree } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions();
@@ -454,7 +454,7 @@ export function SessionContentHeader({
         if (!isCurrent()) return false;
         return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
-          : confirmTaskArchive(preflight, boundSchedules);
+          : confirmTaskArchive(preflight, boundSchedules, { session });
       },
     });
   }, [

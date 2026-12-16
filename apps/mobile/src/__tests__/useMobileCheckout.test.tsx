@@ -8,6 +8,8 @@ import {
   type MobileCheckoutStatus,
 } from '@/session/useMobileCheckout';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getCachedBranchSyncStatus } from '@/session/worktreeRepoCache';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -485,5 +487,31 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     expect(result.current.unsupported).toBe(false);
     expect(result.current.disabled).toBe(false);
     expect(result.current.status?.behind).toBe(2);
+  });
+
+  it('keeps the newest branch-sync status in the cache when an older request answers last', async () => {
+    setMobileAuthOwner('owner');
+    const status = (behind: number) => ({
+      branch: 'main', remote: 'origin', remoteBranch: 'main', ahead: 0, behind, dirtyFiles: 0, remoteOnly: false,
+    });
+    const answers: Array<(value: unknown) => void> = [];
+    const invoke = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    const { result } = renderHook(
+      () => useMobileBranchSync({
+        deviceId: 'dev-order', baseRepo: '/repo/order', branch: 'main', enabled: true,
+        connectionEpoch: '1\u00001', invoke: invoke as never,
+      }),
+      undefined,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(answers).toHaveLength(1);
+    await act(async () => { void result.current.refresh(); await Promise.resolve(); });
+    expect(answers).toHaveLength(2);
+
+    await act(async () => { answers[1](status(5)); await Promise.resolve(); });
+    await act(async () => { answers[0](status(1)); await Promise.resolve(); });
+    expect(getCachedBranchSyncStatus('dev-order', '/repo/order', 'main')?.behind).toBe(5);
+    expect(result.current.status?.behind).toBe(5);
+    setMobileAuthOwner(null);
   });
 });

@@ -621,20 +621,23 @@ export function prepareMigrationRuntimeManifest(
   }
   const existing = readMigrationRuntimeManifest(dbFilePath);
   if (existing?.version === 2 && !hostWriter) throw new Error('HOST_PROFILE_ADOPTED: 请使用新版 Cindy 客户端连接本机 Host。');
+  if (!existing && db && (databaseVersion === 177 || databaseVersion === 178)) {
+    const first = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq=177').get() as PreviewRow | undefined;
+    if (first && isScriptedPreview(first)) throw new Error('Missing scripted team fork preview manifest');
+  }
   if (existing) {
     const expectedBySeq = new Map(expected.migrations.map((identity) => [identity.seq, identity]));
-    if (db && databaseVersion >= 177 && databaseVersion <= 179
-      && existing.migrations.some(m => m.seq === 177 && m.fileName === '0177_orca_fork_checkpoints.sql')) {
-      const rows = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq>=177 ORDER BY seq')
-        .all() as Array<{ seq: number; file_name: string; content_hash: string }>;
-      if (rows.length !== databaseVersion - 176) throw new Error('Unexpected team fork preview migration history');
-      for (const [index, row] of rows.entries()) {
-        const canonical = expectedBySeq.get(row.seq + 1);
-        const oldName = String(row.seq).padStart(4, '0') + canonical?.fileName.slice(4);
-        if (row.seq !== 177 + index || !canonical || canonical.scriptHash !== null ||
-          row.file_name !== oldName || row.content_hash !== canonical.sqlHash)
+    const previewStart = existing.migrations.find(m => isPreviewStart(m.seq, m.fileName))?.seq;
+    if (db && previewStart && databaseVersion >= previewStart) {
+      const rows = previewHistory(db, previewStart, databaseVersion);
+      for (const row of rows) {
+        const canonical = expectedBySeq.get(181 + row.seq - previewStart);
+        if (!canonical || canonical.scriptHash !== null || !matchesPreview(row, canonical.fileName, canonical.sqlHash))
           throw new Error('Unexpected team fork preview migration identity');
-        expectedBySeq.set(row.seq, { ...canonical, seq: row.seq, fileName: oldName });
+        expectedBySeq.set(row.seq, {
+          ...canonical, seq: row.seq, fileName: row.file_name, sqlHash: row.content_hash,
+          scriptHash: isScriptedPreview(row) ? SCRIPTED_PREVIEW_SCRIPT_HASH : null,
+        });
       }
     }
     const existingBySeq = new Map(existing.migrations.map((identity) => [identity.seq, identity]));
@@ -883,30 +886,52 @@ function runMigrationCompanion(
   db.exec('DROP VIEW temp.messages');
 }
 
+const SCRIPTED_PREVIEW_SQL_HASH = '6b4ca0236a6043d67a16d2d86b0da57e00288b7239c0bd8941cf95fcee392f61';
+const SCRIPTED_PREVIEW_SCRIPT_HASH = 'ea6b10ccbe42659a79d80c5a7a8cc29370750ab0e538b9c86e5c3df66f0bea77';
+
+type PreviewRow = { seq: number; file_name: string; content_hash: string };
+
+function isPreviewStart(seq: number, name: string): boolean {
+  return (seq === 177 || seq === 178) && name === String(seq).padStart(4, '0') + '_orca_fork_checkpoints.sql';
+}
+
+function previewHistory(db: Database.Database, start: number, version: number): PreviewRow[] {
+  const rows = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq>=? ORDER BY seq')
+    .all(start) as PreviewRow[];
+  if (version > (start === 177 ? 179 : 181) || rows.length !== version - start + 1 ||
+    rows.some((r, i) => r.seq !== start + i)) throw new Error('Unexpected team fork preview migration history');
+  return rows;
+}
+
+function isScriptedPreview(row: PreviewRow): boolean {
+  return row.seq === 177 && row.file_name === '0177_orca_fork_checkpoints.sql' && row.content_hash === SCRIPTED_PREVIEW_SQL_HASH;
+}
+
+function matchesPreview(row: PreviewRow, name: string, hash: string): boolean {
+  return row.file_name === String(row.seq).padStart(4, '0') + name.slice(4) && (row.content_hash === hash || isScriptedPreview(row));
+}
+
 function reconcileTeamForkPreview(db: Database.Database, options: RunMigrationReplayOptions, version: number): number {
-  if (version < 177 || version > 179) return version;
-  const rows = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq >= 177 ORDER BY seq')
-    .all() as Array<{ seq: number; file_name: string; content_hash: string }>;
-  if (rows[0]?.file_name !== '0177_orca_fork_checkpoints.sql') return version;
-  const migrations = listPendingMigrations(options.drizzleDir, 176);
-  const official = migrations[0];
-  if (official?.fileName !== '0177_review_start_receipts.sql' || rows.length !== version - 176)
-    throw new Error('Unexpected team fork preview migration history');
+  if (version < 177 || version > 181) return version;
+  const candidates = db.prepare('SELECT seq,file_name FROM migration_history WHERE seq IN (177,178) ORDER BY seq')
+    .all() as PreviewRow[];
+  const start = candidates.find(r => isPreviewStart(r.seq, r.file_name))?.seq;
+  if (!start) return version;
+  const rows = previewHistory(db, start, version);
+  const migrations = listPendingMigrations(options.drizzleDir, start - 1);
+  const official = migrations.filter(m => m.seq <= 180);
+  if (official.length !== 181 - start) throw new Error('Unexpected team fork migration sequence');
   db.transaction(() => {
-    for (const [index, row] of rows.entries()) {
-      const migrated = migrations[index + 1];
-      if (!migrated || migrated.seq !== row.seq + 1 || row.seq !== 177 + index ||
-        migrated.fileName.slice(4) !== row.file_name.slice(4) || hashMigrationFile(migrated.sqlPath) !== row.content_hash)
-        throw new Error('Unexpected team fork preview migration identity');
-    }
     for (const row of rows.reverse()) {
-      const migrated = migrations[row.seq - 176]!;
-      db.prepare('UPDATE migration_history SET seq=?,file_name=? WHERE seq=?').run(migrated.seq, migrated.fileName, row.seq);
+      const target = migrations.find(m => m.seq === 181 + row.seq - start);
+      if (!target || target.tsScriptPath || !matchesPreview(row, target.fileName, hashMigrationFile(target.sqlPath)))
+        throw new Error('Unexpected team fork preview migration identity');
+      db.prepare('UPDATE migration_history SET seq=?,file_name=?,content_hash=? WHERE seq=?').run(target.seq, target.fileName, hashMigrationFile(target.sqlPath), row.seq);
     }
-    runMigrationReplay(db, { ...options, currentVersion: 176, pending: [official] });
-    writeSchemaVersion(db, version + 1);
+    runMigrationReplay(db, { ...options, currentVersion: 176, pending: official });
+    writeSchemaVersion(db, version + 181 - start);
   })();
-  return version + 1;
+  return version + 181 - start;
 }
 
 export function runMigrationReplay(

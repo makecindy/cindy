@@ -36,6 +36,9 @@ import { markSessionTurnStartedDurable, markSessionTurnEnded, markSessionTurnEnd
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
 import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
+import { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
+import { createUsageLimitRecoveryStore } from '../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.ts';
+import { createStartupResumeCore } from './startupResumeCore.ts';
 import { createStartupResumeDispatcher, startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
@@ -53,12 +56,15 @@ import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ip
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
@@ -69,6 +75,7 @@ import {
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
+import { createPiTranslateContext, translatePiEvent } from '../../../../packages/maker-core/src/agents/pi/translator.ts';
 import { RECOVERY_SHUTDOWN_WAIT_MS, contextRecoveryKind, createHostContextRecovery } from './context-recovery.ts';
 import { createHostCodexThreadStorage } from './codex-thread-storage.ts';
 import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
@@ -134,10 +141,11 @@ import { applyLiveSessionSettings } from './session-settings.mjs';
 import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.ts';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreInterruptedContinuationScope } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
 import { AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_SOURCE_CONTENT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { GIT_SETTLEMENT_SEQUENCES } from '../../../desktop/src/main/maker-ipc/__tests__/gitBaselineSettlementSequences.ts';
+import { pendingTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
 import { GitSnapshotCoordinator } from '../../../desktop/src/main/git-snapshot/gitSnapshotCoordinator.ts';
 import { createHash } from 'node:crypto';
 import { createHostGeneratedImages } from './generated-images.ts';
@@ -215,6 +223,36 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+test('Host persists action-required guidance and translations after a startup send failure', async t => {
+  const persisted = [];
+  const executor = createTurnExecutor({
+    getMaker: () => undefined,
+    isCurrent: () => true,
+    isCoordinatorErrorCurrent: () => true,
+    publishCoordinatorProjection() {},
+    hub: { publish() {} },
+    persistMessage: async (_id, row) => { persisted.push(row); return row; },
+    onPersistenceError: (_id, error) => { throw new Error(error); },
+  });
+  t.after(() => executor.close('action-required-task'));
+  const ports = hostCoordinatorDeps({
+    deps: {}, executor, autoResume: {},
+    coordinator: () => ({ getProjection: () => ({ recovery: null }) }),
+  });
+  const actionRequired = {
+    action: 'open-plugin-settings',
+    userMessages: { ja: '組織を連携してください。' },
+  };
+  const id = 'action-required-task';
+  const receipt = ports.persistTerminalSendError(id, 'Link your organization.', undefined, actionRequired);
+  await executor.autoResumeHistory(id).drain();
+  const row = persisted.find(item => item.role === 'error');
+  assert.equal(row?.clientId, receipt?.persistId);
+  assert.equal(row.content.message, 'Link your organization.');
+  assert.equal(row.content.reason, 'acp-action-required');
+  assert.deepEqual(row.content.actionRequired, actionRequired);
+});
 
 test('a terminal stream error can be queried only after its own writer commits', { timeout: 30_000 }, async t => {
   const writing = Promise.withResolvers();
@@ -761,7 +799,8 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
   const bridge = h.queue.schedulerQueue();
   let accepted = 0;
-  const request = scheduledInput({ onAccepted: modes => {
+  const queued = [];
+  const request = scheduledInput({ onQueuedPermissions: modes => queued.push(modes), onAccepted: modes => {
     assert.deepEqual(modes, { permissionMode: 'ask', planMode: false }); accepted++;
   } });
   const result = await bridge.enqueuePrompt(request);
@@ -769,6 +808,7 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.equal(bridge.hasQueuedPrompt('scheduled-task', 'schedule'), true);
   assert.equal(bridge.hasPendingInput('scheduled-task'), true);
   assert.deepEqual(await bridge.enqueuePrompt(request), { duplicate: true });
+  assert.deepEqual(queued, [{ permissionMode: 'ask', planMode: false }]);
   assert.equal(accepted, 0);
   h.maker.getSession('scheduled-task').emit({ type: 'done' });
   await waitFor(() => h.maker.getSession('scheduled-task').sent.length === 2);
@@ -866,6 +906,85 @@ test('removing a scheduled queue row notifies the runner once and never starts t
   assert.equal(h.maker.getSession('scheduled-task').sent.length, 1);
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
 });
+
+for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
+  test(`scheduled model group re-prepares the original Host input across ${models.join(' → ')}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const prepared = [];
+    let accepted = 0;
+    let switched = 0;
+    let engine = 'codex';
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: engine, model: models[switched],
+        workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => {
+        switched++;
+        engine = 'pi';
+        return { session: null, outcome: 'switched' };
+      },
+    });
+    t.after(() => h.queue.dispose());
+    const create = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async opts => {
+      if (engine === 'codex') {
+        const rpc = new AppServerResponseError('thread/start', { code: -32000, message: 'model_not_found: unavailable' });
+        throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+      }
+      if (switched < models.length - 1) throw new AgentStartupStoppedError(new Error('Pi startup failed: model unavailable'));
+      return create(opts);
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onPreparing: async () => { prepared.push([engine, models[switched]]); },
+      onAccepted: () => { accepted++; },
+    }));
+    await waitFor(() => {
+      const projection = h.queue.projection('scheduled-task');
+      return accepted === 1 || (projection?.error && !projection.autoResumePending);
+    });
+    assert.equal(switched, models.length - 1);
+    assert.deepEqual(prepared, models.map((model, i) => [i === 0 ? 'codex' : 'pi', model]));
+    assert.equal(accepted, 1);
+    assert.deepEqual(h.maker.getSession('scheduled-task').sent, ['scheduled input']);
+    assert.equal(h.persisted.filter(row => row.clientId === result.clientId && row.role === 'user').length, 1);
+    assert.equal(h.maker.getSession('scheduled-task').agentKind, 'pi');
+    assert.equal(bridge.modelFallbackAllowed('scheduled-task', { clientId: result.clientId, origin: scheduledInput().origin }), false);
+  });
+}
+
+for (const explicitModelRoute of [false, true]) {
+  test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({ readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+      model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask' }) });
+    t.after(() => h.queue.dispose());
+    const code = explicitModelRoute ? 'model_not_found' : 'not_found';
+    const message = `unexpected status 404 Not Found: {"error":{"code":"${code}"}}, request id: fixture`;
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/resume', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      explicitModelRoute,
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0);
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
 
 test('scheduler preparation failure reaches the runner before any model or user-row write', async t => {
   t = lifoCleanup(t);
@@ -2524,6 +2643,20 @@ test('panel holders retire independently and a queued compact rechecks the origi
   assert.equal(h.maker.getSession(id), null);
 });
 
+test('native expansion rechecks admission in the serialized queue before changing the projection', async () => {
+  const h = createHarness();
+  let permitted = true;
+  const queued = h.queue.setExpandedLocal('task-7', true, undefined, () => {
+    if (!permitted) throw Error('writer retired');
+  });
+  permitted = false;
+  await assert.rejects(queued, /writer retired/);
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  await assert.rejects(h.queue.setExpandedLocal('task-7', true, { expectedClearBoundaryMs: 123 }, () => {}));
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  assert.equal((await h.queue.setExpandedLocal('task-7', true, undefined, () => {})).queueExpanded, true);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);
@@ -3233,6 +3366,23 @@ test('a queued-row steer retried after its row was delivered reports the deliver
   await h.queue.dispose();
 });
 
+test('remote queue edit unlocks are scoped to the device and edit attempt', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'edit-recovery';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'queued' });
+  const lock = (device, editLockId, locked) => runDeviceLinkInvokeContext({
+    controllerDeviceId: device, controllerPlatform: 'ios', channel: 'maker:input:set-edit-lock',
+  }, () => h.queue.setEditLock(id, 'queued', locked, { editLockId }));
+  assert.equal((await lock('a', 'one', true)).editLockId, 'one');
+  assert.deepEqual((await lock('b', 'one', false)).queueEditLocks, ['queued']);
+  await lock('a', 'two', true);
+  await lock('a', 'one', false);
+  assert.deepEqual((await lock('a', 'one', false)).queueEditLocks, ['queued']);
+  assert.deepEqual((await lock('a', 'two', false)).queueEditLocks, []);
+});
+
 test('a queued row another controller is editing cannot be steered', async () => {
   const h = createHarness();
   await enqueue(h, 'steer-editing', { clientId: 'running', text: 'running' });
@@ -3251,6 +3401,29 @@ test('a queued row another controller is editing cannot be steered', async () =>
 });
 
 const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
+
+test('silent script dispatch hands the original archive policy to the last queued turn', { timeout: 30_000 }, async t => {
+  const archived = Promise.withResolvers();
+  const calls = [];
+  const h = createHarness({ onQuietSilentTurnArchive(id, policy) {
+    calls.push({ id, policy });
+    archived.resolve();
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-script';
+  const policy = { startedAtMs: 100, priorArchivedAt: 50, createdForSilentDispatch: false };
+  const handoff = trustedHandoff({ silent: true, origin: { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } });
+  await enqueueUntilSent(h, id, { clientId: 'first', text: 'first' }, 1, { ...handoff, quietArchiveOnSilentComplete: policy });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' }, handoff);
+  const second = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => { if (sessionId === id) second.resolve(); }));
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await second.promise;
+  assert.deepEqual(calls, []);
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await archived.promise;
+  assert.deepEqual(calls, [{ id, policy }]);
+});
 
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
@@ -3558,8 +3731,8 @@ test('a failed turn in one task leaves the next turn of another task in the same
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
   const snapshotEnded = Promise.withResolvers();
   const onTurnEnd = snapshot.onTurnEnd.bind(snapshot);
-  snapshot.onTurnEnd = id => {
-    const completion = onTurnEnd(id);
+  snapshot.onTurnEnd = (...args) => {
+    const completion = onTurnEnd(...args);
     completion.then(snapshotEnded.resolve, snapshotEnded.reject);
     return completion;
   };
@@ -3578,7 +3751,13 @@ test('a failed turn in one task leaves the next turn of another task in the same
   writeFileSync(path.join(repo, 'a.txt'), 'two\n');
   const b = h.maker.getSession('repo-task-b');
   b.emit({ type: 'done', data: {}, sessionTurnGeneration: b.generation });
+  const pending = pendingTurnEndSnapshot(b, b.generation);
+  assert.ok(pending);
+  assert.equal(pendingTurnEndSnapshot(b, b.generation + 1), undefined);
+  assert.equal(pendingTurnEndSnapshot(a, a.generation), undefined);
+  await pending;
   await snapshotEnded.promise;
+  assert.equal(pendingTurnEndSnapshot(b, b.generation), undefined);
   const labels = (await listShadowSavepoints(repo, 'repo-task-b')).entries.map(entry => entry.label);
   assert.deepEqual(labels, ['改动 a.txt', '本轮开始时的工作区基线']);
 });
@@ -3729,6 +3908,138 @@ test('the Auto-review context treats a running plugin-target input as unavailabl
 
   assert.equal(h.queue.acceptedInputProvenance('idle-task'), null);
   assert.equal((await resolve(request('idle-task'))).delegatedTask, undefined);
+});
+
+async function createLocalWorkerReviewFixture(t) {
+  const { createHostReviewContextResolver } = await import('./review-context.ts');
+  const { createOrcaLeadReviewContext } = await import('../../../desktop/src/main/maker-ipc/orcaLeadReviewContext.ts');
+  const { withAutoReviewContext, resolveAutoReviewDecision } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE messages (client_id TEXT, session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, execution_device_id TEXT, remote_session_id TEXT);
+    INSERT INTO sessions VALUES ('lead', NULL, 'desktop', 1), ('worker', NULL, 'desktop', 1);
+    INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+    INSERT INTO orca_workers VALUES ('member', 'team', 'worker', NULL, NULL);`);
+  const owner = { client: createDbClientForHandle({ db, drizzle: drizzle(db) }), clientEpoch: 1, userId: 'input-queue-unit' };
+  const h = createHarness({ getOwner: () => owner, readAuthorizationHistory: undefined });
+  t.after(async () => { await h.queue.dispose(); db.close(); });
+  const session = await h.maker.createSession({ id: 'worker', agentKind: 'pi', model: 'test', workingDir: '/tmp', permissionMode: 'auto' });
+  session.running = true;
+  const prepareRequest = createHostReviewContextResolver({
+    acceptedInput: id => h.queue.acceptedInputProvenance(id),
+    reviewOrcaLead: createOrcaLeadReviewContext({
+      getOwner: () => owner,
+      getSession: id => h.maker.getSession(id),
+      drainLeadHistory: id => h.queue.drainHistory(id),
+    }),
+  });
+  const delegate = Object.assign(async () => ({ verdict: 'allow' }), { prepareRequest });
+  const review = (action, userIntent = 'Review the draft.') => withAutoReviewContext({
+    sessionId: 'worker', agentKind: 'pi', model: 'test', userIntent,
+    workspaceRoots: ['/tmp'], platform: process.platform, action,
+  }, delegate, prepared => resolveAutoReviewDecision(prepared, delegate));
+  const read = { kind: 'read', path: '/tmp/report.txt' };
+  const write = { kind: 'file-write', path: '/tmp/report.txt' };
+  const insertLeadInput = db.prepare("INSERT INTO messages VALUES (?, 'lead', 'user', 'Read the summary.', NULL, ?, ?, NULL)");
+  const addGuest = () => insertLeadInput.run('guest', JSON.stringify({
+    sharedTaskAuthor: { memberId: 'guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.',
+  }), 2);
+  const appendOwnerHistory = () => {
+    const meta = JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Review the draft.' });
+    for (let at = 3; at < 404; at++) insertLeadInput.run(`owner-${at}`, meta, at);
+  };
+  return { db, queue: h.queue, review, read, write, addGuest, appendOwnerHistory };
+}
+
+test('Host input queue drains the Lead before reviewing a local Worker action', { timeout: 10_000 }, async t => {
+  const { queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  assert.equal((await review(write)).verdict, 'allow');
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-guest-input', async () => {
+    started.resolve();
+    await release.promise;
+    addGuest();
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(write);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'ask');
+    assert.equal((await review(read)).verdict, 'allow');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
+});
+
+test('Host input queue preserves Worker revocation when an interrupted continuation replaces the current approval scope', { timeout: 10_000 }, async t => {
+  const { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const { db, queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
+  addGuest();
+  const addWorkerInput = db.prepare("INSERT INTO messages VALUES (?, 'worker', 'user', ?, NULL, ?, ?, NULL)");
+  addWorkerInput.run('worker-start', 'Review the draft.', JSON.stringify({
+    delivery: 'turn', autoReviewUserText: 'Review the draft.',
+  }), 3);
+  addWorkerInput.run('worker-resume', 'Continue the task.', JSON.stringify({
+    delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true },
+  }), 4);
+
+  const history = await queue.readAutoReviewHistory('worker');
+  assert.equal(history.activeTurnInterrupted, true);
+  assert.equal(history.latestTurnStart?.clientId, 'worker-start');
+  assert.equal(history.orcaLeadRevocation?.workerSessionId, 'worker');
+  const restored = restoreInterruptedContinuationScope(history);
+  assert.equal(restored.scoped, true);
+  db.exec("UPDATE messages SET rewind_at=5 WHERE session_id='lead' AND client_id='guest'");
+  const userIntent = normalizeAutoReviewUserIntent(appendAutoReviewUserIntent('Review the draft.', 'Continue the task.', {
+    [AUTO_REVIEW_USER_INTENT]: restored.intent,
+  }));
+  assert.equal((await review(read, userIntent)).verdict, 'allow');
+  assert.equal((await review(write, userIntent)).verdict, 'ask');
+});
+
+for (const kind of ['owner inputs only', 'an older guest']) {
+  test(`Host input queue reviews long Lead history with ${kind}`, { timeout: 10_000 }, async t => {
+    const { review, read, write, addGuest, appendOwnerHistory } = await createLocalWorkerReviewFixture(t);
+    if (kind === 'an older guest') addGuest();
+    appendOwnerHistory();
+    const verdicts = [(await review(read)).verdict, (await review(write)).verdict];
+    assert.deepEqual(verdicts, ['allow', kind === 'an older guest' ? 'ask' : 'allow']);
+  });
+}
+
+test('Host input queue rejects a failed Lead history query', { timeout: 10_000 }, async t => {
+  const { db, review, read } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  db.exec('DROP TABLE messages');
+  assert.equal((await review(read)).verdict, 'block');
+});
+
+test('Host input queue rejects a Worker when membership changes during Lead history drain', { timeout: 10_000 }, async t => {
+  const { db, queue, review, read } = await createLocalWorkerReviewFixture(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-team-change', async () => {
+    started.resolve();
+    await release.promise;
+    db.exec("UPDATE orca_teams SET status='completed' WHERE id='team'");
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(read);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'block');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
 });
 
 function holdSendLock(sessionId) {
@@ -4411,7 +4722,7 @@ const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000,
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',
   routing: { [agent]: {} }, models: { [agent]: ['big', 'small'].map(switchModel) } }];
-async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {} } = {}) {
+async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups } = {}) {
   t = lifoCleanup(t);
   const SWITCH_VIEWS = switchViews(agent);
   const db = await recoveryDatabase(t);
@@ -4449,6 +4760,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     contextWindowBudgetChangesEffectiveWindow: ({ previous, next }) => previous !== next,
     codexProxyAuthInjectionState: () => null,
     inputQueue: h.queue,
+    modelGroups,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
   const createTask = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).create({
@@ -4987,12 +5299,10 @@ test('model change at send: the context rollover resumes a released Pi task to r
     'the released runtime is resumed to read its window');
 });
 
-test('switching to and from a plugin engine follows live plugin engine admission on the Host', async t => {
+async function declarePluginEngineFixture(t, { id = 'dsh-acp', name = 'DeepSeek ACP', harness = 'dsh', model = 'deepseek-v4' } = {}) {
   const { configurePluginHarnessRegistry, reconcilePluginHarnesses } = await import('../../../desktop/src/main/cindy-brain/pluginHarnesses.ts');
   const { validateGhostManifest } = await import('../../../desktop/src/shared/ghost.ts');
   const { installedGhostStoragePart } = await import('../../../desktop/src/shared/pluginIdentity.ts');
-  const r = await modelChangeRuntime(t);
-  await r.createTask('switch-to-acp');
   let listedGhosts = [];
   let availability = {};
   configurePluginHarnessRegistry({
@@ -5010,21 +5320,40 @@ test('switching to and from a plugin engine follows live plugin engine admission
   });
 
   const parsed = validateGhostManifest({
-    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'dsh-acp', name: 'DeepSeek ACP', version: '1.0.0', entry: 'main.js',
+    schemaVersion: 3, minCindyVersion: '0.1.61', id, name, version: '1.0.0', entry: 'main.js',
     node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['acp.js'] },
-    harnesses: [{ id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'acp.js' }],
+    harnesses: [{ id: harness, name, protocol: 'acp', entry: 'acp.js' }],
   });
   if (!parsed.ok) throw new Error(parsed.reason);
   const ghost = {
     manifest: parsed.manifest,
-    dir: path.join(os.tmpdir(), 'fixture-dsh-acp'),
+    dir: path.join(os.tmpdir(), `fixture-${id}`),
     enabled: true,
     approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
-    approvedHarnesses: ['dsh'],
+    approvedHarnesses: [harness],
     approvedNode: true,
   };
   const ghostKey = installedGhostStoragePart(ghost);
-  const acpProviderId = `acp-plugin:${ghostKey}:dsh`;
+  const providerId = `acp-plugin:${ghostKey}:${harness}`;
+  const enable = () => {
+    listedGhosts = [ghost];
+    availability = {
+      [ghostKey]: {
+        harnesses: [{
+          id: harness, available: true, version: '0.3.0',
+          models: [{ id: model, name: model, efforts: ['low', 'high'], defaultEffort: 'high' }],
+        }],
+      },
+    };
+    reconcilePluginHarnesses(listedGhosts);
+  };
+  return { providerId, enable };
+}
+
+test('switching to and from a plugin engine follows live plugin engine admission on the Host', async t => {
+  const r = await modelChangeRuntime(t);
+  await r.createTask('switch-to-acp');
+  const { providerId: acpProviderId, enable } = await declarePluginEngineFixture(t);
 
   await assert.rejects(r.selection.switchAgent({
     sessionId: 'switch-to-acp', targetAgentKind: 'acp', model: 'deepseek-v4',
@@ -5033,16 +5362,7 @@ test('switching to and from a plugin engine follows live plugin engine admission
   assert.equal(r.row('switch-to-acp').agent_kind, 'cc');
   assert.equal(r.selection.projectIntent('switch-to-acp') ?? null, null);
 
-  listedGhosts = [ghost];
-  availability = {
-    [ghostKey]: {
-      harnesses: [{
-        id: 'dsh', available: true, version: '0.3.0',
-        models: [{ id: 'deepseek-v4', name: 'DeepSeek V4', efforts: ['low', 'high'], defaultEffort: 'high' }],
-      }],
-    },
-  };
-  reconcilePluginHarnesses(listedGhosts);
+  enable();
 
   const pickedAcp = await r.selection.switchAgent({
     sessionId: 'switch-to-acp', targetAgentKind: 'acp', model: 'deepseek-v4',
@@ -5073,6 +5393,69 @@ test('switching to and from a plugin engine follows live plugin engine admission
   });
   assert.equal(r.h.maker.sessions.get('switch-to-acp').agentKind, 'claude-code');
   assert.equal(r.row('switch-to-acp').agent_kind, 'cc');
+});
+
+test('model group quota failover keeps the later ACP error bound to its own receipt', async t => {
+  const id = 'fb-0218-quota-failover';
+  const model = 'synthetic-agy-model';
+  const { providerId, enable } = await declarePluginEngineFixture(t, {
+    id: 'cindy-antigravity-acp', name: 'Antigravity', harness: 'agy', model,
+  });
+  enable();
+  const candidate = { agentKind: 'acp', agentDeviceId: null, providerId, model, effort: null, fastMode: false };
+  const diagnostics = [];
+  const log = Object.fromEntries(['debug', 'info', 'warn', 'error'].map(level =>
+    [level, (message, fields) => diagnostics.push([message, fields])]));
+  const r = await modelChangeRuntime(t, {
+    agent: 'pi',
+    log,
+    queue: { log, readModelGroupAutoSwitchMode: async () => 'enabled' },
+    modelGroups: {
+      projectBinding: () => null,
+      readBeforeSendSessionRow: async () => null,
+      readFallbackCandidate: async (_id, current) => ({ candidate: current.providerId === 'prov-a' ? candidate : null }),
+    },
+  });
+  await r.createTask(id);
+  const emit = (session, type, data) => session.emit({
+    type, data, source: session.agentKind,
+    sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId,
+  });
+  await r.h.queue.enqueue(id, { clientId: 'first-attempt', text: 'first' });
+  await waitFor(() => r.h.maker.getSession(id)?.sent.length === 1);
+  const first = r.h.maker.getSession(id);
+  assert.equal(first.options.providerId, 'prov-a');
+  emit(first, 'error', { message: 'Source A quota exhausted', reason: 'provider_quota_limit', isTerminal: true });
+  await waitFor(() => r.row(id).provider_id === providerId
+    && (r.h.maker.getSession(id)?.sent.length || !r.h.queue.isTurnRunning(id)))
+    .catch(() => assert.fail(JSON.stringify(diagnostics)));
+  if (!r.h.maker.getSession(id)?.sent.length) await r.h.queue.enqueue(id, { clientId: 'success-attempt', text: 'success' });
+  await waitFor(() => r.h.maker.getSession(id)?.options.providerId === providerId && r.h.maker.getSession(id)?.sent.length);
+  const acp = r.h.maker.getSession(id);
+  emit(acp, 'text', { text: 'Synthetic success', isFinal: true });
+  emit(acp, 'done', { stopReason: 'end_turn' });
+  await waitFor(() => !r.h.queue.isTurnRunning(id));
+  await r.h.queue.enqueue(id, { clientId: 'next-attempt', text: 'next' });
+  await waitFor(() => r.h.maker.getSession(id)?.options.providerId === providerId && r.h.maker.getSession(id)?.sent.at(-1)?.endsWith('next'));
+  const next = r.h.maker.getSession(id);
+  const usageResetAt = 1_900_000_000_000;
+  setSessionProvider(id, 'prov-a');
+  emit(next, 'error', { message: 'Individual quota reached.', reason: 'acp-usage-limit', isTerminal: true,
+    providerId: next.options.providerId, usageResetAt });
+  const live = r.h.events.find(event => event.type === 'error' && event.sessionId === id && event.event.data?.reason === 'acp-usage-limit');
+  assert.ok(live?.event.data.errorInstanceId);
+  const matchingReceipt = () => r.h.events.find(event => event.type === 'error_persisted' && event.sessionId === id
+    && event.errorInstanceId === live.event.data.errorInstanceId);
+  await waitFor(matchingReceipt);
+  const receipt = matchingReceipt();
+  assert.ok(receipt?.persistId);
+  const row = r.db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND client_id = ? AND role = 'error'")
+    .get(id, receipt.persistId);
+  const stored = JSON.parse(row.content);
+  t.diagnostic(JSON.stringify({ sessionId: id, errorInstanceId: live.event.data.errorInstanceId, persistId: receipt.persistId,
+    requestProviderId: next.options.providerId, liveProviderId: live.event.data.providerId, historyProviderId: stored.providerId,
+    usageResetAt: stored.usageResetAt }));
+  assert.deepEqual([live.event.data.providerId, stored.providerId, stored.usageResetAt], [providerId, providerId, usageResetAt]);
 });
 
 test('model change at send: an engine pick that cannot land lets the send go on, and lands on a later send', { timeout: 30_000 }, async t => {
@@ -5945,6 +6328,61 @@ test('context recovery assembly: a steer in flight when the replay is accepted i
   assert.deepEqual(replayed.sent, [`${r.marker('assembled-steer').handoff}\n\nlong task`, 'steer:also this']);
 });
 
+for (const [failure, switchAfter] of [
+  ['none', 0], ['reject', 0], ['throw', 0], ['reject', 1], ['throw', 2],
+]) test(`context recovery assembly: account retry sends the failed input once after persistence (${failure}, switch after ${switchAfter})`, { timeout: 30_000 }, async t => {
+  const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false });
+  const id = 'account-retry';
+  const first = await r.overflow(id, 'retry this input');
+  const { queue, maker } = r.h;
+  await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn');
+  const switchAccount = async () => {
+    const previous = queue.projection(id).recovery.item.clientId;
+    await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
+      { accountSelection: true, replay: queue.accountSelectionReplay(id) });
+    assert.equal(queue.projection(id).recovery?.item.clientId, previous);
+    assert.match(await r.handoffs.peek(id), /retry this input/);
+  };
+  if (!switchAfter) await switchAccount();
+  if (failure !== 'none') {
+    const create = maker.createSession.bind(maker);
+    let remaining = 2;
+    const intercept = session => {
+      const send = session.send.bind(session);
+      session.send = async (message, options) => {
+        if (!remaining) return send(message, options);
+        remaining--;
+        options.onTurnReserved?.(++session.generation);
+        await options.beforeProviderStart?.();
+        await options.onAccepted?.(options.signal);
+        if (failure === 'throw') throw new Error('provider did not start');
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      };
+      return session;
+    };
+    if (switchAfter) intercept(first);
+    maker.createSession = async opts => intercept(await create(opts));
+    for (let i = 0; i < 2; i++) {
+      const previous = queue.projection(id).recovery.item.clientId;
+      await queue.retryLastError(id);
+      await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn'
+        && queue.projection(id).recovery.item.clientId !== previous);
+      assert.equal(r.rows(id, 'user').length, i + 2);
+      if (i + 1 < switchAfter) continue;
+      if (i + 1 === switchAfter) await switchAccount();
+      assert.equal(r.marker(id).consumed, false);
+      r.handoffs.clear(id);
+      assert.match(await r.handoffs.peek(id, 'unrelated'), /retry this input/);
+    }
+  }
+  await queue.retryLastError(id);
+  await waitFor(() => maker.getSession(id) && maker.getSession(id) !== first && maker.getSession(id).sent.length);
+  assert.equal(maker.getSession(id).sent.length, 1);
+  assert.equal(maker.getSession(id).sent[0].split('retry this input').length, 2);
+  await waitFor(() => r.marker(id).consumed);
+  assert.equal(await r.handoffs.peek(id), null);
+});
+
 test('context recovery assembly: onRebuilt changes nothing once the runtime is closing, the task is closed or the owner changed', { timeout: 30_000 }, async t => {
   let owner = { id: 'owner-a' };
   const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false, getOwner: () => owner });
@@ -6180,6 +6618,56 @@ test('pre-send recovery: a healthy decision cannot reuse the next owner\'s live 
   assert.deepEqual(r.first.sent, ['first']);
 });
 
+test('Pi request body rejection after image tools hands off text once on the next ordinary input', async t => {
+  t = lifoCleanup(t);
+  const db = await recoveryDatabase(t);
+  const id = 'pi-body-limit';
+  await db.createTask(id);
+  db.db.prepare("UPDATE sessions SET agent_kind = 'pi' WHERE id = ?").run(id);
+  const { h } = assembledRuntime(t, db, {
+    readSession: async id => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model',
+      workingDir: db.root, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+  });
+  await h.queue.enqueue(id, { clientId: 'original', text: 'Compare the diagrams' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const first = h.maker.getSession(id);
+  db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('old-pi', id);
+  first.getUsageSnapshot = () => ({ contextTokens: 15_600, contextWindow: 100_000 });
+  const ctx = createPiTranslateContext(quiet);
+  const sink = { push: event => first.emit({ ...event, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId }) };
+  const tool = { toolCallId: 'read-diagram', toolName: 'read' };
+  const data = Buffer.from('old-image-payload'.repeat(512)).toString('base64');
+  const sdkError = '413 {"error":{"type":"request_too_large","message":"Upstream rejected this request as too large."}}';
+  for (const event of [
+    { type: 'agent_start' },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'First diagram checked' }] } },
+    { type: 'tool_execution_start', ...tool, args: { path: 'diagram.png' } },
+    { type: 'tool_execution_end', ...tool, result: { content: [{ type: 'image', mimeType: 'image/png', data }] } },
+    { type: 'compaction_start', reason: 'threshold' },
+    { type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 30_000, estimatedTokensAfter: 15_600 } },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage: sdkError } },
+    { type: 'agent_end' }, { type: 'agent_settled' },
+  ]) translatePiEvent(event, sink, ctx);
+  const rows = role => db.db.prepare('SELECT content FROM messages WHERE session_id = ? AND role = ?').all(id, role);
+  await waitFor(() => rows('error').length === 1 && !h.queue.projection(id).turnInProgress);
+  assert.equal(JSON.parse(rows('error')[0].content).sdkError, sdkError);
+  assert.equal(rows('tool_result').length, 1);
+  assert.equal(rows('context_rebuild').length, 0);
+  await h.queue.enqueue(id, { clientId: 'follow-up', text: 'Summarize now' });
+  await waitFor(() => h.maker.getSession(id)?.sent.some(text => text.endsWith('Summarize now')));
+  const live = h.maker.getSession(id);
+  assert.equal(rows('context_rebuild').length, 1);
+  assert.notEqual(live, first);
+  assert.equal(db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id, null);
+  assert.deepEqual(first.sent, ['Compare the diagrams']);
+  assert.equal(live.sent.length, 1);
+  assert.equal(live.sent[0].split('Compare the diagrams').length, 2);
+  assert.match(live.sent[0], /First diagram checked/);
+  assert.equal(live.sent[0].split('Summarize now').length, 2);
+  assert.ok(!live.sent[0].includes(data.slice(0, 64)));
+  assert.equal(rows('user').length, 2);
+});
+
 for (const full of [false, true]) {
   test('queued overflow gives way without replay or error: ' + (full ? 'full window rebuilds before dispatch' : 'healthy window keeps the runtime'), async t => {
     const r = await assembledRecovery(lifoCleanup(t));
@@ -6374,6 +6862,18 @@ test('idle release: a task still releases on schedule after a desktop hold', asy
   assert.equal(h.maker.getSession(id), null, 'the next scan releases the idle task');
 });
 
+test('idle release: the Orca Worker watcher reads no settings while Desktop holds the profile', async t => {
+  let reads = 0;
+  const h = createHarness({ readClaudeIdleMinutes: () => 30, readOrcaWorkerIdleMinutes: () => { reads += 1; return 0; } });
+  t.after(() => h.queue.dispose());
+  h.queue.holdForDesktop('Desktop is using the profile');
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 0, 'a held profile is not read');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 1, 'the watcher resumes once the hold is released');
+});
+
 test('idle release: a Claude turn\'s start and end reach background-activity detection', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T00:00:00Z') });
   const { recordClaudeApiActivity, getClaudeSessionBackgroundActivity, resetClaudeBackgroundActivityForTests } =
@@ -6469,6 +6969,41 @@ test('a send to a task whose directory was in another owner\'s namespace does no
   assert.equal(existsSync(other), false, 'the other owner\'s folder is not recreated');
   assert.equal(h.maker.getSession('other-owner-dir') ?? null, null, 'no Agent started');
 });
+
+for (const readiness of ['ready', 'gone']) {
+  test('archived ordinary task with removed worktree resumes only after host restoration: ' + readiness, async t => {
+    signInUnitOwner();
+    const id = 'resume-archived-' + readiness;
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const worktree = path.join(repo, '.cindy-worktrees', id);
+    let status = 'archived';
+    const restored = [];
+    const h = createHarness({
+      statDirectory: undefined,
+      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: worktree,
+        worktreePath: worktree, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+      restoreArchivedSessionForSend: async sessionId => { assert.equal(sessionId, id); status = 'active'; },
+      restoreManagedWorktree: async (sessionId, directory) => {
+        restored.push({ sessionId, directory, status });
+        if (readiness === 'ready') mkdirSync(worktree, { recursive: true });
+        return readiness;
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
+    await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+    assert.deepEqual(restored[0], { sessionId: id, directory: worktree, status: 'active' });
+    if (readiness === 'ready') {
+      assert.equal(h.maker.getSession(id)?.workDir, worktree);
+      assert.equal(h.maker.getSession(id)?.sent.length, 1);
+    } else {
+      assert.equal(h.maker.getSession(id) ?? null, null);
+      assert.equal(existsSync(worktree), false);
+      assert.match(JSON.stringify(h.queue.projection(id)), /keep the input/);
+    }
+  });
+}
 
 test('a send to a task whose managed worktree is gone fails at once without a recovery directory', async t => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-repo-'));
@@ -7354,11 +7889,11 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   }
 });
 
-test('auto-resume Antigravity stale model catalog with model-group routing: Host requires context and rebuilds once with a continuation', async t => {
+test('auto-resume Antigravity stale model catalog with model-group routing: Host recovers fresh first beat, caps consecutive rebuilds at 2, and rebuilds on manual retry', async t => {
   const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const AGY_STALE_CATALOG = {
     reason: 'acp-request-failed',
-    message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+    message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
     isTerminal: true,
   };
   const agyOverrides = {
@@ -7389,14 +7924,39 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
     return r.h.maker.sessions.get('r');
   };
 
-  const fresh = await resumeHarness(t, agyOverrides);
+  const emitStaleCatalog = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_STALE_CATALOG,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, { ...agyOverrides, hasAssistantProgressAfter: async () => false });
   try {
-    fresh.session.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    const firstSession = fresh.session;
+    emitStaleCatalog(firstSession);
     await settle();
-    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat stale catalog must fail fast');
-    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
-    assert.equal(fresh.errorRows().length, 1);
-    assert.equal(fresh.session.sent.length, 1);
+    assert.equal(fresh.response.writableEnded, false, 'fresh first-beat stale catalog must auto-rebuild');
+    const pending = fresh.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const secondSession = await waitForRebuild(fresh, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'fresh first-beat stale agy process must be closed and rebuilt');
+    assert.equal(String(secondSession.sent.at(-1)), 'long job', 'fresh first-beat rebuild without prior progress must replay the original prompt');
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(fresh, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second fresh first-beat stale catalog must rebuild once more');
+    assert.equal(String(thirdSession.sent.at(-1)), 'long job', 'second fresh first-beat rebuild with zero progress must still replay the original prompt');
+    thirdSession.emit({ type: 'text', data: { text: 'first-beat recovered', isFinal: true } });
+    thirdSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true);
+    assert.deepEqual(fresh.errorRows(), []);
   } finally {
     t.mock.timers.reset();
     await fresh.h.queue.dispose();
@@ -7449,22 +8009,139 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
   try {
     const firstSession = repeated.session;
     firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
-    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    emitStaleCatalog(firstSession);
     await settle();
-    const rebuiltSession = await waitForRebuild(repeated, firstSession);
-    assert.ok(rebuiltSession && rebuiltSession !== firstSession);
-    rebuiltSession.resumedFromNativeSession = true;
-    rebuiltSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession);
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
     await settle();
-    for (let i = 0; i < 20; i += 1) {
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive stale catalog must rebuild once more');
+    thirdSession.resumedFromNativeSession = true;
+    emitStaleCatalog(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
       t.mock.timers.tick(500);
       await settle();
     }
-    assert.equal(repeated.h.maker.sessions.get('r'), rebuiltSession, 'a second stale catalog in a row must not rebuild again');
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third stale catalog in a row must not auto-rebuild again');
     assert.equal(repeated.response.writableEnded, true);
     const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
     assert.equal(last.autoResumePending, undefined);
     assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
+  } finally {
+    t.mock.timers.reset();
+    await repeated.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity executor missing-tool-step failure: Host rebuilds after progress, caps consecutive rebuilds at 2, and rebuilds poisoned runtime on manual retry', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_EXECUTOR_STEP_ERROR = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
+  };
+  const waitForRebuild = async (r, previous) => {
+    for (let i = 0; i < 100; i += 1) {
+      const current = r.h.maker.sessions.get('r');
+      if (current && current !== previous && current.sent.length >= 1) return current;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    return r.h.maker.sessions.get('r');
+  };
+  const emitExecutorStepError = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_EXECUTOR_STEP_ERROR,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = fresh.session;
+    emitExecutorStepError(firstSession);
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh turn without observed progress must not auto-continue');
+    assert.equal(fresh.errorRows().length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const repeated = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = repeated.session;
+    firstSession.emit({ type: 'tool_use', data: { id: 'tool-1', name: 'run_command', input: { command: 'ls' } } });
+    emitExecutorStepError(firstSession);
+    await settle();
+    assert.equal(repeated.response.writableEnded, false, 'executor step error after tool_use must auto-rebuild and continue');
+    const pending = repeated.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS);
+
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'poisoned agy runtime must be closed and rebuilt');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(secondSession);
+
+    secondSession.resumedFromNativeSession = true;
+    emitExecutorStepError(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive executor step error must rebuild once more');
+    assertContinuationOnly(thirdSession);
+
+    thirdSession.resumedFromNativeSession = true;
+    emitExecutorStepError(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third executor step error in a row must stop auto-rebuilding');
+    assert.equal(repeated.response.writableEnded, true);
+    const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
+    assert.equal(last.autoResumePending, undefined);
+    assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
   } finally {
     t.mock.timers.reset();
     await repeated.h.queue.dispose();
@@ -10008,6 +10685,32 @@ test('list activity: a dispatched or steered input moves the task\'s activity ti
     patch: { lastActivityAt: new Date(row.last_activity_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() } });
 });
 
+test('a silent group final stays out of the task history and list activity', async t => {
+  const { beginScheduledGroupOutput } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
+  const db = await recoveryDatabase(t);
+  const { createHostSessionActivity } = await import('./session-activity.ts');
+  const write = createHostSessionActivity({ getOwner: getCurrentDbClientSnapshot, publish: () => {} });
+  const { h } = assembledRuntime(t, db, { touchSessionActivity: write });
+  const sessionId = 'group-check';
+  await db.createTask(sessionId);
+  db.db.prepare('UPDATE sessions SET last_activity_at = 1000 WHERE id = ?').run(sessionId);
+  const turnOrigin = { kind: 'scheduler', scheduleId: 'check', scheduleName: 'Check', runId: 'quiet' };
+  t.after(beginScheduledGroupOutput(turnOrigin.scheduleId, turnOrigin.runId));
+  await h.queue.schedulerQueue().enqueuePrompt({
+    sessionId, text: 'check', persistedContent: 'check', origin: turnOrigin, onAccepted: () => {},
+  });
+  await waitFor(() => h.maker.sessions.get(sessionId)?.sent.length === 1);
+  const session = h.maker.sessions.get(sessionId);
+  session.emit({ type: 'status', data: { isRunning: true }, turnOrigin });
+  session.emit({ type: 'text', data: { text: 'NO_REPLY', isFinal: true }, turnOrigin });
+  session.emit({ type: 'status', data: { isRunning: false }, turnOrigin });
+  session.emit({ type: 'done', data: { result: 'NO_REPLY' }, turnOrigin });
+  await waitFor(() => !h.queue.isTurnRunning(sessionId));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(db.db.prepare('SELECT last_activity_at FROM sessions WHERE id = ?').get(sessionId).last_activity_at, 1000);
+  assert.deepEqual(db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'").all(sessionId), []);
+});
+
 test('list activity: a silenced scheduler turn leaves last_activity_at unchanged while notified and failed turns advance it', { timeout: 30_000 }, async t => {
   const { setSilencedRunProbe } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
   const silencedRuns = new Set(['run-silent']);
@@ -12195,4 +12898,201 @@ test('session writer controls refuse every input operation when the writer is un
   const after = h.queue.projection(id);
   assert.deepEqual(after.queueInteractionLocks, initial.queueInteractionLocks);
   assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
+});
+
+test('session controls dispatch one ordinary Claude compact without input provenance', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'compact-no-provenance';
+  await h.queue.sessionControls().compactInput(id, { agentKind: 'claude-code', workingDir: unitProfile, model: 'stored-model' });
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], ['/compact']);
+});
+
+test('session controls clear the goal and boundary atomically and preserve a newer goal on replay', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const ownerStamp = { dataOwnerId: 'owner-clear-goal', ownerGeneration: 1 };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    readOwnerStamp: () => ownerStamp,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, loadQueueSnapshot: loadAgentInputQueueSnapshot });
+  t.after(() => h.queue.dispose());
+  const id = 'clear-goal-with-queue';
+  const at = '2025-02-02T03:04:05.000Z';
+  const later = '2025-02-02T03:04:06.000Z';
+  const latest = '2025-02-02T03:04:07.000Z';
+  const goalClears = () => h.events.filter(event => event.type === 'plugin_push' && event.channel === 'maker:goal:status-changed');
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const addGoal = objective => unitDatabase.exec(
+    "INSERT INTO session_goals(session_id,objective,agent_kind,started_at,updated_at) VALUES (?,?,'claude-code',1,1)", [id, objective]);
+  const state = () => unitDatabase.queryOne(`SELECT cleared_at,
+    (SELECT objective FROM session_goals WHERE session_id = sessions.id) AS goal
+    FROM sessions WHERE id = ?`, [id]);
+  await addGoal('original');
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'before-clear', text: 'before clear' });
+  await unitDatabase.exec(`CREATE TEMP TRIGGER reject_goal_clear BEFORE DELETE ON session_goals
+    WHEN OLD.session_id = 'clear-goal-with-queue' BEGIN SELECT RAISE(ABORT, 'goal is busy'); END`);
+  const clear = (timestamp = at) => h.queue.sessionControls().clearSession(id, timestamp);
+  try {
+    await assert.rejects(clear(), /goal is busy/);
+    assert.deepEqual(await state(), { cleared_at: null, goal: 'original' });
+    assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(row => row.clientId), ['before-clear']);
+    assert.deepEqual(goalClears(), []);
+  } finally { await unitDatabase.exec('DROP TRIGGER reject_goal_clear'); }
+  await clear();
+  assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: null });
+  assert.deepEqual(goalClears(), [
+    { type: 'plugin_push', channel: 'maker:goal:status-changed', payload: { sessionId: id, goal: null }, ownerStamp },
+  ]);
+  const reopened = new Database(unitDatabase.withMemberDatabase(db => db.name), { readonly: true });
+  try {
+    assert.equal(reopened.prepare('SELECT cleared_at FROM sessions WHERE id = ?').pluck().get(id), Date.parse(at));
+    assert.equal(reopened.prepare('SELECT count(*) FROM session_goals WHERE session_id = ?').pluck().get(id), 0);
+  } finally { reopened.close(); }
+  assert.deepEqual(await loadAgentInputQueueSnapshot(id), []);
+  await addGoal('new goal');
+  await clear();
+  assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: 'new goal' });
+  assert.equal(goalClears().length, 1);
+  await clear(later);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(later), goal: null });
+  assert.equal(goalClears().length, 2);
+  await clear(latest);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(latest), goal: null });
+  assert.equal(goalClears().length, 2);
+});
+
+for (const timing of ['scheduled', 'in-flight']) {
+  test(`session controls cancel a ${timing} startup dispatch and its saved waits without cancelling its neighbour`, async t => {
+    const id = 'cancel-startup-wait';
+    const other = 'keep-startup-wait';
+    const lease = { profile: 'test', assertCurrent() {} };
+    const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+    t.after(() => h.queue.dispose());
+    const settings = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+    const usage = createUsageLimitRecoveryStore(settings('cancel-usage.json'));
+    const network = createNetworkRecoveryStore(settings('cancel-network.json'));
+    const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+    const dispatchEntered = Promise.withResolvers();
+    const dispatchRelease = Promise.withResolvers();
+    const dispatcher = createStartupResumeDispatcher({
+      ...startupResumeQueuePorts(h.queue),
+      async resumeScheduled(sessionId) {
+        if (timing === 'in-flight' && sessionId === id) {
+          dispatchEntered.resolve();
+          await dispatchRelease.promise;
+        }
+        return null;
+      },
+      networkWaits: () => network, usageLimitWaits: () => usage,
+      scope: () => 'test', isBoundaryPending: () => false, readRow: async () => row, readQueue: async () => [],
+      isSharedTaskActive: () => false, goalOwnsProbe: async () => false, probeUrl: () => null, log() {},
+    });
+    const timers = new Map();
+    const resume = createStartupResumeCore({
+      dispatcher, scope: () => 'test', db: () => unitDatabase, isHeld: () => false, holdGeneration: () => 0,
+      isEnabled: () => true, isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
+      listStartupCandidates: async group => group === 'ordinary'
+        ? [id, other].map((sessionId, index) => ({ sessionId, interruptedAt: 10 - index, activity: null })) : [],
+      readInterruption: async () => 10, publishPatch() {}, log() {},
+      setTimer(fn, ms) { timers.set(fn, ms); return fn; }, clearTimer(fn) { timers.delete(fn); },
+    });
+    t.after(() => resume.cancel());
+    resume.start();
+    assert.deepEqual(await resume.summary(), { mode: 'resumed', count: 2 });
+    if (timing === 'in-flight') {
+      const [fn] = [...timers].find(([, ms]) => ms === 0);
+      timers.delete(fn);
+      fn();
+      await dispatchEntered.promise;
+    }
+    const wait = { id: 'one', sessionId: id, kind: 'queue-head', item: startupContinueQueuedItem(row, 'retry'),
+      error: 'hold', route: 'local', savedAt: 20 };
+    await usage.save({ ...wait, resumeAt: 30, attempts: 0 });
+    await network.save({ ...wait, reason: 'network', firstFailedAt: 10, expiresAt: 40, onlineAttempts: 0 });
+    const coordinator = h.queue.orcaCoordinator();
+    if (timing === 'scheduled') {
+      const token = coordinator.restoreUsageLimitRecovery(id, wait, coordinator.getGeneration(id));
+      assert.equal(coordinator.armUsageLimitWait(id, token, Date.now() + 60_000), true);
+      assert.ok(h.queue.projection(id).usageLimitWait);
+    }
+    try {
+      const cancelled = h.queue.sessionControls().cancelUsageLimitWait(id);
+      assert.equal(h.queue.projection(id).usageLimitWait, null);
+      await cancelled;
+    }
+    finally { dispatchRelease.resolve(); }
+    assert.deepEqual([...timers.values()].filter(ms => ms === 0), [], 'original startup dispatch timer removed');
+    assert.deepEqual(usage.readAllStrict(), []);
+    assert.deepEqual(network.readAllStrict(), []);
+    for (const [fn, ms] of [...timers]) if (ms < 60_000) fn();
+    await resume.settled();
+    await waitFor(() => h.maker.getSession(other)?.sent.length === 1);
+    assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+  });
+}
+
+test('session controls cancel saved waits only for the captured writer and record', async t => {
+  const id = 'cancel-saved-wait';
+  const writer = { profile: 'test', assertCurrent() {} };
+  let current = writer;
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => current } });
+  t.after(() => h.queue.dispose());
+  const options = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+  const usage = createUsageLimitRecoveryStore(options('usage-replacement.json'));
+  const net = createNetworkRecoveryStore(options('network-replacement.json'));
+  const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+  let reading = () => Promise.resolve(row);
+  const dispatcher = createStartupResumeDispatcher({ ...startupResumeQueuePorts(h.queue),
+    usageLimitWaits: () => usage, networkWaits: () => net, readRow: () => reading() });
+  dispatcher.bindSessionCancellation(() => {});
+  const item = startupContinueQueuedItem(row, 'wait');
+  const base = { id: 'original', sessionId: id, kind: 'queue-head', item, error: 'offline', route: 'local', savedAt: 20 };
+  const networkWait = { ...base, reason: 'network', firstFailedAt: 10, expiresAt: 40, onlineAttempts: 0, startupInterruptedAt: 10 };
+  await usage.save({ ...base, resumeAt: 30, attempts: 0 });
+  await net.save(networkWait);
+  const coordinator = h.queue.orcaCoordinator();
+  const token = coordinator.restoreNetworkRecovery(id, networkWait, coordinator.getGeneration(id));
+  assert.equal(coordinator.armNetworkRecoveryWait(id, token, Date.now() + 60_000, 'network'), true);
+  assert.ok(h.queue.projection(id).networkRecoveryWait);
+  const controls = h.queue.sessionControls();
+  await withCrossProcessLock(options('usage-replacement.json.lock').filePath(), { label: 'hold-wait-write' }, async lock => {
+    assert.ok(lock.held);
+    const entered = Promise.withResolvers();
+    const take = usage.take.bind(usage);
+    const hook = t.mock.method(usage, 'take', (...args) => { const pending = take(...args); entered.resolve(); return pending; });
+    try {
+      const cancelled = controls.cancelUsageLimitWait(id);
+      await entered.promise;
+      assert.equal(h.queue.projection(id).networkRecoveryWait, null);
+      current = null;
+      await assert.rejects(cancelled, /admission changed/);
+    } finally { hook.mock.restore(); current = writer; }
+  });
+  assert.deepEqual(usage.readAllStrict().map(record => record.id), ['original']);
+  assert.equal(net.readAllStrict()[0].autoResumeStoppedAt, undefined);
+  const read = Promise.withResolvers();
+  reading = () => read.promise;
+  const late = controls.cancelUsageLimitWait(id);
+  await net.save({ ...networkWait, id: 'replacement' });
+  read.resolve(row);
+  await late;
+  assert.deepEqual(usage.readAllStrict(), []);
+  assert.equal(net.readAllStrict()[0].autoResumeStoppedAt, undefined);
+  await controls.cancelUsageLimitWait(id);
+  assert.equal(await dispatcher.isStopped(id), true);
+  assert.equal(net.readAllStrict()[0].id, 'replacement');
+});
+
+test('session controls dispatch one ordinary compact only under its original account', async t => {
+  const original = {};
+  let owner = original;
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ getOwner: () => owner, sessionControlAdmission: { profile: 'test', current: () => writer } });
+  t.after(async () => { owner = original; await h.queue.dispose(); });
+  const id = 'compact-queued-account';
+  const rejected = assert.rejects(h.queue.sessionControls().compactInput(id, startupRow), /owner changed/);
+  owner = {};
+  await rejected;
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });

@@ -43,6 +43,7 @@ interface LeadSessionScalarSlice {
   isLoading: boolean;
   hasLeadSession: boolean;
   orcaRole: Session['orcaRole'];
+  leadTaskTitle: string | undefined;
   leadBotId: string | null;
   agentDeviceId: string | null | undefined;
   leadPermissionMode: string | null;
@@ -63,6 +64,7 @@ function sameLeadSessionScalarSlice(
     a.isLoading === b.isLoading &&
     a.hasLeadSession === b.hasLeadSession &&
     a.orcaRole === b.orcaRole &&
+    a.leadTaskTitle === b.leadTaskTitle &&
     a.leadBotId === b.leadBotId &&
     a.agentDeviceId === b.agentDeviceId &&
     a.leadPermissionMode === b.leadPermissionMode &&
@@ -145,6 +147,7 @@ function useLeadSessionScalarSlice(sessionId: string): LeadSessionScalarSlice {
       isLoading,
       hasLeadSession: leadSession !== null,
       orcaRole: leadSession?.orcaRole ?? null,
+      leadTaskTitle: leadSession?.title,
       leadBotId: leadSession?.companion?.id ?? null,
       agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
       leadPermissionMode: leadSession?.permissionMode ?? null,
@@ -200,6 +203,7 @@ export function OrcaWorkersTabBody({
     isLoading,
     hasLeadSession,
     orcaRole,
+    leadTaskTitle,
     leadBotId,
     agentDeviceId,
     leadPermissionMode,
@@ -217,7 +221,7 @@ export function OrcaWorkersTabBody({
   });
   const { sessionId, tabId, deviceLinkDeviceId } = ctx;
   useEffect(() => {
-    if (isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
+    if (!active || !shellVisible || isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     void withOrcaTabLifecycle(sessionId, 'reconcile', async () => {
@@ -231,7 +235,7 @@ export function OrcaWorkersTabBody({
       }
     }).catch(err => log.warn('reconcile restored collaboration tab failed', err));
     return () => { cancelled = true; };
-  }, [closeDecision, deviceLinkDeviceId, isLoading, sessionId, tabId]);
+  }, [active, closeDecision, deviceLinkDeviceId, isLoading, sessionId, shellVisible, tabId]);
   const { requestStop } = useStopOrcaCollabWithoutNavigation({
     leadSessionId: ctx.sessionId,
   });
@@ -344,6 +348,7 @@ export function OrcaWorkersTabBody({
 
   const workerPanelProps = {
     leadSessionId: ctx.sessionId,
+    leadTaskTitle,
     leadBotId,
     deviceId: ctx.deviceLinkDeviceId,
     agentDeviceId,

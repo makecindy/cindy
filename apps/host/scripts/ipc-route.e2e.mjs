@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, checkHostIpcArgs, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
@@ -118,8 +118,19 @@ try {
     return fetch(url, init);
   };
   const sessionActionArgs = new Map([
+    ['maker:input:merge', ['e2e-session', ['e2e-first', 'e2e-second'], {}]],
     ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
     ['local-db:sessions:touchUserSend', ['e2e-session']],
+  ]);
+  const connectionArgs = new Map([
+    ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
+    ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
+    ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
+    ['maker:input:clear-session', ['e2e-session']],
+    ['maker:input:compact', ['e2e-session', { agentKind: 'claude-code', workingDir: profile, model: 'e2e-model' }]],
+    ['maker:input:set-edit-lock', ['e2e-session', 'e2e-input', true]],
+    ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
+    ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();
@@ -128,8 +139,9 @@ try {
     connection: modelConnection, documents: [modelDocument.id], sequence: 1,
   }), { status: 409, body: { ok: false } });
   let currentOwner = signedOut();
+  let currentStream;
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
-    readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
+    modelConnection: () => currentStream, readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
   const moveEntry = registry.get('maker:input:move');
   assert.ok(moveEntry);
@@ -147,6 +159,47 @@ try {
         'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
         [HOST_IPC_CALLER_DOCUMENT_HEADER]: modelDocument.id, [MODEL_CONNECTION_HEADER]: modelConnection,
         [MODEL_CLIENT_VERSION_HEADER]: '1.0.0', [MODEL_SEQUENCE_HEADER]: '1', 'accept-language': 'zh-CN',
+      }, { args, owner: { dataOwnerId: desktopOwner.dataOwnerId, ownerGeneration: desktopOwner.ownerGeneration } }, recording);
+      assert.equal(denied.status, 409, entry.channel);
+      assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
+      continue;
+    }
+    if (entry.documentScope === 'connection') {
+      const requestsBefore = sent.length;
+      const args = connectionArgs.get(entry.channel) ?? [];
+      if (connectionArgs.has(entry.channel)) {
+        assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
+        assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
+        const invalidCode = entry.channel.startsWith('local-db:') ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
+        await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
+        currentOwner = desktopOwner;
+        try {
+          await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'PERMISSION_DENIED' }, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+          currentStream = { id: modelConnection, instance: endpoint.instanceId, signal: modelDocument.signal,
+            owner: { ...desktopOwner, ownerGeneration: desktopOwner.ownerGeneration + 1 } };
+          await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+          currentStream = { ...currentStream, owner: desktopOwner, instance: 'host-old' };
+          await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+        } finally {
+          currentStream = undefined;
+          currentOwner = signedOut();
+        }
+        connectionArgs.delete(entry.channel);
+      } else if (entry.channel === 'maker:composer-draft:mutate') {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'OWNER_CHANGED' }, entry.channel);
+        currentOwner = desktopOwner;
+        try {
+          await assert.rejects(pinnedProxy.invoke(entry, [desktopOwner]), { code: 'PERMISSION_DENIED' }, entry.channel);
+        } finally { currentOwner = signedOut(); }
+      } else {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'PERMISSION_DENIED' }, entry.channel);
+      }
+      assert.deepEqual(sent.slice(requestsBefore).filter(request => request.path !== HOST_IPC_MANIFEST_PATH), [], entry.channel);
+      const denied = await post(hostIpcPath(entry.channel), {
+        'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+        [HOST_IPC_CALLER_DOCUMENT_HEADER]: modelDocument.id, [MODEL_CONNECTION_HEADER]: modelConnection,
       }, { args, owner: { dataOwnerId: desktopOwner.dataOwnerId, ownerGeneration: desktopOwner.ownerGeneration } }, recording);
       assert.equal(denied.status, 409, entry.channel);
       assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
@@ -170,9 +223,11 @@ try {
         currentOwner = signedOut();
       }
     } else {
-      await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      const invokeArgs = entry.channel === 'maker:input:set-expanded' ? ['e2e-session', true] : ['e2e-session'];
+      await assert.rejects(pinnedProxy.invoke(entry, invokeArgs), { code: 'PRECONDITION_FAILED' }, entry.channel);
     }
   }
+  assert.deepEqual([...connectionArgs.keys()], []);
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',

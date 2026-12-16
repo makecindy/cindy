@@ -535,8 +535,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     log,
   } = deps;
 
-  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 120_000;
-  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 600_000;
+  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 300_000;
+  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 900_000;
   const DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS = 3_000;
   const WORKTREE_PROGRESS_THROTTLE_MS = 4_000;
   const worktreeChains = new Map<string, Promise<void>>();
@@ -998,7 +998,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (channel === 'feishu' && meta?.plan) {
           target.update(meta.textWithoutPlan, { plan: meta.plan });
         } else {
-          target.update(text);
+          target.update(text, meta ? { plan: meta.plan } : undefined);
         }
       },
       finish() {
@@ -2147,6 +2147,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         });
         if (!prepared.ok) {
           assertCurrent();
+          log.warn(`hook on-demand worktree preparation failed (${run.sessionId}): ${prepared.message}`);
           throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
         }
         try {

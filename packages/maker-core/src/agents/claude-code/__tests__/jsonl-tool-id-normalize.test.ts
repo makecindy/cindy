@@ -977,4 +977,58 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('streams multi-megabyte base64 transcripts with byte-identical results to text normalization', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-stream-parity-'));
+    const filePath = path.join(tmpDir, 'large-session.jsonl');
+    const bigImage = 'A'.repeat(140_000);
+    const lines = [
+      JSON.stringify({
+        type: 'stream_event',
+        uuid: 'ev-1',
+        event: { type: 'content_block_start', content_block: { type: 'tool_use', id: 'Bash_210', name: 'Bash' } },
+      }),
+      assistantEntry('a1', [toolUse('Bash_210')]),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'img-1',
+        message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', data: bigImage } }] },
+      }),
+      userEntry('u1', [toolResult('Bash_210')]),
+      JSON.stringify({ type: 'progress', uuid: 'p1', parent_tool_use_id: 'Bash_210', tool_use_id: 'Bash_210' }),
+      assistantEntry('a2', [toolUse('Bash_210')]),
+      userEntry('u2', [toolResult('Bash_210')]),
+      JSON.stringify({ type: 'summary', uuid: 's1', preceding_tool_use_ids: ['Bash_210', 'Bash_210'] }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'img-2',
+        message: { role: 'user', content: [{ type: 'text', text: `中文载荷${'B'.repeat(140_000)}` }] },
+      }),
+      '{"truncated":true',
+    ];
+    const original = lines.join('\n');
+    await writeFile(filePath, original, 'utf8');
+
+    const expected = normalizeClaudeJsonlToolIdsText(original);
+    const actual = await normalizeClaudeSessionJsonlToolIds(filePath);
+
+    expect(actual).toMatchObject({
+      filePath,
+      changed: expected.changed,
+      lineCount: expected.lineCount,
+      skipped: expected.skipped,
+      dedupedBlockCount: expected.dedupedBlockCount,
+      offsetBlockCount: expected.offsetBlockCount,
+      duplicateIdCount: expected.duplicateIdCount,
+      keptMalformedTailLine: expected.keptMalformedTailLine,
+    });
+    expect(actual.backupPath).toBeDefined();
+    expect(await readFile(actual.backupPath!, 'utf8')).toBe(original);
+    expect(await readFile(filePath, 'utf8')).toBe(expected.text);
+
+    const secondPass = await normalizeClaudeSessionJsonlToolIds(filePath);
+    expect(secondPass.changed).toBe(false);
+    expect(secondPass.skipped).toBe(true);
+    expect(secondPass.backupPath).toBeUndefined();
+  });
 });

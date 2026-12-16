@@ -212,6 +212,23 @@ describe('shared queue presentation model', () => {
     expect(busyOrca.actions.remove.disabledReason).toBe('队列操作同步中，完成后再继续操作。');
   });
 
+  it.each(['busy', 'read-only', 'steering', 'interaction'] as const)(
+    'keeps cancellation blocked by %s even when the message is edit-locked', (block) => {
+      const row = buildQueueRowPresentation({
+        busy: block === 'busy',
+        readOnlyReason: block === 'read-only' ? 'read-only' : null,
+        item: queued('q-1'), originalIndex: 0, queueLength: 2,
+        projection: {
+          queueEditLocks: ['q-1'],
+          steeringQueueClientIds: block === 'steering' ? ['q-1'] : [],
+          queueInteractionLocks: block === 'interaction' ? ['drag'] : [],
+        },
+      });
+      expect(row.actions.remove.disabled).toBe(true);
+      expect(row.actions.remove.disabledReason).not.toBe('这条队列消息正在编辑中，完成后再操作。');
+    },
+  );
+
   it('explains steering, edit-lock, interaction-lock, and Orca row states', () => {
     const steering = buildQueueRowPresentation({
       item: queued('q-1'),
@@ -238,7 +255,9 @@ describe('shared queue presentation model', () => {
       queueLength: 2,
     });
     expect(editLocked.hint).toBe('这条消息正在编辑中，桌面端会暂停自动发送。');
-    expect(editLocked.actions.remove.disabledReason).toBe('这条队列消息正在编辑中，完成后再操作。');
+    expect(editLocked.actions.edit.disabled).toBe(true);
+    expect(editLocked.actions.steer.disabled).toBe(true);
+    expect(editLocked.actions.remove).toEqual({ disabled: false, disabledReason: null });
 
     const interactionLocked = buildQueueRowPresentation({
       item: queued('q-1'),
@@ -471,6 +490,49 @@ describe('queueItemVisibleText', () => {
       origin,
     })).toBe('see attached');
     expect(queueItemVisibleText({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin })).toBe('{"text":"x"}');
+  });
+
+  it('unwraps queued plugin ghostAgent envelopes without leaking metadata JSON', () => {
+    const sourcePlugin = { pluginId: 'example-plugin', name: 'Example Plugin' };
+    const ghostEnvelope = JSON.stringify({
+      text: 'Approve plan and proceed',
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: 'Approve plan and proceed',
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    expect(queueItemVisibleText({
+      text: 'Approve plan and proceed',
+      persistedContent: ghostEnvelope,
+      sourcePlugin,
+    })).toBe('Approve plan and proceed');
+    expect(queueItemVisibleText({
+      text: 'edited text',
+      persistedContent: JSON.stringify({ text: 'edited text', images: [], files: [], slashCommandRanges: [] }),
+      files: [],
+      sourcePlugin,
+    })).toBe('edited text');
+    expect(queueItemVisibleText({
+      text: '{"text":"literal JSON"}',
+      persistedContent: '{"text":"literal JSON"}',
+      sourcePlugin,
+    })).toBe('{"text":"literal JSON"}');
+    expect(queueItemVisibleText({
+      text: ghostEnvelope,
+      persistedContent: ghostEnvelope,
+      origin: { kind: 'session', senderSessionId: 'caller' },
+    })).toBe(ghostEnvelope);
+    expect(queueItemVisibleText({
+      text: '{"text":',
+      persistedContent: '{"text":',
+      sourcePlugin,
+    })).toBe('{"text":');
   });
 
   it('keeps the agent text for composer and Orca items', () => {

@@ -367,6 +367,11 @@ Cindy 默认会根据 `agent_message_chunk`、`agent_thought_chunk`、工具暂�
 4. 让 Cindy 能换号与识别连接故障：Agent 在 `session/new`、`session/load`、`session/resume`、`session/prompt` 因账号或网络/代理原因失败时，入口在 JSON-RPC 错误里加
    `error.data._meta.cindy = { kind: "usage-limit" | "auth-required" | "overloaded" | "network-error", resetsAt?: <毫秒>, model?, proxy? }`：额度用完(有周期重置的给 `resetsAt`，
    余额不足这类没有重置时刻的不给)、需要重新登录、服务繁忙或限流、上游或出站代理不可达(`proxy` 可选，只放脱敏后的 `host:port` 或不含凭证的代理地址，避免把断网/代理拒连误判为账号故障或无法恢复历史会话；注意旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误视作无法恢复历史会话，需兼容旧端时优先在 `session/new` 和 `session/prompt` 上报 `network-error`)。若引擎向 `PUT /harnesses` 发布了具体模型列表，`session/new` 须返回对应 `model` 配置项，否则新建会话在缺少可用模型时会快速失败而不是继续发送 `session/prompt`（仅默认模型的引擎保持不发 `models` 列表即可）。其余消息原样转发。没有分类时 Cindy 只能识别启动失败和 `-32000` 登录失效。
+   - 遇到需要用户自己处理的情况，在 `session/new` 或 `session/prompt` 用 JSON-RPC 错误码 `-32603`，并提供
+     `error.data._meta.cindy = { kind: "action-required", userMessage: "面向用户的原因和处理办法", userMessages?: { en: "...", ja: "..." }, action?: "open-plugin-settings" }`。
+     `userMessage` 必填，使用纯文本，清洗后最多 300 个 Unicode 字符；可选的 `userMessages` 按语言标签提供最多 16 条翻译，每条同样最多 300 字符。Cindy 按界面语言选择，缺少对应翻译时使用 `userMessage`。
+     可选动作只支持 `open-plugin-settings`，由 Cindy 在插件有设置页时提供入口。`session/load` 和 `session/resume` 暂不使用这个类别，旧版 Cindy 会把这两步的非账号错误当成无法恢复历史会话。
+
 
 旧版 Cindy 不会传这个参数，也不会调用这些方法，插件照旧按原有登录运行。
 
@@ -436,7 +441,9 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 BYOK 任务复用 [宿主模型路由（§4.6.4）](#464-提供任务执行引擎harnesses) 的环境变量：`CINDY_HOST_MODEL_PROXY_URL`、`CINDY_HOST_MODEL_PROXY_TOKEN`、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`，以及有已确认值时才设置的 `CINDY_HOST_MODEL_CONTEXT_WINDOW` 和 `CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`。Anthropic Messages 发送到 `POST <CINDY_HOST_MODEL_PROXY_URL>/messages`（即 `/v1/messages`），换模型关闭旧代理和引擎，下次发送时用新路由续接。不要记录或落盘代理口令；如果包装进程自己做 CLI 回环代理，不要再把宿主口令和地址继承给 CLI 子进程。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，口令失效；最长保留 24 小时。
 
-BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON，其它请求内容不变。回环口令可通过 `Authorization: Bearer` 或 `x-api-key` 提交；同名鉴权头不得重复，同时发送两种时都必须是当前口令。仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
+**思考强度**：企业目录明确绑定这个引擎时，Cindy 可在 `session/new`、`session/load`、`session/resume` 和每次 `session/prompt` 附带 `_meta.cindy.byokModelEffort`。例如 `{ "efforts": ["low", "high", "max"], "effort": "high" }` 说明此模型允许这三个档位，本任务当前使用 `high`。档位取自企业目录，未指定当前档位时 `effort` 为 `null`，无有效档位时省略整个扩展。插件可以忽略它，也可以用当前档位生成自己的请求。Cindy 不要求回执，也不通过 `session/set_config_option` 设置该档位。普通 ACP 模型继续使用插件自己声明的思考强度。
+
+BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON。企业目录绑定的任务若有当前档位，代理仅在请求缺少 `output_config.effort` 时补上；插件已经提供的值和其他参数保留。任务切档后，下一条请求使用新值。回环口令可通过 `Authorization: Bearer` 或 `x-api-key` 提交；同名鉴权头不得重复，同时发送两种时都必须是当前口令。仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
 
 上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体和 SSE 只接受未压缩（包括 `identity`）或宿主可确认解压的单层 `gzip`、`x-gzip`、`deflate`、`br`。媒体类型冲突或无法解析时，不转发上游正文。HTTP 错误体在未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查；超过 64 KiB 或无法确认密钥已抹掉时，保留上游状态码并返回通用错误。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列是企业 BYOK 专有的附加错误码与文案：
 

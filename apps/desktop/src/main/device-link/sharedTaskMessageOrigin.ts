@@ -163,13 +163,16 @@ export function redactSessionRowForSharedGuest<T>(session: T): T {
   const record = session as Record<string, unknown>;
   const hasOrigin = record.createdBySession != null;
   const hasOrcaLead = record.orcaRemoteLead != null;
-  const hasModelGroupBinding = 'modelGroupBinding' in record;
+  const hasModelGroupBinding = 'modelGroupBinding' in record || 'modelGroupCurrentBinding' in record;
   const hasLastRouteChange = 'runtimeLastRouteChange' in record;
   if (!hasOrigin && !hasOrcaLead && !hasModelGroupBinding && !hasLastRouteChange) return session;
   const next: Record<string, unknown> = { ...record };
   if (hasOrigin) next.createdBySession = null;
   if (hasOrcaLead) next.orcaRemoteLead = null;
-  if (hasModelGroupBinding) delete next.modelGroupBinding;
+  if (hasModelGroupBinding) {
+    delete next.modelGroupBinding;
+    delete next.modelGroupCurrentBinding;
+  }
   if (hasLastRouteChange) delete next.runtimeLastRouteChange;
   return next as T;
 }
