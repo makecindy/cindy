@@ -655,6 +655,10 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(highlightedDevice(input)).toBeNull();
     await user.keyboard('{Meta>}{ArrowLeft}{/Meta}');
     const menu = within(screen.getByRole('listbox', { name: DEVICE_LIST_LABEL }));
+    expect(menu.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      `${ALL_DEVICES_LABEL} 5`, `${LOCAL_DEVICE_LABEL} 3`, 'Remote Mac 1',
+      'Stored PC ccAgent.sidebar.deviceGroup.offline 1',
+    ]);
     await user.click(menu.getByRole('option', { name: /^Remote Mac/ }));
     expect(optionLabels()).toEqual(['proj-x']);
     expect(screen.getByRole('option', { name: /proj-x/ }).textContent).toContain('Remote Mac');

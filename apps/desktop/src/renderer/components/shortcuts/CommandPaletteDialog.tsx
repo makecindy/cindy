@@ -868,6 +868,18 @@ function CommandPaletteContent({
     return { statusCounts, deviceCounts, matchedTasks };
   }, [deviceFilterId, queryTerms, sessionEntries, statusTab]);
 
+  const menuDeviceCounts = useMemo(() => {
+    if (!projectsOnly) return deviceCounts;
+    const counts = new Map<string, number>();
+    for (const entry of projectEntries) {
+      if (!matchesQuery(entry, queryTerms, '')) continue;
+      for (const id of [MACHINE_ALL, entry.deviceId ?? MACHINE_LOCAL]) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [deviceCounts, projectEntries, projectsOnly, queryTerms]);
+
   const filteredItems = useMemo(() => {
     const matchProjects = () =>
       projectEntries
@@ -1234,7 +1246,7 @@ function CommandPaletteContent({
                               aria-label={[
                                 device.label,
                                 device.offline ? offlineDeviceLabel : undefined,
-                                queryTerms.length > 0 ? deviceCounts.get(device.id) ?? 0 : undefined,
+                                queryTerms.length > 0 ? menuDeviceCounts.get(device.id) ?? 0 : undefined,
                               ].filter((part) => part !== undefined).join(' ')}
                               aria-selected={selectedDevice.id === device.id}
                               className={cn(
@@ -1257,7 +1269,7 @@ function CommandPaletteContent({
                               )}
                               {queryTerms.length > 0 && (
                                 <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
-                                  {' '}{deviceCounts.get(device.id) ?? 0}
+                                  {' '}{menuDeviceCounts.get(device.id) ?? 0}
                                 </span>
                               )}
                             </div>
