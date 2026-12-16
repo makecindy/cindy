@@ -88,7 +88,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     ),
   });
 }
-import { isDurableOutboxSettled, type DurableOutboxRecord } from "./durableOutbox";
+import { isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
@@ -142,7 +142,11 @@ export function MobileOutboxBridge() {
     const guard = () => {
       if (!isCurrent()) throw new Error("OUTBOX_OWNER_CHANGED");
     };
-    const needsReconciliation = (record: DurableOutboxRecord) =>
+    const parked = (record: DurableOutboxRecord) =>
+      !record.creation && !record.cancelRequested && !record.historyConfirmation && !record.historyConfirmed
+      && !isDurableOutboxSettled(record) && (record.suspended || record.state === 'failed')
+      && isDurableOutboxUnsent(record);
+    const needsReconciliation = (record: DurableOutboxRecord) => !parked(record) &&
       outboxNeedsReconciliation(record,
         findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
     const durableTasks = new Map<string, number>();
@@ -576,7 +580,7 @@ export function MobileOutboxBridge() {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
-    const hasSessionWork = () => mobileDurableOutbox.getSnapshot().some(record => !record.chat);
+    const hasSessionWork = () => mobileDurableOutbox.getSnapshot().some(record => !record.chat && !parked(record));
     let sessionWork = hasSessionWork();
     const offSessions = remoteSessionStore.subscribe(() => {
       if (messageLeases.leases.size === 0 && !hasSessionWork()) return;
