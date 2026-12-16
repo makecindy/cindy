@@ -92,6 +92,12 @@ If a model reaches its usage limit on your phone, the notice may show an automat
 
 To use another model, tap **Change Model**, choose an available model, then tap **Retry Send**. Opening the picker alone does not resend your message. If the notice offers a specific replacement model, tapping that option switches models and attempts to continue.
 
+On your phone, if a route switch fails, expand the error in the picker to see why each source was unavailable. If later messages are paused while the current session waits for an automatic retry, you can resume the queue separately.
+
+- If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. If delivery is uncertain, check its status before resending.
+- When a `/` or `@` list loads only partly, you can still select available items or tap **Retry**. If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
+- Tap **View automation** on a failure notice to check recent runs. If you didn’t receive confirmation after tapping **Run now**, check whether the automation started before running it again.
+
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
 ## Restore an archived task’s worktree

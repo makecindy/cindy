@@ -180,7 +180,14 @@ it('counts down the executing host’s Gemini retry and offers cancellation', as
     await act(async () => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 56');
     await act(async () => vi.advanceTimersByTime(55_599));
-    expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).not.toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).toContain('session.recovery.checking');
+    const card = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(card.textContent).toContain('session.recovery.followingPaused');
+    expect(card.textContent).not.toContain('message.queue.paused');
+    await act(async () => button('resume').click());
+    expect(resume).toHaveBeenCalledOnce();
+    expect(props.onCancelUsageLimitWait).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => button('cancelUsageLimitWait').click());
     expect(props.onCancelUsageLimitWait).toHaveBeenCalledOnce();
