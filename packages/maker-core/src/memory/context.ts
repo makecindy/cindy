@@ -30,14 +30,11 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
   let prefixEnd = 0;
   let overflow = false;
   const pointers: string[] = [];
-  let frontmatter = /^---\r?\n/.test(raw);
+  const frontmatterEnd = /^---\r?\n/.test(raw) ? raw.search(/\n---[ \t]*(?=\r?\n|$)/) : -1;
   let comment = false;
   for (const match of coreLinesOutsideFences(raw)) {
+    if (match.index < frontmatterEnd) continue;
     const line = match[0];
-    if (frontmatter) {
-      if (!match.index || !/^---\s*$/.test(line)) continue;
-      frontmatter = false;
-    }
     const opened = line.lastIndexOf('<!--');
     if (opened >= 0 || comment) comment = line.lastIndexOf('-->') <= opened;
     if (comment) continue;

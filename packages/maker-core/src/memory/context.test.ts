@@ -51,6 +51,15 @@ describe('project core memory budget', () => {
     expect(index).not.toMatch(/```|example\.md|sample\.md|instructions|other\.md|private\.md|https:|hidden|arbitrary label/);
   });
 
+  it('keeps preferences after a leading thematic break with no closing delimiter', async () => {
+    const prefix = '---\r\n# Memory\r\n- Prefer quiet rooms.';
+    await writeFile(file, `${prefix}\r\n${'x'.repeat(5000)}\r\n- travel.md`);
+    const input = { scopeKey: directory, projectDirectory: directory, snapshot: '' };
+    const { index } = await loadMemoryContext(input);
+    expect(index.startsWith(prefix)).toBe(true);
+    expect(index).toContain('- travel.md');
+  });
+
   it('keeps closed examples intact and skips pointers from frontmatter', async () => {
     const prefix = '# Memory\n~~~\nExample\n~~~';
     await writeFile(file, `${prefix}\n${'x'.repeat(5000)}\n- topic.md`);
