@@ -46,7 +46,7 @@ function isValidIndex(value: unknown, roomId: string): value is CachedRoomThread
 
 export function createChatThreadIndexCache(endpoint: string, actorId: () => string, current: () => boolean) {
   const memory = new Map<string, CachedRoomThreadIndex | null>();
-  const loading = new Map<string, Promise<CachedRoomThreadIndex | null>>();
+  const loading = new Map<string, { token: symbol; task: Promise<CachedRoomThreadIndex | null> }>();
   const epochs = new Map<string, number>();
   const pending = new Map<string, { raw: string; epoch: number; timer: ReturnType<typeof setTimeout> | null }>();
   const inFlight = new Map<string, Promise<void>>();
@@ -74,13 +74,18 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
   };
   const commit = (roomId: string): Promise<void> => {
     const existing = inFlight.get(roomId);
-    if (existing) return existing;
+    if (existing) {
+      return existing.then(() => {
+        if (!disposed && current() && pending.get(roomId)?.timer === null) return commit(roomId);
+      });
+    }
+    const started = epochOf(roomId);
     const task = (async () => {
-      while (!disposed && current()) {
+      while (!disposed && current() && epochOf(roomId) === started) {
         const queued = pending.get(roomId);
         if (!queued || queued.timer !== null) break;
         pending.delete(roomId);
-        if (queued.epoch !== epochOf(roomId)) continue;
+        if (queued.epoch !== started || lastSaved.get(roomId) === queued.raw) continue;
         const target = targetOf(roomId);
         if (!target) break;
         const temp = `${target.file}.tmp.${process.pid}.${randomUUID()}`;
@@ -90,7 +95,10 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
           await writeFile(temp, queued.raw, { encoding: 'utf8', mode: 0o600 });
           if (disposed || !current() || queued.epoch !== epochOf(roomId)) { await rm(temp, { force: true }).catch(() => undefined); break; }
           await rename(temp, target.file);
-          lastSaved.set(roomId, queued.raw);
+          if (queued.epoch === epochOf(roomId)) {
+            loading.delete(roomId);
+            lastSaved.set(roomId, queued.raw);
+          }
         } catch { await rm(temp, { force: true }).catch(() => undefined); }
       }
     })();
@@ -110,33 +118,41 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
       if (disposed || !current()) return null;
       if (memory.has(roomId)) return this.peek(roomId) ?? null;
       const inflight = loading.get(roomId);
-      if (inflight) return inflight;
+      if (inflight) return inflight.task;
       const started = epochOf(roomId);
+      const token = Symbol();
+      const sameEpoch = () => !disposed && current() && epochOf(roomId) === started;
+      const sameLoad = () => loading.get(roomId)?.token === token;
       const task = (async () => {
         const target = targetOf(roomId);
         if (!target) return null;
         try {
           const raw = await readFile(target.file, 'utf8');
-          if (disposed || !current() || epochOf(roomId) !== started) return null;
+          if (!sameEpoch()) return null;
+          if (!sameLoad()) return memory.get(roomId) ?? null;
           const parsed = raw && Buffer.byteLength(raw) <= MAX_BYTES ? JSON.parse(raw) : null;
           const valid = isValidIndex(parsed, roomId) ? parsed : null;
           remember(roomId, valid);
           if (valid) lastSaved.set(roomId, raw);
           return valid;
         } catch {
-          if (!disposed && current() && epochOf(roomId) === started) remember(roomId, null);
+          if (!sameEpoch()) return null;
+          if (!sameLoad()) return memory.get(roomId) ?? null;
+          remember(roomId, null);
           return null;
         }
       })();
-      loading.set(roomId, task);
-      void task.finally(() => { if (loading.get(roomId) === task) loading.delete(roomId); });
+      loading.set(roomId, { token, task });
+      void task.finally(() => { if (sameLoad()) loading.delete(roomId); });
       return task;
     },
     save(roomId: string, index: CachedRoomThreadIndex): void {
       if (disposed || !current()) return;
+      loading.delete(roomId);
       remember(roomId, index);
       const raw = JSON.stringify(index);
-      if (Buffer.byteLength(raw) > MAX_BYTES || (lastSaved.get(roomId) === raw && !pending.has(roomId))) return;
+      if (Buffer.byteLength(raw) > MAX_BYTES) return;
+      if (lastSaved.get(roomId) === raw && !pending.has(roomId) && !inFlight.has(roomId)) return;
       const prev = pending.get(roomId);
       if (prev?.timer) clearTimeout(prev.timer);
       const entry = { raw, epoch: epochOf(roomId), timer: null as ReturnType<typeof setTimeout> | null };
