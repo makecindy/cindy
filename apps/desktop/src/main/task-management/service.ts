@@ -65,14 +65,32 @@ async function hasActiveErrorTail(sessionId: string): Promise<boolean> {
   return row?.role === 'error';
 }
 
+class SafeArchiveSkippedError extends Error {
+  constructor(
+    readonly sessionId: string,
+    readonly reason: string,
+  ) {
+    super(`Safe archive skipped ${sessionId}: ${reason}`);
+  }
+}
+
+function liveSafeArchiveSkipReason(id: string): string | null {
+  const protection = platform ? platform.protection() : unavailable;
+  if (protection.viewed.has(id)) return 'viewed';
+  if (protection.drafts.has(id)) return 'draft';
+  if (runtime?.waiting(id)) return 'pending';
+  if (isTaskBusyForArchive(id)) return 'running';
+  if (!protection.ready || protection.remoteUnknown) return 'unknown';
+  return null;
+}
+
 async function evaluateSafeArchiveSkip(id: string): Promise<string | null> {
   const row = await getDbClient().queryOne<ArchiveCandidateRow>(
     `${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`,
     [id],
   );
-  const protection = platform ? platform.protection() : unavailable;
   const quickReason = safeArchiveSkipReason(row, {
-    protection,
+    protection: platform ? platform.protection() : unavailable,
     busy: isTaskBusyForArchive(id),
     waiting: runtime?.waiting(id) ?? false,
   });
@@ -83,7 +101,7 @@ async function evaluateSafeArchiveSkip(id: string): Promise<string | null> {
     isHandoffTakenOverByUser(id),
   ]);
   return safeArchiveSkipReason(row, {
-    protection,
+    protection: platform ? platform.protection() : unavailable,
     busy: isTaskBusyForArchive(id),
     waiting: runtime?.waiting(id) ?? false,
     pending,
@@ -107,17 +125,36 @@ export async function archiveSessionsSafely(
     else safeIds.push(id);
   }
   if (safeIds.length === 0) return { changed: [], skipped };
+  const guardUnderRouteLock = (ids: string[]) => {
+    let validated = false;
+    return async () => {
+      await options.beforeMutation?.();
+      if (!validated) {
+        validated = true;
+        for (const id of ids) {
+          const reason = await evaluateSafeArchiveSkip(id);
+          if (reason) throw new SafeArchiveSkippedError(id, reason);
+        }
+        return;
+      }
+      for (const id of ids) {
+        const reason = liveSafeArchiveSkipReason(id);
+        if (reason) throw new SafeArchiveSkippedError(id, reason);
+      }
+    };
+  };
   try {
     const changed = await setSessionsStatusInDb(safeIds, 'archived', {
       isBusyForArchive: isTaskBusyForArchive,
-      beforeMutation: options.beforeMutation,
+      beforeMutation: guardUnderRouteLock(safeIds),
     });
     return { changed, skipped };
   } catch (err) {
     if (
-      !isIpcError(err) ||
-      (err.code !== 'PRECONDITION_FAILED' && err.code !== 'NOT_FOUND') ||
-      err.message.includes('owner changed')
+      !(err instanceof SafeArchiveSkippedError) &&
+      (!isIpcError(err) ||
+        (err.code !== 'PRECONDITION_FAILED' && err.code !== 'NOT_FOUND') ||
+        err.message.includes('owner changed'))
     ) {
       throw err;
     }
@@ -131,11 +168,13 @@ export async function archiveSessionsSafely(
       try {
         const rows = await setSessionsStatusInDb([id], 'archived', {
           isBusyForArchive: isTaskBusyForArchive,
-          beforeMutation: options.beforeMutation,
+          beforeMutation: guardUnderRouteLock([id]),
         });
         changed.push(...rows);
       } catch (itemErr) {
-        if (
+        if (itemErr instanceof SafeArchiveSkippedError) {
+          skipped.push({ sessionId: id, reason: itemErr.reason });
+        } else if (
           isIpcError(itemErr) &&
           (itemErr.code === 'PRECONDITION_FAILED' || itemErr.code === 'NOT_FOUND') &&
           !itemErr.message.includes('owner changed')

@@ -1046,4 +1046,62 @@ describe('archiveSessionsSafely', () => {
       }),
     );
   });
+
+  it('revalidates safety predicates under the route lock and skips tasks that race after preflight', async () => {
+    const drafts = new Set<string>();
+    let racedQueued = 0;
+    configureTaskArchiveRuntime({
+      busy: () => false,
+      waiting: () => false,
+      pending: async () => false,
+    });
+    configureTaskArchivePlatform({
+      canRun: () => true,
+      protection: () => ({ ready: true, viewed: new Set(), drafts, remoteUnknown: false }),
+      notice: vi.fn(),
+      settingsChanged: vi.fn(),
+    });
+    const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+      const id = String(params?.[0] ?? '');
+      if (sql.includes('FROM sessions s')) {
+        return id === 'raced-queued' ? baseRow(id, { queued: racedQueued }) : baseRow(id);
+      }
+      if (sql.includes('SELECT role FROM messages')) return { role: 'assistant' };
+      return undefined;
+    });
+    h.query.mockResolvedValue([{ agentMeta: handoffMeta }]);
+    let beforeMutationCount = 0;
+    h.tx.mockResolvedValueOnce([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+    ]);
+
+    const result = await archiveSessionsSafely(['clean', 'raced-draft', 'raced-queued'], {
+      beforeMutation: async () => {
+        beforeMutationCount++;
+        if (beforeMutationCount === 1) {
+          drafts.add('raced-draft');
+          racedQueued = 1;
+        }
+      },
+    });
+
+    expect(result.changed).toEqual([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived' },
+    ]);
+    expect(result.skipped).toEqual([
+      { sessionId: 'raced-draft', reason: 'draft' },
+      { sessionId: 'raced-queued', reason: 'pending' },
+    ]);
+    expect(h.tx.mock.calls.filter(([op]) => op === 'sessions.setStatus')).toEqual([
+      [
+        'sessions.setStatus',
+        {
+          sessionIds: ['clean'],
+          status: 'archived',
+          closeSharedTasks: true,
+        },
+      ],
+    ]);
+  });
 });
