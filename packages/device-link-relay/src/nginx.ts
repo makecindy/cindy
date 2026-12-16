@@ -355,26 +355,16 @@ export function planNginx(options: {
     children(nodes, files, main).some(
       (node) => node.args.some((arg) => /\$[1-9]/.test(arg)) || (node.children && usesNumberedCapture(node.children)),
     );
-  const exemptRedirect = (body: string, d: Directive, target: 'api' | { httpSite: Directive[] }): string => {
-    const pattern = target === 'api' ? API_PATTERN : CHALLENGE_PATTERN;
+  const exemptRedirect = (body: string, d: Directive, pattern: string, httpSite?: Directive[]): string => {
     const replace = (rule: string) => body.slice(0, d.start) + rule + body.slice(d.end);
     if (d.name === 'return') return replace(`if ($uri !~ "${pattern}") { ${body.slice(d.start, d.end)} }`);
-    if (d.name !== 'if') return body;
-    const redirect = /^\( ?\$http_x_forwarded_proto != https ?\)$/.test(d.args.join(' '))
-      ? d.children?.find((child) => child.name === 'return' && child.args[0] === '301')
-      : undefined;
-    if (!redirect) {
-      if (target !== 'api' && redirectsPlainHttp(d, files, main)) {
-        throw new Error(
-          'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
-        );
-      }
-      return body;
-    }
+    if (d.name !== 'if' || !/^\( ?\$http_x_forwarded_proto != https ?\)$/.test(d.args.join(' '))) return body;
+    const redirect = d.children?.find((child) => child.name === 'return' && child.args[0] === '301');
+    if (!redirect) return body;
     const proto = '$cindy_relay_forwarded_proto';
-    const captureConflict = target === 'api' ? /\$[1-9]/.test(body.slice(d.start)) : usesNumberedCapture(target.httpSite);
+    const usesNumberedCaptures = httpSite ? usesNumberedCapture(httpSite) : /\$[1-9]/.test(body.slice(d.start));
     const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
-    if (d.children?.length !== 1 || captureConflict || variableConflict) {
+    if (d.children?.length !== 1 || usesNumberedCaptures || variableConflict) {
       throw new Error('Cannot safely preserve the Nginx conditional redirect');
     }
     return replace(`set ${proto} $http_x_forwarded_proto;
@@ -387,7 +377,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
     if (directives.some((d) => d.name === 'location' && d.args.some((a) => a.startsWith(API) || a === '/api/device-link' || a.startsWith('/api/agent-net')))) {
       throw new Error('The existing site already serves the Cindy relay API path');
     }
-    for (const d of [...directives].reverse()) body = exemptRedirect(body, d, 'api');
+    for (const d of [...directives].reverse()) body = exemptRedirect(body, d, API_PATTERN);
     return `${body}\n${marked(location(port, tls))}\n`;
   };
   let httpServer: string | null = null;
@@ -415,8 +405,17 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           fallback = body.slice(old.open, old.end - 1);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
-        for (const d of [...parse('body', body)].reverse()) body = exemptRedirect(body, d, { httpSite: directives });
-        return `${body}\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        for (const directive of parse('body', body).reverse()) {
+          const rewritten = exemptRedirect(body, directive, CHALLENGE_PATTERN, directives);
+          if (rewritten === body && redirectsPlainHttp(directive, files, main)) {
+            throw new Error(
+              'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
+            );
+          }
+          body = rewritten;
+        }
+        return body;
       });
     }
     httpServer =
@@ -441,7 +440,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
         ) {
           body = body.slice(0, d.start) + body.slice(d.end);
         } else if (relay && (d.name === 'return' || d.name === 'if')) {
-          body = exemptRedirect(body, d, 'api');
+          body = exemptRedirect(body, d, API_PATTERN);
         } else if (relay && d.name === 'location' && d.args.some((a) => a.startsWith(API) || a.startsWith('/api/agent-net')))
           throw new Error('The default site already serves the relay API path');
       }

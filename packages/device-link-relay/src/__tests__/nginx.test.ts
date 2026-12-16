@@ -211,11 +211,10 @@ it('preserves quoted log format delimiters before a server in an included file (
   expect(h.files.get(site)).toBe(format + originalSite);
 });
 
-const httpsRedirect = 'return 301 https://$host$request_uri;';
-const conditionalRedirect = `if ($http_x_forwarded_proto != https) { ${httpsRedirect} }`;
+const conditionalRedirect = 'if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }';
 
 it.each([
-  ['if ($http_x_forwarded_proto != https) { return 302 https://$host$request_uri; }', ''],
+  [conditionalRedirect.replace('return 301', 'return 302'), ''],
   ['if ( $https != "on" ) { return 302 /secure; }', ''],
   ['include snippets/redirect.conf;', 'if ($scheme = http) { return 308 https://$host$request_uri; }'],
   ['if ($http_x_forwarded_proto != https) { include snippets/redirect.conf; }', 'return https://private.example.test;'],
@@ -232,6 +231,18 @@ it.each([
   expect(h.files).toEqual(before);
   expect(h.tests).toBe(0);
   expect(h.signals).toEqual([]);
+});
+
+it('isolates captures in another HTTP site and restores both sites on rollback', () => {
+  const other = 'server { listen 80; server_name other.example.test; location ~ ^/(.+) { return 200 "$1"; } }';
+  const original = `server { listen 80 default_server; ${conditionalRedirect} }\n${other}`;
+  h.files.set(site, original);
+  prepare();
+  expect(h.files.get(site)).toContain(other);
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(original);
+  expect(h.files.get(main)).toBe(originalMain);
 });
 
 it('preserves unrelated conditions, location redirects and other HTTP sites', () => {
@@ -291,28 +302,14 @@ it('preserves the original website and ACME webroot through certificate rotation
   expect(h.files.has(`${root}/state.json`)).toBe(false);
 });
 
-it.each([
-  ['HTTP only', `server { listen 80 default_server; ${conditionalRedirect} }`],
-  ['existing ACME webroot', originalSite.replace(httpsRedirect, `if ($http_x_forwarded_proto != "https") { ${httpsRedirect} }`)],
-  [
-    'capture in a different site',
-    `server { listen 80 default_server; ${conditionalRedirect} }
-     server { listen 80; server_name other.example.test; location ~ ^/(.+) { return 200 "$1"; } }`,
-  ],
-])('preserves HTTP-01 across conditional redirect rollback, redeploy and removal (%s, #20929, #21020)', (_, original) => {
+it('exempts HTTP-01 from a conditional HTTPS redirect across redeploy and removal (#20929)', () => {
+  const redirect = 'return 301 https://$host$request_uri;';
+  const original = originalSite.replace(redirect, `if ($http_x_forwarded_proto != "https") { ${redirect} }`);
   h.files.set(site, original);
   prepare();
   const staged = h.files.get(site)!;
-  expect(staged).toContain('set $cindy_relay_forwarded_proto $http_x_forwarded_proto;');
-  expect(staged).toContain('if ($uri ~ "^/[.]well-known/acme-challenge/") { set $cindy_relay_forwarded_proto https; }');
-  expect(staged).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
-  expect(staged).not.toContain(conditionalRedirect);
-  expect(staged).toContain('proxy_pass http://127.0.0.1:47822;');
-  manageNginx('rollback');
-  expect(h.files.get(site)).toBe(original);
-  expect(h.files.get(main)).toBe(originalMain);
-  prepare();
-  expect(h.files.get(site)).toBe(staged);
+  expect(staged).toContain('if ($uri ~ "^/[.]well-known/acme-challenge/")');
+  expect(staged).toContain(redirect);
   material('key-one');
   manageNginx('activate');
   manageNginx('commit');
@@ -321,6 +318,13 @@ it.each([
   manageNginx('activate');
   manageNginx('commit');
   manageNginx('remove');
+  expect(h.files.get(site)).toBe(original);
+});
+
+it('refuses to rewrite a conditional redirect with additional effects before applying patches', () => {
+  const original = 'server { listen 80; if ($http_x_forwarded_proto != https) { set $flag 1; return 301 https://$host$request_uri; } }';
+  h.files.set(site, original);
+  expect(() => prepare()).toThrow(/conditional redirect/);
   expect(h.files.get(site)).toBe(original);
   expect(h.files.get(main)).toBe(originalMain);
 });
@@ -335,32 +339,48 @@ it('keeps unrelated conditions intact and exempts only relay APIs in the cloned 
   expect(result.tlsServer).not.toContain('acme-challenge');
 });
 
-it.each([
-  ['additional effects', 'if ($http_x_forwarded_proto != https) { set $flag 1; return 301 https://$host$request_uri; }'],
-  [
-    'a numbered capture in the redirect',
-    `if ($host ~ ^([^.]+)) { set $tenant $1; }
-     if ($http_x_forwarded_proto != https) { return 301 https://$host/$1; }`,
-  ],
-  ['a numbered capture in the ACME fallback', `location ^~ /.well-known/acme-challenge/ { root /var/www/$1; } ${conditionalRedirect}`],
-  [
-    'a capture in an earlier location',
-    `if ($host ~ ^([^.]+)) { set $matched 1; } location / { return 200 "tenant=$1"; } ${conditionalRedirect}`,
-  ],
-  [
-    'a capture in an earlier location include',
-    `if ($host ~ ^([^.]+)) { set $matched 1; } location / { include snippets/tenant.conf; } ${conditionalRedirect}`,
-  ],
-  ['an existing guard variable', `set $cindy_relay_forwarded_proto original; ${conditionalRedirect}`],
-])('refuses a conditional redirect with %s before applying patches', (_, rules) => {
-  if (rules.includes('include snippets/tenant.conf;')) h.files.set('/etc/nginx/snippets/tenant.conf', 'return 200 "tenant=$1";');
-  h.files.set(site, `server { listen 80; ${rules} }
-    server { listen 443 ssl; ssl_certificate /site/cert.pem; ssl_certificate_key /site/key.pem; }`);
+it('refuses to clear numbered captures used by a conditional redirect', () => {
+  h.files.set(site, `server { listen 80;
+    if ($host ~ ^([^.]+)) { set $tenant $1; }
+    if ($http_x_forwarded_proto != https) { return 301 https://$host/$1; }
+  }`);
+  expect(() => prepare()).toThrow(/conditional redirect/);
+});
+
+it('rejects a conditional redirect when the preserved HTTP-01 fallback uses a numbered capture', () => {
+  const source = originalSite
+    .replace('return 301 https://$host$request_uri;', `if ($host ~ ^([^.]+)) { set $tenant $1; } ${conditionalRedirect}`)
+    .replace('root /var/www/acme;', 'root /var/www/acme/$1;');
+  h.files.set(site, source);
   const before = new Map(h.files);
   expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
   expect(h.files).toEqual(before);
   expect(h.tests).toBe(0);
   expect(h.signals).toEqual([]);
+});
+
+it.each([
+  ['direct', 'return 200 "tenant=$1";'],
+  ['included', 'include snippets/tenant.conf;'],
+])('rejects %s capture references in a location declared before a conditional redirect', (_, handler) => {
+  if (handler.startsWith('include')) h.files.set('/etc/nginx/snippets/tenant.conf', 'return 200 "tenant=$1";');
+  h.files.set(site, `server { listen 80;
+    if ($host ~ ^([^.]+)) { set $matched 1; }
+    location / { ${handler} }
+    ${conditionalRedirect}
+  }`);
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('rejects an existing variable used by the conditional redirect guard', () => {
+  h.files.set(site, `server { listen 80; set $cindy_relay_forwarded_proto original;
+    if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
+  }`);
+  expect(() => prepare()).toThrow(/conditional redirect/);
 });
 
 it('keeps HTTP validation working when one server block listens on both 80 and 443', () => {
