@@ -333,22 +333,32 @@ export function useChatServerRoster(enabled: boolean) {
   const [state, setState] = useState(() => ({ owner: api.owner,
     rooms: saved?.items.filter(row => !api.client.personalList.hidden(row.item.ref.id)) ?? [] as ChatRosterRow[],
     loading: !saved, refreshing: false, error: null as string | null }));
+  const activeVisit = useRef<object | null>(null);
+  const invalidatedRooms = useRef(new Set<string>());
   const read = useRemoteSyncCoordinator(async run => {
-    if (!api.enabled || !enabled) return;
+    const visit = activeVisit.current;
+    const current = () => !!visit && activeVisit.current === visit && !run.isStale() && api.current();
+    if (!api.enabled || !enabled || !current()) return;
+    const invalidated = invalidatedRooms.current;
+    invalidatedRooms.current = new Set();
     setState(old => ({ ...old, refreshing: run.reasons.includes('visible') }));
     const saved = await readCachedChatRoster(api.userId, api.realm);
     const cached = saved ?? { items: [], ids: [] };
-    if (run.isStale() || !api.current()) return;
+    if (!current()) return;
     for (const id of cached.ids) known.current.ids.add(id);
     if (saved) setState(old => old.owner === api.owner && !old.loading ? old : { owner: api.owner,
       rooms: cached.items.filter(row => !api.client.personalList.hidden(row.item.ref.id)), loading: false, refreshing: false, error: null });
     try {
       const explicitRefresh = run.reasons.includes('visible');
+      const readMarkersOnly = run.reasons.every(reason => reason === 'read-markers');
+      const fullMetadata = run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason));
       const connectedOnly = run.reasons.every(reason => reason === 'connected')
         && lastFullSync.current.owner === api.owner
         && Date.now() - lastFullSync.current.at < FULL_READ_REUSE_MS;
-      await api.client.syncListState(!connectedOnly && run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)));
+      await api.client.syncListState(!connectedOnly && fullMetadata);
+      if (!current()) return;
       const [rooms, self] = await Promise.all([api.client.list(), api.client.me()]);
+      if (!current()) return;
       selfIdRef.current = { owner: api.owner, id: self };
       if (api.optimisticReads.hasPending()) {
         void api.flushOptimisticReads();
@@ -366,8 +376,8 @@ export function useChatServerRoster(enabled: boolean) {
           links: previous.item.links } } : row;
       };
       for (let offset = 0; offset < visibleRooms.length; offset += 4) {
-        await Promise.all(visibleRooms.slice(offset, offset + 4).map(async room => {
-          const prev = snapshots.current.get(room.id);
+        await Promise.all(visibleRooms.slice(offset, offset + 4).map(async (room, index) => {
+          const prev = invalidated.has(room.id) ? undefined : snapshots.current.get(room.id);
           const sameOwner = prev?.owner === api.owner;
           const headUnchanged = sameOwner && room.head !== undefined && prev.head === room.head;
           const reuseRecentConnected = connectedOnly && sameOwner && now - prev.at < FULL_READ_REUSE_MS
@@ -376,30 +386,33 @@ export function useChatServerRoster(enabled: boolean) {
             partial = true;
             if (sameOwner) {
               fresh.set(room.id, { ...prev, room });
-              if (!prev.value.room.archived) rows.push(chatRosterRow(room, api.applyOptimisticReads(room.id, prev.value), self, prev.activity, prev.mainChat));
+              if (!prev.value.room.archived) rows[offset + index] = chatRosterRow(room, api.applyOptimisticReads(room.id, prev.value), self, prev.activity, prev.mainChat);
             } else {
-              rows.push(fallbackRow(room));
+              rows[offset + index] = fallbackRow(room);
             }
             return;
           }
           try {
-            const reuseSnapshot = reuseRecentConnected
-              || (headUnchanged && !run.reasons.some(reason => ['focus', 'changed', 'connected', 'visible'].includes(reason)));
+            const reuseSnapshot = reuseRecentConnected || (headUnchanged && (
+              readMarkersOnly ? now - prev.at < FULL_READ_REUSE_MS
+                : !fullMetadata && !run.reasons.includes('changed') && !run.reasons.includes('read-markers')
+            ));
             const value = reuseSnapshot
               ? prev!.value
-              : await api.client.snapshot(room.id, room.head === undefined
-                || run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason)));
+              : await api.client.snapshot(room.id, room.head === undefined || fullMetadata || invalidated.has(room.id));
+            if (!current()) return;
             if (!reuseSnapshot) api.optimisticReads.reconcileReads(room.id, value.reads);
             let activity: TeammateActivity | undefined;
             let mainChat: ChatMessage[] | undefined;
             if (!value.room.archived) {
               const reuseActivity = reuseRecentConnected
-                || (reuseSnapshot && !prev!.activity && now - prev!.at < FULL_READ_REUSE_MS)
+                || (!readMarkersOnly && reuseSnapshot && !prev!.activity && now - prev!.at < FULL_READ_REUSE_MS)
                 || (!explicitRefresh && api.rateLimitRemainingMs() > 0 && sameOwner);
               activity = reuseActivity ? prev?.activity : await api.client.rosterActivity(room.id, value);
               if (activity === undefined && sameOwner && api.rateLimitRemainingMs() > 0) activity = prev.activity;
+              if (!current()) return;
               mainChat = await api.client.rowMainChat(room.id, value).catch(() => undefined);
-              rows.push(chatRosterRow(room, api.applyOptimisticReads(room.id, value), self, activity, mainChat));
+              rows[offset + index] = chatRosterRow(room, api.applyOptimisticReads(room.id, value), self, activity, mainChat);
             }
             fresh.set(room.id, { owner: api.owner, head: room.head, room, value, activity, mainChat, at: reuseSnapshot ? prev!.at : Date.now() });
           } catch (error) {
@@ -409,19 +422,21 @@ export function useChatServerRoster(enabled: boolean) {
             } else {
               mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'group-detail', status: (error as { status?: number })?.status });
               partial = true;
-              rows.push(fallbackRow(room));
+              rows[offset + index] = fallbackRow(room);
             }
           }
         }));
-        if (run.isStale() || !api.current()) return;
+        if (!current()) return;
       }
-      if (!run.isStale() && api.current()) {
+      if (current()) {
+        const marks: Promise<void>[] = [];
         for (const [id, snapshot] of fresh) {
-          if (run.isStale() || !api.current()) return;
+          if (!current()) return;
           const effective = api.applyOptimisticReads(id, snapshot.value);
-          await markRemoteResourceRead(api.userId, '', id, chatReadAt(effective, self), chatReadSequence(effective));
+          marks.push(markRemoteResourceRead(api.userId, '', id, chatReadAt(effective, self), chatReadSequence(effective)));
         }
-        if (run.isStale() || !api.current()) return;
+        await Promise.all(marks);
+        if (!current()) return;
         snapshots.current = fresh;
         if (!partial) lastFullSync.current = { owner: api.owner, at: Date.now() };
         for (const room of rooms) known.current.ids.add(room.id);
@@ -431,7 +446,7 @@ export function useChatServerRoster(enabled: boolean) {
         await cacheChatRoster(api.userId, api.realm, visible, known.current.ids);
       }
     } catch (error) {
-      if (!run.isStale() && api.current()) {
+      if (current()) {
         mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'group-list', status: (error as { status?: number })?.status });
         setState(old => ({ owner: api.owner, rooms: old.owner === api.owner && !chatAccessLost(error) ? old.rooms.filter(row => !api.client.personalList.hidden(row.item.ref.id)) : [], loading: false, refreshing: false, error: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_LIST_FAILED' }));
         if (chatAccessLost(error)) {
@@ -446,15 +461,17 @@ export function useChatServerRoster(enabled: boolean) {
     if (!enabled || !api.enabled) return;
     let stop: (() => void) | undefined;
     let subscribed = false;
+    let lastActorHead: string | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     const start = () => {
       stop?.(); subscribed = false; clearInterval(poll);
       if (AppState.currentState !== 'active') return;
+      activeVisit.current = {};
       void read({ reason: 'focus' });
       poll = setInterval(() => { if (!subscribed) start(); else void read({ reason: 'poll' }); }, 30000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
-      stop = () => { cancelled = true; disposeSocket?.(); };
+      stop = () => { activeVisit.current = null; cancelled = true; disposeSocket?.(); };
       void api.endpoint().then(baseUrl => {
         if (cancelled || !api.current()) return;
         disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current: api.current, socket: url => new WebSocket(url),
@@ -466,18 +483,26 @@ export function useChatServerRoster(enabled: boolean) {
             cursor = '0';
           }
           if (api.optimisticReads.hasPending()) await api.flushOptimisticReads();
-          await read({ reason: 'connected' });
+          if (!cancelled && api.current()) {
+            const missed = lastActorHead !== undefined && lastActorHead !== cursor;
+            await read({ reason: missed ? 'focus' : 'connected' });
+            if (!cancelled && api.current()) lastActorHead = cursor;
+          }
           return { scope: `actor:${actorId}`, cursor };
-        }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(); await read({ reason: 'connected' }); }, changed: changes => {
+        }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(); await read({ reason: 'focus' }); }, changed: changes => {
+          const markersOnly = !!changes?.length && changes.every(change =>
+            change.type === 'read.changed' && typeof change.entityId === 'string'
+            && snapshots.current.get(change.entityId)?.owner === api.owner);
           if (!changes || changes.some(change => change.type === 'actor.changed')) api.notifyActorsChanged();
           for (const change of changes ?? []) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
               api.client.invalidateHistory(change.entityId, true);
+              invalidatedRooms.current.add(change.entityId);
               snapshots.current.delete(change.entityId);
             }
           }
-          return read({ reason: 'changed' });
+          return read({ reason: markersOnly ? 'read-markers' : 'changed' });
         }, available: () => { subscribed = true; api.notifyActorsChanged(); }, unavailable: () => { subscribed = false; } });
       }).catch(() => {});
     };

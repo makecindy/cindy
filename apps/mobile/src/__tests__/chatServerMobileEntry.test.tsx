@@ -198,6 +198,34 @@ describe('opening a group the account already knows', () => {
     });
     return { opened, frame: async (value: unknown) => { await act(async () => { opened.at(-1)!.onmessage!({ data: JSON.stringify(value) }); }); } };
   }
+  it('reuses other group history for an identified read without hiding a pending plan', async () => {
+    const socket = sockets();
+    const second = '00000000-0000-4000-8000-000000000099';
+    const rooms = [room, { ...room, id: second }].map(entry => ({ ...entry, head: '1' }));
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let waiting = false;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.startsWith('/v1/conversations?')) return rooms;
+      if (path.endsWith('/snapshot')) return {
+        room: rooms.find(entry => path.includes(entry.id)), members: [], messages: [], cursor: '1',
+        reads: [{ thread_key: 'main', read_seq: waiting ? '1' : '0' }],
+      };
+      if (waiting && path.includes(second) && path.endsWith('/plans')) return [{ status: 'waiting', creator_id: self }];
+      return original(path, options);
+    });
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    h.auth.apiFetch.mockClear();
+    waiting = true;
+    await socket.frame({ type: 'changes', scope: 'actor:' + self, cursor: '2',
+      changes: [{ type: 'read.changed', entityId: id, data: {} }] });
+    const paths = h.auth.apiFetch.mock.calls.map(([path]) => decodeURIComponent(path));
+    expect(paths.filter(path => path.includes('scope=conversation:' + second))).toHaveLength(0);
+    expect(paths.some(path => path.endsWith('/' + id + '/snapshot'))).toBe(true);
+    expect(roster.items.find(row => row.item.ref.id === second)?.item.display.teammateActivity?.phase).toBe('needs-interaction');
+    expect(socket.opened.at(-1)!.send.mock.calls.some(([v]) => JSON.parse(v).cursor === '2')).toBe(true);
+  });
+
   it.each(['actor', 'conversation'])('keeps group roster idle on failed executions while syncing main read through the %s subscription', async scope => {
     const socket = sockets();
     const failureAt = '2026-10-10T00:00:00Z';
