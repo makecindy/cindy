@@ -289,7 +289,8 @@ export function WorkerTeamView({
     if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
     const display = previousMember(member);
-    const warning = display && !hasProjectIssue && (!companion || (companion.supported && companion.deviceId === values.executionDeviceId))
+    const companionMismatch = companion && (!companion.supported || companion.deviceId !== values.executionDeviceId);
+    const warning = display && !hasProjectIssue && !companionMismatch
       ? display.warning : valid ? undefined : memberIssue(favoriteIssues);
     return {
       member,
@@ -319,6 +320,7 @@ export function WorkerTeamView({
     };
   }, [open, deviceScope, devicesReady, showingProgress, devices, cards]);
   const selected = cards.find(({ member }) => member.id === selectedId);
+  const companionPending = !!(selected && !selected.companion && !selected.warning && previousMember(selected.member)?.companion);
   const count = draft.members.length;
   const memberCount = count + (existingMembers?.length ?? 0);
   const total = (limits?.activeCount ?? 0) + count;
@@ -1162,6 +1164,7 @@ export function WorkerTeamView({
                         </p>
                         {!loadingDevices && selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected.favoriteIssues)}</p>}
                         {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice}
+                          companionPending={companionPending}
                           companionChoices={companionsForDevice(selected.member.values.executionDeviceId, selected.member.values.selectedBotKey)} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
                       </>
                     ) : (
@@ -1191,6 +1194,7 @@ export function WorkerTeamView({
                         member={member}
                         singleDevice={singleDevice}
                         inactive={member.id !== selectedId}
+                        companionPending={member.id === selectedId && companionPending}
                         companionChoices={member.id === selectedId ? companionsForDevice(member.values.executionDeviceId, member.values.selectedBotKey) : undefined}
                         onChange={member.id === selectedId ? updateSelectedMember : (update) => updateMember(member.id, update)}
                         voiceRef={member.id === selectedId ? voiceRef : null}
