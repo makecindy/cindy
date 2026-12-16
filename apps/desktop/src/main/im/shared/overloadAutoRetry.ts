@@ -88,6 +88,12 @@ export type ChannelOverloadRecoveryDecision =
       maxTotalAttempts: number;
     };
 
+function hasReconnectDetails(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  return 'reconnectAttempt' in data || 'reconnectMaxAttempts' in data ||
+    ('pendingToolCount' in data && 'codexErrorInfo' in data && data.codexErrorInfo === 'serverOverloaded');
+}
+
 function isInterruptedCapacityReconnect(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const record = data as Record<string, unknown>;
@@ -122,10 +128,13 @@ export function decideChannelOverloadRecovery(input: {
     return { action: 'stop' };
   }
   const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
+  const hadInTurnOverloadRetry = input.hadInTurnOverloadRetry ||
+    (input.channel === 'feishu' && hasReconnectDetails(input.errorData));
+  const retryWithoutAlternative = !input.hasOutput && hadInTurnOverloadRetry && !input.canSwitchAccount;
   if (modelGroupAutoSwitch) {
     const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
     if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
-    if (!input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount) {
+    if (retryWithoutAlternative) {
       return { action: 'switch-model-group', delayMs: 0, maxTotalAttempts };
     }
     const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
@@ -141,8 +150,7 @@ export function decideChannelOverloadRecovery(input: {
     return { action: 'switch-model-group', delayMs: 0, maxTotalAttempts };
   }
   let maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
-  const supplementalRetry = !input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount;
-  if (supplementalRetry) {
+  if (retryWithoutAlternative) {
     if (input.channel !== 'feishu' || input.botFallback || !isInterruptedCapacityReconnect(input.errorData)) {
       return { action: 'stop' };
     }
@@ -154,7 +162,7 @@ export function decideChannelOverloadRecovery(input: {
     action: 'retry-same-source',
     attempt,
     maxAttempts: maxSameSource,
-    ...(supplementalRetry ? { supplementalRetry: true as const } : {}),
+    ...(retryWithoutAlternative ? { supplementalRetry: true as const } : {}),
     delayMs: channelOverloadRetryDelayMs(attempt, input.canSwitchAccount, input.random),
   };
 }
@@ -201,6 +209,7 @@ export function formatChannelRecoveryNotice(
   if (decision.action === 'switch-model-group') return imText('chat.routeRecovery.tryAnotherSource');
   const { attempt, maxAttempts } = decision;
   if (decision.requireAccountSwitch) return imText('chat.routeRecovery.tryAnotherSource');
+  if (decision.supplementalRetry) return imText('imBot.text.shared.retry.overloadRetryOnce');
   if (isChannelOverloadError(error)) return imText('imBot.text.shared.retry.overloadRetrying', { attempt, maxAttempts });
   return `${imText('chat.routeRecovery.retryCurrentSource')} · ${attempt}/${maxAttempts}`;
 }

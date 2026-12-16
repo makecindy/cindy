@@ -16300,6 +16300,7 @@
           "rateLimitRetrying": "リクエストがレート制限を受けました。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "モデルサービスが混雑しています。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
+          "overloadRetryOnce": "モデルが混み合っています。Cindy が自動でもう一度試すため、再送は不要です。",
           "overloadFailed": "⚠️ モデルサービスが混雑しています。上流に空き容量がありません。ここでこのメッセージを再送して再試行するか、Cindy で別のモデルに切り替えてください。（デスクトップ版で「再試行」を押してもタスクは続行できますが、結果はこのメッセージには戻りません。）"
         },
         "openAiReconnect": "Cindy の設定 → プロバイダー → OpenAI で ChatGPT に再接続し、このチャットにメッセージを送信してください。",

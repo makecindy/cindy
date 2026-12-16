@@ -6994,10 +6994,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     const BOT_ID = 'bot-1';
     const USER_ID = 'ou_user';
 
-    it.each(['recover', 'terminal-only'])('limits a stalled Feishu reconnect to one retry on the same card: %s', async result => {
+    it.each(['recover', 'terminal-only', 'missed-progress'])('limits a stalled Feishu reconnect to one retry on the same card: %s', async result => {
       vi.useFakeTimers();
       try {
         const harness = setupSession(async () => ({ accepted: true }));
+        const replace = vi.fn();
+        mocks.feishuIm.startStreamingText.mockResolvedValue({
+          messageId: 'stream-reconnect', append: vi.fn(), replace, finalize: vi.fn(), close: vi.fn(),
+        });
         const onTurnComplete = vi.fn();
         runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
         await runner.runAgentTurn({
@@ -7005,9 +7009,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           userMessageId: 'msg-reconnect', onTurnComplete,
         });
         await vi.advanceTimersByTimeAsync(0);
-        harness.emit({ type: 'error', data: {
-          message: 'Reconnecting... 1/5', codexErrorInfo: 'serverOverloaded', isTerminal: false, willRetry: true,
-        } });
+        if (result !== 'missed-progress') {
+          harness.emit({ type: 'error', data: {
+            message: 'Reconnecting... 1/5', codexErrorInfo: 'serverOverloaded', isTerminal: false, willRetry: true,
+          } });
+        }
         harness.emit({ type: 'error', data: {
           message: 'Selected model is at capacity.', reason: 'upstream-overload',
           codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
@@ -7017,7 +7023,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(onTurnComplete).not.toHaveBeenCalled();
         expect(harness.send).toHaveBeenCalledTimes(2);
         expect(harness.send.mock.calls[1]?.[0]).toEqual(harness.send.mock.calls[0]?.[0]);
-        if (result === 'terminal-only') {
+        expect(replace.mock.calls.at(-1)?.[0]).toContain('模型繁忙，Cindy 会自动重试一次，无需重发。');
+        if (result !== 'recover') {
           harness.emit({ type: 'error', data: {
             message: 'Selected model is at capacity.', reason: 'upstream-overload',
             codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,

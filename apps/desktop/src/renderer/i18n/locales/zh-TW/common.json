@@ -16300,6 +16300,7 @@
           "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
+          "overloadRetryOnce": "模型忙碌中，Cindy 會自動重試一次，無需重傳。",
           "overloadFailed": "⚠️ 模型服務繁忙：上游暫時沒有可用容量。請直接在這裡重發這則訊息重試，或在 Cindy 裡換一個模型。（在桌面端點「重試」也能繼續任務，但結果不會回到這則訊息裡。）"
         },
         "openAiReconnect": "請在 Cindy 設定 → 模型供應商 → OpenAI 中重新連線 ChatGPT，然後在這裡傳送訊息繼續。",

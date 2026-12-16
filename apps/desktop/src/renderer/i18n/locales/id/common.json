@@ -16368,6 +16368,7 @@
           "rateLimitRetrying": "Permintaan terkena pembatasan laju. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Layanan model sedang sibuk. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "Layanan model sedang sibuk. Mencoba ulang otomatis…",
+          "overloadRetryOnce": "Model sedang sibuk. Cindy akan otomatis mencoba sekali lagi. Pesan tidak perlu dikirim ulang.",
           "overloadFailed": "⚠️ Layanan model sedang sibuk — upstream tidak punya kapasitas saat ini. Kirim ulang pesan ini di sini untuk mencoba lagi, atau ganti ke model lain di Cindy. (Mengklik “Coba lagi” di aplikasi desktop juga melanjutkan tugasnya, tetapi hasilnya tidak akan kembali ke pesan ini.)"
         },
         "openAiReconnect": "Hubungkan lagi ChatGPT di Pengaturan → Penyedia → OpenAI di Cindy, lalu kirim pesan di sini untuk melanjutkan.",

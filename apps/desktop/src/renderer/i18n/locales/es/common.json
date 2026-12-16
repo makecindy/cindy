@@ -16535,6 +16535,7 @@
           "rateLimitRetrying": "Solicitud limitada por frecuencia. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "El servicio del modelo está ocupado. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "El servicio del modelo está ocupado. Reintentando automáticamente…",
+          "overloadRetryOnce": "El modelo está ocupado. Cindy volverá a intentarlo una vez. No hace falta reenviar el mensaje.",
           "overloadFailed": "⚠️ El servicio del modelo está ocupado: el proveedor no tiene capacidad en este momento. Vuelve a enviar este mensaje aquí para reintentarlo o cambia a otro modelo en Cindy. (Pulsar «Reintentar» en la app de escritorio también continúa la tarea, pero el resultado no volverá a este mensaje)."
         },
         "openAiReconnect": "Vuelve a conectar ChatGPT en Cindy desde Configuración → Proveedores → OpenAI y envía aquí un mensaje.",

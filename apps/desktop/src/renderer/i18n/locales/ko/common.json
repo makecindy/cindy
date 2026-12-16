@@ -16300,6 +16300,7 @@
           "rateLimitRetrying": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중입니다({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
+          "overloadRetryOnce": "모델이 사용 중입니다. Cindy가 자동으로 한 번 더 시도하므로 메시지를 다시 보내지 않아도 됩니다.",
           "overloadFailed": "⚠️ 모델 서비스가 혼잡합니다. 상위 서비스에 여유 용량이 없습니다. 여기서 이 메시지를 다시 보내 재시도하거나 Cindy에서 다른 모델로 바꿔 주세요. (데스크톱에서 “다시 시도”를 눌러도 작업은 이어지지만, 결과는 이 메시지로 돌아오지 않습니다.)"
         },
         "openAiReconnect": "Cindy의 설정 → 모델 제공자 → OpenAI에서 ChatGPT를 다시 연결한 후 여기에 메시지를 보내세요.",

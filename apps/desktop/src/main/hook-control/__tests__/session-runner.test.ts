@@ -3830,7 +3830,10 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     }
   });
 
-  it.each(['recover', 'overload', 'terminal-only', 'cancel'])('飞书零输出首轮重连中断只补试一次，保留原请求和单次回执 %s', async (result) => {
+  it.each([
+    ['recover', true], ['overload', true], ['terminal-only', true], ['cancel', true],
+    ['terminal-only', false], ['cancel', false],
+  ] as const)('飞书零输出首轮重连中断只补试一次，保留原请求和单次回执 %s，收到进度 %s', async (result, receivedProgress) => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
@@ -3851,9 +3854,11 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
       }));
       const stall = () => {
         const emit = h.eventCbs.get('sess-new')!;
-        emit({ type: 'error', data: {
-          message: 'Reconnecting... 1/5', codexErrorInfo: 'serverOverloaded', isTerminal: false, willRetry: true,
-        } });
+        if (receivedProgress) {
+          emit({ type: 'error', data: {
+            message: 'Reconnecting... 1/5', codexErrorInfo: 'serverOverloaded', isTerminal: false, willRetry: true,
+          } });
+        }
         emit({ type: 'error', data: {
           message: 'Selected model is at capacity.', reason: 'upstream-overload',
           codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
@@ -3867,7 +3872,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
       if (result === 'cancel') abort.abort();
       await vi.advanceTimersByTimeAsync(5_000);
       if (result !== 'cancel') {
-        expect(progress.join('')).toContain('自动重试');
+        expect(progress.join('')).toContain('模型繁忙，Cindy 会自动重试一次，无需重发。');
         expect(second.send).toHaveBeenCalledTimes(1);
         expect(second.send.mock.calls[0]?.[0]).toEqual(first.send.mock.calls[0]?.[0]);
         if (result === 'recover') {
