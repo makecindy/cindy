@@ -5610,9 +5610,6 @@ function decodeShellOperand(
     if (platform !== 'win32') {
       return value.replace(/\\(.)/g, '$1');
     }
-    if (/^[A-Za-z]:\\|^\\\\/.test(value)) {
-      return value;
-    }
     return value.replace(/\\([\s'"()[\]{}!&;|<>$`])/g, '$1');
   }
   if (shellKind === 'powershell') {

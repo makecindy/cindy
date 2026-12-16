@@ -5006,6 +5006,16 @@ describe('findCatastrophicDeleteTarget', () => {
     }
     expect(classifyShellCommand('cmd //c "rd //s //q C:\\qa-20573\\parent"', qaWinRoots, { platform: 'win32' })).toBe('prompt-each-time');
 
+    const spacedHomeOpts = { platform: 'win32' as const, cwd: 'C:\\qa-20573\\parent\\ws', homeDir: 'C:/Users/Jane Doe' };
+    expect(findCatastrophicDeleteTarget('rm -rf C:\\\\Users\\\\Jane\\ Doe\\\\Documents', qaWinRoots, spacedHomeOpts)).toMatchObject({
+      resolvedPath: 'C:/Users/Jane Doe/Documents',
+      reason: 'home-critical-subdir',
+    });
+    expect(findCatastrophicDeleteTarget('rm -rf C:\\\\Users\\\\Jane\\ Doe\\\\*', qaWinRoots, spacedHomeOpts)).toMatchObject({
+      resolvedPath: 'C:/Users/Jane Doe',
+      reason: 'home-dir',
+    });
+
     const qaMacOpts = { platform: 'darwin' as const, cwd: '/Users/yaobo/qa-20573/parent/ws', homeDir: '/Users/yaobo' };
     const qaMacRoots = ['/Users/yaobo/qa-20573/parent/ws'];
     for (const [command, resolvedPath, reason] of [

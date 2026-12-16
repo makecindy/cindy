@@ -369,6 +369,18 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c "rm -rf ${localParent} && echo done"`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${SHADOW} copy"'`))
         .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localCopy}"'`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print(r"${SHADOW} copy")'`))
+        .toBe(`python3 -c 'import os; print(r"${localCopy}")'`);
+      expect(workspace.mapCommand(`python3 -c "import os; print(r'${SHADOW} copy')"`))
+        .toBe(`python3 -c "import os; print(r'${localCopy}')"`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print(r"${PARENT}")'`))
+        .toBe(`python3 -c 'import os; print(r"${localParent}")'`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print("see ${SHADOW} copy")'`))
+        .toBe(`python3 -c 'import os; print("see ${localCopy}")'`);
+      expect(workspace.mapCommand(`echo "see ${SHADOW} copy"`))
+        .toBe(`echo "see ${localCopy}"`);
+      expect(workspace.mapCommand(`bash -c 'echo "see ${SHADOW} copy"'`))
+        .toBe(`bash -c 'echo "see ${localCopy}"'`);
 
       const windowsWorkspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: 'C:/Agent/workspace', to: workingDir }] });
       const localWork = agentStyle(workingDir);
