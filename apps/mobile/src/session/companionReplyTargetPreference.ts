@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const key = 'cindy.mobile.companion-reply-target.v1';
 let current = false;
+let persisted = current;
 let loaded: Promise<void> | undefined;
 let revision = 0;
 let writes = Promise.resolve();
@@ -17,8 +18,9 @@ function load() {
   if (!loaded) {
     const initialRevision = revision;
     loaded = AsyncStorage.getItem(key).then(raw => {
+      persisted = raw === 'true';
       if (initialRevision === revision) {
-        current = raw === 'true';
+        current = persisted;
         notify();
       }
     }).catch(() => undefined);
@@ -27,11 +29,22 @@ function load() {
 }
 
 export function saveCompanionReplyTargetPreference(enabled: boolean): Promise<void> {
-  revision += 1;
+  const hydrated = load();
+  const saveRevision = ++revision;
   current = enabled;
   notify();
-  const write = writes.catch(() => undefined)
-    .then(() => (enabled ? AsyncStorage.setItem(key, 'true') : AsyncStorage.removeItem(key)));
+  const write = writes.catch(() => undefined).then(() => hydrated).then(async () => {
+    try {
+      if (enabled) await AsyncStorage.setItem(key, 'true');
+      else await AsyncStorage.removeItem(key);
+      persisted = enabled;
+    } catch {
+      if (revision === saveRevision && current !== persisted) {
+        current = persisted;
+        notify();
+      }
+    }
+  });
   writes = write;
   return write;
 }
