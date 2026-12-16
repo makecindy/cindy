@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
+  Platform,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -113,7 +114,8 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const [visibleLimit, setVisibleLimit] = useState(LIST_INITIAL_VISIBLE_COUNT);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const [devicePickerSnap, setDevicePickerSnap] = useState<ContextSheetSnap>('half');
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ key: string; explicit: boolean } | null>(null);
+  const selectedKey = selection?.key ?? null;
   const [modalDetailItem, setModalDetailItem] = useState<HostedAutomationItem | null>(null);
   const [detailSnap, setDetailSnap] = useState<ContextSheetSnap>('half');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -196,7 +198,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   useEffect(() => {
     if (!wide) return;
     if (rawSelectedItem) return;
-    if (visibleItems[0]) setSelectedKey(visibleItems[0].key);
+    if (visibleItems[0]) setSelection({ key: visibleItems[0].key, explicit: false });
   }, [rawSelectedItem, visibleItems, wide]);
 
   const selectedDeviceId = rawSelectedItem?.deviceId ?? null;
@@ -257,7 +259,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     pendingEditRef.current = null;
     setDetailSnap('half');
     setModalDetailItem(item);
-    setSelectedKey(item.key);
+    setSelection({ key: item.key, explicit: true });
   }, []);
 
   const handleDetailClosed = useCallback(() => {
@@ -325,7 +327,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
               onPress: () => {
                 void deleteAutomation(item)
                   .then(() => {
-                    if (selectedKey === item.key) setSelectedKey(null);
+                    if (selectedKey === item.key) setSelection(null);
                   })
                   .catch((err) => {
                     Alert.alert(t('automations.title'), formatRemoteError(err));
@@ -346,7 +348,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
       if (runId) {
         void markRunRead(item.deviceId, item.schedule.id, runId);
       }
-      if (!wide) setSelectedKey(null);
+      if (!wide) setSelection(null);
       guardedPush({
         pathname: '/sessions/[sessionId]',
         params: {
@@ -386,10 +388,10 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
       }
       if (closeDetailFirst && defersFollowupModalUntilDetailClosed) {
         pendingEditRef.current = resolved;
-        setSelectedKey(null);
+        setSelection(null);
         return;
       }
-      if (closeDetailFirst) setSelectedKey(null);
+      if (closeDetailFirst) setSelection(null);
       setFormState({ mode: 'edit', item: resolved });
     },
     [loadScheduleDetail, t],
@@ -454,6 +456,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     ? (data.byDevice[deviceFilter]?.schedules.length ?? 0)
     : data.items.length;
 
+  const showCompactDetail = Boolean(selectedItem) && (Platform.OS !== 'android' || selection?.explicit === true);
   const activeModalItem = selectedItem ?? modalDetailItem;
   const activeModalDetailState = activeModalItem ? data.detailByKey[activeModalItem.key] : undefined;
   const selectedRunsState = activeModalItem ? data.runsByKey[activeModalItem.key] : undefined;
@@ -628,10 +631,10 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
 
       {!wide ? (
         <AutomationDetailModal
-          visible={Boolean(selectedItem)}
+          visible={showCompactDetail}
           snap={detailSnap}
           onSnapChange={setDetailSnap}
-          onClose={() => setSelectedKey(null)}
+          onClose={() => setSelection(null)}
           onClosed={handleDetailClosed}
           item={activeModalItem}
           detailLoading={activeModalDetailState?.loading ?? false}
