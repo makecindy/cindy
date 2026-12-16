@@ -1198,6 +1198,25 @@ it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys 
   } finally { stopProviderShareHost(); vi.useRealTimers(); }
 });
 
+it.each(['AGENT_NET_SHARING_MEMBER_UNAVAILABLE', 'INVALID_SHARING_RESPONSE'])('keeps connected guests through a relay reconnect that fails the owned list with %s', async code => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, peer, events } = await authorityHostFixture();
+    state.card.mockImplementation(async (path: string) => {
+      if (path.endsWith('/provider-shares')) throw new Error(code);
+      return unitIdentityCard();
+    });
+    await refreshProviderShareHost('relay-reconnect');
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS - 1);
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: share.members[0].memberId }, false);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
 it('propagates an external incomplete read even when its failed source has no cached shares', async () => {
   const { peer, events } = await authorityHostFixture();
   expect(getProviderShareHostCompleteSnapshot()).not.toBeNull();
