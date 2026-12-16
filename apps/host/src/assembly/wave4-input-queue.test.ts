@@ -461,7 +461,19 @@ test('update text commits only while its window, writer and owner stay current a
     const page = loss === 'window' ? a : b;
     const ahead = page.call('maker:input:update-content', id, 'other', { clientId: 'other', text: 'ahead-' + loss });
     await g.entered;
+    const admitted = Promise.withResolvers<void>();
+    f.hooks.admitted = admitted.resolve;
     const pending = page.call('maker:input:update-text', id, 'row', 'lost-' + loss, [{ sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B' }]);
+    try {
+      assert.equal(await Promise.race([admitted.promise.then(() => 'admitted' as const),
+        pending.then(() => 'settled' as const, () => 'settled' as const)]), 'admitted', loss);
+    } catch (error) {
+      g.release();
+      await Promise.allSettled([ahead, pending]);
+      throw error;
+    } finally {
+      f.hooks.admitted = () => {};
+    }
     if (loss === 'window') ok(await a.retire());
     if (loss === 'hold') f.state.generation++;
     if (loss === 'owner') commitVolatileAppSession('cloud', 'successor');

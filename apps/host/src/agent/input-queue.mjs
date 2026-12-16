@@ -843,7 +843,7 @@ export function createInputQueue(deps) {
       }
       if (state.persistenceError) throwIpcError('PRECONDITION_FAILED', 'Resume the queue before editing after a writer change');
     }
-    async function mutate(id, fn, boundary, readAfterUnlock = false) {
+    async function mutate(id, fn, boundary, readAfterUnlock = false, options = undefined) {
       return command(id, async (state, admission) => {
         await awaitPreviousWriterSnapshot(id, state, admission);
         refuseWhileHeld();
@@ -857,7 +857,7 @@ export function createInputQueue(deps) {
           releaseWritePause(id, pausedBeforeWrite, { resume: !state.invalidatedEdit });
         }
         return project(coordinator.getProjection(id));
-      });
+      }, options);
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority, stopRuntime) {
       assertAuthority?.();
@@ -2162,12 +2162,16 @@ export function createInputQueue(deps) {
         const mobile = isMobileControllerInvoke();
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
         const boundary = parseControlBoundary(id, opts);
+        const assertWriteBoundary = () => {
+          checkWriter?.();
+          coordinator.assertQueueEditHost(expectedHost);
+          assertEditBoundary(id, boundary);
+          assertLearnRevisionAvailable(id);
+        };
+        const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, assertWriteBoundary) : undefined;
         return mutate(id, async (state, admission) => {
           const assertBoundary = () => {
-            checkWriter?.();
-            coordinator.assertQueueEditHost(expectedHost);
-            assertEditBoundary(id, boundary);
-            assertLearnRevisionAvailable(id);
+            assertWriteBoundary();
             if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
           };
           const assertEditAdmitted = request
@@ -2199,7 +2203,7 @@ export function createInputQueue(deps) {
               return stamped;
             }, sessionRefDevices);
           return request ? applyEdit(id, assertEditAdmitted, edit) : edit();
-        }, boundary);
+        }, boundary, false, checkRestore && { checkRestore });
       },
       updateContent(id, clientId, item, expectedHost = undefined, request = undefined) {
         const checkWriter = captureQueueWriter(request);

@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { checkHostIpcArgs, findHostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
-import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot } from '../../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot } from '../../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
@@ -96,8 +96,10 @@ async function setup(t: TestContext) {
   const hooks = {
     readSession: async (_id: string) => {},
     afterPersist: async (_id: string) => {},
+    load: async (_id: string) => {},
   };
   let readSessionCalls = 0;
+  const loads: Array<[string, boolean | 'default']> = [];
   const queue = createInputQueue({
     getMaker: () => maker,
     getOwner: getCurrentDbClientSnapshot,
@@ -113,7 +115,11 @@ async function setup(t: TestContext) {
     sent() {},
     admitLocalRoute: async () => {},
     sessionControlAdmission: { profile, current: () => lease },
-    loadQueueSnapshot: loadAgentInputQueueSnapshot,
+    loadQueueSnapshot: async (id: string, options?: { repair?: boolean }) => {
+      loads.push([id, options?.repair ?? 'default']);
+      await hooks.load(id);
+      return loadAgentInputQueueSnapshotState(id, options);
+    },
     persistQueueSnapshot: async (...args: Parameters<typeof saveAgentInputQueueSnapshot>) => {
       await saveAgentInputQueueSnapshot(...args);
       await hooks.afterPersist(args[0]);
@@ -294,6 +300,13 @@ async function setup(t: TestContext) {
     writeMoveRecord,
     stored,
     retire,
+    loadsFor: (id: string) => loads.filter(([sid]) => sid === id).map(([, repair]) => repair),
+    snapshotRow: (id: string) => opened.db.prepare('SELECT payload, updated_at AS updatedAt FROM agent_input_queue_snapshots WHERE session_id = ?').get(id),
+    async coldCorrupt(id: string) {
+      sessionSources.set(id, 'desktop');
+      await db.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+      await db.exec('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?,?,?)', [id, '{corrupt', 7]);
+    },
   };
 }
 
@@ -494,6 +507,54 @@ test('move or authority loss during read or right before SQLite commit leaves no
     assert.deepEqual(await f.stored(commitId), commitBefore);
     await f.queue.resume(commitId, { resumeExecution: false });
     assert.equal(f.queue.projection(commitId).pendingQueue[0]?.text, 'before');
+  });
+});
+
+test('a cold window text edit checks write authority and move before a read-only restore and never repairs on refusal', async (t) => {
+  await t.test('moved', async (st) => {
+    const f = await setup(st);
+    const id = 'cold-text-moved';
+    await f.coldCorrupt(id);
+    await f.writeMoveRecord(id, 'complete');
+    f.resetReadSessionCalls();
+    await assert.rejects(f.invokeWindow('one').callUpdateText(id, 'head', 'moved-edit'), { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual(f.loadsFor(id), []);
+    assert.equal(f.readSessionCalls, 0);
+    assert.deepEqual(f.snapshotRow(id), { payload: '{corrupt', updatedAt: 7 });
+  });
+
+  await t.test('hold-during-restore', async (st) => {
+    const f = await setup(st);
+    const id = 'cold-text-hold';
+    await f.coldCorrupt(id);
+    const g = gate();
+    f.hooks.load = async (sid) => { if (sid === id) await g.wait(); };
+    f.resetReadSessionCalls();
+    const pending = f.invokeWindow('one').callUpdateText(id, 'head', 'held-edit');
+    const entered = await Promise.race([
+      g.entered.then(() => 'entered' as const),
+      pending.then(() => 'resolved-early' as const, () => 'rejected-early' as const),
+    ]);
+    assert.equal(entered, 'entered');
+    f.state.generation += 1;
+    g.release();
+    await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+    f.hooks.load = async () => {};
+    assert.deepEqual(f.loadsFor(id), [false]);
+    assert.equal(f.readSessionCalls, 0);
+    assert.deepEqual(f.snapshotRow(id), { payload: '{corrupt', updatedAt: 7 });
+  });
+
+  await t.test('admitted-window-and-internal', async (st) => {
+    const f = await setup(st);
+    const id = 'cold-text-admitted';
+    await f.coldCorrupt(id);
+    assert.deepEqual((await f.invokeWindow('one').callUpdateText(id, 'head', 'ghost')).pendingQueue, []);
+    assert.deepEqual(f.loadsFor(id), [false]);
+    const internal = 'cold-text-internal';
+    await f.coldCorrupt(internal);
+    await f.queue.updateText(internal, 'head', 'ghost');
+    assert.deepEqual(f.loadsFor(internal), ['default']);
   });
 });
 
