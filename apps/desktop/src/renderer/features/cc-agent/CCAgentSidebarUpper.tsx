@@ -8,8 +8,8 @@ import { readHiddenRemoteBotKeys, readPinnedBotGroups } from '@/features/bots/te
 import { resetBotGlanceToOverview } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { localTaskAttentionSignals, nextAttentionTarget, unpromotedLocalWorkerAttentionIds } from './lib/nextAttentionTarget';
 import { listRetainedWorkerProjections } from './hooks/workerProjectionStore';
-import { localOrcaWorkerSessionIds } from './lib/orcaWorkerTaskAttention';
-import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { localOrcaWorkerSessionIds, resolveOrcaWorkerTaskAttention } from './lib/orcaWorkerTaskAttention';
+import { peekStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { mergeAttentionSessionRows, dispatchNextAttentionTarget, consumeSidebarSessionAttention, openSidebarSession } from './lib/attentionNavigation';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
@@ -1342,8 +1342,6 @@ function ExpandedView({
   }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
   const localAttentionSourcesRef = useRef({ scheduleSessionIndex, notifications, orcaLeadWorkerAttention });
   localAttentionSourcesRef.current = { scheduleSessionIndex, notifications, orcaLeadWorkerAttention };
-  const attachedAttentionSessionIdsRef = useRef(notifications);
-  attachedAttentionSessionIdsRef.current = notifications;
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
   const markAutomationSessionRunsRead = useStableCallback(
@@ -2618,7 +2616,7 @@ function ExpandedView({
   }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
 
   const handleSessionClick = useStableCallback(
-    async (id: string, modifiers?: SessionClickModifiers, sessionOverride?: Session) => {
+    async (id: string, modifiers?: SessionClickModifiers, sessionOverride?: Session, workerSessionId?: string) => {
       const action = resolveSidebarSessionClickAction({
         id,
         modifiers,
@@ -2677,23 +2675,22 @@ function ExpandedView({
       });
       await openSidebarSession(id, target, {
         activeSessionId: activeSessionIdRef.current,
+        currentDeviceId: new URLSearchParams(attentionLocationRef.current.search).get('device') ?? (viewedSessionDeviceIdRef.current ?? 'local'),
+        workerSessionId,
         pendingWorkerQuestion: (selected) => pendingOrcaWorkerQuestion(selected.id),
         expandQuestion: (sessionId) => makerChatStore.setAskUserViewerState(sessionId, 'expanded'),
         hasPendingQuestion: (sessionId) => makerChatStore.getRunningSnapshot().get(sessionId)?.hasPendingAskUser === true,
-        resolveRoute: async (sessionId, selected) => {
+        resolveRoute: (sessionId, selected) => {
           if (import.meta.env.DEV) perfLog.debug(`sidebar:click sid=${sessionId}`);
           const selectedDeviceId = selected?.deviceLinkDeviceId ?? undefined;
           if (selectedDeviceId) {
             remoteProjectsStore.pinSessionOrigin(selectedDeviceId, sessionId);
           }
-          const route = await resolveSessionRoute(
+          return resolveSessionRoute(
             sessionId,
             selected,
             selectedDeviceId ? { remote: true } : undefined,
           );
-          return selectedDeviceId && route.startsWith('/cc-agent/') && !/[?&]device=/.test(route)
-            ? `${route}${route.includes('?') ? '&' : '?'}device=${encodeURIComponent(selectedDeviceId)}`
-            : route;
         },
         navigate,
       });
@@ -3362,6 +3359,14 @@ function ExpandedView({
           const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
           const groups = getBotGroupListSnapshot().groups;
           const sessions = attentionSessionsRef.current;
+          const attentionKinds = getSessionAttentionKinds();
+          const statuses = makerChatStore.getRunningSnapshot();
+          const retainedWorkerIdsByLead = new Map(
+            listRetainedWorkerProjections().map(([leadId, snapshot]) => [
+              leadId,
+              localOrcaWorkerSessionIds(snapshot.workers, leadId),
+            ]),
+          );
           const result = nextAttentionTarget({
             companions: companionAttentionTargets({
               bots: getBotProfiles(), remoteBots: getRemoteBotsSnapshot(), groups,
@@ -3381,12 +3386,15 @@ function ExpandedView({
             }),
             unpromotedWorkerAttentionIds: unpromotedLocalWorkerAttentionIds({
               sessions,
-              retainedLocalWorkerSessionIds: new Set(listRetainedWorkerProjections().flatMap(([leadId, snapshot]) => localOrcaWorkerSessionIds(snapshot.workers, leadId))),
-              attentionKinds: getSessionAttentionKinds(),
-              statuses: makerChatStore.getRunningSnapshot(),
+              retainedLocalWorkerSessionIds: new Set([...retainedWorkerIdsByLead.values()].flat()),
+              attentionKinds,
+              statuses,
             }),
-            attachedAttentionSessionIds: attachedAttentionSessionIdsRef.current,
-            stickyDeviceBySessionId: new Map([...new Set(sessions.map(session => session.id))].map(id => [id, getStickySessionDeviceId(id)])),
+            attachedAttentionSessionIds: new Set(sessions.flatMap(session => {
+              const kind = attentionKinds.get(session.id);
+              return kind && (kind !== 'done' || isTaskListSession(session)) ? [session.id] : [];
+            })),
+            stickyDeviceBySessionId: new Map([...new Set(sessions.map(session => session.id))].map(id => [id, peekStickySessionDeviceId(id)])),
             sessionDeviceIdById: new Map([...new Set(sessions.map(session => session.id))].map(id => [id, getSessionDeviceId(id)])),
             remoteWaitingRows: remoteWaitingRowsRef.current,
             remoteUnreadScheduleRows: remoteUnreadScheduleRowsRef.current,
@@ -3403,12 +3411,29 @@ function ExpandedView({
             return true;
           }
           dispatchNextAttentionTarget(result, {
-            openTask: (session) => { void handleSessionClick(session.id, undefined, session); },
+            openTask: (session, workerSessionId) => {
+              const targetWorkerId =
+                workerSessionId ??
+                (session.orcaRole === 'lead' &&
+                !session.deviceLinkDeviceId &&
+                !localAttentionSourcesRef.current.notifications.has(session.id) &&
+                !localAttentionSourcesRef.current.scheduleSessionIndex.get(session.id)?.hasUnreadRun
+                  ? retainedWorkerIdsByLead.get(session.id)?.find((workerId) =>
+                      Boolean(resolveOrcaWorkerTaskAttention(attentionKinds.get(workerId), statuses.get(workerId))),
+                    )
+                  : undefined);
+              void handleSessionClick(session.id, undefined, session, targetWorkerId);
+            },
             openCompanion: (target) => {
               if (target.kind === 'local-bot') {
                 if (target.canonicalSessionId) void resetBotGlanceToOverview(target.canonicalSessionId);
                 navigate(target.to, target.state ? { state: target.state } : undefined);
-              } else navigate(target.to);
+              } else {
+                if (target.kind === 'remote-bot' && target.bot.sessionId) {
+                  void resetBotGlanceToOverview(target.bot.sessionId);
+                }
+                navigate(target.to);
+              }
             },
           });
           return true;

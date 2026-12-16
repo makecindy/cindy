@@ -7,7 +7,7 @@ import { partitionBotRoster } from './botRosterDisplay';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { isRemoteBotUnread, remoteBotKey, type RemoteBot } from './remoteBotRoster';
-import { groupTeammateStatus, localTeammateStatus } from './teammateRosterStatus';
+import { localTeammateStatus } from './teammateRosterStatus';
 
 type CompanionRoute = {
   key: string;
@@ -64,7 +64,12 @@ export function visibleCompanionTargets(input: CompanionTargetsInput): Companion
       pinTieKey: bot.id,
     })),
     ...cloudRemoteBots(input.cloud, input.remoteBots)
-      .filter((bot) => !input.hiddenRemoteKeys.has(remoteBotKey(bot)))
+      .filter(
+        (bot) =>
+          bot.status !== 'archived' &&
+          bot.status !== 'deleting' &&
+          !input.hiddenRemoteKeys.has(remoteBotKey(bot)),
+      )
       .map((bot): CompanionTarget => ({
         kind: 'remote-bot',
         bot,
@@ -112,16 +117,16 @@ export function visibleCompanionTargets(input: CompanionTargetsInput): Companion
 }
 
 export function companionAttentionTargets(input: CompanionAttentionInput): CompanionTarget[] {
-  const bots = withoutShadowedBots(input.bots, input.cloud);
   return visibleCompanionTargets(input).filter((target) => {
     if (target.kind === 'local-bot') {
       const unread = (input.unreadByBotId[target.bot.id] ?? 0) > 0;
       const status = localTeammateStatus(target.bot, input.islandActivity, unread);
-      return unread || status === 'awaiting' || status === 'error';
+      return unread || target.bot.hasPendingChoice === true || status === 'awaiting' || status === 'error';
     }
     if (target.kind === 'remote-bot') {
       return (
         isRemoteBotUnread(target.bot) ||
+        target.bot.hasPendingChoice === true ||
         target.bot.needsAttention === true ||
         target.bot.teammateActivity?.phase === 'needs-interaction' ||
         target.bot.teammateActivity?.phase === 'error'
@@ -130,8 +135,6 @@ export function companionAttentionTargets(input: CompanionAttentionInput): Compa
     const group = target.group;
     if (group.notificationMode === 'none') return false;
     const unread = input.unreadGroupIds.has(group.id);
-    const status = groupTeammateStatus(group, bots, input.islandActivity, unread);
-    if (status === 'awaiting' || status === 'error') return true;
     return (
       unread && (group.notificationMode !== 'mentions' || group.serverUnread?.mentioned === true)
     );

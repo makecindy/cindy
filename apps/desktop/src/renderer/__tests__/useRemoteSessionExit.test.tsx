@@ -15,6 +15,7 @@ import {
 import {
   __resetStickySessionOriginForTest,
   getStickySessionDeviceId,
+  peekStickySessionDeviceId,
 } from '@/features/device-link/stickySessionOrigin';
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
@@ -87,6 +88,16 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     remoteProjectsStore.clear();
     remoteProjectsStore.__resetPinnedOriginsForTest();
     __resetStickySessionOriginForTest();
+  });
+
+  it('peeks at remote origins without remembering sessions that were never opened', () => {
+    remoteProjectsStore.setDeviceSessions('mac', 'Mac', [makeSession('opened'), makeSession('untouched')]);
+    expect(getStickySessionDeviceId('opened')).toBe('mac');
+    expect(getSessionDeviceId('untouched')).toBe('mac');
+    expect(peekStickySessionDeviceId('untouched')).toBeUndefined();
+    remoteProjectsStore.removeDevice('mac');
+    expect(peekStickySessionDeviceId('opened')).toBe('mac');
+    expect(getStickySessionDeviceId('untouched')).toBeUndefined();
   });
 
   it.each([

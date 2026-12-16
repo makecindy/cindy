@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { consumeSidebarSessionAttention, openSidebarSession } from '../lib/attentionNavigation';
 import { isOrdinaryViewedSessionSource } from '@/hooks/useSessionRunningStatus';
 import { BOT_GROUP_LANE_SESSION, findSessionNotificationSession, isBackgroundTaskNotificationTarget } from '@/lib/sessionEventNotification';
@@ -106,6 +106,7 @@ function attentionSidebar(sessionDeviceIdById: ReadonlyMap<string, string> = new
     sessionsByIdRef: { current: new Map([
       ['shown', { id: 'shown', source: 'desktop' }],
       ['clicked', { id: 'clicked', source: 'desktop' }],
+      ['remote', { id: 'remote', source: 'desktop', deviceLinkDeviceId: 'host' }],
       ['plugin-page', { id: 'plugin-page', source: 'plugin-page' }],
     ]) },
     getRemoteSessionActivity: () => undefined,
@@ -117,7 +118,7 @@ function attentionSidebar(sessionDeviceIdById: ReadonlyMap<string, string> = new
     viewedSessionDeviceId: undefined,
     viewedSessionDeviceIdRef: { current: undefined },
     remoteProjectsStore: { pinSessionOrigin: vi.fn() },
-    navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
+    navigate: vi.fn(), resolveSessionRoute: vi.fn(resolveSessionRoute),
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };
   const consume = new Function(...Object.keys(bindings), 'viewedSessionId', 'viewedSessionSource',
@@ -130,7 +131,7 @@ function attentionSidebar(sessionDeviceIdById: ReadonlyMap<string, string> = new
     const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
-  return { Component: SidebarAttention, clearAttention, islandActivity, clearNotification: bindings.clearNotification };
+  return { Component: SidebarAttention, clearAttention, islandActivity, clearNotification: bindings.clearNotification, bindings };
 }
 
 type NotificationSession = {
@@ -390,12 +391,24 @@ describe('sidebar system attention consumers', () => {
     hasFocus.mockRestore();
   });
 
+  it('routes a remote click past local bot lookup when leaving the same id on this device', async () => {
+    const { Component, bindings } = attentionSidebar();
+    bindings.activeSessionIdRef.current = 'remote';
+    bindings.attentionLocationRef.current.search = '?device=local';
+    render(createElement(Component, { viewedSessionId: 'remote', clickedSessionId: 'remote' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
+    expect(bindings.resolveSessionRoute).toHaveBeenCalledExactlyOnceWith(
+      'remote', bindings.sessionsByIdRef.current.get('remote'), { remote: true },
+    );
+    expect(bindings.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/remote?device=host');
+  });
+
   it('clears a clicked local notification even when a remote mirror has the same id', async () => {
     const { Component, clearAttention, clearNotification } = attentionSidebar(new Map([['clicked', 'mac']]));
     render(createElement(Component, { viewedSessionId: 'shown' }));
     clearAttention.mockClear();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
-    expect(clearNotification).toHaveBeenCalledExactlyOnceWith('clicked');
+    expect(clearNotification).toHaveBeenCalledExactlyOnceWith('clicked', undefined);
     expect(clearAttention).toHaveBeenCalledExactlyOnceWith('clicked');
   });
 

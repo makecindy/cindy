@@ -106,7 +106,7 @@ describe('attention task navigation', () => {
     expect(held[0]).toBe(phone);
     expect(cleared[0]).toBe(phone);
     expect(navigation.resolveRoute).toHaveBeenCalledExactlyOnceWith('same', phone);
-    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/same');
+    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/same?device=phone');
   });
 
   it.each([
@@ -216,6 +216,29 @@ describe('attention task navigation', () => {
     },
   );
 
+  it.each([
+    ['local', 'mac', '/cc-agent/same?device=mac'],
+    ['mac', undefined, '/cc-agent/same'],
+    ['mac', 'phone', '/cc-agent/same?device=phone'],
+  ] as const)('opens the same id from %s on %s', async (currentDeviceId, device, route) => {
+    const navigation = actions({ activeSessionId: 'same', currentDeviceId });
+    await openSidebarSession('same', session(device), navigation);
+    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith(route);
+  });
+
+  it.each(['local', 'mac'])(
+    'keeps the explicitly selected %s origin on the current page',
+    async (device) => {
+      const navigation = actions({ activeSessionId: 'same', currentDeviceId: device });
+      await openSidebarSession(
+        'same',
+        session(device === 'local' ? undefined : device),
+        navigation,
+      );
+      expect(navigation.navigate).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps singleton companions on their current page while still dispatching current tasks', () => {
     const openTask = vi.fn();
     const openCompanion = vi.fn();
@@ -261,11 +284,13 @@ describe('attention task navigation', () => {
     expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/same');
   });
 
-  it('preserves the resolved sidebar route verbatim including its existing worker and hash', async () => {
-    const route = '/cc-agent/same?worker=worker#message';
+  it.each([
+    ['/cc-agent/same?worker=worker#message', '/cc-agent/same?worker=worker&device=mac#message'],
+    ['/cc-agent/same?device=mac&worker=worker#message', '/cc-agent/same?device=mac&worker=worker#message'],
+  ])('qualifies a remote worker route once and preserves its hash (%s)', async (route, expected) => {
     const navigation = actions({ resolveRoute: vi.fn(async () => route) });
     await openSidebarSession('same', session('mac'), navigation);
-    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith(route);
+    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith(expected);
   });
 });
 
@@ -309,5 +334,81 @@ describe('promoted worker attention navigation', () => {
     await openSidebarSession(other.id, other, nextNavigation);
     expect(nextNavigation.resolveRoute).toHaveBeenCalledExactlyOnceWith('other', other);
     expect(nextNavigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/other');
+  });
+
+  it('enters the errored local worker under its lead from an unrelated chat under the archived filter', async () => {
+    const unrelated = session(undefined, { id: 'unrelated' });
+    const archived = session(undefined, { id: 'archived', status: 'archived' });
+    const lead = session(undefined, { id: 'lead', orcaRole: 'lead' });
+    const worker = session(undefined, {
+      id: 'worker',
+      orcaRole: 'worker',
+      orcaLeadSessionId: lead.id,
+    });
+    const selected = nextAttentionTarget({
+      ...attentionInput({
+        sessions: [unrelated, archived, lead, worker],
+        visibleSessionIds: [archived.id],
+        unpromotedWorkerAttentionIds: new Set([worker.id]),
+        localUnreadSessionIds: new Set([worker.id]),
+      }),
+      companions: [],
+      pathname: '/cc-agent/unrelated',
+      activeSessionId: unrelated.id,
+    })!;
+    expect(selected.target).toEqual({
+      kind: 'task',
+      key: 'task::lead',
+      session: lead,
+      workerSessionId: worker.id,
+    });
+    const navigation = actions({ activeSessionId: unrelated.id });
+    let opened: Promise<void> | undefined;
+    dispatchNextAttentionTarget(selected, {
+      openTask: (target, workerSessionId) => {
+        opened = openSidebarSession(target.id, target, { ...navigation, workerSessionId });
+      },
+      openCompanion: vi.fn(),
+    });
+    await opened;
+    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/lead?worker=worker');
+    expect(navigation.resolveRoute).not.toHaveBeenCalled();
+  });
+
+  it('enters an errored remote worker under its device-qualified lead route', async () => {
+    const lead = session('mac', { id: 'lead', orcaRole: 'lead' });
+    const worker = session('mac', {
+      id: 'worker',
+      orcaRole: 'worker',
+      orcaLeadSessionId: lead.id,
+    });
+    const selected = nextAttentionTarget({
+      ...attentionInput({
+        sessions: [lead, worker],
+        remotePhaseByRow: new Map([['mac:worker', 'error']]),
+      }),
+      companions: [],
+      pathname: '/cc-agent/other',
+      activeSessionId: 'other',
+    })!;
+    expect(selected.target).toEqual({
+      kind: 'task',
+      key: 'task:mac:lead',
+      session: lead,
+      workerSessionId: worker.id,
+    });
+    const navigation = actions({ activeSessionId: 'other' });
+    let opened: Promise<void> | undefined;
+    dispatchNextAttentionTarget(selected, {
+      openTask: (target, workerSessionId) => {
+        opened = openSidebarSession(target.id, target, { ...navigation, workerSessionId });
+      },
+      openCompanion: vi.fn(),
+    });
+    await opened;
+    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith(
+      '/cc-agent/lead?device=mac&worker=worker',
+    );
+    expect(navigation.resolveRoute).not.toHaveBeenCalled();
   });
 });

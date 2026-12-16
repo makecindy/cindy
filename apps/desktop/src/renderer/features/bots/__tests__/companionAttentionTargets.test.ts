@@ -147,6 +147,24 @@ describe('companion attention targets', () => {
     ).toEqual(['local:alice']);
   });
 
+  it.each([true, false, undefined])(
+    'checks pending choices independently of read local and remote activity (%s)',
+    (hasPendingChoice) => {
+      const value = input({
+        bots: [localBot('alice', { lastMessageRole: 'assistant', hasPendingChoice })],
+        remoteBots: [
+          remoteBot('bob', {
+            hasPendingChoice,
+            teammateActivity: { phase: 'idle' },
+            lastReplyAt: 1,
+            readAt: 1,
+          }),
+        ],
+      });
+      expect(keys(value)).toEqual(hasPendingChoice ? ['local:alice', 'remote:mac:bob'] : []);
+    },
+  );
+
   it('includes delegation waiting and profile failure but ignores read completion', () => {
     expect(
       keys(
@@ -243,6 +261,8 @@ describe('companion attention targets', () => {
               remoteBot('waiting', { teammateActivity: { phase } }),
               remoteBot('unread', { lastReplyAt: 5, readAt: 1 }),
               remoteBot('hidden', { lastReplyAt: 5, readAt: 1 }),
+              remoteBot('archived', { status: 'archived', lastReplyAt: 5, readAt: 1, needsAttention: true }),
+              remoteBot('deleting', { status: 'deleting', lastReplyAt: 5, readAt: 1, hasPendingChoice: true }),
               remoteBot('read', { lastReplyAt: 1, readAt: 1 }),
             ],
             hiddenRemoteKeys: new Set(['mac:hidden']),
@@ -297,7 +317,7 @@ describe('companion attention targets', () => {
     ['mentions', true, undefined, true],
     ['mentions', false, undefined, false],
     ['none', true, 'needs-interaction', false],
-    ['mentions', false, 'needs-interaction', true],
+    ['mentions', false, 'needs-interaction', false],
     ['mentions', false, 'error', false],
   ] as const)(
     'honors group mode %s, mention %s and activity %s',
@@ -333,7 +353,7 @@ describe('companion attention targets', () => {
     ).toEqual([]);
   });
 
-  it('does not require a mention for a group permission wait, and ignores read groups', () => {
+  it('ignores group lane permission waits without matching unread or mention, and ignores read groups', () => {
     expect(
       keys(
         input({
@@ -365,7 +385,7 @@ describe('companion attention targets', () => {
           ]),
         }),
       ),
-    ).toEqual(['group:waiting']);
+    ).toEqual([]);
   });
 
   it('orders local and group pins by pin time, then unpinned chats by activity, without mutating inputs', () => {

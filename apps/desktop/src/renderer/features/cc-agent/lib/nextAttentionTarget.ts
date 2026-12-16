@@ -9,7 +9,9 @@ import type { CompanionTarget } from '../../bots/companionAttentionTargets';
 import type { RemoteSessionActivityPhase } from '../../device-link/remoteSessionActivityStore';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 
-export type AttentionTarget = CompanionTarget | { kind: 'task'; key: string; session: Session };
+export type AttentionTarget =
+  | CompanionTarget
+  | { kind: 'task'; key: string; session: Session; workerSessionId?: string };
 export type NextAttentionTarget = { target: AttentionTarget; alreadyCurrent: boolean };
 
 export interface TaskAttentionInput {
@@ -83,6 +85,19 @@ export function unpromotedLocalWorkerAttentionIds(input: {
   return result;
 }
 
+function hasRemoteAttention(input: TaskAttentionInput, session: Session, rowKey: string): boolean {
+  const phase = input.remotePhaseByRow.get(rowKey);
+  return (
+    phase === 'needs-interaction' ||
+    phase === 'error' ||
+    input.remoteWaitingRows.has(rowKey) ||
+    (input.attachedAttentionSessionIds.has(session.id) &&
+      input.sessionDeviceIdById.get(session.id) === session.deviceLinkDeviceId) ||
+    (isTaskListSession(session) &&
+      (phase === 'completed' || input.remoteUnreadScheduleRows.has(rowKey)))
+  );
+}
+
 export function taskAttentionTargets(input: TaskAttentionInput): AttentionTarget[] {
   const sessions = [...input.sessions];
   const originsBySessionId = new Map<string, Set<string | undefined>>();
@@ -106,58 +121,53 @@ export function taskAttentionTargets(input: TaskAttentionInput): AttentionTarget
       isOrdinaryTaskListSession(session) &&
       (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)),
   );
-  const localTaskIds = new Set(
-    eligibleSessions
-      .filter((session) => !session.deviceLinkDeviceId && isTaskListSession(session))
-      .map((session) => session.id),
-  );
-  const promotedLeadIds = new Set<string>();
+  const promotedWorkerByLeadRow = new Map<string, string>();
   for (const session of eligibleSessions) {
-    if (
-      session.deviceLinkDeviceId ||
-      !isOrcaWorkerSession(session) ||
-      session.status === 'archived' ||
-      !input.unpromotedWorkerAttentionIds?.has(session.id)
-    )
+    const { orcaLeadSessionId, deviceLinkDeviceId } = session;
+    if (!isOrcaWorkerSession(session) || session.status !== 'active' || !orcaLeadSessionId)
       continue;
-    if (session.orcaLeadSessionId && localTaskIds.has(session.orcaLeadSessionId))
-      promotedLeadIds.add(session.orcaLeadSessionId);
+    const needsAttention = deviceLinkDeviceId
+      ? hasRemoteAttention(input, session, sessionRowKey(session))
+      : input.unpromotedWorkerAttentionIds?.has(session.id);
+    if (needsAttention) {
+      const leadRowKey = sessionRowKey({ id: orcaLeadSessionId, deviceLinkDeviceId });
+      if (!promotedWorkerByLeadRow.has(leadRowKey)) {
+        promotedWorkerByLeadRow.set(leadRowKey, session.id);
+      }
+    }
   }
-  const candidates = new Map<string, Session>();
+  const candidates = new Map<string, { session: Session; workerSessionId?: string }>();
   for (const session of eligibleSessions) {
     if (!isTaskListSession(session)) continue;
-    const deviceId = session.deviceLinkDeviceId;
     const rowKey = sessionRowKey(session);
-    const phase = input.remotePhaseByRow.get(rowKey);
-    const needsAttention = deviceId
-      ? phase === 'needs-interaction' ||
-        phase === 'completed' ||
-        phase === 'error' ||
-        input.remoteWaitingRows.has(rowKey) ||
-        input.remoteUnreadScheduleRows.has(rowKey) ||
-        (input.attachedAttentionSessionIds.has(session.id) &&
-          input.sessionDeviceIdById.get(session.id) === deviceId)
-      : promotedLeadIds.has(session.id) ||
-        input.localUrgentSessionIds.has(session.id) ||
-        input.localUnreadSessionIds.has(session.id);
-    if (needsAttention) candidates.set(rowKey, session);
+    const needsAttention = session.deviceLinkDeviceId
+      ? hasRemoteAttention(input, session, rowKey)
+      : input.localUrgentSessionIds.has(session.id) || input.localUnreadSessionIds.has(session.id);
+    const workerSessionId = needsAttention ? undefined : promotedWorkerByLeadRow.get(rowKey);
+    if (needsAttention || workerSessionId) {
+      candidates.set(rowKey, workerSessionId ? { session, workerSessionId } : { session });
+    }
   }
-  const byId = new Map<string, Session[]>();
-  for (const session of candidates.values()) {
-    const rows = byId.get(session.id) ?? [];
-    rows.push(session);
-    byId.set(session.id, rows);
+  const byId = new Map<string, { session: Session; workerSessionId?: string }[]>();
+  for (const candidate of candidates.values()) {
+    const rows = byId.get(candidate.session.id) ?? [];
+    rows.push(candidate);
+    byId.set(candidate.session.id, rows);
   }
   const ordered = [
     ...input.visibleSessionIds.flatMap((id) => byId.get(id) ?? []),
-    ...[...candidates.values()].filter((session) => !visibleIds.has(session.id)),
+    ...[...candidates.values()].filter((candidate) => !visibleIds.has(candidate.session.id)),
   ];
   const seen = new Set<string>();
-  return ordered.flatMap((session) => {
+  return ordered.flatMap(({ session, workerSessionId }) => {
     const key = 'task:' + sessionRowKey(session);
     if (seen.has(key)) return [];
     seen.add(key);
-    return [{ kind: 'task' as const, key, session }];
+    return [
+      workerSessionId
+        ? { kind: 'task' as const, key, session, workerSessionId }
+        : { kind: 'task' as const, key, session },
+    ];
   });
 }
 
