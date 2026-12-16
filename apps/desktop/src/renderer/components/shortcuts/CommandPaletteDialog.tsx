@@ -784,33 +784,31 @@ function CommandPaletteContent({
     taskListMode,
   ]);
 
-  const statusCounts = useMemo(() => {
-    let active = 0;
-    let archived = 0;
+  const { statusCounts, taskMatches } = useMemo(() => {
+    const statusCounts: Record<PaletteStatusTab, number> = { active: 0, archived: 0, all: 0 };
+    const taskMatches: Record<PaletteStatusTab, PaletteEntry[]> = { active: [], archived: [], all: [] };
+    if (commandsOnly || projectsOnly) return { statusCounts, taskMatches };
+
     for (const entry of sessionEntries) {
       if (!matchesQuery(entry, queryTerms, '')) continue;
-      if (entry.archived) archived += 1;
-      else active += 1;
+      const tab = entry.archived ? 'archived' : 'active';
+      statusCounts[tab] += 1;
+      if (taskMatches[tab].length < MAX_LISTED_ENTRIES) taskMatches[tab].push(entry);
+      if (taskMatches.all.length < MAX_LISTED_ENTRIES) taskMatches.all.push(entry);
     }
-    return { active, archived, all: active + archived };
-  }, [queryTerms, sessionEntries]);
-
-  const visibleTaskEntries = useMemo(() => {
-    if (statusTab === 'archived') return sessionEntries.filter((entry) => entry.archived);
-    if (statusTab === 'all') return sessionEntries;
-    return sessionEntries.filter((entry) => !entry.archived);
-  }, [sessionEntries, statusTab]);
+    statusCounts.all = statusCounts.active + statusCounts.archived;
+    return { statusCounts, taskMatches };
+  }, [commandsOnly, projectsOnly, queryTerms, sessionEntries]);
 
   const filteredItems = useMemo(() => {
-    const matchTasks = () =>
-      visibleTaskEntries.filter((entry) => matchesQuery(entry, queryTerms, ''));
+    const matchedTaskEntries = taskMatches[statusTab];
     const matchProjects = () =>
       projectEntries
         .filter((entry) => matchesQuery(entry, queryTerms, ''))
         .map((entry, order) => ({ entry, order, rank: projectMatchRank(entry, queryTerms) }))
         .sort((a, b) => a.rank - b.rank || a.order - b.order)
         .map(({ entry }) => entry);
-    if (projectScope) return matchTasks().slice(0, MAX_LISTED_ENTRIES);
+    if (projectScope) return matchedTaskEntries;
     if (projectsOnly) return matchProjects().slice(0, MAX_LISTED_ENTRIES);
     const matchedProjects =
       commandsOnly || statusTab === 'archived' || queryTerms.length === 0
@@ -818,7 +816,7 @@ function CommandPaletteContent({
         : matchProjects().slice(0, 3);
     const matchedTasks = commandsOnly
       ? []
-      : matchTasks().slice(
+      : matchedTaskEntries.slice(
           0,
           statusTab === 'archived' ? MAX_LISTED_ENTRIES : queryTerms.length > 0 ? 12 : 6,
         );
@@ -838,7 +836,7 @@ function CommandPaletteContent({
     projectsOnly,
     queryTerms,
     statusTab,
-    visibleTaskEntries,
+    taskMatches,
   ]);
 
   const filteredItemsRef = useRef(filteredItems);
