@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} 모델이 꺼져 있습니다. 보내기 전에 켜져 있는 모델을 선택하세요.",
+    "boundByokReselect": "선택한 모델이나 사고 강도를 더 이상 사용할 수 없습니다. 모델을 다시 선택하세요.",
+    "boundByokPluginSignIn": "이 작업을 실행하는 컴퓨터에서 {{plugin}} 설정을 열어 로그인한 후 다시 시도하세요.",
     "modelUnavailableReselect": "{{model}} 모델은 이 컴퓨터에서 더 이상 사용할 수 없습니다. 보내기 전에 다른 모델을 선택하세요.",
     "cancel": "취소",
     "stopRun": "중지",
@@ -818,6 +820,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
     "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
     "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
+    "claudeSessionLoginMismatch": "현재 로그인으로는 이 Claude Code 작업을 재개할 수 없습니다. 처음 사용한 계정이나 API 키로 전환하거나 새 작업을 시작하세요.",
     "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다. 요청을 줄이거나 예산이 더 넉넉한 모델을 선택한 후 다시 시도하세요.",
     "providerQuotaExhausted": "모델 프로바이더 계정의 할당량 또는 잔액이 부족합니다. 프로바이더 계정을 확인하세요.",
     "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",

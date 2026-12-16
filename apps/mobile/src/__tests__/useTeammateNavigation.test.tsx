@@ -39,6 +39,16 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 describe('header/home shared navigation', () => {
+  it('forwards completion acknowledgement to the actual accepted host navigation', async () => {
+    let accept: (() => void) | undefined;
+    const opened = vi.fn();
+    await render((_href, onAccepted) => { accept = onAccepted; });
+    await act(async () => result.openTeammate(teammate, { onOpened: opened }));
+    expect(opened).not.toHaveBeenCalled();
+    expect(accept).toBeTypeOf('function');
+    act(() => accept!());
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
   it('keeps the startup gate idle while teammate navigation and home preferences change', async () => {
     const releaseSplash = vi.fn();
     let gateRenders = 0;

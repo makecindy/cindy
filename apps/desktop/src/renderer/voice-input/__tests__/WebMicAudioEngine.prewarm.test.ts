@@ -16,6 +16,8 @@ import {
 
 vi.mock('../audioContextPool', () => ({
   PCM16K_WORKLET_NAME: 'pcm16k-worklet',
+  getSharedVoiceInputAudio: vi.fn(),
+  invalidateSharedVoiceInputAudio: vi.fn(),
   prewarmVoiceInputAudio: vi.fn(),
 }));
 
@@ -106,6 +108,7 @@ describe('prewarmVoiceInputMicrophoneWithAutomaticFallback', () => {
       })),
       createMediaStreamSource: vi.fn(() => createFakeAudioNode()),
       resume: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
     } as unknown as AudioContext;
     vi.mocked(prewarmVoiceInputAudio).mockResolvedValue({
       context: fakeContext,

@@ -1,9 +1,13 @@
+import { createPluginReviewSource } from './plugin43/reviews.js';
 import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { z } from 'zod';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
+import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
+import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
-import { createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
+import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
+import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
 import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
@@ -12,6 +16,7 @@ import { createHostPluginContribRuntime, type HostPluginContribPorts } from './p
 import { createHelpAskRuntime } from './helpAskRuntime.js';
 import { createUserIssuesRuntime } from './userIssuesRuntime.js';
 import { createSshPendingRuntime } from './sshPendingRuntime.js';
+import { createSshDirectoryLeaseCore, SSH_DRAFT_GIT_CHANNEL } from './sshDirectoryLeaseCore.js';
 import { createProjectOperationRuntime, type ProjectOperationPorts } from './projectOperationRuntime.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -633,6 +638,7 @@ type BatchTwoNative = {
   localRooms?: Rooms['local'];
   regional?: RegionalInputs;
   effects?: RecordEffects;
+  recordFinalization?: ReturnType<typeof import('./recordFinalization.js').createRecordFinalization>;
   recordRecycle?: ReturnType<typeof createHostWorktreeLifecycle>['captureRecordRecycle'];
   restoreWorkspace?: NonNullable<ReturnType<BatchTwoPorts['engine']>>['restoreWorkspace'];
 };
@@ -685,15 +691,16 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
       sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); } };
     const captureRecycle = native.recordRecycle;
+    const lifecycle = key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
+      key === 'local-db:sessions:discard-unused';
     let capture = execute;
-    if (captureRecycle && (key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
-        key === 'local-db:sessions:discard-unused')) {
+    if (lifecycle && !native.recordFinalization && captureRecycle) {
       const recycle = captureRecycle(records, request, key);
       capture = createSessionRecordExecutionRuntime({ ...records, async recycle(id, resources, disposition, check) {
         await recycle.prepare(id, resources, check)?.request(disposition);
       } });
     }
-    const target = capture(key, request);
+    const target = lifecycle && native.recordFinalization ? native.recordFinalization(key, request) : capture(key, request);
     const actions = assembleAccountRecordOperations(source.current, () => ({
       records: { ...target.records, projectAccess: source.projectAccess,
         assertTopicWriter: retired, ensureTopic: retired, listTopics: retired, updateProfile: retired,
@@ -919,6 +926,7 @@ type Publisher = ReturnType<typeof createHostPluginContribRuntime>;
 type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>>[0];
 
 export interface BatchThreePorts {
+  dbMaintenance?: DbMaintenanceSources;
   captureMaintenance(): { assertCurrent(): void; deliver(): void } | null;
   maintenance: Omit<MaintenanceRuntimePorts, 'profile' | 'lease' | 'documentRole'>;
   imports: Omit<Imports, 'admission'>;
@@ -980,12 +988,6 @@ function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
       await get().contributions.discardContribution(key, scope);
       prepared.delete(key);
     };
-    case 'plugin-contributions:cancel-review': return raw => {
-      const { pluginId, release } = z.object({ pluginId: id, release: z.object({
-        releaseId: id, sha256: z.string().regex(/^[a-f0-9]{64}$/), revision: z.string().datetime(),
-      }).strict() }).strict().parse(raw);
-      return get().contributions.cancelPluginReview(pluginId, release, undefined, scope);
-    };
     case 'plugin-contributions:list': return raw => get().contributions.listMyPlugins(z.object({
       query: z.string().max(200), filter: z.enum(['all', 'pending', 'needs_action', 'published']),
       cursor: z.string().max(4096).optional(),
@@ -998,14 +1000,6 @@ function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
     case 'plugin-contributions:submission': return raw => {
       const { pluginId, submissionId } = z.object({ pluginId: id, submissionId: id }).strict().parse(raw);
       return get().contributions.myPluginSubmission(pluginId, submissionId, scope);
-    };
-    case 'plugin-contributions:mark-review-read': return raw => {
-      const { pluginId, key } = z.object({ pluginId: id, key: z.string().min(1).max(1024) }).strict().parse(raw);
-      return get().reviews.markReviewRead(pluginId, key, scope);
-    };
-    case 'plugin-contributions:review-updates': return raw => {
-      z.undefined().parse(raw);
-      return get().reviews.reviewUpdates(scope);
     };
     case 'plugin-publisher:start-installed': return raw => {
       const { instanceId, expected } = installed.parse(raw);
@@ -1032,10 +1026,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   const identity = { admission, holdGeneration };
   const help = createHelpAskRuntime({ ...identity, ...input.help });
   const dismiss = createSshPendingRuntime(input.ssh);
+  const sshDirectoryLease = createSshDirectoryLeaseCore({
+    ...identity,
+    pool: () => input.ssh.remoteSsh.getSshRuntime()?.pool ?? null,
+  });
   let issues: ReturnType<typeof createUserIssuesRuntime> | undefined;
   let imports: ReturnType<typeof createHostSessionImportRuntime> | undefined;
   let project: ReturnType<typeof createProjectOperationRuntime> | undefined;
   let plugin: Publisher | undefined;
+  let pluginPorts: ReturnType<BatchThreePorts['plugin']> | undefined;
+  let reviews: ReturnType<typeof createPluginReviewSource> | undefined;
+  const pluginSource = () => pluginPorts ??= input.plugin(life);
+  const publisher = () => plugin ??= createHostPluginContribRuntime(pluginSource());
+  const reviewLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: verify };
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
   const prepared = new Map<string, DocumentRegistration>();
@@ -1066,16 +1069,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     windows.set(registration, sender);
     return sender;
   }
+  function documentRole(key: string) {
+    const registration = registrations.get(key);
+    return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
+  }
   function maintain() {
-    if (maintenance) return maintenance;
-    const instance = createWave4MaintenanceRuntime({ ...input.maintenance, profile, lease: admission,
-      documentRole(key) {
-        const registration = registrations.get(key);
-        return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
-      },
-    });
-    maintenance = instance;
-    return instance;
+    return maintenance ??= createWave4MaintenanceRuntime({ ...input.maintenance, profile, lease: admission, documentRole });
   }
   let scheduled = false;
   function schedule() {
@@ -1138,6 +1137,13 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     },
   });
   const receipts = new ChatOperationReceipts();
+  const previewWarnings = new Map<string, number>();
+  function warnPreview(code: string) {
+    const now = Date.now();
+    if ((previewWarnings.get(code) ?? 0) > now) return;
+    previewWarnings.set(code, now + 30_000);
+    input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
+  }
   async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
     const grant = rooms();
     const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
@@ -1153,12 +1159,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     };
     check();
     ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+    if (method === 'previewInvite' && !isChatInviteLink(request.link)) return { ok: false, errorCode: 'INVALID_INPUT' };
     const state = roomCalls.getStore() ?? retired();
     state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
     check();
     const api = createChatRoomOperations(queries as ChatRoomPorts, authority, receipts);
     const query = api[method] as (input: unknown) => Promise<object>;
-    const result = await query(request);
+    let result: object;
+    try { result = await query(request); }
+    catch (error) {
+      if (method !== 'previewInvite') throw error;
+      check();
+      return invitePreviewFailure(error, warnPreview);
+    }
     check();
     return { ok: true, ...result };
   }
@@ -1181,9 +1194,17 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         });
       };
     }
-    if (area === 'plugins') return bindContribution(() => plugin ??= createHostPluginContribRuntime(input.plugin(life)),
-      name, grant, () => requester(grant, req), prepared,
-      () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
+    if (area === 'plugins') {
+      if (name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
+          name === 'plugin-contributions:review-updates' || name === 'plugin-author:review-updates') {
+        const review = reviews ??= createPluginReviewSource({ ...pluginSource(), profileDir: profile, runtime: publisher,
+          admission: () => { verify(); return reviewLease; }, isHeldForDesktop: () => !!ports.heldReason(),
+          profileHoldGeneration: holdGeneration });
+        return raw => (review(name, req, grant) ?? retired())(raw);
+      }
+      return bindContribution(publisher, name, grant, () => requester(grant, req), prepared,
+        () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
+    }
     if (area === 'sessionTools') {
       const action = projectActions.get(name);
       if (action) return value => {
@@ -1194,8 +1215,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       if (name === 'maker:issues:list-mine') return value =>
         ((issues ??= createUserIssuesRuntime({ ...identity, ...input.issues }))(name, req, grant) ?? retired())(value);
     }
-    if (area === 'cloudSsh' && name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
-      return value => (dismiss(name, req, grant) ?? retired())(value);
+    if (area === 'cloudSsh') {
+      if (name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
+        return value => (dismiss(name, req, grant) ?? retired())(value);
+      if (name === SSH_DRAFT_GIT_CHANNEL)
+        return value => (sshDirectoryLease.bindDraftGit(name, req, grant) ?? retired())(value);
+    }
     if (area === 'records') {
       const job = z.object({ requestId: z.string().optional() }).nullish();
       switch (name) {
@@ -1210,7 +1235,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       }
     }
     if (area === 'maintenance') {
-      const call = () => {
+      const access = () => {
         const service = input.captureMaintenance() ?? retired();
         service.assertCurrent();
         req.registerReplyCheck!(() => { try { service.deliver(); return true; } catch { return false; } });
@@ -1222,10 +1247,38 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
             if (registrations.get(registration.document) === registration) registrations.delete(registration.document);
           }, { once: true });
         }
+        return service;
+      };
+      const call = () => {
+        access();
         schedule();
         return maintain().forCall(ctx);
       };
+      function workspace(bot?: { id: unknown }) {
+        const service = access();
+        const {
+          getMaker, queueBusy, taskWriteAdmission, captureHome,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
+        } = input.dbMaintenance ?? retired();
+        const home = bot && captureHome(bot.id, ctx);
+        const deliver = () => { grant.assertCurrent(); service.deliver(); home?.deliver(); };
+        const writer = {
+          ...lease, profile: lease.profile, assertDeliveryCurrent: deliver,
+          assertCurrent() { grant.assertBeforeCommit(); service.assertCurrent(); home?.assertCurrent(); },
+        };
+        return createDbWorkspaceMaintenancePorts({
+          profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
+          homes: () => home?.homes ?? null,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
+        });
+      }
       switch (name) {
+        case 'worktree-recycle:list': return () => workspace().recycleList(ctx);
+        case 'worktree-recycle:control': return raw => workspace().recycleControl(ctx, raw);
+        case 'worktree:cleanup-idle': return raw => workspace().cleanupIdle(ctx, raw);
+        case 'local-db:maintenance:last-result': return () => workspace().lastResult(ctx);
+        case 'local-db:bots:workspace-migration:status': return id => workspace({ id }).status(ctx, id);
+        case 'local-db:bots:workspace-migration:cancel': return id => workspace({ id }).cancel(ctx, id);
         case 'worktree:get-auto-cleanup-policy': return async () => call().getPolicy();
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();
@@ -1343,7 +1396,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           onClaudeModels: extra.onClaudeModels ?? models.onClaudeModels },
       };
       Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, recordRecycle: extra.recordRecycle,
-        restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
+        recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
       supplied = true;
     }

@@ -740,7 +740,7 @@ function RemoteFilePreviewContent() {
             <FilePreviewPage
               deviceId={deviceId}
               absolutePathOf={absolutePathOf}
-              active={Math.abs(index - pageIndex) <= 1}
+              active={screenFocused && Math.abs(index - pageIndex) <= 1}
               visible={screenFocused && index === pageIndex}
               onHtmlPanChange={reportHtmlPan}
               onMarkdownPagerChange={reportMarkdownPager}
@@ -914,7 +914,10 @@ function FilePreviewPage({
   ) {
     return (
       <TextPreviewPage
-        key={maker.fileBrowser.cacheScope}
+        key={JSON.stringify([
+          maker.fileBrowser.cacheScope, deviceId, sshMediaContext?.remoteHostId, sshMediaContext?.sessionId,
+          workdir, item.relPath,
+        ])}
         cacheScope={maker.fileBrowser.cacheScope}
         deviceId={deviceId}
         absolutePathOf={absolutePathOf}
@@ -1215,15 +1218,18 @@ function PdfPreviewPage({
     if (!active || requestedRef.current || !workdir) return undefined;
     requestedRef.current = true;
     requestedAtRecoveryEpochRef.current = latestRecoveryEpochRef.current;
-    let cancelled = false;
+    const abort = new AbortController();
+    let completed = false;
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false })
+    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => abort.signal.aborted })
       .then(async (url) => {
+        if (abort.signal.aborted) return;
         if (!model) return { uri: url, release() {} };
         const uri = await downloadRemoteMediaShareTemp(
           url,
           shareMimeForFileName(item.name),
           item.name,
+          abort.signal,
         );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         return {
@@ -1238,17 +1244,23 @@ function PdfPreviewPage({
         };
       })
       .then((source) => {
-        if (cancelled) { source.release(); return; }
+        if (!source) return;
+        if (abort.signal.aborted) { source.release(); return; }
+        completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
         setUrl(source.uri);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (abort.signal.aborted) return;
+        completed = true;
         setFailure(formatRemoteError(err));
       });
     return () => {
-      cancelled = true;
+      if (!completed) {
+        requestedRef.current = false;
+        abort.abort();
+      }
     };
   }, [active, exportToUrl, item.mtimeMs, item.relPath, requestEpoch, workdir,
     model,
@@ -1361,15 +1373,16 @@ function TextPreviewPage({
       : { status: 'loading' };
   });
   const [richView, setRichView] = useState<'rendered' | 'source'>(richKind ? 'rendered' : 'source');
-  const loadedRef = useRef(false);
+  const textVersion = JSON.stringify([item.mtimeMs, item.sizeBytes]);
+  const completedTextVersion = useRef<string | null>(null);
   const [textReloadEpoch, setTextReloadEpoch] = useState(0);
   const codeListRef = useRef<FlatList<string>>(null);
   const scrolledToTargetRef = useRef(false);
   const wantsText = richKind !== 'html' || richView === 'source';
 
   useEffect(() => {
-    if (!active || !wantsText || loadedRef.current || !workdir) return;
-    loadedRef.current = true;
+    if (!active || !wantsText || !workdir || completedTextVersion.current === textVersion) return;
+    completedTextVersion.current = null;
     let cancelled = false;
     const abort = new AbortController();
     const unavailable = (value: TextPreviewState) => setState((previous) => (previous.status === 'ready' ? previous : value));
@@ -1406,20 +1419,19 @@ function TextPreviewPage({
           content: richKind ? content : undefined,
         };
         if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId);
+        completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
       .catch((err) => {
         if (cancelled) return;
-        loadedRef.current = false;
         setState((previous) => previous.status === 'ready' ? previous
           : { status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true });
       });
     return () => {
       cancelled = true;
       abort.abort();
-      loadedRef.current = false;
     };
-  }, [active, wantsText, cacheable, cacheScope, deviceId, item.relPath, richKind, readTextFile, t, workdir, textReloadEpoch]);
+  }, [active, wantsText, cacheable, cacheScope, deviceId, item.relPath, item.mtimeMs, textVersion, richKind, readTextFile, t, workdir, textReloadEpoch]);
 
   const htmlSnapshot = useHtmlSnapshot(
     absolutePathOf(item.relPath),
@@ -1475,7 +1487,7 @@ function TextPreviewPage({
     );
 
   const retryText = () => {
-    loadedRef.current = false;
+    completedTextVersion.current = null;
     setState({ status: 'loading' });
     setTextReloadEpoch((epoch) => epoch + 1);
   };
@@ -1609,7 +1621,7 @@ function TextPreviewPage({
           onBack={() => { if (richView === 'source') setRichView('rendered'); else if (navigation?.canGoBack) browserRef.current?.goBack(); }}
           onForward={() => { if (navigation?.canGoForward) browserRef.current?.goForward(); }}
           onReload={() => {
-            loadedRef.current = false;
+            completedTextVersion.current = null;
             setState({ status: 'loading' });
             setTextReloadEpoch((value) => value + 1);
             htmlSnapshot.retry();

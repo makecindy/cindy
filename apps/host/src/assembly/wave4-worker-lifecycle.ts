@@ -44,6 +44,7 @@ export const wave4WorkerLifecycleAssembly = {
       'git-review:discard-hunk': ([input], req) => capture(req).git('git-review:discard-hunk', input),
       'git-review:push': ([input], req) => capture(req).git('git-review:push', input),
       'maker:schedule:generate-pre-run-hook': operation('maker:schedule:generate-pre-run-hook'),
+      'maker:schedule:generate-pre-run-hook:v2': operation('maker:schedule:generate-pre-run-hook'),
       'maker:session:disable-orca': operation('maker:session:disable-orca'),
       'maker:set-extra-dirs': operation('maker:set-extra-dirs'),
       'maker:worker:acknowledge-done': ([input], req) => capture(req).acknowledgeDone(input),

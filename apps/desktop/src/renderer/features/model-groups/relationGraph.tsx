@@ -255,15 +255,33 @@ function forwardAllowed(edge: MapEdge, scope: EdgeScope | null): boolean {
   return true;
 }
 
-export function relatedGraph(id: string, edges: readonly MapEdge[]): { nodes: Set<string>; edges: Set<string> } {
+function indexEdges(edges: readonly MapEdge[], side: 'from' | 'to'): ReadonlyMap<string, readonly MapEdge[]> {
+  const index = new Map<string, MapEdge[]>();
+  for (const edge of edges) {
+    const key = edge[side];
+    const group = index.get(key);
+    if (group) group.push(edge);
+    else index.set(key, [edge]);
+  }
+  return index;
+}
+
+export function createRelationGraphTraversal(edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>) {
+  const outgoing = indexEdges(edges, 'from');
+  const incoming = indexEdges(edges, 'to');
+  return {
+    related: (id: string) => relatedGraph(id, outgoing, incoming),
+    accountLeft: (id: string) => scopedAccountLeft(id, outgoing, nodes),
+  };
+}
+
+function relatedGraph(
+  id: string,
+  outgoing: ReadonlyMap<string, readonly MapEdge[]>,
+  incoming: ReadonlyMap<string, readonly MapEdge[]>,
+): { nodes: Set<string>; edges: Set<string> } {
   const nodes = new Set([id]);
   const activeEdges = new Set<string>();
-  const outgoing = new Map<string, MapEdge[]>();
-  const incoming = new Map<string, MapEdge[]>();
-  for (const edge of edges) {
-    outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge]);
-    incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge]);
-  }
 
   const fwdQueue: Array<{ at: string; scope: EdgeScope | null }> = [{ at: id, scope: null }];
   const fwdSeen = new Set<string>([`${id}\u0000`]);
@@ -315,9 +333,11 @@ export function relatedGraph(id: string, edges: readonly MapEdge[]): { nodes: Se
   return { nodes, edges: activeEdges };
 }
 
-export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number | null> {
-  const next = new Map<string, MapEdge[]>();
-  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+function scopedAccountLeft(
+  id: string,
+  next: ReadonlyMap<string, readonly MapEdge[]>,
+  nodes: ReadonlyMap<string, MapNode>,
+): Map<string, number | null> {
   const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
   const visited = new Set<string>();
   const walk = (at: string, leftScope: string | null, edgeScope: EdgeScope | null) => {

@@ -100,7 +100,7 @@ function setup(
     now: () => NOW,
   });
   const deps = (pickedKey: string): ModelGroupTurnRoutingDeps => ({
-    readBinding: () => ({ selection: SELECTION, pickedKey, at: NOW - 1_000 }),
+    readBinding: () => ({ selection: { type: 'route', id: route.id }, pickedKey, at: NOW - 1_000 }),
     config: () => config,
     candidateFacts: async (target) => target.candidates.map((candidate) => fact(candidate, options.facts?.(candidate))),
     pickWithRouteState: (input) => resolver.pickWithRouteState(input),
@@ -508,20 +508,6 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     });
   });
 
-  it('keeps the healthy disabled source on a user-built route', async () => {
-    const custom: ModelGroupRoute = { id: 'custom', name: 'Mine', strategy: 'rotate', candidates: [{ ...LOCAL_A, off: true }, LOCAL_B], autoSwitch: false };
-    const config: ModelGroupsConfig = { routes: [custom] };
-    const pickWithRouteState = vi.fn();
-    expect(await evaluateModelGroupBeforeSend({
-      readBinding: () => ({ selection: { type: 'route', id: 'custom' }, pickedKey: modelGroupCandidateKey(LOCAL_A), at: NOW }),
-      config: () => config,
-      candidateFacts: async (target) => target.candidates.map((candidate) => fact(candidate)),
-      pickWithRouteState,
-      now: () => NOW,
-    }, 's1', CURRENT)).toEqual({ action: 'keep', reason: 'current-optimal' });
-    expect(pickWithRouteState).not.toHaveBeenCalled();
-  });
-
   it('does not switch back once the source is turned on again', async () => {
     const { deps, resolver } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }));
     const moved = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
@@ -574,6 +560,84 @@ describe('applying a disabled-source switch before sending', () => {
     };
     return { value, commitRoutePick, writeSwitchNote, applySameEngineRoute };
   }
+
+  describe.each(['weighted', 'rotate'] as const)('user-built %s route with a closed source', strategy => {
+    const alternative = { ...LOCAL_A, model: 'other' };
+    const route: ModelGroupRoute = {
+      id: 'custom', name: 'Mine', strategy, autoSwitch: false,
+      candidates: [{ ...LOCAL_A, off: true }, alternative],
+    };
+    const pickedKey = modelGroupCandidateKey(LOCAL_A);
+    const selection = { type: 'route' as const, id: route.id };
+    const warm = { ...CURRENT, sdkSessionId: 'thread', lastTurnEndedAt: NOW - 5_000, contextTokens: 100 };
+
+    it('keeps the healthy source without selecting a replacement', async () => {
+      const { deps } = setup(route);
+      const routing = deps(pickedKey);
+      const pick = vi.spyOn(routing, 'pickWithRouteState');
+      expect(await evaluateModelGroupBeforeSend(routing, 's1', warm))
+        .toEqual({ action: 'keep', reason: 'current-optimal' });
+      expect(pick).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { state: 'unavailable', available: false, reservePercent: 0 },
+      { state: 'below reserve', available: true, reservePercent: 10 },
+    ])('does not pick, apply or announce a replacement when $state and automatic switching is off', async ({ available, reservePercent }) => {
+      const { deps } = setup({ ...route, reservePercent }, {
+        facts: candidate => candidate.model === LOCAL_A.model
+          ? { available, windows: reservePercent ? [{ ...EXHAUSTED_WINDOW, usedPercent: 95 }] : null }
+          : {},
+      });
+      const routing = deps(pickedKey);
+      const pick = vi.spyOn(routing, 'pickWithRouteState');
+      const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(switchDecision);
+      bindingState.binding = { selection, pickedKey, at: NOW };
+      value.readSession = async () => warm;
+      const evaluate = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>(
+        (id, current, turn) => evaluateModelGroupBeforeSend(routing, id, current, turn),
+      );
+      value.evaluateTurnRouting = evaluate;
+      const send = runModelGroupBeforeSend(value, 's1');
+      if (reservePercent) {
+        await expect(send).rejects.toThrow('MODEL_SELECTION_UNAVAILABLE');
+        expect(evaluate).toHaveResolvedWith(expect.objectContaining({ action: 'block', reason: 'below-reserve' }));
+      } else {
+        await expect(send).resolves.toEqual({ switched: false });
+        expect(evaluate).toHaveResolvedWith({ action: 'keep', reason: 'auto-switch-off' });
+      }
+      expect(pick).not.toHaveBeenCalled();
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+      expect(commitRoutePick).not.toHaveBeenCalled();
+      expect(writeSwitchNote).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { autoSwitch: false, reason: 'auto-switch-off' },
+      { autoSwitch: undefined, reason: 'no-alternative' },
+    ] as const)('keeps the source without an alternative ($reason)', async ({ autoSwitch, reason }) => {
+      const { deps } = setup({ ...route, autoSwitch }, { facts: () => ({ available: false }) });
+      expect(await evaluateModelGroupBeforeSend(deps(pickedKey), 's1', warm))
+        .toEqual({ action: 'keep', reason });
+    });
+
+    it('switches an unavailable source when automatic switching is on', async () => {
+      const { deps } = setup({ ...route, autoSwitch: undefined }, {
+        facts: candidate => ({ available: candidate.model === alternative.model }),
+      });
+      expect(await evaluateModelGroupBeforeSend(deps(pickedKey), 's1', warm))
+        .toMatchObject({ action: 'switch', cause: 'source-disabled', target: alternative });
+    });
+
+    it('honors a confirmed alignment even when automatic switching is off', async () => {
+      const { deps } = setup(route);
+      const alignment = { id: 'a'.repeat(64), routeId: route.id, targetKey: modelGroupCandidateKey(alternative) };
+      expect(await evaluateModelGroupBeforeSend({
+        ...deps(pickedKey),
+        readBinding: () => ({ selection, pickedKey, at: NOW, alignment }),
+      }, 's1', warm)).toMatchObject({ action: 'switch', cause: 'alignment', alignment, target: alternative });
+    });
+  });
 
   it('commits the pick and writes a note naming only the turned-off source after the switch lands', async () => {
     const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(switchDecision);

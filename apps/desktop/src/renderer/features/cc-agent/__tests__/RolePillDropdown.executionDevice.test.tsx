@@ -18,7 +18,9 @@ vi.mock('react-i18next', () => ({
       if (key === 'orca.createWorker.templates.developer.name') return '开发';
       if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
       if (key === 'newChat.collaboration.archiveWorkerConfirmTitleName') return `归档 Worker ${values?.name}？`;
-      if (key === 'orca.rolePill.archiveRemoteWorkerConfirmDesc') return `${key}: ${values?.device}`;
+      if (key === 'orca.rolePill.archiveRemoteWorkerConfirmDesc' || key === 'orca.rolePill.archiveRemoteOwnedWorktreeConfirmDesc') {
+        return `${key}: ${values?.device}`;
+      }
       return key;
     },
   }),
@@ -233,21 +235,29 @@ describe('RolePillDropdown worker on another computer', () => {
     {
       computer: 'the local computer',
       executionDevice: undefined,
+      worktreeBranch: 'cindy/local',
       description: 'newChat.collaboration.archiveWorkerConfirmDesc',
     },
     {
       computer: 'Mac Studio',
       executionDevice: { deviceId: 'studio', remoteSessionId: 'task-studio', deviceName: 'Mac Studio', reachable: false, workingDir: null },
+      worktreeBranch: undefined,
       description: 'orca.rolePill.archiveRemoteWorkerConfirmDesc: Mac Studio',
     },
-  ])('distinguishes two Bot instances with the same name on $computer when archiving', async ({ executionDevice, description }) => {
+    {
+      computer: 'Mac Studio with an owned worktree',
+      executionDevice: { deviceId: 'studio', remoteSessionId: 'task-studio', deviceName: 'Mac Studio', reachable: false, workingDir: null },
+      worktreeBranch: 'cindy/remote',
+      description: 'orca.rolePill.archiveRemoteOwnedWorktreeConfirmDesc: Mac Studio',
+    },
+  ])('distinguishes two Bot instances with the same name on $computer when archiving', async ({ executionDevice, worktreeBranch, description }) => {
     localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
     onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
     confirm.mockClear();
     const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
-    const first = worker({ role: bot.name, label: 'worker', bot, executionDevice });
+    const first = worker({ role: bot.name, label: 'worker', bot, executionDevice, worktreeBranch });
     const second = worker({
-      workerId: 'worker-b', sessionId: 'proxy-b', role: bot.name, label: 'worker-2', bot, executionDevice, focused: false,
+      workerId: 'worker-b', sessionId: 'proxy-b', role: bot.name, label: 'worker-2', bot, executionDevice, worktreeBranch, focused: false,
     });
     render(<WorkerListToolbar
       worker={first}

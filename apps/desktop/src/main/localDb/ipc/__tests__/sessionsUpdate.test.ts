@@ -254,6 +254,8 @@ import {
 import { retireDeletedPiSubagentState } from '../piSubagentDeletion';
 import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
+import { recordTaskArchiveRestores } from '../../../task-management/restoreObserver.js';
+import { taskManagementStore } from '../../../task-management/store.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { createRemoteSessionsCompleter, createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
 import { completeSessionsOnDesktop } from '../../completeSessions.desktop.js';
@@ -859,6 +861,40 @@ describe('local-db:sessions:update handler wiring', () => {
       expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { account: 'current', expected: 'active' },
+    { account: 'replaced', expected: 'archived' },
+  ] as const)('records a checked restore only for the $account database client', async ({ account, expected }) => {
+    const sqlite = h.sqlite!;
+    sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
+    const view = (preSend?: () => void) => createDrizzleProxy({
+      send: async <R>(op: string, args?: unknown) => {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        preSend?.();
+        const stmt = sqlite.prepare(sql);
+        return (op === 'rawAll' ? stmt.raw().all(...params) : stmt.run(...params)) as R;
+      },
+    });
+    const openClient = () => ({
+      ...createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) }),
+      drizzle: view(),
+      drizzleWithPreSend: view,
+    });
+    h.client = openClient();
+    h.userId = 'owner-a';
+    setSessionRestoreObserver(async (ids, db) => {
+      if (account === 'replaced') h.client = openClient();
+      await recordTaskArchiveRestores(ids, db);
+    });
+    const beforeWrite = vi.fn();
+    const restoring = restoreArchivedSessionForSend('codex-local', { routeLockHeld: true, beforeWrite });
+    if (account === 'current') await restoring;
+    else await expect(restoring).rejects.toThrow('PRECONDITION_FAILED');
+    expect(beforeWrite).toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: expected });
+    expect(Object.keys(taskManagementStore.restoredAt())).toEqual(account === 'current' ? ['codex-local'] : []);
+  });
 
   it.each([invokeUpdate, invokePatchMeta])('deletes dependent side chats without deleting ordinary forks (%#)', async update => {
     h.sqlite!.exec(`CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT,
@@ -3002,20 +3038,21 @@ describe('terminal intent during session creation', () => {
     const holds = new Map<string, ReturnType<typeof deferred>>();
     const entered: string[] = [];
     const broadcast = vi.fn();
+    const notifyPluginSessionCreated = vi.fn();
     registerMakerSessionCreateHandler({ handle: (name: string, handler: (...args: unknown[]) => unknown) => h.handlers.set(name, handler) } as never, {
       creationOwner: () => h.client!, withSessionLock: withSendToSessionLock,
       bootstrapSession: async opts => {
         const hold = deferred(); holds.set(opts.id!, hold); entered.push(opts.id!);
         await hold.promise;
         return { session: { id: opts.id!, agentKind: 'codex', workDir: opts.workingDir, capabilities: {} },
-          didInjectOrcaInstructions: false, didInjectProjectContext: false };
+          didCreateSessionRow: true, didInjectOrcaInstructions: false, didInjectProjectContext: false };
       },
       markOrcaRoleIfNeeded: async () => {}, markKnownNonOrcaIfApplicable() {},
-      sendWorkerReadyMessage: vi.fn(), broadcastSessionCreated: broadcast,
+      sendWorkerReadyMessage: vi.fn(), broadcastSessionCreated: broadcast, notifyPluginSessionCreated,
       logCreateSession() {}, warnStderr() {},
     });
     setSessionRouteLockImplementation(withSendToSessionLock);
-    return { holds, entered, broadcast,
+    return { holds, entered, broadcast, notifyPluginSessionCreated,
       start: (id = 'codex-local') => Promise.resolve(h.handlers.get(MAKER_INVOKE.CREATE_SESSION)!({}, {
         id, agentKind: 'codex', model: 'm', workspaceKind: 'dialogue', workingDir: '/fixture',
       })) };
@@ -3034,6 +3071,7 @@ describe('terminal intent during session creation', () => {
       expect(f.broadcast).not.toHaveBeenCalled();
     } finally { oldHold.resolve(); await Promise.all([opening, terminal]); }
     expect(f.broadcast).not.toHaveBeenCalled();
+    expect(f.notifyPluginSessionCreated).not.toHaveBeenCalled();
   });
   it('does not cancel for nonterminal or invalid updates', async () => {
     const f = creationFixture(); let state = 'pending';
@@ -3097,9 +3135,11 @@ describe('terminal intent during session creation', () => {
       await vi.waitFor(() => expect(f.entered).toHaveLength(3), { interval: 1 });
       oldHold.resolve(); await Promise.resolve(); await Promise.resolve();
       expect(f.broadcast).not.toHaveBeenCalled();
+      expect(f.notifyPluginSessionCreated).not.toHaveBeenCalled();
       f.holds.get('codex-local')!.resolve(); f.holds.get('cc-local')!.resolve();
       await Promise.all([fresh, sibling]);
       expect(f.broadcast.mock.calls.map(call => call[0]).sort()).toEqual(['cc-local', 'codex-local']);
+      expect(f.notifyPluginSessionCreated.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(['cc-local', 'codex-local']);
     } finally { oldHold.resolve(); for (const hold of f.holds.values()) hold.resolve(); await Promise.all([old, sibling, terminal]); }
   });
   it.each(['archived', 'deleted'] as const)('%s retires a deferred credential selection without dispatch', async status => {
@@ -3693,6 +3733,7 @@ describe('busy archive guard', () => {
           await hold;
           return {
             session: { id: opts.id!, agentKind: 'codex', workDir: opts.workingDir, capabilities: {} },
+            didCreateSessionRow: false,
             didInjectOrcaInstructions: false,
             didInjectProjectContext: false,
           };
@@ -3700,6 +3741,7 @@ describe('busy archive guard', () => {
         markOrcaRoleIfNeeded: async () => {},
         markKnownNonOrcaIfApplicable() {},
         sendWorkerReadyMessage: vi.fn(),
+        notifyPluginSessionCreated: vi.fn(),
         broadcastSessionCreated: vi.fn(),
         logCreateSession() {},
         warnStderr() {},

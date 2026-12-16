@@ -302,7 +302,7 @@ it.each(['confirming', 'failed'])('keeps new input untouched when send races a r
   let records = [record];
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
   };
@@ -329,7 +329,7 @@ it('keeps the composer document when cancellation begins during the native input
   const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
     holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
     beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
@@ -367,7 +367,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
   const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),

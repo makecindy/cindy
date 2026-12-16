@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} ist deaktiviert. Wähle vor dem Senden ein aktiviertes Modell.",
+    "boundByokReselect": "Das ausgewählte Modell oder seine Denkstufe ist nicht mehr verfügbar. Wähle ein Modell erneut aus.",
+    "boundByokPluginSignIn": "Melde dich in den Einstellungen von {{plugin}} auf dem Computer an, auf dem die Aufgabe ausgeführt wird, und versuche es erneut.",
     "modelUnavailableReselect": "{{model}} ist auf diesem Computer nicht mehr verfügbar. Wähle vor dem Senden ein anderes Modell.",
     "cancel": "Abbrechen",
     "stopRun": "Stopp",
@@ -818,6 +820,7 @@
     "upstreamStatusErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
     "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
     "modelAccessDeniedWithProvider": "Dein {{provider}}-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
+    "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
     "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget. Kürze die Anfrage oder wähle ein Modell mit höherem Budget und versuche es erneut.",
     "providerQuotaExhausted": "Nicht genügend Kontingent oder Guthaben im Modellanbieter-Konto. Bitte prüfe dein Konto.",
     "providerQuotaExhaustedWithProvider": "Dein {{provider}}-Konto hat nicht genügend Kontingent oder Guthaben. Bitte prüfe dein Konto.",

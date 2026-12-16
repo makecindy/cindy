@@ -41,7 +41,6 @@ import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWor
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 
 export const MAX_NESTED_VISIBLE = 3;
-export const MAX_NESTED_INLINE_EXPANDED = 8;
 
 export type BotNestedTaskAction = (
   id: string,
@@ -406,27 +405,8 @@ export function BotSidebarNestedTasks({
     });
   };
 
-  const openOverview = () => {
-    if (!bot || !partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
-      setShowAllInline((value) => !value);
-      return;
-    }
-    ensureOnPartnerRoute();
-    void openBotGlanceTab({
-      sessionId: partnerSessionId,
-      bot,
-      cloudHome,
-      selectedTaskId: null,
-      userInitiated: true,
-    });
-  };
-
-  const canOpenGlanceOverview = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
-  const isInlineExpandable = !canOpenGlanceOverview;
-  const visibleLimit = isInlineExpandable && showAllInline ? MAX_NESTED_INLINE_EXPANDED : MAX_NESTED_VISIBLE;
-  const visibleTasks = activeTasks.slice(0, visibleLimit);
+  const visibleTasks = showAllInline ? activeTasks : activeTasks.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreTasks = activeTasks.length > MAX_NESTED_VISIBLE;
-  const inlineHiddenCount = Math.max(0, Math.min(activeTasks.length, MAX_NESTED_INLINE_EXPANDED) - MAX_NESTED_VISIBLE);
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
@@ -446,20 +426,20 @@ export function BotSidebarNestedTasks({
               onCompleteTask={onCompleteTask}
             />
           ))}
-          {hasMoreTasks && (Boolean(partnerRoute) || isInlineExpandable) ? (
+          {hasMoreTasks ? (
             <button
               type="button"
               data-testid="bot-nested-view-all"
-              aria-expanded={isInlineExpandable ? showAllInline : undefined}
-              onClick={openOverview}
+              aria-expanded={showAllInline}
+              onClick={() => setShowAllInline((value) => !value)}
               className="flex h-7 items-center gap-1 rounded-lg px-3.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <span className="tabular-nums">
-                {isInlineExpandable
-                  ? showAllInline
-                    ? t('bots.list.showLess')
-                    : t('bots.workspace.showMoreCount', { count: inlineHiddenCount })
-                  : t('bots.workspace.viewAllTasks', { count: activeTasks.length })}
+                {showAllInline
+                  ? t('bots.list.showLess')
+                  : bot
+                    ? t('bots.workspace.viewAllTasks', { count: activeTasks.length })
+                    : t('bots.workspace.showMoreCount', { count: activeTasks.length - MAX_NESTED_VISIBLE })}
               </span>
             </button>
           ) : null}
@@ -563,15 +543,9 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         ? t('bots.workspace.summaryInProgress', { count: workingCount })
         : t('bots.workspace.nestedCount', { count: entries.length });
 
-  const visibleEntries = entries.slice(
-    0,
-    showAllInline ? MAX_NESTED_INLINE_EXPANDED : MAX_NESTED_VISIBLE,
-  );
+  const visibleEntries = showAllInline ? entries : entries.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreEntries = entries.length > MAX_NESTED_VISIBLE;
-  const inlineHiddenCount = Math.max(
-    0,
-    Math.min(entries.length, MAX_NESTED_INLINE_EXPANDED) - MAX_NESTED_VISIBLE,
-  );
+  const inlineHiddenCount = entries.length - MAX_NESTED_VISIBLE;
 
   const openTaskInMain = async (item: BotWorkspaceTaskItem, newWindow = false) => {
     const task = item.session;

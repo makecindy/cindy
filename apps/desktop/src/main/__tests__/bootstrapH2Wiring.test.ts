@@ -63,7 +63,11 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
     projectWindowOwnerStamp: () => owner, assertTrustedAppRendererEvent: vi.fn(),
     getActiveAppSession: () => ({ mode: 'cloud' }), capturePickerDocument: () => native,
     isQuitting: false, mainWindowRef, worktreeMaintenanceReadyWindows: new Set([mainWindowRef]),
-    worktreeRuntimeCloseReady: true, getMakerIfReady: () => ({}), tryGetDbClient: () => ({}),
+    worktreeRuntimeCloseReady: true, getMakerIfReady: () => ({ closeSession: vi.fn() }), tryGetDbClient: () => ({}),
+    captureDataOwnerBroadcastScope: () => owner,
+    broadcastSessionPatched: vi.fn(),
+    broadcastBotProfileChanged: vi.fn(),
+    broadcastWorktreeChanged: vi.fn(),
     startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance, startWorktreeRecycleMaintenance,
     dbClientLog: { warn: vi.fn() },
     MAKER_PUSH: { PROVIDER_OAUTH_PROGRESS: 'progress' }, hasGrokOAuthLogin: () => true,
@@ -312,24 +316,46 @@ it('prevents client worktree and bot session maintenance even when ready', async
   expect(client.startIdleWorktreeMaintenance).not.toHaveBeenCalled();
   expect(client.startBotCanonicalRotationMaintenance).not.toHaveBeenCalled();
   expect(client.startWorktreeRecycleMaintenance).not.toHaveBeenCalled();
-  const embedded = fixture(false);
+  const broadcastWorktreeChanged = vi.fn();
+  const embedded = fixture(false, { broadcastWorktreeChanged });
   embedded.api.startReadyWorktreeMaintenance();
   expect(embedded.startIdleWorktreeMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startBotCanonicalRotationMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
+  const [options] = embedded.startWorktreeRecycleMaintenance.mock.calls[0];
+  options.onWorktreeChanged('locked-wt');
+  expect(broadcastWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
 });
 
-it('checks the current desktop composer draft before rotating a companion session', async () => {
+it('wires desktop draft checks, runtime close, and broadcasts for companion native rotation', async () => {
   const getDesktopComposerDraft = vi.fn(async (id: string) => ({
     draft: id === 'with-draft' ? { text: 'unsent' } : null,
   }));
-  const embedded = fixture(false, { getDesktopComposerDraft });
+  const closeSession = vi.fn(async () => {});
+  const broadcastSessionPatched = vi.fn();
+  const broadcastBotProfileChanged = vi.fn();
+  const embedded = fixture(false, {
+    getDesktopComposerDraft,
+    getMakerIfReady: () => ({ closeSession }),
+    broadcastSessionPatched,
+    broadcastBotProfileChanged,
+  });
   embedded.api.startReadyWorktreeMaintenance();
   const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
-  const hasDraft = readPorts()!.hasDraft!;
-  await expect(hasDraft('with-draft')).resolves.toBe(true);
-  await expect(hasDraft('without-draft')).resolves.toBe(false);
+  const ports = readPorts()!;
+  await expect(ports.hasDraft!('with-draft')).resolves.toBe(true);
+  await expect(ports.hasDraft!('without-draft')).resolves.toBe(false);
   expect(getDesktopComposerDraft.mock.calls).toEqual([['with-draft'], ['without-draft']]);
+  await ports.closeSession('sess-1');
+  expect(closeSession).toHaveBeenCalledWith('sess-1');
+  ports.onSessionPatched!('sess-1', { sdkSessionId: null, contextTokens: 0, updatedAt: '2026-12-15T00:00:00.000Z' });
+  expect(broadcastSessionPatched).toHaveBeenCalledWith(
+    'sess-1',
+    { sdkSessionId: null, contextTokens: 0, updatedAt: '2026-12-15T00:00:00.000Z' },
+    embedded.owner,
+  );
+  ports.onBotProfileChanged!('bot-1');
+  expect(broadcastBotProfileChanged).toHaveBeenCalledWith({ botId: 'bot-1', change: 'updated' });
 });
 
 it.each(['navigation', 'account', 'occupied', 'replaced'])('recovers the interrupted task move using only original entries: %s', async scenario => {

@@ -1853,6 +1853,26 @@ describe('IM sidebar group (groupIm)', () => {
       ['studio', ['im:Remote IM']],
     ]);
   });
+
+  it('omits projects left empty after automation grouping when hideEmptyProjects is enabled', () => {
+    const scheduled = session({ id: 'sched-1', title: 'Daily', source: 'scheduler', updatedAt: '2026-12-03T10:00:00Z' });
+    const base = {
+      projects: [
+        { ...project('AutoOnly', [scheduled]), isPersistentLocal: true },
+        { ...project('Empty', []), isPersistentLocal: true },
+      ],
+      dialogues: [],
+      groupBy: 'project' as const,
+      groupDialogue: true,
+      groupAutomation: true,
+      sortBy: 'recency' as const,
+      manualProjectOrder: [],
+    };
+    expect(buildMainListEntries({ ...base, hideEmptyProjects: false }).filter((e) => e.kind === 'project')).toHaveLength(2);
+    const hidden = buildMainListEntries({ ...base, hideEmptyProjects: true });
+    expect(hidden.filter((e) => e.kind === 'project')).toEqual([]);
+    expect(hidden.find((e) => e.kind === 'automations-group')?.sessions.map((s) => s.id)).toEqual(['sched-1']);
+  });
 });
 
 describe('live running-progress recency sorting', () => {
