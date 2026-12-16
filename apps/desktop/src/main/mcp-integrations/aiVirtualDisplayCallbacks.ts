@@ -1,8 +1,11 @@
 import {
   AI_VIRTUAL_DISPLAY_CHANNEL,
   degradeLegacyHostAiVirtualDisplayError,
+  isAiVirtualDisplayErrorCode,
+  parseAiVirtualDisplayStatus,
   type AiVirtualDisplayRequest,
   type AiVirtualDisplayResponse,
+  type InvokeResultPayload,
 } from '@cindy/device-link';
 import type { AiVirtualDisplayToolCallbacks } from '@cindy/mcps';
 import {
@@ -29,11 +32,38 @@ export interface AiVirtualDisplayCallbacksDeps {
     channel: string,
     args: unknown[],
     options?: { preSend?: () => void; beforeDispatch?: () => void },
-  ) => Promise<unknown>;
+  ) => Promise<InvokeResultPayload>;
   captureRemoteControlTargetAccess?: (targetDeviceId: string) => () => void;
 }
 
 type FailureResult = { ok: false; errorCode: string; message: string };
+
+function isDisplayResponse(value: unknown): value is AiVirtualDisplayResponse {
+  if (!value || typeof value !== 'object') return false;
+  const reply = value as Partial<AiVirtualDisplayResponse>;
+  if (reply.ok === false) {
+    return isAiVirtualDisplayErrorCode(reply.errorCode) && typeof reply.message === 'string';
+  }
+  if (reply.ok !== true) return false;
+  switch (reply.op) {
+    case 'status':
+      return parseAiVirtualDisplayStatus(reply.status) !== null;
+    case 'create':
+      return typeof reply.created === 'boolean' && parseAiVirtualDisplayStatus(reply.status) !== null;
+    case 'destroy':
+      return typeof reply.destroyed === 'boolean' && parseAiVirtualDisplayStatus(reply.status) !== null;
+    case 'route-window': {
+      const result = reply.result;
+      return !!result
+        && typeof result.moved === 'boolean'
+        && typeof result.displayId === 'string'
+        && (result.target === 'window' || result.target === 'browser')
+        && typeof result.focusPreserved === 'boolean';
+    }
+    default:
+      return false;
+  }
+}
 
 export function createAiVirtualDisplayToolCallbacks(
   deps: AiVirtualDisplayCallbacksDeps,
@@ -153,18 +183,24 @@ export function createAiVirtualDisplayToolCallbacks(
 
     try {
       assertRemoteAuthorized();
-      const raw = await deps.invokeRemote(target, AI_VIRTUAL_DISPLAY_CHANNEL, [request], {
+      const envelope = await deps.invokeRemote(target, AI_VIRTUAL_DISPLAY_CHANNEL, [request], {
         preSend: () => {
           assertRemoteAuthorized();
         },
       });
       assertRemoteAuthorized();
-      const response = raw as AiVirtualDisplayResponse | undefined;
-      if (!response || typeof response !== 'object') {
+      if (envelope?.ok === false && envelope.error) {
+        const { code, message } = envelope.error;
+        return degradeLegacyHostAiVirtualDisplayError(Object.assign(new Error(message), { code }));
+      }
+      const response = envelope?.ok === true ? envelope.result : undefined;
+      if (!isDisplayResponse(response)) {
         return {
           ok: false,
           errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
-          message: 'Unexpected empty reply from target computer.',
+          message: response == null
+            ? 'Unexpected empty reply from target computer.'
+            : 'Invalid AI virtual display reply from target computer.',
         };
       }
       if (!response.ok) {

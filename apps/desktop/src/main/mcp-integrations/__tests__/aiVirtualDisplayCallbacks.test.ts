@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AI_VIRTUAL_DISPLAY_CHANNEL } from '@cindy/device-link';
+import { AI_VIRTUAL_DISPLAY_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import {
   AiVirtualDisplayService,
+  createAiVirtualDisplayRemoteHandler,
   type AiVirtualDisplayBackend,
 } from '../../ai-virtual-display/index.js';
 import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
@@ -59,7 +60,125 @@ function makeBackend(createGate?: Promise<void>, onCreateStart?: () => void) {
   return { backend, createSpy, destroySpy, routeWindowSpy };
 }
 
+const remote = { callerSessionId: 'session-1', device: 'dev-remote' };
+
+function setupRemote() {
+  const target = makeBackend();
+  const service = new AiVirtualDisplayService(target.backend);
+  const isControllerAccessAllowed = vi.fn(() => true);
+  const handleRemote = createAiVirtualDisplayRemoteHandler({
+    service,
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: true }),
+    remoteControlAccessGeneration: () => 1,
+    deviceAccessGeneration: () => 1,
+    isControllerAccessAllowed,
+    activeOwnerScopeKey: () => 'account-a',
+    isAppSessionBoundaryPending: () => false,
+  });
+  const invokeRemote = vi.fn(async (
+    _device: string,
+    _channel: string,
+    [request]: unknown[],
+    options?: { preSend?: () => void },
+  ): Promise<InvokeResultPayload> => {
+    options?.preSend?.();
+    return { ok: true, result: await handleRemote('dev-local', request) };
+  });
+  const localService = { handleRequest: vi.fn() };
+  const actionGuard = vi.fn();
+  const callbacks = createAiVirtualDisplayToolCallbacks({
+    localService,
+    getLocalDeviceId: () => 'dev-local',
+    isSessionSharedTaskActive: () => false,
+    isAppSessionBoundaryPending: () => false,
+    activeOwnerScopeKey: () => 'account-a',
+    assertTaskActionCurrent: async () => undefined,
+    captureTaskActionSyncGuard: () => actionGuard,
+    invokeRemote,
+  });
+  return { callbacks, invokeRemote, localService, target, service, isControllerAccessAllowed, actionGuard };
+}
+
 describe('createAiVirtualDisplayToolCallbacks', () => {
+  it('returns the remote lifecycle and window result with one dispatch per tool call', async () => {
+    const { callbacks, invokeRemote, localService, target, service } = setupRemote();
+    const scope = { ok: true, scope: 'remote', device: remote.device };
+    const started = await callbacks.start({ ...remote, width: 1280, height: 720 });
+    const status = await service.getStatus();
+    expect(status).toMatchObject({ active: true, display: { geometry: { width: 1280, height: 720 } } });
+    expect(started).toEqual({ ...scope, created: true, status });
+    expect(await callbacks.getStatus(remote)).toEqual({ ...scope, status });
+    expect(await callbacks.routeWindow({ ...remote, target: 'window', pid: 1234 })).toEqual({
+      ...scope,
+      result: { moved: true, target: 'window', displayId: '42', focusPreserved: true },
+    });
+    const stopped = await callbacks.stop(remote);
+    expect(stopped).toEqual({ ...scope, destroyed: true, status: await service.getStatus() });
+    expect(service.getActiveDisplay()).toBeNull();
+    expect(invokeRemote.mock.calls.map(([device, channel, args]) => [device, channel, args])).toEqual([
+      [remote.device, AI_VIRTUAL_DISPLAY_CHANNEL, [{ op: 'create', width: 1280, height: 720 }]],
+      [remote.device, AI_VIRTUAL_DISPLAY_CHANNEL, [{ op: 'status' }]],
+      [remote.device, AI_VIRTUAL_DISPLAY_CHANNEL, [{ op: 'route-window', target: 'window', pid: 1234 }]],
+      [remote.device, AI_VIRTUAL_DISPLAY_CHANNEL, [{ op: 'destroy' }]],
+    ]);
+    expect(target.createSpy).toHaveBeenCalledTimes(1);
+    expect(target.routeWindowSpy).toHaveBeenCalledTimes(1);
+    expect(target.destroySpy).toHaveBeenCalledTimes(1);
+    expect(localService.handleRequest).not.toHaveBeenCalled();
+  });
+
+  it('preserves a refusal from the target without creating a display', async () => {
+    const { callbacks, isControllerAccessAllowed, target, invokeRemote } = setupRemote();
+    isControllerAccessAllowed.mockReturnValue(false);
+    expect(await callbacks.start(remote)).toEqual({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      message: 'Remote control is disabled or this controller has been revoked on the target computer.',
+    });
+    expect(target.createSpy).not.toHaveBeenCalled();
+    expect(invokeRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a successful reply if task authorization expires after dispatch', async () => {
+    const { callbacks, actionGuard, service, target, invokeRemote } = setupRemote();
+    service.onChanged(() => {
+      actionGuard.mockImplementation(() => { throw new TaskActionAuthorizationError(); });
+    });
+    expect(await callbacks.start(remote)).toMatchObject({
+      ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+    });
+    expect(invokeRemote).toHaveBeenCalledTimes(1);
+    expect(target.createSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles failed invokes and thrown transport errors without retrying', async () => {
+    const { callbacks, invokeRemote } = setupRemote();
+    invokeRemote
+      .mockResolvedValueOnce({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'not allowed' } })
+      .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: 'target failed' } })
+      .mockRejectedValueOnce(new Error('link closed'));
+    expect(await callbacks.start(remote)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_BY_HOST' });
+    for (const message of ['target failed', 'link closed']) {
+      expect(await callbacks.start(remote)).toEqual({ ok: false, errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE', message });
+    }
+    expect(invokeRemote).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects empty, malformed and mismatched remote results', async () => {
+    const { callbacks, invokeRemote, service } = setupRemote();
+    for (const result of [null, {}, { ok: true, op: 'create', created: true, status: {} }]) {
+      invokeRemote.mockResolvedValueOnce({ ok: true, result });
+      expect(await callbacks.start(remote)).toMatchObject({ ok: false, errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    }
+    invokeRemote.mockResolvedValueOnce({ ok: true, result: await service.handleRequest({ op: 'status' }) });
+    expect(await callbacks.start(remote)).toEqual({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
+      message: 'Unexpected AI virtual display create reply.',
+    });
+    expect(invokeRemote).toHaveBeenCalledTimes(4);
+  });
+
   it('blocks queued local mutations when task-action authorization is revoked while an earlier operation is in flight', async () => {
     const createGate = Promise.withResolvers<void>();
     const { backend, destroySpy, routeWindowSpy } = makeBackend(createGate.promise);
@@ -165,6 +284,7 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
   it('re-checks task-action authorization and account scope inside remote preSend after entering invokeRemote', async () => {
     const { backend } = makeBackend();
     const service = new AiVirtualDisplayService(backend);
+    await service.create({});
 
     let actionValid = true;
     let ownerScope = 'account-a';
@@ -179,14 +299,14 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
         channel: string,
         args: unknown[],
         options?: { preSend?: () => void },
-      ) => {
+      ): Promise<InvokeResultPayload> => {
         enteredInvoke.resolve();
         if (shouldHoldSend) {
           await releaseSend.promise;
         }
         options?.preSend?.();
         sentFrames.push({ channel, args });
-        return { ok: true, op: 'destroy', destroyed: true, status: { active: false } };
+        return { ok: true, result: await service.handleRequest(args[0]) };
       },
     );
 
