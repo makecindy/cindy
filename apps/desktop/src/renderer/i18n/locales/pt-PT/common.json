@@ -1365,6 +1365,7 @@
     "live": "Em direto",
     "controlling": "A controlar",
     "viewOnly": "Apenas visualização",
+    "encryptionRequired": "Não foi possível estabelecer uma ligação encriptada. Verifique se tem sessão iniciada no Cindy e se está online nos dois dispositivos e tente novamente.",
     "upgrade": "Atualize Cindy no computador para usar o ambiente de trabalho remoto.",
     "disabled": "No computador, ative o ambiente de trabalho remoto em Definições → Controlo remoto.",
     "busy": "Outro dispositivo ou Agent está a usar o computador. Deixe de o controlar a partir do outro dispositivo ou aguarde que o Agent termine.",

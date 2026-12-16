@@ -1365,6 +1365,7 @@
     "live": "En vivo",
     "controlling": "Controlando",
     "viewOnly": "Solo ver",
+    "encryptionRequired": "No se pudo establecer una conexión cifrada. Comprueba que has iniciado sesión en Cindy y que ambos dispositivos están en línea. Vuelve a intentarlo.",
     "upgrade": "Actualiza Cindy en la computadora para usar el escritorio remoto.",
     "disabled": "En la computadora, activa el escritorio remoto en Configuración → Control remoto.",
     "busy": "Otro dispositivo o Agent está usando la computadora. Deja de controlarlo desde el otro dispositivo o espera a que finalice el Agent.",

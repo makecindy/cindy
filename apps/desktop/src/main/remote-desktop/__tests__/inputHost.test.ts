@@ -191,12 +191,75 @@ describe('native input lifecycle', () => {
     },
   );
 
+  it('keeps the Windows caption captured through the acknowledged final button position', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const connection = { request: vi.fn().mockResolvedValue('ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const caption = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), undefined, undefined, undefined, caption);
+    const down = { kind: 'button', button: 0, down: true, x: 0.3, y: 0.4 } as const;
+    const up = { ...down, down: false, x: 0.9, y: 0.8 };
+    try {
+      await host.start('1');
+      await host.input([{ ...down, button: 2 }, { kind: 'move', x: 0.2, y: 0.4 }]);
+      expect(caption).not.toHaveBeenCalled();
+      await host.input([down]);
+      expect(caption).toHaveBeenCalledWith(true);
+      let acknowledge!: (value: string) => void;
+      connection.request.mockImplementationOnce(() => new Promise<string>((resolve) => { acknowledge = resolve; }));
+      const delivered = host.input([up]);
+      await flush();
+      expect(caption).toHaveBeenCalledTimes(1);
+      acknowledge('ok\n');
+      await delivered;
+      expect(caption).toHaveBeenLastCalledWith(false, { x: 89, y: 79 });
+      caption.mockClear();
+      await host.input([down, up]);
+      expect(caption.mock.calls).toEqual([[true], [false, { x: 89, y: 79 }]]);
+    } finally {
+      await host.release();
+    }
+  });
+
+  it('cancels Windows caption capture on release, privacy pause, and failed input', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const connection = { request: vi.fn().mockResolvedValue('ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection).mockResolvedValueOnce(connection);
+    const caption = vi.fn();
+    const failed = vi.fn();
+    const host = new DesktopInputHost(failed, undefined, undefined, undefined, caption);
+    const down = { kind: 'button', button: 0, down: true, x: 0.3, y: 0.4 } as const;
+    try {
+      await host.start('1');
+      await host.input([down]);
+      await host.input([{ kind: 'release' }]);
+      expect(caption.mock.calls).toEqual([[true], [false, undefined]]);
+      caption.mockClear();
+      await host.input([down]);
+      const resume = await host.pauseForPrivacy();
+      await host.input([down]);
+      expect(caption.mock.calls).toEqual([[true], [false, undefined]]);
+      await resume();
+      caption.mockClear();
+      connection.request.mockRejectedValueOnce(new Error('closed'));
+      expect(await host.input([down])).toBe(false);
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(caption.mock.calls).toEqual([[true], [false, undefined]]);
+    } finally {
+      host.stop();
+      await vi.advanceTimersByTimeAsync(6500);
+      await host.release();
+    }
+  });
+
   it('binds the Windows click to the physical pixels sent to the input service', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const convert = vi.spyOn(screen, 'dipToScreenPoint').mockReturnValue({ x: -72, y: 311 });
     const connection = { request: vi.fn(async () => 'ok\n'), close: vi.fn() };
     vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
-    const host = new DesktopInputHost(vi.fn());
+    const caption = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), undefined, undefined, undefined, caption);
     const record = vi.spyOn(host.windowsEditable, 'record');
     const events = [true, false].map((down) => ({
       kind: 'button' as const, button: 0 as const, down, x: 0.2, y: 0.71,
@@ -207,6 +270,7 @@ describe('native input lifecycle', () => {
       const mapped = events.map((event) => ({ ...event, x: -72, y: 311 }));
       expect(record).toHaveBeenCalledExactlyOnceWith('1', events, mapped);
       expect(connection.request).toHaveBeenCalledExactlyOnceWith(JSON.stringify(mapped));
+      expect(caption.mock.calls).toEqual([[true], [false, { x: -72, y: 311 }]]);
     } finally {
       convert.mockRestore();
       await host.release();

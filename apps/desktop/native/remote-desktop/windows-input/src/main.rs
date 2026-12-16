@@ -308,11 +308,11 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
-        let check_button = report_desktop
-            && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0)
-            && selection::require_normal_desktop().is_ok();
-        for e in events {
-            if desktop.bind() != Ok(false) {
+        let probe_button = report_desktop
+            && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
+        let normal_before = probe_button && selection::require_normal_desktop().is_ok();
+        for (index, e) in events.into_iter().enumerate() {
+            if (index > 0 || probe_button) && desktop.bind() != Ok(false) {
                 break 'input;
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -389,7 +389,7 @@ fn main() {
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
-        let reply = if check_button && selection::require_normal_desktop().is_ok() {
+        let reply = if normal_before && selection::require_normal_desktop().is_ok() {
             "ok normal-desktop"
         } else {
             "ok"

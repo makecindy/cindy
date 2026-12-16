@@ -291,8 +291,10 @@ export class DesktopViewerController {
         if (this.session.lease === lease) this.applySettings();
       },
     });
+    const platform = globalThis.window?.electronAPI?.platform;
     this.runtime = mountRemoteDesktopViewer(root, (message) => this.message(message), {
       desktop: true,
+      lowLatencyVideo: platform === 'darwin' ? 'after-idle' : platform === 'win32',
       net: REMOTE_DESKTOP_NETWORK,
       iceServers: REMOTE_DESKTOP_ICE_SERVERS,
       keyCodes: DESKTOP_KEY_CODES,
