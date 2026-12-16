@@ -9,6 +9,8 @@ import {
   classifyAskUserCard,
 } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { OwnedSharedTasksContext } from '@/session/ownedSharedTasks';
+import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
@@ -1833,6 +1835,44 @@ it('renders compact step badges for unlabeled questions and inlines follow-up to
   );
   const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
   expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
+});
+
+it('shows the saved answer without a host badge in a personal session', async () => {
+  const classification = classifyAskUserCard({
+    status: 'answered', questions: [{ id: 'q', question: 'Continue?' }],
+    answers: { q: 'Yes' }, answeredBy: { kind: 'owner' },
+  });
+  await act(async () => root.render(<AskUserHistoryCard sessionId="s1" deviceId="desktop" classification={classification} />));
+  expect(host.textContent).toContain('Yes');
+  expect(host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')).toBeNull();
+});
+
+it('tracks the specific shared task on the host and guest while retaining collaborator names', async () => {
+  const task = { sessionId: 's1', hostDeviceId: 'desktop', ownerAccountId: 'me',
+    sharedTaskId: 'share', title: 'Hosted', revision: 1 };
+  const renderCard = async (deviceId: string, tasks: typeof task[], member = false) => {
+    await act(async () => root.render(
+      <OwnedSharedTasksContext.Provider value={{ tasks, sessions: indexOwnedSharedHomeSessions(tasks) }}>
+        <AskUserHistoryCard
+          sessionId="s1"
+          deviceId={deviceId}
+          classification={classifyAskUserCard({
+            status: 'answered', questions: [{ id: 'q', question: 'Continue?' }], answers: { q: 'Yes' },
+            answeredBy: member ? { kind: 'shared_member', displayName: 'Fico' } : { kind: 'owner' },
+          })}
+        />
+      </OwnedSharedTasksContext.Provider>,
+    ));
+    expect(host.textContent).toContain('Yes');
+    return host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')?.textContent;
+  };
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [task])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('other', [task])).toBeUndefined();
+  expect(await renderCard('desktop', [{ ...task, sessionId: 'other' }])).toBeUndefined();
+  expect(await renderCard(sharedTaskHostPeer('share', 'desktop'), [])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [], true)).toContain('interaction.panel.answeredByCollaboratorNamed');
 });
 
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {
