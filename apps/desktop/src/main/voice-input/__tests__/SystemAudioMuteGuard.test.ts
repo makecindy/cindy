@@ -106,3 +106,53 @@ it.each([true, false])(
     expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false]]);
   },
 );
+
+it.each(['restore', 'restoreAll'] as const)('shares one native mute until the last %s', async method => {
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const set = vi.fn().mockResolvedValue(undefined);
+  const guard = new SystemAudioMuteGuard(async () => ({ set }));
+  await Promise.all([guard.mute(1), guard.mute('remote-desktop')]);
+  await guard.restore(1);
+  expect(set.mock.calls).toEqual([[true]]);
+  expect(guard.hasPendingOrActiveMute).toBe(true);
+  await (method === 'restore' ? guard.restore('remote-desktop') : guard.restoreAll());
+  expect(set.mock.calls).toEqual([[true], [false]]);
+  expect(guard.hasPendingOrActiveMute).toBe(false);
+  expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
+  expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
+});
+
+it('keeps the legacy backend for missing helpers but never bypasses arbitration failure', async () => {
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const { WindowsMuteHelperMissing } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const set = vi.fn().mockRejectedValueOnce(new WindowsMuteHelperMissing())
+    .mockRejectedValueOnce(new Error('DESKTOP_HOST_MUTE_UNAVAILABLE'));
+  const guard = new SystemAudioMuteGuard(async () => ({ set }));
+  await guard.mute(1);
+  await guard.mute(2);
+  await guard.restoreAll();
+  await expect(guard.mute(3)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  expect(guard.hasPendingOrActiveMute).toBe(false);
+  expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledOnce();
+  expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false]]);
+});
+
+it('uses the packaged input helper for the production guard and never falls back after a failed release', async () => {
+  vi.doMock('../../remote-desktop/inputHost.js', () => ({
+    resolveDesktopInputBinary: async () => 'input.exe',
+  }));
+  try {
+    const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+    const set = vi.spyOn(WindowsHostMute.prototype, 'set')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('DESKTOP_HOST_MUTE_UNAVAILABLE'));
+    const { systemAudioMuteGuard: guard } = await import('../SystemAudioMuteGuard');
+    await guard.mute(4);
+    await expect(guard.restoreAll()).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(set.mock.calls).toEqual([[true], [false]]);
+    expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
+    expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock('../../remote-desktop/inputHost.js');
+  }
+});

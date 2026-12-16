@@ -4,10 +4,10 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteDesktopLease } from '@cindy/device-link';
 import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
-import { WindowsHostMute } from '../platform/windowsMute.js';
+import { WindowsHostMute, WindowsMuteHelperMissing } from '../platform/windowsMute.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
-function helper(status = 'host-mute-v1\n', code = 0) {
+function helper(status = 'host-mute-v2\n', code = 0) {
   const commands: string[] = [];
   const launch = vi.fn(() => {
     const child = Object.assign(new EventEmitter(), {
@@ -37,7 +37,7 @@ describe('Windows standby host mute', () => {
     await expect(missing.hostMute?.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
   });
 
-  it.each(['ready\n', 'host-mute-v1 2\n', 'x'.repeat(33)])(
+  it.each(['ready\n', 'host-mute-v1\n', 'host-mute-v2 2\n', 'x'.repeat(33)])(
     'never sends the mute command to an incompatible helper (%s)',
     async (status) => {
       const { mute, commands } = helper(status);
@@ -47,8 +47,17 @@ describe('Windows standby host mute', () => {
     },
   );
 
+  it('distinguishes absent and legacy helpers from failed negotiation', async () => {
+    for (const status of ['ready\n', 'host-mute-v1\n']) {
+      await expect(helper(status).mute.set(true)).rejects.toBeInstanceOf(WindowsMuteHelperMissing);
+    }
+    const missing = new WindowsHostMute(() => 'missing-input.exe');
+    await expect(missing.set(true)).rejects.toBeInstanceOf(WindowsMuteHelperMissing);
+    await expect(helper('bad\n').mute.set(true)).rejects.not.toBeInstanceOf(WindowsMuteHelperMissing);
+  });
+
   it('probes read-only and serializes repeated toggles around restoration', async () => {
-    const { mute, launch, commands } = helper('host-mute-v1\r\n');
+    const { mute, launch, commands } = helper('host-mute-v2\r\n');
     expect(await mute.available()).toBe(true);
     expect(commands).toEqual([]);
     await Promise.all([mute.set(true), mute.set(true)]);
@@ -74,7 +83,7 @@ describe('Windows standby host mute', () => {
     await mute.set(false);
     await pending;
     expect(commands).toEqual([]);
-    const failed = helper('host-mute-v1\n', 2).mute;
+    const failed = helper('host-mute-v2\n', 2).mute;
     await failed.set(true);
     await expect(failed.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
   });

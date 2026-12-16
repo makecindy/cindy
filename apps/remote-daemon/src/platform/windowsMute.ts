@@ -1,6 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from 'node:child_process';
 
 const unavailable = () => new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
+export class WindowsMuteHelperMissing extends Error {
+  constructor() {
+    super('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  }
+}
+
 const TIMEOUT_MS = 3000;
 type Launch = (
   binary: string,
@@ -25,9 +31,10 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean) {
   }
 
   const ready = new Promise<void>((resolve, reject) => {
-    const fail = () => {
+    const fail = (error?: NodeJS.ErrnoException) => {
+      const missing = error?.code === 'ENOENT' || error instanceof WindowsMuteHelperMissing;
+      reject(!requested && missing ? new WindowsMuteHelperMissing() : unavailable());
       void stop();
-      reject(unavailable());
     };
     const timer = setTimeout(() => {
       fail();
@@ -49,7 +56,8 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean) {
       if (line.length > 32) return fail();
       if (!line.includes('\n')) return;
       if (!requested) {
-        if (!/^host-mute-v1\r?\n$/.test(line)) return fail();
+        if (/^(ready|host-mute-v1)\r?\n$/.test(line)) return fail(new WindowsMuteHelperMissing());
+        if (!/^host-mute-v2\r?\n$/.test(line)) return fail();
         if (probe) {
           probed = true;
           void stop();

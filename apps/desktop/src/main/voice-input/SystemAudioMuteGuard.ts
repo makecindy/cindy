@@ -1,5 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 
+import {
+  WindowsHostMute,
+  WindowsMuteHelperMissing,
+} from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { createLogger } from '../logger.js';
 import {
   muteSystemOutputAndReadPrevious,
@@ -21,13 +25,16 @@ const SUPPORTS_MUTE =
   process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux';
 
 export class SystemAudioMuteGuard {
+  private shared?: Pick<WindowsHostMute, 'set'>;
   private readonly owners = new Set<AudioMuteOwner>();
   private snapshot: AudioSnapshot | null = null;
   private pendingMutes = 0;
   private tail: Promise<void> = Promise.resolve();
 
+  constructor(private readonly windowsMute?: () => Promise<Pick<WindowsHostMute, 'set'>>) {}
+
   get hasPendingOrActiveMute(): boolean {
-    return this.pendingMutes > 0 || this.owners.size > 0 || this.snapshot !== null;
+    return !!this.shared || this.pendingMutes > 0 || this.owners.size > 0 || this.snapshot !== null;
   }
 
   async mute(ownerId: AudioMuteOwner): Promise<void> {
@@ -36,6 +43,19 @@ export class SystemAudioMuteGuard {
     try {
       await this.enqueue(async () => {
         if (this.owners.has(ownerId)) return;
+        if (process.platform === 'win32' && this.windowsMute && !this.snapshot) {
+          try {
+            if (!this.shared) {
+              const shared = await this.windowsMute();
+              await shared.set(true);
+              this.shared = shared;
+            }
+            this.owners.add(ownerId);
+            return;
+          } catch (error) {
+            if (!(error instanceof WindowsMuteHelperMissing)) throw error;
+          }
+        }
         if (this.snapshot !== null && this.owners.size === 0) await this.dropRemovedOutput();
         if (this.snapshot === null) {
           let recorded: AudioSnapshot | null = null;
@@ -63,12 +83,7 @@ export class SystemAudioMuteGuard {
       this.owners.delete(ownerId);
       if (this.owners.size > 0) return;
 
-      const snapshot = this.snapshot;
-      if (!snapshot) return;
-      if (await this.dropRemovedOutput()) return;
-      await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
-      this.snapshot = null;
-      log.info('restored after voice input', { ownerId, muted: snapshot.outputMuted });
+      await this.releaseOutput();
     });
   }
 
@@ -76,13 +91,25 @@ export class SystemAudioMuteGuard {
     if (!SUPPORTS_MUTE) return;
     await this.enqueue(async () => {
       this.owners.clear();
-      const snapshot = this.snapshot;
-      if (!snapshot) return;
-      if (await this.dropRemovedOutput()) return;
-      await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
-      this.snapshot = null;
-      log.info('restored all voice input owners', { muted: snapshot.outputMuted });
+      await this.releaseOutput();
     });
+  }
+
+  private async releaseOutput(): Promise<void> {
+    if (this.shared) {
+      const shared = this.shared;
+      try {
+        await shared.set(false);
+      } finally {
+        this.shared = undefined;
+      }
+      return;
+    }
+    const snapshot = this.snapshot;
+    if (!snapshot || (await this.dropRemovedOutput())) return;
+    await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
+    this.snapshot = null;
+    log.info('restored after voice input', { muted: snapshot.outputMuted });
   }
 
   private async dropRemovedOutput(): Promise<boolean> {
@@ -108,7 +135,13 @@ export class SystemAudioMuteGuard {
   }
 }
 
-export const systemAudioMuteGuard = new SystemAudioMuteGuard();
+export const systemAudioMuteGuard = new SystemAudioMuteGuard(async () => {
+  const { resolveDesktopInputBinary } = await import('../remote-desktop/inputHost.js');
+  const binary = await resolveDesktopInputBinary().catch(() => {
+    throw new WindowsMuteHelperMissing();
+  });
+  return new WindowsHostMute(() => binary);
+});
 
 async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => void): Promise<void> {
   if (process.platform === 'darwin') {
