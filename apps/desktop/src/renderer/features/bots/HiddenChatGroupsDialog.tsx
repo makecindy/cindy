@@ -8,12 +8,16 @@ import { extractIpcError } from '@/utils/ipcError';
 import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
 
-export function HiddenChatGroupsDialog({ onClose }: { onClose(): void }) {
+export function HiddenChatGroupsDialog({ onClose, initialGroup, onRestored }: {
+  onClose(): void;
+  initialGroup?: HiddenChatGroup;
+  onRestored?(id: string): void;
+}) {
   const { t } = useTranslation();
   const owner = useRef(getDataOwnerGeneration()).current;
-  const [groups, setGroups] = useState<HiddenChatGroup[]>([]);
+  const [groups, setGroups] = useState<HiddenChatGroup[]>(initialGroup ? [initialGroup] : []);
   const [unconfirmed, setUnconfirmed] = useState<string>();
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(!initialGroup);
   const [error, setError] = useState<string>();
   const active = useRef(false);
   const pending = useRef(false);
@@ -24,10 +28,19 @@ export function HiddenChatGroupsDialog({ onClose }: { onClose(): void }) {
     const response = await api?.({ type: 'list' });
     if (!response?.ok) throw new Error(response?.errorCode ?? 'REQUEST_FAILED');
     if (!current()) return;
-    setGroups(response.groups);
+    setGroups(initialGroup ? response.groups.filter(row => row.id === initialGroup.id && !row.dissolvedAt) : response.groups);
     if (verifyId) {
+      const missing = !response.groups.some(row => row.id === verifyId);
+      if (missing && onRestored) {
+        const listed = await window.electronAPI.maker.listBotGroups();
+        if (!current() || !listed.ok) return;
+        if (!listed.groups.some(row => row.id === verifyId && !row.archived && !row.dissolvedAt)) return;
+      }
       setUnconfirmed(undefined);
-      if (!response.groups.some(row => row.id === verifyId)) refreshBotGroups();
+      if (missing) {
+        refreshBotGroups();
+        onRestored?.(verifyId);
+      }
     }
   };
   const run = async (group?: HiddenChatGroup) => {
@@ -43,6 +56,7 @@ export function HiddenChatGroupsDialog({ onClose }: { onClose(): void }) {
         if (!response?.ok) throw new Error(response?.errorCode ?? 'REQUEST_FAILED');
         setGroups(rows => rows.filter(row => row.id !== group.id));
         refreshBotGroups();
+        onRestored?.(group.id);
       }
     } catch (failure) {
       if (!current()) return;
@@ -64,7 +78,7 @@ export function HiddenChatGroupsDialog({ onClose }: { onClose(): void }) {
   };
   useEffect(() => {
     active.current = true;
-    void run();
+    if (!initialGroup) void run();
     return () => { active.current = false; };
   }, []);
 
