@@ -19,7 +19,7 @@ import {
   type Connection,
 } from './native';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import type { RemoteMessage } from '@/session/types';
+import type { PendingInteraction, RemoteMessage } from '@/session/types';
 import { canUseCarPlayRow, carPlayConclusion, carPlayTargets, type CarPlayTarget } from './recent';
 import { useCarPlayEnabled } from './useCarPlayEnabled';
 import { selectCarPlayCompanion } from './companion';
@@ -286,7 +286,7 @@ export function CarPlayCompanionBridge() {
       syncActivity(devices);
       if (!car.setRecent) return;
       const rows = targets.map(({ row }) => row);
-      const sig = JSON.stringify(rows);
+      const sig = rows.length ? JSON.stringify(rows) : '[]';
       if (sig === recentSignature) return;
       recentSignature = sig;
       void car.setRecent(scope, rows).catch(() => { recentSignature = ''; });
@@ -438,6 +438,40 @@ export function CarPlayCompanionBridge() {
       publishStateOnly();
     });
 
+    const syncPending = async (deviceId: string, sessionId: string, valid: () => boolean) => {
+      let empty = false;
+      const applied = await remoteSessionStore.syncPendingInteractions(
+        sessionId,
+        deviceId,
+        async () => {
+          const list = await latest.current.invoke<PendingInteraction[]>(
+            deviceId, 'maker:get-pending-interactions', [sessionId], {
+              preSend: () => { if (!valid()) throw new Error('CARPLAY_CANCELLED'); },
+              background: true,
+              noResultCache: true,
+            },
+          );
+          empty = Array.isArray(list) && list.length === 0;
+          return list;
+        },
+        valid,
+      );
+      return applied && empty;
+    };
+
+    const refreshBlocked = (id?: string) => {
+      if (resolving || reading || mobileVoiceCallStore.getState().target) return;
+      const run = generation;
+      const valid = () => isConnected() && foreground && generation === run;
+      for (const target of recentTargets()) {
+        if (target.row.status !== 'phoneOnly' || (id !== undefined && id !== target.row.id)) continue;
+        if (!remoteSessionStore.getPendingInteractions(target.sessionId, target.deviceId).length) continue;
+        void syncPending(target.deviceId, target.sessionId, valid).then(() => {
+          if (valid()) publishRecent();
+        }).catch(() => undefined);
+      }
+    };
+
     const start = async (target?: CarPlayTarget, read = false) => {
       if (!isConnected() || !foreground || !api.enabled || resolving || reading) return;
       if (!target && (!selected || reason !== 'ready')) return;
@@ -502,11 +536,9 @@ export function CarPlayCompanionBridge() {
           deviceId, 'local-db:messages:list', [sessionId, { limit: 8 }], options,
         ) : [];
         check();
-        const pending = await latest.current.invoke<unknown>(
-          deviceId, 'maker:get-pending-interactions', [sessionId], options,
-        );
+        const clear = await syncPending(deviceId, sessionId, valid);
         check();
-        if (!Array.isArray(pending) || pending.length || blocked(deviceId, sessionId)) {
+        if (!clear || blocked(deviceId, sessionId)) {
           abort();
           unavailable('phoneOnly');
           return;
@@ -716,8 +748,13 @@ export function CarPlayCompanionBridge() {
         void start(target, read);
         return;
       }
+      if (event.action.startsWith('refreshRecent:')) {
+        refreshBlocked(event.action.slice('refreshRecent:'.length));
+        return;
+      }
       if (event.action === 'refresh') {
         abort();
+        refreshBlocked();
         void refresh();
         return;
       }

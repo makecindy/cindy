@@ -309,6 +309,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     detailID = id
     detail = info
     interface.pushTemplate(info, animated: true, completion: nil)
+    if row["status"] == "phoneOnly" { command?("refreshRecent:" + id) }
   }
 
   private func choose(_ id: String, read: Bool) {

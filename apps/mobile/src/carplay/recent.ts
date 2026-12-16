@@ -1,7 +1,7 @@
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { condenseWatchConclusion } from '@/watch-voice/taskProjections';
-import { projectWatchSessionMessages } from '@/watch-voice/projections';
+import { extractMessageText } from '@/watch-voice/projections';
 
 export type CarPlayRecent = {
   id: string;
@@ -16,7 +16,7 @@ export type CarPlayTarget = {
   sessionId: string;
 };
 
-const sensitive = /(?:https?:\/\/|www\.|[\\/][\w.-]+[\\/]|-----BEGIN|api[_ -]?key|password|secret|token|bearer\s|验证码|密码|密钥|\b\d{6,}\b|[\w.+-]+@[\w.-]+\.\w+)/i;
+const sensitive = /(?:https?:\/\/|www\.|[\\/][\w.-]+[\\/]|-----BEGIN|api[_ -]?key|password|secret|token|bearer\s|验证码|密码|密钥|\b\d{6,}\b|[\w.+-]@[\w.-]+\.\w+)/i;
 
 export function carPlayConclusion(newestFirst: RemoteMessage[]): string {
   const last = newestFirst.find((message) =>
@@ -24,7 +24,7 @@ export function carPlayConclusion(newestFirst: RemoteMessage[]): string {
     (message?.role === 'assistant' && !message.agentMeta?.voiceCall),
   );
   if (last?.role !== 'assistant') return '';
-  const text = projectWatchSessionMessages([last])[0]?.text;
+  const text = extractMessageText(last);
   if (!text || sensitive.test(text.normalize('NFKC'))) return '';
   return condenseWatchConclusion(text);
 }

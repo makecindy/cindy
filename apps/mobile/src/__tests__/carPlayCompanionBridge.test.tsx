@@ -146,6 +146,14 @@ vi.mock('@/session/remoteSessionStore', () => ({
     getHomeSessions: () => h.recent,
     getVisibleSessions: () => h.recent,
     getPendingInteractions: () => h.pending,
+    syncPendingInteractions: async (_session: string, _device: string, read: () => Promise<unknown[]>, current: () => boolean) => {
+      const before = h.pending;
+      const snapshot = await read();
+      if (!current() || !Array.isArray(snapshot)) return false;
+      if (before === h.pending) h.pending = snapshot;
+      h.sessionListeners.forEach(listener => listener());
+      return true;
+    },
     getSessionLiveActivity: (id: string, device: string) => ({ phase: h.phases.get(device + ':' + id) }),
     isSessionRunning: (id: string, device: string) => h.phases.get(device + ':' + id) === 'running',
     subscribe: (listener: () => void) => {
@@ -1444,6 +1452,72 @@ describe('CarPlay recents', () => {
     expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'phoneOnly');
     expect(h.invoke.mock.calls.some(([, channel]) => channel.includes('resolve'))).toBe(false);
+  });
+
+  it.each(['refreshRecent:1', 'refresh'])('rechecks a cached approval on %s without resuming automatically', async action => {
+    await mountBoth();
+    h.pending = [{ request: { kind: 'permission', requestId: 'old' } }];
+    await act(async () => {
+      h.sessionListeners.forEach(listener => listener());
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(native.setRecent.mock.calls.at(-1)?.[1][0].status).toBe('phoneOnly');
+    await emitCommand(action);
+    expect(h.invoke).toHaveBeenCalledWith('pc', 'maker:get-pending-interactions', ['trip'], expect.objectContaining({ noResultCache: true }));
+    expect(native.setRecent.mock.calls.at(-1)?.[1][0].status).toBe('conversation');
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.speak).not.toHaveBeenCalled();
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledOnce();
+  });
+
+  it('starts a buddy call after the computer clears a previously cached request', async () => {
+    await mountBoth();
+    h.pending = [{ request: { kind: 'permission', requestId: 'old' } }];
+    await emitCommand('start');
+    expect(h.pending).toEqual([]);
+    expect(h.startVoiceCallAudio).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a new approval received while reading an older empty snapshot', async () => {
+    await mountBoth();
+    h.invoke.mockImplementationOnce(async () => {
+      h.pending = [{ request: { kind: 'permission', requestId: 'new' } }];
+      return [];
+    });
+    await emitCommand('resume:1');
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'phoneOnly');
+  });
+
+  it('discards a stale pending lookup after leaving the scene', async () => {
+    await mountBoth();
+    h.pending = [{ request: { kind: 'permission', requestId: 'old' } }];
+    let finish!: (list: unknown[]) => void;
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await emitCommand('refreshRecent:1');
+    await emitConnection(true, false);
+    await act(async () => { finish([]); });
+    expect(h.pending).toHaveLength(1);
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.speak).not.toHaveBeenCalled();
+  });
+
+  it.each(['\x60\x60\x60js\n' + 'const a = true;\n'.repeat(50) + '\x60\x60\x60', '| 路线 | 站名 |\n'.repeat(80)])(
+    'finds the conclusion after a long block without speaking the block',
+    async block => {
+      h.messages = [{ id: 'long', role: 'assistant', content: { text: block + '\n从北门出发。请准时到达。' } }];
+      await mountBoth();
+      await emitCommand('read:1');
+      expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '从北门出发。');
+    },
+  );
+
+  it('keeps sensitive details beyond the Watch preview out of speech', async () => {
+    h.messages = [{ id: 'long', role: 'assistant', content: { message: '| 路线 | 站名 |\n'.repeat(80) + '验证码 123456' } }];
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.speak).not.toHaveBeenCalled();
   });
 
   it('fails closed when the remote approval state cannot be determined', async () => {
