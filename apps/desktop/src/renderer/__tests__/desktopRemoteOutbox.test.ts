@@ -385,6 +385,51 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(hasPendingRemoteCreation('sess-restart-1')).toBe(false);
   });
 
+  it.each([false, true])('restores the first send ahead of follow-ups after creation is removed (reloaded: %s)', async (reload) => {
+    const deviceId = 'mac-mini';
+    const sessionId = 'sess-first-order';
+    const createdAt = '2026-12-09T00:00:00.000Z';
+    const firstMessage = { clientId: 'first', content: 'first', createdAt };
+    const creation = await recordPendingRemoteCreation({
+      deviceId, deviceName: 'Mac mini', sessionId, clientId: firstMessage.clientId, title: 'Restart test',
+      createArgs: { id: sessionId, agentKind: 'codex', workingDir: '/repo' },
+      firstMessage,
+    });
+    const persist = (clientId: string) => persistRemoteOutboxMessage({
+      deviceId, sessionId, clientId, deliveryMode: 'queue', queued: { clientId, content: clientId, createdAt },
+    });
+    expect(await persist('second')).toBe(true);
+    if (reload) {
+      resetDesktopRemoteOutboxForTest();
+      await hydrateDesktopRemoteOutbox('owner-1');
+    }
+    expect(await persist('third')).toBe(true);
+    expect(await persist('first')).toBe(true);
+    completePendingRemoteCreation(sessionId);
+    expect(storedRecords.map(row => row.kind)).toEqual(['message', 'message', 'message']);
+
+    resetDesktopRemoteOutboxForTest();
+    const restored: string[] = [];
+    registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: row => restored.push(row.clientId) });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(restored).toEqual(['first', 'second', 'third']);
+    expect(storedRecords.find(row => row.clientId === 'first')?.localSeq).toBe(creation.localSeq);
+  });
+
+  it('does not reuse a pending creation sequence for a message on a different device', async () => {
+    const sessionId = 'sess-other-device';
+    const firstMessage = { clientId: 'first', content: 'first', createdAt: '2026-12-09T00:00:00.000Z' };
+    const creation = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId, clientId: firstMessage.clientId, title: 'Restart test',
+      createArgs: { id: sessionId, agentKind: 'codex', workingDir: '/repo' },
+      firstMessage,
+    });
+    expect(await persistRemoteOutboxMessage({
+      deviceId: 'other', sessionId, clientId: firstMessage.clientId, deliveryMode: 'queue', queued: firstMessage,
+    })).toBe(true);
+    expect(storedRecords.find(row => row.kind === 'message')?.localSeq).toBeGreaterThan(creation.localSeq);
+  });
+
   it('retains recoverable creation preview with editAfterFailure when resumed creation fails deterministically', async () => {
     setComposerDraftOwner('owner-1');
     const invoke = vi.fn(async () => {
