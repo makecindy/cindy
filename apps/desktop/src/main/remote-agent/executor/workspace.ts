@@ -912,7 +912,6 @@ export class ExecutorWorkspace {
     const prefixes = aliasPrefixes(aliases, { escapedSeparators: true });
     type CommandDialect = 'bash' | 'powershell' | 'cmd';
     type QuoteState = 'none' | 'single' | 'double';
-    type HeredocState = { delimiter: string; stripTabs: boolean; quoted: boolean };
     type CommandEdit = { start: number; end: number; replacement: string };
     type PayloadSpan = { start: number; end: number; edits: CommandEdit[] };
     type ScannerState = {
@@ -921,9 +920,6 @@ export class ExecutorWorkspace {
       segmentStart: number;
       wordStart: number;
       escaped: boolean;
-      atLineStart: boolean;
-      pendingHeredocs: HeredocState[];
-      activeHeredoc: HeredocState | null;
     };
     const MAX_SHELL_DEPTH = 8;
 
@@ -958,38 +954,6 @@ export class ExecutorWorkspace {
       return null;
     };
 
-    const parseHeredocStart = (input: string, index: number): { heredoc: HeredocState; nextPos: number } | null => {
-      if (input[index] !== '<' || input[index + 1] !== '<' || input[index + 2] === '<') return null;
-      let pos = index + 2;
-      let stripTabs = false;
-      if (input[pos] === '-') {
-        stripTabs = true;
-        pos += 1;
-      }
-      while (pos < input.length && (input[pos] === ' ' || input[pos] === '\t')) pos += 1;
-      let delimiter = '';
-      let quoted = false;
-      while (pos < input.length && !/[\s;|&()<>]/.test(input[pos])) {
-        const ch = input[pos];
-        if (ch === "'" || ch === '"') {
-          quoted = true;
-          const endQuote = input.indexOf(ch, pos + 1);
-          if (endQuote === -1) return null;
-          delimiter += input.slice(pos + 1, endQuote);
-          pos = endQuote + 1;
-        } else if (ch === '\\' && pos + 1 < input.length && input[pos + 1] !== '\n') {
-          quoted = true;
-          delimiter += input[pos + 1];
-          pos += 2;
-        } else {
-          delimiter += ch;
-          pos += 1;
-        }
-      }
-      if (!delimiter) return null;
-      return { heredoc: { delimiter, stripTabs, quoted }, nextPos: pos };
-    };
-
     const decodePayloadToken = (
       input: string,
       openIndex: number,
@@ -1003,15 +967,14 @@ export class ExecutorWorkspace {
         closeIndex = input.indexOf("'", openIndex + 1);
         if (closeIndex === -1) return null;
         decoded = input.slice(openIndex + 1, closeIndex);
+        if (decoded.includes('\n') || decoded.includes('\r')) return null;
         for (let i = openIndex + 1; i <= closeIndex; i += 1) srcOffsets.push(i);
       } else if (outerDialect === 'bash' && outerQuote === 'double') {
         for (let i = openIndex + 1; i < input.length; ) {
           const ch = input[i];
+          if (ch === '\n' || ch === '\r' || ch === '$' || ch === '\x60') return null;
           if (ch === '\\' && /[$\x60"\\\n]/.test(input[i + 1] ?? '')) {
-            if (input[i + 1] === '\n') {
-              i += 2;
-              continue;
-            }
+            if (input[i + 1] === '\n') return null;
             srcOffsets.push(i);
             decoded += input[i + 1];
             i += 2;
@@ -1030,6 +993,7 @@ export class ExecutorWorkspace {
       } else if (outerDialect === 'powershell' && outerQuote === 'single') {
         for (let i = openIndex + 1; i < input.length; ) {
           const ch = input[i];
+          if (ch === '\n' || ch === '\r') return null;
           if (ch === "'") {
             if (input[i + 1] === "'") {
               srcOffsets.push(i);
@@ -1049,7 +1013,9 @@ export class ExecutorWorkspace {
       } else if (outerDialect === 'powershell' && outerQuote === 'double') {
         for (let i = openIndex + 1; i < input.length; ) {
           const ch = input[i];
-          if (ch === '\x60' && /[\x60$"']/.test(input[i + 1] ?? '')) {
+          if (ch === '\n' || ch === '\r' || ch === '$') return null;
+          if (ch === '\x60') {
+            if (!/[\x60$"']/.test(input[i + 1] ?? '')) return null;
             srcOffsets.push(i);
             decoded += input[i + 1];
             i += 2;
@@ -1074,6 +1040,7 @@ export class ExecutorWorkspace {
       } else if (outerDialect === 'cmd' && outerQuote === 'double') {
         for (let i = openIndex + 1; i < input.length; ) {
           const ch = input[i];
+          if (ch === '\n' || ch === '\r' || ch === '%' || ch === '!') return null;
           if (ch === '\\' && input[i + 1] === '"') {
             srcOffsets.push(i);
             decoded += '"';
@@ -1116,10 +1083,7 @@ export class ExecutorWorkspace {
       value: string,
       currentDialect: CommandDialect,
       context: QuoteState,
-      heredoc: 'none' | 'quoted' | 'unquoted',
     ): string => {
-      if (heredoc === 'quoted') return value;
-      if (heredoc === 'unquoted') return value.replace(/[\\$\x60]/g, '\\$&');
       if (currentDialect === 'cmd') {
         const safe = value.replace(/%/g, '%%');
         return context === 'double' ? safe : /[\s"&|<>^]/.test(safe) ? '"' + safe.replace(/"/g, '\\"') + '"' : safe;
@@ -1144,9 +1108,6 @@ export class ExecutorWorkspace {
       segmentStart: 0,
       wordStart: 0,
       escaped: false,
-      atLineStart: true,
-      pendingHeredocs: [],
-      activeHeredoc: null,
     });
 
     const advanceScanner = (
@@ -1161,37 +1122,8 @@ export class ExecutorWorkspace {
       ) => number | null,
     ): void => {
       while (state.pos < end) {
-        if (state.activeHeredoc) {
-          if (state.atLineStart) {
-            const newlineIdx = input.indexOf('\n', state.pos);
-            const lineEnd = newlineIdx === -1 ? input.length : newlineIdx;
-            const rawLine = input.slice(state.pos, lineEnd).replace(/\r$/, '');
-            const candidate = state.activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
-            if (candidate === state.activeHeredoc.delimiter) {
-              const afterDelimiter = newlineIdx === -1 ? input.length : newlineIdx + 1;
-              if (afterDelimiter > end) return;
-              state.pos = afterDelimiter;
-              state.activeHeredoc = state.pendingHeredocs.shift() ?? null;
-              state.atLineStart = true;
-              state.segmentStart = state.pos;
-              state.wordStart = state.pos;
-              continue;
-            }
-          }
-          const nextNl = input.indexOf('\n', state.pos);
-          if (nextNl === -1 || nextNl >= end) {
-            state.pos = end;
-            state.atLineStart = false;
-            return;
-          }
-          state.pos = nextNl + 1;
-          state.atLineStart = true;
-          continue;
-        }
-
         const i = state.pos;
         const char = input[i];
-        state.atLineStart = char === '\n';
 
         if (state.escaped) {
           state.escaped = false;
@@ -1207,41 +1139,10 @@ export class ExecutorWorkspace {
             continue;
           }
           if (state.quote === 'none') {
-            if (char === '#' && i === state.wordStart) {
-              const nl = input.indexOf('\n', i);
-              if (nl === -1 || nl >= end) {
-                state.pos = end;
-                return;
-              }
-              state.pos = nl;
-              continue;
-            }
-            if (char === '\n' && state.pendingHeredocs.length > 0) {
-              state.activeHeredoc = state.pendingHeredocs.shift() ?? null;
-              state.pos += 1;
-              state.atLineStart = true;
-              continue;
-            }
-            if (char === '<' && input[i + 1] === '<') {
-              if (input[i + 2] === '<') {
-                let k = i + 3;
-                while (input[k] === '<') k += 1;
-                if (k > end) return;
-                state.pos = k;
-                state.wordStart = k;
-                continue;
-              }
-              const parsed = parseHeredocStart(input, i);
-              if (parsed) {
-                if (parsed.nextPos > end) return;
-                state.pendingHeredocs.push(parsed.heredoc);
-                state.pos = parsed.nextPos;
-                state.wordStart = state.pos;
-                continue;
-              }
-            }
             if (/[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
-            if (/[;|&(\n]/.test(char)) state.segmentStart = i + 1;
+            if (/[;|&(\n]/.test(char) && (char !== '(' || i === 0 || /[\s;|&($]/.test(input[i - 1]))) {
+              state.segmentStart = i + 1;
+            }
             if (char === "'" || char === '"') {
               const outerQuote = char === "'" ? 'single' : 'double';
               if (onPayload) {
@@ -1266,15 +1167,6 @@ export class ExecutorWorkspace {
           }
         } else if (currentDialect === 'powershell') {
           if (state.quote === 'none') {
-            if (char === '#' && i === state.wordStart) {
-              const nl = input.indexOf('\n', i);
-              if (nl === -1 || nl >= end) {
-                state.pos = end;
-                return;
-              }
-              state.pos = nl;
-              continue;
-            }
             if (char === '\x60') {
               state.escaped = true;
               state.pos += 1;
@@ -1377,16 +1269,11 @@ export class ExecutorWorkspace {
       let cursor = createScanner();
       const commandContext = (end: number): {
         quote: QuoteState;
-        heredoc: 'none' | 'quoted' | 'unquoted';
         wordStart: number;
       } => {
         if (end < cursor.pos) cursor = createScanner();
         advanceScanner(cursor, input, end, currentDialect);
-        return {
-          quote: cursor.quote,
-          heredoc: cursor.activeHeredoc ? (cursor.activeHeredoc.quoted ? 'quoted' : 'unquoted') : 'none',
-          wordStart: cursor.wordStart,
-        };
+        return { quote: cursor.quote, wordStart: cursor.wordStart };
       };
 
       const inPathList = (index: number): boolean => {
@@ -1410,6 +1297,7 @@ export class ExecutorWorkspace {
             }
             return text[i + 1] === '/';
           }
+          if (ch === '\\' && text[i + 1] === '/') return true;
           if (/[\s/;|&()<>]/.test(ch)) return true;
           if (ch === listSeparator && inPathList(start)) return true;
           return false;
@@ -1419,19 +1307,8 @@ export class ExecutorWorkspace {
 
       const commandBoundary = (text: string, index: number, start: number): 'separator' | 'punctuation' | null => {
         const char = text[index];
-        if (char === undefined || char === '/') return 'separator';
-        const { quote: context, heredoc } = commandContext(start);
-        if (heredoc !== 'none') {
-          if (char === '\\' || char === '\r' || char === '\n') return 'separator';
-          if (heredoc === 'unquoted' && /[$\x60]/.test(char)) return 'separator';
-          return null;
-        }
-        if (char === '\\') {
-          if (currentDialect === 'bash' && context === 'none' && !WINDOWS_PATH.test(text.slice(start, index))) {
-            return null;
-          }
-          return 'separator';
-        }
+        if (char === undefined || char === '/' || char === '\\') return 'separator';
+        const { quote: context } = commandContext(start);
         if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
           if (currentDialect === 'bash') return bashWordEndsAt(text, index, true, start) ? 'separator' : null;
           if (currentDialect === 'powershell' && context === 'single' && text[index + 1] === "'") return null;
@@ -1466,8 +1343,8 @@ export class ExecutorWorkspace {
           continue;
         }
         const separator = alias.to.includes('\\') ? '\\' : '/';
-        const { quote: context, heredoc } = commandContext(start);
-        const pathList = heredoc === 'none' && inPathList(start);
+        const { quote: context } = commandContext(start);
+        const pathList = inPathList(start);
         const windowsPath = WINDOWS_PATH.test(input.slice(start, hit.end));
         let suffixEnd = hit.end;
         const suffixStart = suffixEnd;
@@ -1475,10 +1352,6 @@ export class ExecutorWorkspace {
           for (; suffixEnd < input.length; suffixEnd += 1) {
             const char = input[suffixEnd];
             if (char === '\r' || char === '\n') break;
-            if (heredoc !== 'none') {
-              if (heredoc === 'unquoted' && /[$\x60]/.test(char)) break;
-              continue;
-            }
             const named = input[suffixEnd + 2];
             if (currentDialect === 'bash' && windowsPath && char === '\\' && input[suffixEnd + 1] === '\\'
               && named !== undefined && !/[\\/"'$\x60\r\n]/.test(named)
@@ -1506,7 +1379,7 @@ export class ExecutorWorkspace {
         edits.push({
           start,
           end: hit.end,
-          replacement: quoteForDialect(mappedBase, currentDialect, context, heredoc),
+          replacement: quoteForDialect(mappedBase, currentDialect, context),
         });
         if (suffixEnd > suffixStart) {
           const suffix = input.slice(suffixStart, suffixEnd);

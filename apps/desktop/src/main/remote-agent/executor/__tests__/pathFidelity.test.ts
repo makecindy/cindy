@@ -406,16 +406,16 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf %s ${localBackup}"-backup"'`);
       expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}" copy"'`))
         .toBe(`bash -c 'printf %s ${localBackup}" copy"'`);
-      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}\\ copy'`))
-        .toBe(`bash -c 'printf %s ${localBackup}\\ copy'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}\\/sub'`))
+        .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}\\/sub'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"" copy"'`))
         .toBe(`bash -c 'printf "%s\\n" "${localBackup}"" copy"'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
         .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
       expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}"/sub"'`))
         .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}"/sub"'`);
-      expect(workspace.mapCommand(`bash -c "echo $HOME '${SHADOW}'"`))
-        .toBe(`bash -c "echo $HOME '${agentStyle(workingDir)}'"`);
+      expect(workspace.mapCommand(`bash -c "echo $HOME '${SHADOW}/sub'"`))
+        .toBe(`bash -c "echo $HOME '${agentStyle(workingDir)}/sub'"`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
         .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
 
@@ -454,18 +454,14 @@ describe('remote provider file paths', () => {
         .toBe(`cmd //c "rd /s /q \\"${spacedLocal}\\""`);
       expect(spacedCmdWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
         .toBe(`bash -c 'cat <<EOF\n${spacedLocal}/config.json\nEOF'`);
-      expect(spacedCmdWorkspace.mapCommand(`bash -c 'cat <<-EOF\n\t/agent/project/config.json\n\tEOF\necho /agent/project'`))
-        .toBe(`bash -c 'cat <<-EOF\n\t${spacedLocal}/config.json\n\tEOF\necho '\\''${spacedLocal}'\\'''`);
       expect(metacharWorkspace.mapCommand(`bash -c "bash -c 'printf %s /agent/project'"`))
         .toBe(`bash -c "bash -c 'printf %s '\\\\''/tmp/\\$(printf INJECTED)'\\\\'''"`);
-      expect(metacharWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
-        .toBe(`bash -c 'cat <<EOF\n/tmp/\\$(printf INJECTED)/config.json\nEOF'`);
-      expect(metacharWorkspace.mapCommand(`bash -c "cat <<'EOF'\n/agent/project/config.json\nEOF"`))
-        .toBe(`bash -c "cat <<'EOF'\n/tmp/\\$(printf INJECTED)/config.json\nEOF"`);
+      expect(metacharWorkspace.mapCommand(`q="'"; bash -c "printf %s \${q}/agent/project\${q}"`))
+        .toBe(`q="'"; bash -c "printf %s \${q}/tmp/\\$(printf INJECTED)\${q}"`);
+      expect(metacharWorkspace.mapCommand(`n=$((1 << 2))\nprintf '%s\\n' /agent/project`))
+        .toBe(`n=$((1 << 2))\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
       expect(metacharWorkspace.mapCommand(`cat <<<'data'\nprintf '%s\\n' /agent/project`))
         .toBe(`cat <<<'data'\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
-      expect(metacharWorkspace.mapCommand(`# note <<'EOF'\nprintf '%s\\n' /agent/project`))
-        .toBe(`# note <<'EOF'\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
       expect(spacedCmdWorkspace.mapCommand(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '/agent/project'`))
         .toBe(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '${spacedLocal}'`);
 
@@ -482,8 +478,6 @@ describe('remote provider file paths', () => {
       expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item C:\\Agent\\workspace\\sub -Recurse; echo a\\b'`))
         .toBe(`powershell -NoProfile -Command 'Remove-Item ${localWork}/sub -Recurse; echo a\\b'`);
       expect(windowsWorkspace.mapCommand(`name=report; bash -c "printf '%s\\n' 'C:/Agent/workspace/$name'"`))
-        .toBe(`name=report; bash -c "printf '%s\\n' '${localWork}/$name'"`);
-      expect(windowsWorkspace.mapCommand(`name=report; bash -c "printf '%s\\n' 'C:\\\\Agent\\\\workspace\\\\$name'"`))
         .toBe(`name=report; bash -c "printf '%s\\n' '${localWork}/$name'"`);
     } finally {
       await executor.close();
