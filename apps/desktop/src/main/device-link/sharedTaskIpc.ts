@@ -7,7 +7,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
-import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from './sharedTaskCommands.js';
+import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, executeSharedTaskHostCommand } from './sharedTaskCommands.js';
 import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
 
 type CommandRunner = <T>(work: () => Promise<T>) => Promise<T>;
@@ -45,20 +45,10 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
-    if (isStandby()) {
-      if (isSharedTaskSettingsCommand(raw) && (raw as { guestDelegation?: unknown }).guestDelegation === undefined) {
-        const saved = inspectDeviceLinkSettings();
-        if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'SharedTask settings unavailable');
-        return { guestDelegation: saved.value.sharedTaskGuestDelegation === true };
-      }
-      throwIpcError('DEVICE_LINK_STANDBY', 'Another instance owns the device link');
-    }
-    return run(async () => {
-      if (isSharedTaskSettingsCommand(raw)) return executeSharedTaskSettingsCommand(raw, settings);
-      await waitForRelay();
-      if (!availableOnline()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
-      if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) forgetSharedTaskList();
-      return executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, account);
+    return dispatchSharedTaskAccountCommand(raw, {
+      isStandby, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
+      available: availableOnline, forgetList: forgetSharedTaskList,
+      execute: () => executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, account),
     });
   });
 }

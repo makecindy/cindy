@@ -1,6 +1,7 @@
 import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskOwnedItem, SharedTaskSettings } from '@cindy/device-link';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseSharedTaskCommand, sharedTaskIdentifier } from './sharedTaskCommandsCore.js';
+import type { SettingsFileInspection } from '../maker-host/settings-inspection.js';
 
 export function isSharedTaskSettingsCommand(raw: unknown): boolean {
   return !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'settings';
@@ -17,6 +18,33 @@ export async function executeSharedTaskSettingsCommand(raw: unknown, store: {
     await store.writeGuestDelegation(input.guestDelegation);
   }
   return { guestDelegation: store.readGuestDelegation() };
+}
+
+export async function dispatchSharedTaskAccountCommand(raw: unknown, ports: {
+  isStandby(): boolean;
+  inspect(): SettingsFileInspection<{ sharedTaskGuestDelegation?: boolean }>;
+  run<T>(work: () => Promise<T>): Promise<T>;
+  settings: Parameters<typeof executeSharedTaskSettingsCommand>[1];
+  waitForRelay(): Promise<void>;
+  available(): boolean;
+  forgetList(): void;
+  execute(): Promise<unknown>;
+}): Promise<unknown> {
+  if (ports.isStandby()) {
+    if (!isSharedTaskSettingsCommand(raw) || parseSharedTaskCommand(raw).guestDelegation !== undefined) {
+      throwIpcError('DEVICE_LINK_STANDBY', 'Another instance owns the device link');
+    }
+    const saved = ports.inspect();
+    if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'SharedTask settings unavailable');
+    return { guestDelegation: saved.value.sharedTaskGuestDelegation === true };
+  }
+  return ports.run(async () => {
+    if (isSharedTaskSettingsCommand(raw)) return executeSharedTaskSettingsCommand(raw, ports.settings);
+    await ports.waitForRelay();
+    if (!ports.available()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
+    if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) ports.forgetList();
+    return ports.execute();
+  });
 }
 
 export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedTaskApi, accountId?: string, deps?: {
