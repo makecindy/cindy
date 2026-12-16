@@ -1461,9 +1461,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     } catch (err) {
       if (missingHostDraftHandler(err) && isRequestOwnerCurrent(ownerId, generation, localOwner)) {
+        const remaining = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item.updatedAt]));
         for (const item of localLegacy) {
-          const key = prefix + item.sessionId;
-          if (!clearEpochByKey.has(key)) failedLocalImports.set(key, item);
+          if (remaining.get(item.sessionId) === item.updatedAt) failedLocalImports.set(prefix + item.sessionId, item);
         }
       }
       log.warn('legacy composer draft migration failed', err);
@@ -1546,11 +1546,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (!record && restoredHostFallbacks.has(key)) continue;
       const current = settledEditorSnapshot(sessionId);
-      if (!current || localEdits.has(key) || clearEpochByKey.has(key)) continue;
-      if (!current.text) {
-        restoredHostFallbacks.set(key, item);
-        adapter.applySyncedState(sessionId, { op: 'hydrate', text });
-      }
+      if (!current || current.text || localEdits.has(key)) continue;
+      const consumed = consumedHostClearByRevKey.get(hostRevisionKey(key));
+      if (consumed ? updatedAt <= consumed.clearedAt : clearEpochByKey.has(key)) continue;
+      restoredHostFallbacks.set(key, item);
+      adapter.applySyncedState(sessionId, { op: 'hydrate', text });
     }
   }
 
