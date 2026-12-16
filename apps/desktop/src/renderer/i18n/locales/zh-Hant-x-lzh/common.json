@@ -2492,6 +2492,22 @@
       "deviceUnavailable": "暫不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "君訊氣泡之色",
+        "presets": "色",
+        "default": "常例",
+        "peach": "初稿",
+        "yellow": "曙色",
+        "sage": "靈犀",
+        "blue": "幽夢",
+        "lavender": "夜貓",
+        "red": "朱環",
+        "custom": "自擬色",
+        "preview": "訊之先覽",
+        "sampleUser": "助我理一理今日之靈感。",
+        "sampleAssistant": "善，且與君一同理清思緒。",
+        "hint": "深淺模式下自調明暗，以保文字清晰。僅存於此裝置。"
+      },
       "chatLayout": {
         "label": "對談布置",
         "standard": "常式",
@@ -24352,6 +24368,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本機 · 此機",
       "leadAssignsWork": "皆由 Lead 分事",
+      "unassignedByLead": "未書首事者，由 Lead 分事",
       "anotherComputerHint": "擇機增員",
       "onlyThisComputer": "今惟一機可用，諸員皆運行於其上",
       "emptyTeam": "尚無成員",
@@ -24475,15 +24492,18 @@
       "templateLabel": "Worker 所司何事",
       "templates": {
         "developer": {
-          "name": "開發"
+          "name": "開發",
+          "example": "如：設登入之法"
         },
         "reviewer": {
           "name": "審查",
-          "task": "覽 Lead 之所為，略陳建言。"
+          "task": "覽 Lead 之所為，略陳建言。",
+          "example": "如：察此次所改有無疏漏"
         },
         "tester": {
           "name": "測試",
-          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。"
+          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。",
+          "example": "如：為新功能補試"
         }
       },
       "removePreset": "除 {{role}}",
@@ -24547,6 +24567,8 @@
         "error": "有誤"
       },
       "worker": "Worker",
+      "reorderWorker": "更 {{name}} 之序",
+      "reorderListHint": "曳之以遷。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 方行",
       "statusAria": "狀 {{status}}",
@@ -24559,6 +24581,7 @@
       "layoutMenuLabel": "Worker 列表之陳法",
       "layoutTabs": "平列",
       "layoutDropdown": "垂列",
+      "reorderHint": "曳之以遷。序存於此機。",
       "scrollWorkersLeft": "左觀更多 Worker",
       "scrollWorkersRight": "右觀更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
@@ -27542,10 +27565,10 @@
       "activityDays_other": "{{count}} 日",
       "entry_other": "{{count}} 事可依新設調度 · 閱",
       "title_other": "依新設調度 {{count}} 事",
-      "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行中的不動。",
+      "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行者列末，此輪照常。停用之源所繫諸事不拘日數。",
       "plannedTarget": "施行後 → {{target}}",
       "pendingEntry_other": "{{count}} 事待換 · 閱",
-      "otherComputers_other": "不計他機之 {{count}} 事",
+      "otherComputers_other": "不計他機所創之 {{count}} 事。",
       "pendingTitle": "待換諸事",
       "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
       "error": "未能調齊，請核新案而再試。",
@@ -27557,6 +27580,7 @@
       "pendingList": "待換之事",
       "waiting": "候次訊",
       "taskCount_other": "{{count}} 事",
+      "unchangedSources_other": "其餘 {{count}} 源不改",
       "unchanged": "不移 {{count}} 事（{{reasons}}）",
       "older_other": "較早的 {{count}} 事此次不調。",
       "sourceUnknown": "此源不可用",

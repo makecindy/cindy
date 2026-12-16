@@ -206,6 +206,10 @@ function permissionDenialReason(decision: string | undefined): string {
   }
   return detail ? label + ': ' + detail : label + '.';
 }
+const PROTECTED_RUNTIME_WRITE_GUIDANCE = ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.';
+function withProtectedRuntimeGuidance(reason: string, protectedRuntimeWrite: boolean): string {
+  return protectedRuntimeWrite ? reason + PROTECTED_RUNTIME_WRITE_GUIDANCE : reason;
+}
 const READONLY_BUILTINS = new Set(['read', 'grep', 'find', 'ls']);
 const FILE_WRITE_BUILTINS = new Set(['edit', 'write']);
 function isCindyShellTool(toolName: unknown): boolean {
@@ -5653,7 +5657,24 @@ export default async function cindyBridge(piApi: any) {
       try {
         const branch = entryId === undefined ? null
           : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)});
-        result = { leafId, branch };
+        const entries = manager.getBranch();
+        const lastAssistantIndex = entries.findLastIndex((entry: any) =>
+          entry.type === 'message' && entry.message?.role === 'assistant');
+        const lastAssistant = entries[lastAssistantIndex];
+        const usage = ctx.getContextUsage?.();
+        const outputLimited = lastAssistant?.message?.stopReason === 'length';
+        const measured = lastAssistant?.message?.usage;
+        const compacted = entries.slice(lastAssistantIndex + 1).some((entry: any) => entry.type === 'compaction');
+        const requestTokens = outputLimited && !compacted
+          ? ['input', 'cacheRead', 'cacheWrite', 'output'].reduce((sum, key) =>
+            sum + (Number.isFinite(measured?.[key]) && measured[key] >= 0 ? measured[key] : 0), 0) : 0;
+        const projectedTokens = outputLimited && compacted && usage?.tokens == null
+            && typeof piCodingAgent.estimateTokens === 'function' && typeof manager.buildSessionContext === 'function'
+          ? manager.buildSessionContext().messages.reduce((sum: number, message: any) => sum + piCodingAgent.estimateTokens(message), 0)
+          : undefined;
+        const tokens = requestTokens > 0 ? Math.max(usage?.tokens ?? 0, requestTokens) : usage?.tokens ?? projectedTokens;
+        result = { leafId, branch, outputLimited,
+          contextUsage: { tokens, contextWindow: usage?.contextWindow ?? ctx.model?.contextWindow } };
       } catch (error) {
         // Only these two retry decisions are safe to return across the bridge.
         if (error?.message !== 'Pi retry would discard output or session state' &&
@@ -5951,7 +5972,7 @@ export default async function cindyBridge(piApi: any) {
     if (decision !== PERMISSION_ALLOW) {
       return {
         block: true,
-        reason: permissionDenialReason(decision),
+        reason: withProtectedRuntimeGuidance(permissionDenialReason(decision), controlPlaneWrite),
       };
     }
     if (approvedDefinition !== undefined) mcpGateway.rememberApproval(event.toolCallId, approvedDefinition);

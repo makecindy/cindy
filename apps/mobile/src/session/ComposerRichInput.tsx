@@ -53,6 +53,7 @@ export interface ComposerRichInputProps {
   caretHidden?: boolean;
   maxHeight: number;
   onBlur?: () => void;
+  onCaretPosition?: (position: { x: number; y: number }, typing: boolean) => void;
   onChangeDocument(document: ComposerDocument): void;
   onFocus?: () => void;
   onHeightChange?: (height: number) => void;
