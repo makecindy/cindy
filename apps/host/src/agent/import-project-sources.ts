@@ -3,7 +3,12 @@ import { resolveClaudeProjectsRoot } from '../../../desktop/src/main/session-imp
 import { bindProjectDispatch } from './import-project-dispatch.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { assertProjectRootSync, captureProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
+import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -86,9 +91,30 @@ export function createHostImportProjectSources(ports: {
     return grant.root;
   };
   const pinProject = (dir: string) => {
-    const root = registeredRoot(dir);
-    return pinImportProjectDirectory(root, () => assertProjectRootSync(registeredRoot(dir)));
+    const grant = readAtResourceRootGrants([dir]).find(grant => !grant.attachmentScope);
+    if (grant) return pinImportProjectDirectory(grant.root, () => assertProjectRootSync(registeredRoot(dir)));
+    return pinOwnBuddyWorkspace(dir);
   };
+
+  function pinOwnBuddyWorkspace(dir: string): ProjectOperationResource {
+    const botId = teammateFolderOfProjectPath(dir);
+    if (!botId) refused();
+    if (path.resolve(teammateWorkspaceDir(ownerScopedUserDataPath(), botId)) !== path.resolve(dir)) refused();
+    const active = () => {
+      const row = getDbClient().drizzle
+        .select({ id: botProfiles.id, status: botProfiles.status })
+        .from(botProfiles)
+        .all()
+        .find(profile => profile.id === botId);
+      return row && (row.status === 'active' || row.status === 'error');
+    };
+    if (!active()) refused();
+    const identity = captureProjectRootSync(dir);
+    return pinImportProjectDirectory(identity, () => {
+      assertProjectRootSync(identity);
+      if (!active()) refused();
+    });
+  }
   function bindAttachment(file: string) {
     const write = capture().lease.assertCurrent;
     write();

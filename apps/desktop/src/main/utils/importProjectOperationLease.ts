@@ -33,12 +33,13 @@ export function createProjectOperationLease(ports: {
 }) {
   let retired = false;
   const pending = new Set<Promise<unknown>>();
-  function run<T>(directory: string, work: () => Promise<T>): Promise<T> {
+  function run<T>(directory: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (retired) return Promise.reject(new Error('Operation owner retired'));
     const admit = ports.capture();
     const resource = ports.pin(directory);
     const check = () => {
       if (retired) throw new Error('Operation owner retired');
+      signal?.throwIfAborted();
       admit();
       resource.assertCurrent();
     };
@@ -50,6 +51,7 @@ export function createProjectOperationLease(ports: {
           { label: 'project-operation', beforeAttempt: check }, async lock => {
             if (!lock.held) throw new Error('Project operation busy');
             check();
+            signal?.throwIfAborted();
             return operation.run({ resource, check }, work);
           });
       } finally { resource.close(); }

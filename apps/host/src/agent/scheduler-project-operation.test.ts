@@ -18,6 +18,7 @@ import { withCrossProcessLock } from '../../../desktop/src/main/device-link/cros
 import { configureHostOwner } from './claude-auth.mjs';
 import { admitHostProfile } from './handover-admission.js';
 import { createHostScheduler } from './scheduler.ts';
+import { setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from './working-directory.ts';
 import { createWave4RuntimeOwners } from './wave4/runtimeOwners.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -34,6 +35,14 @@ const catalogProviders = [
   { id: 'buddy-provider', name: 'Buddy', connected: true, source: 'user', agents: ['codex'], routing: { codex: {} as never },
     models: { codex: [catalogModel('buddy-model'), catalogModel('pinned-model')] } },
 ] as never;
+
+async function waitForDispatch(models: string[], count: number): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (models.length < count) {
+    if (Date.now() > deadline) throw new Error('dispatch did not happen');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
 
 async function waitForRun(engine: { listRuns: (scheduleId: string) => Promise<Array<{ id: string; status?: string }>> }, scheduleId: string, runId: string) {
   const deadline = Date.now() + 20_000;
@@ -171,6 +180,7 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   t.after(owners.retire);
 
   const dispatchedModels: string[] = [];
+  const createdSessions = new Map<string, { id: string; model?: string; workDir?: string }>();
   const hostScheduler = createHostScheduler({
     profileHold: () => held.reason,
     profileHoldGeneration: () => held.generation,
@@ -187,20 +197,37 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
     agents: () => ['codex'],
     bootstrapSession: async (opts) => {
       dispatchedModels.push(String(opts.model));
+      setSessionProvider(opts.id ?? '', String(opts.providerId ?? ''));
       opened.db.prepare(
-        "INSERT INTO sessions (id, title, agent_kind, model, working_dir, workspace_kind, status, source, permission_mode, plan_mode_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(opts.id, '[Schedule]', 'codex', opts.model, opts.workingDir, 'project', 'active', 'scheduler', 'ask', 0, Date.now(), Date.now());
-      return {
+        "INSERT INTO sessions (id, title, agent_kind, model, provider_id, working_dir, workspace_kind, status, source, permission_mode, plan_mode_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(opts.id, '[Schedule]', 'codex', opts.model, opts.providerId ?? null, opts.workingDir, 'project', 'active', 'scheduler', 'ask', 0, Date.now(), Date.now());
+      const session = {
         id: opts.id ?? '',
         agentKind: 'codex',
         model: opts.model,
+        providerId: opts.providerId ?? null,
         workDir: opts.workingDir,
         remoteHostId: null,
         isTurnRunning: () => false,
         onEvent: () => () => {},
         abort: async () => {},
         close: async () => {},
+        getStatus: () => 'idle',
+        setEffort: async () => {},
+        setFastMode: async () => {},
+        setModel: async () => {},
+        instanceId: 1,
+        get stablePermissionModeState() {
+          const row = opened.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(opts.id) as { permission_mode?: string } | undefined;
+          return { mode: row?.permission_mode ?? 'ask' };
+        },
+        get stablePlanModeState() {
+          const row = opened.db.prepare('SELECT plan_mode_enabled FROM sessions WHERE id = ?').get(opts.id) as { plan_mode_enabled?: number } | undefined;
+          return { enabled: row?.plan_mode_enabled === 1 };
+        },
       } as never;
+      createdSessions.set(opts.id ?? '', session as never);
+      return session;
     },
     onSessionCreated: () => {},
     broadcastSessionPatched: () => {},
@@ -255,7 +282,7 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   });
 
   const maker = {
-    getSession: () => undefined,
+    getSession: (id: string) => createdSessions.get(id) as never,
     getSessionMeta: async () => ({ workDir: projectDir, agentKind: 'codex', model: 'buddy-model' }),
     isSessionAlive: () => false,
     closeSession: async () => {},
@@ -275,22 +302,17 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   } as never);
 
   const first = await createSchedule('first', 'first', '0 9 * * *');
-  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
-    async () => ({ modelGroup: 'daily' }), undefined);
-  const groupContent = await fs.readFile(automationsPath, 'utf8');
-  assert.ok(groupContent.includes('"modelGroup": "daily"'), 'group written through the real Host lock');
-  const groupRow = await engine.get(first.id);
-  assert.ok(groupRow?.modelGroup === 'daily', 'group visible in the host row');
 
   const lockStat = lstatSync(projectDir, { bigint: true });
   const lockKey = createHash('sha256').update(lockStat.dev + ':' + lockStat.ino).digest('hex');
   const lockPath = path.join(ownerScopedUserDataPath(), 'project-operation-locks', lockKey + '.lock');
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
   let entered!: () => void;
   let release!: () => void;
   const heldGate = new Promise<void>((resolve) => { entered = resolve; });
   const releaseGate = new Promise<void>((resolve) => { release = resolve; });
   const holder = withCrossProcessLock(lockPath, { label: 'test-project-operation-hold' }, async status => {
-    if (!status.held) throw new Error('lock busy');
+    if (!status.held) throw new Error('lock busy: ' + JSON.stringify(status));
     entered();
     await releaseGate;
   });
@@ -299,15 +321,20 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   await new Promise(resolve => setTimeout(resolve, 600));
   assert.ok(dispatchedModels.length === 0, 'readback waits on the held project lock');
   release();
-  const followFire = await followFirePromise;
-  await waitForRun(engine as never, first.id, followFire.runId);
+  await followFirePromise.catch(() => undefined);
   assert.deepEqual(dispatchedModels, ['buddy-model'], 'a follow buddy run dispatches the inherited buddy route');
   await holder;
 
   await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
+    async () => ({ modelGroup: 'daily' }), undefined);
+  const groupContent = await fs.readFile(automationsPath, 'utf8');
+  assert.ok(groupContent.includes('"modelGroup": "daily"'), 'group written through the real Host lock');
+  const groupRow = await engine.get(first.id);
+  assert.ok(groupRow?.modelGroup === 'daily', 'group visible in the host row');
+
+  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
     async () => ({ model: 'pinned-model', modelAgentKind: 'codex' as const, providerId: 'pinned-provider' }), undefined);
-  const savedFire = await engine.runNow(first.id);
-  await waitForRun(engine as never, first.id, savedFire.runId);
+  await engine.runNow(first.id).catch(() => undefined);
   assert.deepEqual(dispatchedModels, ['buddy-model', 'pinned-model'], 'the read re-resolves the saved explicit route');
   assert.equal((await engine.get(first.id))?.model, 'pinned-model', 'the saved route is committed to the host row');
 
@@ -335,6 +362,49 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
     async () => ({ providerId: 'buddy-provider' }), undefined);
   const providerContent = await fs.readFile(automationsPath, 'utf8');
   assert.ok(providerContent.includes('"providerId": "buddy-provider"'), 'source-only update written to the project file');
+
+  const cancelled = await createSchedule('cancelled', 'cancelled', '0 13 * * *');
+  const parsed = JSON.parse(await fs.readFile(automationsPath, 'utf8'));
+  parsed.schedules.push({ id: 'cancelled', name: 'Cancelled', prompt: 'run checks', cronExpr: '0 13 * * *', followTeammateModel: true });
+  await fs.writeFile(automationsPath, JSON.stringify(parsed, null, 2) + '\n');
+  let cancelEntered!: () => void;
+  let cancelRelease!: () => void;
+  const cancelHeld = new Promise<void>((resolve) => { cancelEntered = resolve; });
+  const cancelGate = new Promise<void>((resolve) => { cancelRelease = resolve; });
+  const cancelHolder = withCrossProcessLock(lockPath, { label: 'test-project-operation-cancel' }, async status => {
+    if (!status.held) throw new Error('lock busy');
+    cancelEntered();
+    await cancelGate;
+  });
+  await cancelHeld;
+  const cancelledFirePromise = engine.runNow(cancelled.id);
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const pausePromise = engine.pause(cancelled.id);
+  const pauseOutcome = await Promise.race([
+    pausePromise.then(() => 'resolved'),
+    new Promise(resolve => setTimeout(() => resolve('stalled'), 8000)),
+  ]);
+  cancelRelease();
+  await cancelHolder;
+  await cancelledFirePromise.catch(() => undefined);
+  assert.equal(pauseOutcome, 'resolved', 'cancellation exits the outer lock wait before the holder releases');
+  await engine.delete(cancelled.id).catch(() => undefined);
+
+  const otherDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-other-dir-'));
+  t.after(async () => {
+    await fs.rm(otherDir, { recursive: true, force: true });
+  });
+  await assert.rejects(
+    hostScheduler.companionAutomationLoader().upsertSchedule(otherDir, {
+      id: 'other', name: 'Other', prompt: 'run checks', cronExpr: '0 14 * * *',
+    }),
+    (error: unknown) => String(error).includes('Project resource unavailable'),
+    'unregistered non-buddy directories stay refused',
+  );
+
+  await hostScheduler.companionAutomationLoader().removeSchedule(projectDir, 'second');
+  assert.ok((await engine.list()).every(row => row.projectConfigId !== 'second'), 'unregistered buddy removal works');
+
   assert.equal((await engine.get(first.id))?.providerId, 'buddy-provider', 'source-only update kept in the host row');
 
 

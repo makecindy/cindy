@@ -119,7 +119,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   };
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   readyWaitMs?: number;
-  projectMutation?: <T>(directory: string, mutation: () => Promise<T>) => Promise<T>;
+  projectMutation?: <T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
   listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];

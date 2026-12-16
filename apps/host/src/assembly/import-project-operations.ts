@@ -109,7 +109,7 @@ export function createImportProjectOperations(ports: {
       return result;
     }));
   }
-  function runProjectMutationScoped<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+  function runProjectMutationScoped<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const active = current();
     return resources.run(directory, () => runWithScheduleWriteGuard({
       assertOwner: active.assertReply, assertHold: assertWrite,
@@ -124,11 +124,11 @@ export function createImportProjectOperations(ports: {
         active.committedReadFailure = { error };
         throw error;
       }
-    }, mutation)));
+    }, mutation)), signal);
   }
   return {
-    runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
-      return execute(() => runProjectMutationScoped(directory, mutation));
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      return execute(() => runProjectMutationScoped(directory, mutation, signal));
     },
     confirmLegacy(sender: unknown) {
       return execute(async () => {

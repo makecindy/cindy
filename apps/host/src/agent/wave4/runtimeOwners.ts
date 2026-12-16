@@ -1308,8 +1308,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     };
   }
   return { bind: originalDocument, schedule,
-    runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
-      return projects().runProjectMutation(directory, mutation);
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      return projects().runProjectMutation(directory, mutation, signal);
     },
     async close() {
     maintenance?.retire();
@@ -1576,10 +1576,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       };
     }
     return { capture, registerOwnerPorts,
-      runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+      runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
         verify();
         if (!third) retired();
-        return third.runProjectMutation(directory, mutation);
+        return third.runProjectMutation(directory, mutation, signal);
       },
       async close() {
       life.abort();
@@ -1650,9 +1650,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       active ??= attach(null, ++next, lease, { ...owner });
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
-    runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
       if (!active) retired();
-      return active.runProjectMutation(directory, mutation);
+      return active.runProjectMutation(directory, mutation, signal);
     },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();

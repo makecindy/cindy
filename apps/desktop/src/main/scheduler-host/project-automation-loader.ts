@@ -112,7 +112,7 @@ export class ProjectAutomationLoader {
     private readonly deps: {
       scheduler: Scheduler;
       storage: Pick<DrizzleScheduleStorage, 'list'>;
-      runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>): Promise<T>;
+      runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T>;
       getDb: () => SchedulerDrizzleDb;
       logger: Logger;
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
@@ -522,7 +522,7 @@ export class ProjectAutomationLoader {
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
     const run = () => this.enqueueProjectMutation(workingDir, mutation, signal);
-    return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run) : run();
+    return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run, signal) : run();
   }
 
   private async enqueueProjectMutation<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
