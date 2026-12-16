@@ -1926,3 +1926,24 @@ describe('reconcileResolvedSelectionRoute', () => {
     });
     expect(next.priorTaskAccounts).toEqual({ 'openai-acct-a': 'acct-b', 'other-acct-x': 'x' });
   });
+
+  it('preserves prior local account restoration slots for a remote aligned target', () => {
+    const slot = (providerId: string) => providerId.replace(/-acct-.*$/, '');
+    const next = retargetScheduledModelBaseline({
+      scopeId: 'scope-1',
+      agentKind: 'codex',
+      providerId: 'openai-acct-a',
+      model: 'gpt',
+      accountId: 'acct-a',
+      agentDeviceId: null,
+      effort: 'low',
+      fastMode: false,
+      priorTaskAccounts: { 'openai-acct-a': 'acct-a', 'other-acct-x': 'x' },
+    }, {
+      agentKind: 'codex', providerId: 'openai-acct-b', model: 'gpt', agentDeviceId: 'peer-mac',
+    }, slot);
+    expect(next).toMatchObject({
+      providerId: 'openai-acct-b', model: 'gpt', accountId: null, agentDeviceId: 'peer-mac', effort: 'low', fastMode: false,
+    });
+    expect(next.priorTaskAccounts).toEqual({ 'openai-acct-a': 'acct-a', 'other-acct-x': 'x' });
+  });

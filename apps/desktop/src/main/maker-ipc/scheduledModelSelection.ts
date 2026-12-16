@@ -178,7 +178,7 @@ export function retargetScheduledModelBaseline(
 ): ScheduledModelBaseline {
   let priorTaskAccounts = baseline.priorTaskAccounts ? { ...baseline.priorTaskAccounts } : undefined;
   const providerSlot = slotOf(target.providerId);
-  if (priorTaskAccounts && providerSlot) {
+  if (priorTaskAccounts && providerSlot && !target.agentDeviceId) {
     for (const key of Object.keys(priorTaskAccounts)) {
       if (slotOf(key) !== providerSlot) continue;
       if (target.accountId) priorTaskAccounts[key] = target.accountId;
