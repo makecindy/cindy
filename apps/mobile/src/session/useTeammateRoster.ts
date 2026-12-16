@@ -63,8 +63,9 @@ export function useTeammateRoster(enabled = true) {
     const current = () => !run.isStale() && !signal.aborted && active.current && AppState.currentState === 'active'
       && ownerRef.current === binding && generation.current === expected;
     setDiscovery((old) => ({ ...old, loading: true }));
-    const { value: snapshot } = await startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} }).initial;
+    const { value: snapshot, timedOut } = await startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} }).initial;
     if (!current()) return;
+    const unknownHome = lastCollections.current.binding !== binding && (timedOut || snapshot.unavailable);
     let collections: RemoteHomeCollection[] = lastCollections.current.binding === binding ? lastCollections.current.home : snapshot.home;
     if (lastCollections.current.binding !== binding) {
       const cachedItems = snapshot.items[TEAMMATE_COLLECTION_ID]?.length ? snapshot.items[TEAMMATE_COLLECTION_ID]
@@ -81,7 +82,7 @@ export function useTeammateRoster(enabled = true) {
     }) => {
       if (!current()) return;
       const targets = home.find(collection => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot')?.targets ?? NO_TARGETS;
-      lastCollections.current = { binding, home };
+      if (!unknownHome || home.length > 0) lastCollections.current = { binding, home };
       if (capabilities) {
         lastCreateTargets.current = { binding, targets: capabilities.createTargets };
         lastGroupTargets.current = { binding, targets: capabilities.groupTargets };
@@ -183,7 +184,7 @@ export function useTeammateRoster(enabled = true) {
       error = formatRemoteError(cause); failures.push(cause);
     }
     if (!current()) return;
-    lastCollections.current = { binding, home: collections };
+    if (!unknownHome || !error || collections.length > 0) lastCollections.current = { binding, home: collections };
     if (!failures.length) { validatedDiscovery.current = discoveryKey; validatedAt.current = Date.now(); recovery.current?.succeeded(); }
     else failures.forEach(cause => recovery.current?.failed(cause));
     const targets = collections.find((collection) => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot')?.targets ?? NO_TARGETS;
@@ -223,7 +224,9 @@ export function useTeammateRoster(enabled = true) {
     return () => { stop(); foreground.remove(); };
   }, [connectionEpoch, discover, discoveryKey, discoveryPresenceVersion, enabled, requestDiscover, status]));
   const ready = discovery.binding === binding && discovery.ready;
-  const list = useRemoteResourceList(TEAMMATE_COLLECTION_ID, ready ? discovery.targets : NO_TARGETS, enabled && ready);
+  const listReady = ready && (discovery.targets.length > 0
+    || (status === 'online' && !discovery.loading && !discovery.error));
+  const list = useRemoteResourceList(TEAMMATE_COLLECTION_ID, ready ? discovery.targets : NO_TARGETS, enabled && listReady);
   const refresh = useCallback(async () => { await requestDiscover({ reason: 'visible' }); await list.refresh(); }, [requestDiscover, list.refresh]);
   const items = list.items.filter(row => row.item.ref.kind === 'bot' && !revoked.has(row.host.deviceId)
     && (!ready || discovery.targets.some(host => host.deviceId === row.host.deviceId)));
@@ -234,7 +237,8 @@ export function useTeammateRoster(enabled = true) {
     createTargets: ready && status === 'online' ? discovery.createTargets.filter((host) => !revoked.has(host.deviceId) && list.isOnline(host)) : NO_TARGETS,
     authoritative: ready && !discovery.loading && !list.loading && !list.syncing && status === 'online' && !discovery.error
       && (!discovery.targets.length || (!list.error && discovery.targets.every(list.isOnline))),
-    loading: !ready || !discovery.settled || list.loading,
+    loading: !ready || !discovery.settled || (listReady && list.loading),
+    syncing: listReady ? list.syncing : !ready || !discovery.settled,
     refreshing: list.refreshing,
     error: ready ? discovery.error ?? (discovery.targets.length ? list.error : null) : null, refresh };
 }

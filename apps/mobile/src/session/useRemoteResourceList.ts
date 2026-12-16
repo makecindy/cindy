@@ -85,12 +85,30 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   if (freshHosts.current.binding !== binding) freshHosts.current = { binding, ids: new Set() };
   const localItems = () => hasRemoteCollectionCache(owner, collectionId)
     ? readRemoteCollectionCache(owner, collectionId) : peekRemoteResourceSnapshot(user?.id ?? '')?.items[collectionId] ?? [];
-  const [hydrated, setHydrated] = useState('');
+  const [hydration, setHydration] = useState<{ binding: string; phase: 'pending' | 'recheck' | 'ready' }>();
+  const hydrated = hydration?.binding ?? '';
   const [state, setState] = useState<{
     binding: string; items: HostedRemoteCollectionItem[]; replies: Record<string, number>;
     settled: boolean; loading: boolean; refreshing: boolean; error: string | null;
     deviceErrors: Record<string, string> | null;
   }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} }));
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  const restore = useCallback((
+    snapshot: Awaited<ReturnType<typeof readRemoteResourceSnapshot>>,
+    currentTargets?: readonly RemoteResourceHostTarget[],
+  ) => {
+    if (bindingRef.current !== binding || snapshot.unavailable) return;
+    setState(current => {
+      const present = new Set(current.items.map(row => row.host.deviceId));
+      const missing = (snapshot.items[collectionId] ?? []).filter(row => !revokedDevicesStore.has(row.host.deviceId) && !present.has(row.host.deviceId)
+        && !freshHosts.current.ids.has(row.host.deviceId));
+      if (!missing.length) return current;
+      const items = [...current.items, ...missing];
+      return { ...current, items: currentTargets ? mergeRemoteCollectionHostShards(items, [], new Set(), currentTargets) : items };
+    });
+    setHydration({ binding, phase: 'ready' });
+  }, [binding, collectionId]);
   const deviceErrorsRef = useRef<Record<string, string> | null>({});
   const generation = useRef(0);
   const active = useRef(false);
@@ -142,23 +160,19 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const cached = localItems();
     setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} });
     const cacheRead = startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} });
-    const restore = (snapshot: Awaited<ReturnType<typeof readRemoteResourceSnapshot>>) => {
+    void cacheRead.initial.then(async ({ timedOut }) => {
+      if (cancelled) return;
+      if (timedOut) setHydration({ binding, phase: 'pending' });
+      const result = await cacheRead.completion;
       if (cancelled || bindingRef.current !== binding) return;
-      setState(current => {
-        const present = new Set(current.items.map(row => row.host.deviceId));
-        const missing = (snapshot.items[collectionId] ?? []).filter(row => !revokedDevicesStore.has(row.host.deviceId) && !present.has(row.host.deviceId)
-          && !freshHosts.current.ids.has(row.host.deviceId));
-        return missing.length ? { ...current, items: [...current.items, ...missing] } : current;
-      });
-    };
-    void cacheRead.initial.then(({ value: snapshot, timedOut }) => {
-      if (cancelled || bindingRef.current !== binding) return;
-      restore(snapshot);
-      setHydrated(binding);
-      if (timedOut) void cacheRead.completion.then(result => { if (result.ok) restore(result.value); });
+      if (!result.ok || result.value.unavailable || (timedOut && !targetsRef.current.length)) {
+        setHydration({ binding, phase: 'recheck' });
+      } else {
+        restore(result.value, timedOut ? targetsRef.current : undefined);
+      }
     });
     return () => { cancelled = true; generation.current += 1; };
-  }, [binding, collectionId, owner, user?.id]);
+  }, [binding, collectionId, owner, restore, user?.id]);
 
   useEffect(() => {
     if (!enabled || hydrated !== binding || (state.settled && !state.loading) || (status !== 'stopped' && status !== 'connecting')) return;
@@ -321,10 +335,18 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
 
   useEffect(() => {
-    if (state.binding !== binding || (!state.settled && Object.keys(state.replies).length === 0) || hydrated !== binding) return;
+    if (!enabled || state.binding !== binding || (!state.settled && Object.keys(state.replies).length === 0) || hydrated !== binding) return;
+    if (hydration?.phase === 'pending') return;
+    if (hydration?.phase === 'recheck') {
+      let cancelled = false;
+      void readRemoteResourceSnapshot(user?.id ?? '').then(snapshot => {
+        if (!cancelled) restore(snapshot, targetsRef.current);
+      });
+      return () => { cancelled = true; };
+    }
     writeRemoteCollectionCache(owner, collectionId, state.items);
     void cacheRemoteResourceItems(user?.id ?? '', collectionId, state.items);
-  }, [binding, collectionId, hydrated, owner, state.items, state.replies, state.settled, state.binding, user?.id]);
+  }, [binding, collectionId, enabled, hydrated, hydration?.phase, owner, restore, state.items, state.replies, state.settled, state.binding, user?.id]);
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     const start = () => {
