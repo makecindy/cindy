@@ -236,13 +236,13 @@ function harness(options: {
 describe('remote project draft catalog ownership', () => {
   function sshProject({
     currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
-    piRoute = 'enabled', restoring, restored = false,
+    piRoute = 'enabled', restoring, restored = false, retryAvailableAgents, retrySshLocalAgents,
   }: {
     currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
     preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
     piRoute?: 'enabled' | 'disabled' | 'missing';
     restoring?: { host: string; path: string };
-    restored?: boolean;
+    restored?: boolean; retryAvailableAgents?: () => void; retrySshLocalAgents?: () => void;
   }) {
     const localProviders = [
       sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
@@ -285,6 +285,7 @@ describe('remote project draft catalog ownership', () => {
       draftInitialEffort: restored ? effort : 'low', effectiveFastMode: false, getProviderModelEffort: () => preset,
       getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
       isDeviceLinkDraft: fromDevice, usesDeviceCatalog: fromDevice,
+      retryAvailableAgents, retrySshLocalAgents,
       sshLocalVendors: new Set(['cc']), sshLocalAgentsLoaded: loaded, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
       chatInitialPermissionMode: 'acceptEdits', effectivePlanMode: false, effectiveCollab: { enabled: false },
       createSession, rememberCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: vi.fn(),
@@ -343,6 +344,26 @@ describe('remote project draft catalog ownership', () => {
     expect(ready.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       agentKind: 'pi', model: 'remote-model',
     }));
+  });
+
+  it.each([false, true])('retries only the failed local SSH roster when using a device catalog is %s', async (fromDevice) => {
+    const retryAvailableAgents = vi.fn();
+    const retrySshLocalAgents = vi.fn();
+    const h = sshProject({ loaded: false, fromDevice, retryAvailableAgents, retrySshLocalAgents });
+    await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-error' });
+    expect(retryAvailableAgents).toHaveBeenCalledTimes(fromDevice ? 0 : 1);
+    expect(retrySshLocalAgents).toHaveBeenCalledTimes(fromDevice ? 1 : 0);
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.setSessionRuntime).not.toHaveBeenCalled();
+    expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending SSH-local lookup separate from a failed device lookup', async () => {
+    const retryAvailableAgents = vi.fn();
+    const h = sshProject({ loaded: false, fromDevice: true, retryAvailableAgents });
+    await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-loading' });
+    expect(retryAvailableAgents).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
   });
 
   it('retains provider failure while checking an unresolved SSH engine roster', async () => {

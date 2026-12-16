@@ -1179,12 +1179,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveAgentDeviceId ?? effectiveDeviceLinkDeviceId, controlledModelRoute.catalogHostDeviceId,
   );
   const usesDeviceCatalog = catalogDeviceId != null;
-  const { availableVendors, loaded: availableAgentsLoaded, loading: availableAgentsLoading } = useAvailableAgents(
-    catalogDeviceId,
-  );
-  const { availableVendors: sshLocalVendors, loaded: sshLocalAgentsLoaded } = useAvailableAgents(
-    null, usesDeviceCatalog && addRemoteProjectOpen,
-  );
+  const {
+    availableVendors, loaded: availableAgentsLoaded, loading: availableAgentsLoading, retry: retryAvailableAgents,
+  } = useAvailableAgents(catalogDeviceId);
+  const {
+    availableVendors: sshLocalVendors, loaded: sshLocalAgentsLoaded, retry: retrySshLocalAgents,
+  } = useAvailableAgents(null, usesDeviceCatalog && addRemoteProjectOpen);
   const hiddenSwitcherVendors = useMemo<MakerVendor[]>(() => {
     if (!availableAgentsLoaded) return [];
     return (['cc', 'codex', 'pi'] as const).filter((vendor) => !availableVendors.has(vendor));
@@ -4189,7 +4189,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         : workdirModelSelectabilityContext;
       const status = remembered && evaluateWorkdirModelChoiceSelectability(remembered, sshContext);
       if (status === 'loading') {
-        throw new SshModelSelectionError(localProvidersLoadFailed ? 'catalog-error' : 'catalog-loading');
+        const retry = usesDeviceCatalog ? retrySshLocalAgents : retryAvailableAgents;
+        retry?.();
+        throw new SshModelSelectionError(localProvidersLoadFailed || retry ? 'catalog-error' : 'catalog-loading');
       }
       const selectableWorkdirChoice = status === 'selectable' ? remembered : null;
       const sshPreference = workdirBuiltinSshModelPreference(selectableWorkdirChoice, {
@@ -4320,6 +4322,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       usesDeviceCatalog,
       sshLocalVendors,
       sshLocalAgentsLoaded,
+      retryAvailableAgents,
+      retrySshLocalAgents,
       workdirModelSelectabilityContext,
       effectiveRemoteHostId,
       effectiveWorkingDir,
