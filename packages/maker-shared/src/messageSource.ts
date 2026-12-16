@@ -183,6 +183,32 @@ export function readMessageSourcePluginReply(origin: unknown): MessageSourcePlug
 
 export const PLUGIN_REPLY_NO_REPLY = 'NO_REPLY';
 
+export type MessageSourceDispatchReceiptStatus = 'done' | 'failed' | 'blocked';
+
+export interface MessageSourceDispatchReceipt {
+  status?: MessageSourceDispatchReceiptStatus;
+}
+
+export function readMessageSourceDispatchReceipt(origin: unknown): MessageSourceDispatchReceipt | undefined {
+  const raw = asRecord(asRecord(origin)?.dispatchReceipt);
+  if (!raw) return undefined;
+  const status = raw.status;
+  return status === 'done' || status === 'failed' || status === 'blocked' ? { status } : {};
+}
+
+const DISPATCH_RECEIPT_STATUS_LABELS: Record<MessageSourceDispatchReceiptStatus, string> = {
+  done: '完成',
+  failed: '失败',
+  blocked: '阻塞，需要本任务决定',
+};
+
+function describeDispatchReceipt(receipt: MessageSourceDispatchReceipt | undefined): string {
+  if (!receipt) return '';
+  return receipt.status
+    ? `这是对方对本任务所派工作的回执，状态：${DISPATCH_RECEIPT_STATUS_LABELS[receipt.status]}。`
+    : '这是对方对本任务所派工作的回执。';
+}
+
 export type MessageSourceSender =
   | {
       kind: 'session';
@@ -195,6 +221,7 @@ export type MessageSourceSender =
       groupRequest?: MessageSourceGroupRequest;
       pluginReply?: MessageSourcePluginReply;
       replyUnavailable?: true;
+      dispatchReceipt?: MessageSourceDispatchReceipt;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
   | { kind: 'shared-member'; memberId: string; name?: string };
@@ -407,6 +434,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
     const groupThread = readMessageSourceGroupThread(origin);
     const groupRequest = readMessageSourceGroupRequest(origin);
     const pluginReply = readMessageSourcePluginReply(origin);
+    const dispatchReceipt = readMessageSourceDispatchReceipt(origin);
     return {
       kind: 'session',
       ...(group ? { group } : {}),
@@ -417,6 +445,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
       ...(title ? { title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
       ...(origin.replyUnavailable === true ? { replyUnavailable: true as const } : {}),
+      ...(dispatchReceipt ? { dispatchReceipt } : {}),
     };
   }
   const author = asRecord(record.sharedTaskAuthor);
@@ -536,7 +565,9 @@ export function buildMessageSourceNote(
   if (sender.kind === 'session' && sender.groupRequest) {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，发言人就是本机用户；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。`;
   }
-  const followUp = sender.kind === 'session' && sender.pluginReply ? describePluginReply(sender.pluginReply) : '';
+  const followUp = sender.kind === 'session'
+    ? describeDispatchReceipt(sender.dispatchReceipt) + (sender.pluginReply ? describePluginReply(sender.pluginReply) : '')
+    : '';
   if (sender.kind === 'session' && opts.speaksForUser) return `[消息来源] 本条${describeMessageSourceSender(sender)}。${followUp}`;
   if (sender.kind === 'shared-member') {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，不是任务所有者本人。${followUp}`;
