@@ -150,6 +150,7 @@ export async function clearLegacyApiKeyPoolBinding(
 }
 
 export function poolDispatchOrder<T extends { id: string }>(providerId: string, members: T[]): T[] {
+  if (members.length < 2) return members;
   const order = read().order[providerId];
   if (!order?.length) return members;
   const position = new Map(order.map((id, index) => [id, index]));

@@ -554,6 +554,52 @@ beforeEach(() => {
   h.hardenCredentialDir.mockReset().mockResolvedValue(undefined);
 });
 
+it.each(['paused', 'active', 'mixed', 'anthropic'])('keeps the saved pool order on refresh and dispatch (%s)', async scenario => {
+  const providerId = scenario === 'anthropic' ? 'anthropic' : 'openai';
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-pool-order-'));
+  h.apiKeyMembersDir = dir;
+  const membership = await vi.importActual<typeof import('../apiKeyMembers.js')>('../apiKeyMembers.js');
+  const order = vi.spyOn(await import('../apiKeyMembers.js'), 'poolDispatchOrder').mockImplementation(membership.poolDispatchOrder);
+  try {
+    const paused = scenario === 'paused';
+    h.pools[providerId] = { strategy: 'order', accounts: [account('default'), { ...account('second'), paused }] };
+    if (providerId === 'anthropic') {
+      h.usage.mockImplementation(async (_kind: string, dir: string) => ({ claudeUsage: {
+        updatedAt: Date.now(), fiveHour: { utilization: dir.endsWith('second') ? 12 : 24,
+          resetsAt: Date.now() / 1000 + 3600 }, sevenDay: null, scoped: [],
+      } }));
+    }
+    if (scenario === 'mixed') {
+      await membership.saveApiKeyPoolMembers('openai', [{ connectionId: 'fixture-key' }], () => {});
+      h.apiMembers = membership.apiKeyPoolMembers('openai');
+      setCustomProviderKeyReader(id => id === 'fixture-key' ? 'synthetic-key' : null);
+    }
+    const accountIds = [...h.apiMembers.map(member => member.id), 'second', 'default'];
+    const result = await runSubscriptionAccountCommand({ action: 'reorder', providerId, accountIds });
+    expect(result.accounts.map(a => a.id)).toEqual(accountIds);
+    const refreshed = await refreshSubscriptionPool(providerId);
+    expect(refreshed.accounts.map(a => a.id)).toEqual(accountIds);
+    expect(refreshed.accounts[0].paused).toBe(paused);
+    expect(listSubscriptionPoolSources(providerId)?.map(a => a.id)).toEqual(accountIds);
+    if (providerId === 'anthropic') {
+      expect((await readSubscriptionPoolUsage(providerId))?.claudeUsage?.fiveHour?.utilization).toBe(12);
+    }
+    const model = providerId === 'openai' ? 'gpt-6' : 'claude-model';
+    const expectedNative = paused ? 'default' : 'second';
+    const native = await acquireSubscriptionAccount(providerId, model, []);
+    native?.release();
+    expect(native?.accountId).toBe(expectedNative);
+    const combined = await acquireSubscriptionAccount(providerId, model, [], false, { includeApiKeys: true });
+    combined?.release();
+    expect(combined?.accountId).toBe(scenario === 'mixed' ? accountIds[0] : expectedNative);
+  } finally {
+    setCustomProviderKeyReader(() => null);
+    order.mockRestore();
+    h.apiKeyMembersDir = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('reserves one API key slot across local, paired and shared starts with live admission', async () => {
   const model = 'gpt-6';
   const connection = 'fixture-openai-key';
