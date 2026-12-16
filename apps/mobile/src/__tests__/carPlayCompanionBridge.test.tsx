@@ -13,6 +13,11 @@ const h = vi.hoisted(() => ({
   current: true,
   micGranted: true,
   audioSupported: true,
+  recent: [] as Array<Record<string, unknown>>,
+  pending: [] as unknown[],
+  freshPending: [] as unknown[] | null,
+  messages: [] as unknown[],
+  sessionListeners: new Set<() => void>(),
   initialWindowMetrics: null as { frame: { x: number; y: number; width: number; height: number }; insets: { top: number; right: number; bottom: number; left: number } } | null,
   wrapperProvider: null as null | (() => any),
   setWrapperComponentProvider: vi.fn((provider: () => any) => {
@@ -123,10 +128,26 @@ const native = vi.hoisted(() => ({
   ),
   update: vi.fn(async () => {}),
   setMuted: vi.fn(async (_scope: string, _muted: boolean) => {}),
+  setRecent: vi.fn(async (_scope: string, _rows: Array<{ id: string; title: string; status: string }>) => {}),
+  stopReading: vi.fn(async (_scope: string) => {}),
+  speak: vi.fn(async (_scope: string, _id: string, _text: string) => true),
   setTranscript: vi.fn(async (_scope: string, _payload: { liveDraft: string; items: Array<Record<string, unknown>> }) => {}),
   addListener: (event: string, callback: (value: any) => void) => {
     h.events.set(event, callback);
     return { remove: () => h.events.delete(event) };
+  },
+}));
+
+vi.mock('@/session/remoteSessionStore', () => ({
+  remoteSessionStore: {
+    getHomeSessions: () => h.recent,
+    getVisibleSessions: () => h.recent,
+    getPendingInteractions: () => h.pending,
+    isSessionRunning: () => false,
+    subscribe: (listener: () => void) => {
+      h.sessionListeners.add(listener);
+      return () => h.sessionListeners.delete(listener);
+    },
   },
 }));
 
@@ -344,6 +365,10 @@ beforeEach(() => {
   h.current = true;
   h.micGranted = true;
   h.audioSupported = true;
+  h.recent = [];
+  h.pending = [];
+  h.freshPending = [];
+  h.messages = [];
   h.initialWindowMetrics = null;
   h.wrapperProvider = null;
   native.enabled = true;
@@ -383,6 +408,8 @@ beforeEach(() => {
   });
   h.invoke.mockImplementation(async (deviceId, channel, args, options) => {
     options?.preSend?.();
+    if (channel === 'maker:get-pending-interactions') return h.freshPending;
+    if (channel === 'local-db:messages:list') return h.messages;
     if (channel === 'local-db:bots:get') {
       return {
         id: args?.[0],
@@ -441,9 +468,12 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(native.getConnection).toHaveBeenCalledTimes(1);
   });
 
-  it('auto-connects directly to the previously saved buddy on CarPlay launch', async () => {
+  it('waits for a tap before opening the microphone on the saved buddy', async () => {
     h.saved = 'another';
     await mountBoth();
+    expect(lastStartedCallId()).toBe('');
+    expect(native.microphoneGranted).not.toHaveBeenCalled();
+    await emitCommand('start');
     await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
 
     const voiceStarts = h.invoke.mock.calls.filter(
@@ -491,40 +521,19 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'ready');
   });
 
-  it('keeps CarPlay calls alive across Maps/Home scene switches without redialing after manual hangup', async () => {
+  it('stops a car-owned microphone when its voice screen disappears and does not redial', async () => {
     await mountBoth();
-    await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
-    const startsAfterLaunch = h.invoke.mock.calls.filter(
-      ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start',
-    ).length;
-    expect(startsAfterLaunch).toBe(1);
-
-    await emitConnection(true, false);
+    await emitCommand('start');
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
-    expect(h.audioHandle.stop).not.toHaveBeenCalled();
-
-    await act(async () => {
-      h.audioCallbacks?.onPlaybackLevel({ itemId: 'item-maps', level: 0.4, playedMs: 100 });
-    });
-    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'speaking');
-
-    await emitConnection(true, true);
-    expect(
-      h.invoke.mock.calls.filter(
-        ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start',
-      ),
-    ).toHaveLength(1);
-
-    await emitCommand('cancel');
-    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
     await emitConnection(true, false);
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    await emitCommand('start');
     await emitConnection(true, true);
     expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
-    expect(
-      h.invoke.mock.calls.filter(
-        ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start',
-      ),
-    ).toHaveLength(1);
+    expect(h.invoke.mock.calls.filter(
+      ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start',
+    )).toHaveLength(1);
   });
 
   it('releases a pending roster lookup immediately on disconnect', async () => {
@@ -544,6 +553,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     h.actors = [{ ...h.actors[0], externalId: 'renamed-cindy' }];
     api.client.cindyCompanionIds = async () => [];
     h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:get-pending-interactions') return Promise.resolve(h.freshPending);
       if (channel === 'local-db:bots:get') {
         return { status: 'active', templateId: 'cindy', canonicalSessionId: 'sess-cindy' };
       }
@@ -714,11 +724,12 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(h.audioHandle.stop).toHaveBeenCalledTimes(3);
   });
 
-  it('switches companions mid-call, waits for prior end, and automatically dials the new companion', async () => {
+  it('only switches companions after hangup and waits for the previous end before the next tap can dial', async () => {
     let releaseFirstEnd!: () => void;
     let firstEndInvoked = false;
     h.invoke.mockImplementation((deviceId, channel, args, options) => {
       options?.preSend?.();
+      if (channel === 'maker:get-pending-interactions') return Promise.resolve(h.freshPending);
       if (channel === 'local-db:bots:get') {
         const botId = String(args?.[0] ?? '');
         return Promise.resolve({
@@ -749,12 +760,18 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     });
 
     await mountBoth();
+    await emitCommand('start');
     await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
 
     await emitCommand('select:cindy');
     expect(firstEndInvoked).toBe(false);
 
     await emitCommand('select:another');
+    expect(firstEndInvoked).toBe(false);
+    expect(h.saved).not.toBe('another');
+    await emitCommand('cancel');
+    await emitCommand('select:another');
+    await emitCommand('start');
     expect(h.saved).toBe('another');
     expect(firstEndInvoked).toBe(true);
     const startsBeforeEndSettled = h.invoke.mock.calls.filter(
@@ -783,6 +800,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     let resolveStart!: (value: unknown) => void;
     h.invoke.mockImplementation((deviceId, channel, args, options) => {
       options?.preSend?.();
+      if (channel === 'maker:get-pending-interactions') return Promise.resolve(h.freshPending);
       if (channel === 'local-db:bots:get') {
         return Promise.resolve({ id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' });
       }
@@ -795,6 +813,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     });
 
     await mountBoth();
+    await emitCommand('start');
     const callId = lastStartedCallId();
     await emitConnection(false, false);
     await act(async () => {
@@ -818,6 +837,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
 
   it('tears down on account switch and discards late downlink audio', async () => {
     const view = await mountBoth();
+    await emitCommand('start');
     await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
     const callId = lastStartedCallId();
 
@@ -855,6 +875,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     ['DEVICE_OFFLINE', 'offline'],
   ] as const)('maps host start rejection %s to CarPlay reason %s without opening microphone', async (errorCode, expectedReason) => {
     h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:get-pending-interactions') return Promise.resolve(h.freshPending);
       if (channel === 'local-db:bots:get') {
         return { id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' };
       }
@@ -865,6 +886,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     });
 
     await mountBoth();
+    await emitCommand('start');
     await act(async () => {
       await Promise.resolve();
     });
@@ -879,10 +901,11 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(mobileVoiceCallStore.getState().target).toBeNull();
   });
 
-  it('prompts for microphone access immediately on a locked phone without opening a call', async () => {
+  it('shows the parked microphone hint on an explicit tap without opening a call', async () => {
     h.appState = 'background';
     h.micGranted = false;
     await mountBoth();
+    await emitCommand('start');
 
     expect(h.invoke).not.toHaveBeenCalled();
     expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
@@ -1156,9 +1179,9 @@ describe('CarPlay mute toggle and state update throttling', () => {
     });
   });
 
-  it('streams live call transcript newest-first during calls and clears transcript when idle', async () => {
+  it('keeps live drafts, handoffs and assistant responses off the car display', async () => {
     await mountBoth();
-    expect(native.setTranscript).toHaveBeenLastCalledWith(h.scope, { liveDraft: '', items: [] });
+    expect(native.setTranscript).not.toHaveBeenCalled();
 
     await emitCommand('start');
     await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
@@ -1188,22 +1211,146 @@ describe('CarPlay mute toggle and state update throttling', () => {
       await Promise.resolve();
     });
 
-    const latestPayload = native.setTranscript.mock.calls.at(-1)?.[1] as {
-      liveDraft: string;
-      items: Array<Record<string, string>>;
-    };
-    expect(latestPayload.liveDraft).toBe('正在查看构建进度');
-    expect(latestPayload.items.map((item) => item.id)).toEqual(['a1', 'u1']);
-    expect(latestPayload.items[0]).toMatchObject({ kind: 'assistant', text: '所有测试都通过了' });
-    expect(latestPayload.items[1]).toMatchObject({
-      kind: 'user',
-      text: '帮我查一下 PR 14088',
-      handoffState: 'completed',
-    });
-
+    expect(native.setTranscript).not.toHaveBeenCalled();
+    expect(JSON.stringify(native.configure.mock.calls)).not.toContain('所有测试都通过了');
     await emitCommand('cancel');
-    await vi.waitFor(() =>
-      expect(native.setTranscript).toHaveBeenLastCalledWith(h.scope, { liveDraft: '', items: [] }),
-    );
+    expect(native.setTranscript).not.toHaveBeenCalled();
+  });
+});
+
+describe('CarPlay recents', () => {
+  beforeEach(() => {
+    h.recent = [{
+      id: 'trip', canonicalDeviceId: 'pc', title: '周末行程', workspaceKind: 'dialogue', updatedAt: '2026-10-10',
+    }];
+    h.messages = [{ id: 'last', role: 'assistant', content: '## 行程\n第一站是西湖。\n请查看附件。' }];
+  });
+
+  it('shows only compact metadata and continues on the exact computer and original session', async () => {
+    await mountBoth();
+    expect(native.setRecent).toHaveBeenLastCalledWith(h.scope, [
+      { id: '1', title: '周末行程', status: 'conversation' },
+    ]);
+    await emitCommand('resume:1');
+    expect(mobileVoiceCallStore.getState().target).toMatchObject({
+      kind: 'session', sessionId: 'trip', deviceId: 'pc', origin: 'carplay',
+    });
+    expect(h.invoke.mock.calls.some(([, channel]) => channel === 'local-db:bots:get')).toBe(false);
+    expect(h.startVoiceCallAudio).toHaveBeenCalledOnce();
+    await act(async () => {
+      h.pending = [{ request: { kind: 'permission' } }];
+      h.sessionListeners.forEach(listener => listener());
+    });
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'phoneOnly');
+    expect(h.invoke.mock.calls.some(([, channel]) => channel.includes('resolve'))).toBe(false);
+  });
+
+  it('speaks only the latest conclusion on request and releases the connection without opening the mic', async () => {
+    h.micGranted = false;
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+    expect(h.invoke).toHaveBeenCalledWith('pc', 'local-db:messages:list', ['trip', { limit: 8 }], expect.objectContaining({ noResultCache: true }));
+    expect(h.holdReleases.at(-1)).toHaveBeenCalledOnce();
+    expect(native.microphoneGranted).not.toHaveBeenCalled();
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    await emitCommand('readFinished:1');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
+  });
+
+  it('stops the reader immediately when a phone call takes over and ignores its late completion', async () => {
+    await mountBoth();
+    await emitCommand('read:1');
+    await act(async () => {
+      mobileVoiceCallStore.startCall({
+        deviceId: 'pc', deviceName: 'Mac', sessionId: 'independent', kind: 'session', botName: 'Work',
+      });
+    });
+    expect(native.stopReading).toHaveBeenCalledWith(h.scope);
+    await emitCommand('readFinished:1');
+    expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('independent');
+  });
+
+  it('recovers if the native voice screen becomes unavailable before the result arrives', async () => {
+    native.speak.mockResolvedValueOnce(false);
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'voiceFailed');
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['password: redacted', 'https://example.org', '请记录验证码 123456', '| first | second |', '~~~js\\nrun()\\n~~~'])(
+    'does not read sensitive data, code or tables aloud (%s)', async content => {
+      h.messages = [{ id: 'last', role: 'assistant', content }];
+      await mountBoth();
+      await emitCommand('read:1');
+      expect(native.speak).not.toHaveBeenCalled();
+    },
+  );
+
+  it('publishes eight entries at most, newest first, and caps the on-demand speech', async () => {
+    h.recent = Array.from({ length: 11 }, (_, i) => ({
+      id: 'task-' + i, canonicalDeviceId: 'pc', title: 'Task ' + i, updatedAt: new Date(i * 1000).toISOString(),
+    }));
+    h.messages = [{ id: 'last', role: 'assistant', content: '行程'.repeat(60) }];
+    await mountBoth();
+    expect(native.setRecent.mock.calls.at(-1)?.[1]).toHaveLength(8);
+    expect(native.setRecent.mock.calls.at(-1)?.[1][0].title).toBe('Task 10');
+    await emitCommand('read:1');
+    expect(native.speak.mock.calls.at(-1)?.[2]).toHaveLength(50);
+  });
+
+  it('blocks stale, missing and mismatched targets before executing a command', async () => {
+    await mountBoth();
+    h.recent[0].canonicalDeviceId = 'pc-2';
+    await emitCommand('resume:1');
+    await emitCommand('read:2');
+    await emitCommand('resume:trip');
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(native.speak).not.toHaveBeenCalled();
+  });
+
+  it('drops responses after disconnect even if the connection returns immediately', async () => {
+    await mountBoth();
+    let finish!: (messages: unknown[]) => void;
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await emitCommand('read:1');
+    await emitConnection(false, false);
+    await emitConnection(true, true);
+    await act(async () => { finish(h.messages); });
+    expect(native.speak).not.toHaveBeenCalled();
+    expect(h.holdReleases[1]).toHaveBeenCalledOnce();
+  });
+
+  it.each(['read:1', 'resume:1', 'start'])('requires phone confirmation on a fresh pending request for %s', async action => {
+    await mountBoth();
+    h.freshPending = [{ request: { kind: 'permission', toolName: 'Delete' } }];
+    await emitCommand(action);
+    expect(native.speak).not.toHaveBeenCalled();
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'phoneOnly');
+    expect(h.invoke.mock.calls.some(([, channel]) => channel.includes('resolve'))).toBe(false);
+  });
+
+  it('fails closed when the remote approval state cannot be determined', async () => {
+    h.freshPending = null;
+    await mountBoth();
+    await emitCommand('resume:1');
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'phoneOnly');
+  });
+
+  it('filters hidden, private and duplicate entries and never reads an earlier turn for a new request', async () => {
+    const trip = h.recent[0];
+    h.recent.push(trip, { ...trip, id: 'archived', status: 'archived' },
+      { ...trip, id: 'private', title: 'secret: redacted' }, { ...trip, id: 'worker', orcaRole: 'worker' });
+    h.messages.unshift({ role: 'user', id: 'new', content: '在哪里集合？' });
+    await mountBoth();
+    expect(native.setRecent.mock.calls.at(-1)?.[1]).toHaveLength(1);
+    await emitCommand('read:1');
+    expect(native.speak).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'noResult');
   });
 });
