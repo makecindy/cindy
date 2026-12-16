@@ -4539,6 +4539,40 @@ async function createCodexProxyHandle(
       },
     );
   };
+  const observeGuestUsage: ResponseObserver = ctx => {
+    if (!guestSessionId || ctx.status < 200 || ctx.status >= 300) return null;
+    let model = '';
+    try { const body = JSON.parse(ctx.requestBody.toString('utf8')); if (typeof body.model === 'string') model = body.model; } catch { return null; }
+    const record = captureGuestRequestUsage(guestSessionId, model);
+    return record
+      ? createUsagePricingObserver(
+          ctx.responseHeaders['content-type'] ?? '',
+          record,
+          ctx.responseHeaders['content-encoding'] ?? '',
+        )
+      : null;
+  };
+  const observeUsagePricing: ResponseObserver = ctx => {
+    if (ctx.status < 200 || ctx.status >= 300) return null;
+    let record = pricing.get(ctx.reqId);
+    if (!record && ctx.method === 'POST') {
+      const reqPath = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
+      if (reqPath.endsWith('/responses') && !guardianParentThreadIdFromHeaders(ctx.requestHeaders)) {
+        const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
+        if (sessionId) {
+          record = captureUsagePricing(sessionId, undefined, selectedThreadIdFromObserver(ctx) || undefined);
+        }
+      }
+    }
+    const link = takeHttpModelRequest(ctx.requestHeaders);
+    return record || link
+      ? createUsagePricingObserver(
+          ctx.responseHeaders['content-type'] ?? '',
+          value => { record?.(value); link?.(value); },
+          ctx.responseHeaders['content-encoding'] ?? '',
+        )
+      : null;
+  };
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
@@ -4728,40 +4762,8 @@ async function createCodexProxyHandle(
         }
         return null;
       },
-      ctx => {
-        if (!guestSessionId || ctx.status < 200 || ctx.status >= 300) return null;
-        let model = '';
-        try { const body = JSON.parse(ctx.requestBody.toString('utf8')); if (typeof body.model === 'string') model = body.model; } catch { return null; }
-        const record = captureGuestRequestUsage(guestSessionId, model);
-        return record
-          ? createUsagePricingObserver(
-              ctx.responseHeaders['content-type'] ?? '',
-              record,
-              ctx.responseHeaders['content-encoding'] ?? '',
-            )
-          : null;
-      },
-      ctx => {
-        if (ctx.status < 200 || ctx.status >= 300) return null;
-        let record = pricing.get(ctx.reqId);
-        if (!record && ctx.method === 'POST') {
-          const reqPath = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
-          if (reqPath.endsWith('/responses') && !guardianParentThreadIdFromHeaders(ctx.requestHeaders)) {
-            const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
-            if (sessionId) {
-              record = captureUsagePricing(sessionId, undefined, selectedThreadIdFromObserver(ctx) || undefined);
-            }
-          }
-        }
-        const link = takeHttpModelRequest(ctx.requestHeaders);
-        return record || link
-          ? createUsagePricingObserver(
-              ctx.responseHeaders['content-type'] ?? '',
-              value => { record?.(value); link?.(value); },
-              ctx.responseHeaders['content-encoding'] ?? '',
-            )
-          : null;
-      },
+      observeGuestUsage,
+      observeUsagePricing,
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),
       createCodexResponseErrorObserver(),
@@ -4783,6 +4785,7 @@ async function createCodexProxyHandle(
         return sessionId ? getSessionProvider(sessionId) : null;
       }),
     ),
+    localResponseObserver: composeResponseObservers(observeGuestUsage, observeUsagePricing),
     maxRequestBodyBytes: CODEX_PROXY_MAX_REQUEST_BODY_BYTES,
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
