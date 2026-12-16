@@ -1305,6 +1305,143 @@ describe("remote desktop viewport", () => {
     move(125, 158.4);
     expect(parseFloat(style.left)).toBeCloseTo(2);
   });
+  it.each([true, false])("drags from the original touch at fit without a long press (native=%s)", (native) => {
+    const v = viewer(false, true, native);
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "mode", mode: "touch" });
+    v.flush();
+    v.ack();
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointermove", 1, 105, 300);
+    v.frame(65);
+    v.pointer("pointermove", 1, 140, 300);
+    v.flush();
+    const events = () => v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind !== "release");
+    expect(events()).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "move", x: 0.35, y: 0.5 },
+    ]);
+    v.ack();
+    v.pointer("pointermove", 1, 175, 300);
+    v.pointer("pointerup", 1, 200, 300);
+    v.flush();
+    expect(events().filter((e) => e.kind === "button")).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.5, y: 0.5 },
+    ]);
+    expect(v.messages.some((m) => m.fieldTap)).toBe(false);
+  });
+  it("finishes a quick fitted drag that ends before the second-finger grace period", () => {
+    const v = viewer(false, true, true);
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "mode", mode: "touch" });
+    v.flush();
+    v.ack();
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointermove", 1, 150, 300);
+    v.pointer("pointerup", 1, 160, 300);
+    v.flush();
+    expect(v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind !== "release")).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "move", x: 0.4, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.4, y: 0.5 },
+    ]);
+  });
+  it("does not press for a staggered two-finger gesture or a swipe starting outside the picture", () => {
+    const v = viewer(false, true, true);
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "mode", mode: "touch" });
+    v.flush();
+    v.ack();
+    v.pointer("pointerdown", 1, 110, 300);
+    v.pointer("pointermove", 1, 100, 300);
+    v.pointer("pointerdown", 2, 260, 300);
+    v.pointer("pointermove", 2, 280, 300);
+    v.frame(80);
+    v.pointer("pointerup", 2, 280, 300);
+    v.pointer("pointerup", 1, 100, 300);
+    v.send({ type: "fit" });
+    v.pointer("pointerdown", 3, 150, 80);
+    v.frame(90);
+    v.pointer("pointermove", 3, 150, 300);
+    v.pointer("pointerup", 3, 150, 300);
+    v.flush();
+    expect(v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind === "button")).toEqual([]);
+  });
+  it.each(["pointercancel", "lostpointercapture"])("cancels a pending or active fitted drag on %s", (cancel) => {
+    vi.useFakeTimers();
+    try {
+      const v = viewer(false, true, false, true);
+      v.send({ type: "control", enabled: true });
+      v.send({ type: "mode", mode: "touch" });
+      v.flush();
+      v.ack();
+      const events = () => v.messages.flatMap((m) => m.events ?? []);
+      v.pointer("pointerdown", 1, 100, 300);
+      v.pointer("pointermove", 1, 150, 300);
+      v.pointer(cancel, 1, 150, 300);
+      vi.advanceTimersByTime(450);
+      v.flush();
+      v.ack();
+      expect(events().filter((e) => e.kind === "button")).toEqual([]);
+      v.pointer("pointerdown", 2, 100, 300);
+      v.pointer("pointermove", 2, 160, 300);
+      vi.advanceTimersByTime(25);
+      v.pointer("pointermove", 2, 180, 300);
+      vi.advanceTimersByTime(25);
+      v.flush();
+      v.ack();
+      expect(events().slice(-2)).toEqual([
+        { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+        { kind: "move", x: 0.45, y: 0.5 },
+      ]);
+      v.pointer(cancel, 2, 180, 300);
+      v.pointer("pointerup", 2, 180, 300);
+      vi.advanceTimersByTime(450);
+      v.flush();
+      expect(events().at(-1)).toEqual({ kind: "release" });
+      expect(events().filter((e) => e.kind === "button")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("leaves a zoomed swipe local and preserves long-press dragging after zoom", () => {
+    vi.useFakeTimers();
+    try {
+      const v = viewer(false, true, false, true);
+      v.send({ type: "control", enabled: true });
+      v.send({ type: "mode", mode: "touch" });
+      v.flush();
+      v.ack();
+      v.pointer("pointerdown", 1, 150, 300);
+      v.pointer("pointerdown", 2, 250, 300);
+      v.pointer("pointermove", 1, 100, 300);
+      v.pointer("pointermove", 2, 300, 300);
+      v.frame();
+      v.frame(40);
+      v.pointer("pointerup", 1, 100, 300);
+      v.pointer("pointerup", 2, 300, 300);
+      expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(800);
+      v.pointer("pointerdown", 3, 100, 300);
+      v.frame(90);
+      v.pointer("pointermove", 3, 160, 300);
+      v.pointer("pointerup", 3, 160, 300);
+      v.flush();
+      v.ack();
+      const events = () => v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind !== "release");
+      expect(events()).toEqual([]);
+      v.pointer("pointerdown", 4, 100, 300);
+      vi.advanceTimersByTime(401);
+      v.pointer("pointermove", 4, 160, 300);
+      v.pointer("pointerup", 4, 160, 300);
+      v.flush();
+      expect(events().map((e) => [e.kind, e.down])).toEqual([
+        ["button", true], ["move", undefined], ["button", false],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("pans in touch mode only after enlarging the desktop", () => {
     const v = viewer();
     v.send({ type: "control", enabled: true });

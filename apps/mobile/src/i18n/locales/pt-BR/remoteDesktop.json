@@ -145,7 +145,7 @@
   "volume": "Volume",
   "inputMode": "Modo de entrada",
   "displayNumber": "Tela {{number}}",
-  "touchHint": "Toque para clicar, mantenha pressionado para arrastar. Use dois dedos para rolar e o gesto de pinça para ampliar.",
+  "touchHint": "Toque para clicar ou arraste com um dedo. Com a tela ampliada, deslize para mover a tela ou mantenha pressionado para arrastar. Role com dois dedos e use o gesto de pinça para ajustar o zoom.",
   "pointerHint": "Deslize para mover o ponteiro, toque para clicar. Use dois dedos para rolar e o gesto de pinça para ampliar.",
   "panHint": "Deslize para mover a visualização; faça o gesto de pinça para ampliar. Desative para restaurar seu modo de entrada.",
   "viewOnlyHint": "O modo somente visualização está ativado. Deslize para mover a visualização ou faça o gesto de pinça para ampliar sem controlar o computador.",

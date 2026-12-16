@@ -1633,6 +1633,29 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     render();
   }
+  const SECOND_FINGER_GRACE_MS = 50;
+  function beginMobileDrag() {
+    if (!start || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
+      return false;
+    if (mode === "touch") {
+      if (!insideDesktop(start)) return false;
+      const p = point(start);
+      cx = p.x;
+      cy = p.y;
+    }
+    queue({ kind: "button", button: 0, down: true, x: cx, y: cy });
+    drag = true;
+    return true;
+  }
+  function beginPendingDrag() {
+    if (!start?.pendingDrag || !touchAtFit() || !beginMobileDrag()) return;
+    start.pendingDrag = false;
+    const p = point(last);
+    cx = p.x;
+    cy = p.y;
+    queue({ kind: "move", x: cx, y: cy });
+    render();
+  }
   listen(stage, "pointerdown", (e) => {
     if (deviceTouch) return deviceTouchInput(e);
     if (config.desktop) {
@@ -1662,26 +1685,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       cursorNeedsEntry = true;
-      start = { x: e.clientX, y: e.clientY };
+      start = { x: e.clientX, y: e.clientY, time: performance.now() };
       last = start;
       moved = false;
       hold = setTimeout(() => {
-        if (
-          control &&
-          mode !== "pan" &&
-          !moved &&
-          pointers.size === 1 &&
-          !heldMouse.size &&
-          (mode !== "touch" || insideDesktop(start))
-        ) {
-          if (mode === "touch") {
-            const p = point(start);
-            cx = p.x;
-            cy = p.y;
-          }
-          queue({ kind: "button", button: 0, down: true, x: cx, y: cy });
-          drag = true;
-        }
+        if (!moved) beginMobileDrag();
       }, 400);
     } else {
       clearTimeout(hold);
@@ -1745,9 +1753,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       dx = now.x - last.x,
       dy = now.y - last.y;
     last = now;
-    if (Math.hypot(now.x - start.x, now.y - start.y) > 6) {
+    if (!moved && Math.hypot(now.x - start.x, now.y - start.y) > 6) {
       moved = true;
       clearTimeout(hold);
+      if (control && touchAtFit() && !drag && !heldMouse.size && insideDesktop(start)) {
+        const wait = SECOND_FINGER_GRACE_MS - (performance.now() - start.time);
+        if (wait > 0) {
+          start.pendingDrag = true;
+          hold = setTimeout(beginPendingDrag, wait);
+        } else beginMobileDrag();
+      }
     }
     if (
       !control ||
@@ -1792,8 +1807,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
       gestureFrame = null;
     }
+    if (start?.pendingDrag) {
+      last = { x: e.clientX, y: e.clientY };
+      beginPendingDrag();
+    }
     pointers.delete(e.pointerId);
     if (drag) {
+      if (mode === "touch") {
+        const p = point({ x: e.clientX, y: e.clientY });
+        cx = p.x;
+        cy = p.y;
+      }
       queue({ kind: "button", button: 0, down: false, x: cx, y: cy });
       drag = false;
     } else if (
@@ -1825,9 +1849,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     release();
     settlePan();
   });
-  listen(stage, "lostpointercapture", () => {
+  listen(stage, "lostpointercapture", (e) => {
     desktopPan = null;
-    if (config.desktop && heldMouse.size) release();
+    if (config.desktop ? heldMouse.size : pointers.has(e.pointerId)) release();
   });
   let wheelRestX = 0,
     wheelRestY = 0;

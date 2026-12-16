@@ -145,7 +145,7 @@
   "volume": "Volumen",
   "inputMode": "Modo de entrada",
   "displayNumber": "Pantalla {{number}}",
-  "touchHint": "Toca para hacer clic y mantén presionado para arrastrar. Desliza con dos dedos para desplazarte; pellizca para hacer zoom.",
+  "touchHint": "Toca para hacer clic o arrastra con un dedo. Al ampliar, desliza para mover la vista y mantén pulsado para arrastrar. Desplázate con dos dedos y pellizca para hacer zoom.",
   "pointerHint": "Desliza para mover el puntero y toca para hacer clic. Desliza con dos dedos para desplazarte; pellizca para hacer zoom.",
   "panHint": "Desliza para mover la vista; pellizca para hacer zoom. Desactívalo para restaurar tu modo de entrada.",
   "viewOnlyHint": "Ver solo está activado. Desliza para mover la vista o pellizca para hacer zoom sin controlar la computadora.",
