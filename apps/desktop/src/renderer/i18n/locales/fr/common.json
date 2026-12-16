@@ -19149,6 +19149,7 @@
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
+      "imageOmitted": "L’image « {{name}} » a été ignorée car elle est endommagée. Votre texte a été conservé. Envoyez une autre image si nécessaire.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",

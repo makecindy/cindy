@@ -18962,6 +18962,7 @@
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
       "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",
       "chooseAnotherModel": "Anderes Modell wählen",
+      "imageOmitted": "Das Bild „{{name}}“ ist beschädigt und wurde übersprungen. Dein Text bleibt erhalten. Sende bei Bedarf ein anderes Bild.",
       "replyFailed": "Antwort konnte nicht abgeschlossen werden",
       "queuedSendRecovery": "Deine Nachricht wurde nicht gesendet. Wähle „Erneut versuchen“, um sie unverändert zu senden. Eine neue Nachricht ersetzt sie.",
       "retryTitle": "Letzte Nachricht erneut senden",

@@ -19149,6 +19149,7 @@
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
       "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
+      "imageOmitted": "A imagem “{{name}}” foi ignorada porque está danificada. Seu texto foi mantido. Envie outra imagem se necessário.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
       "retryTitle": "Reenviar a última mensagem",

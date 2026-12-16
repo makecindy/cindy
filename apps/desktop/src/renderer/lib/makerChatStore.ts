@@ -1,3 +1,4 @@
+import { omittedImageName } from './omittedImageName';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -5914,13 +5915,13 @@ function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean 
 }
 
 function omittedImageNotice(message: string, messages: readonly ChatMessage[]): string | null {
-  const match = /^Image ("(?:[^"\\]|\\.)*") was omitted because its data is invalid\. Send a replacement image if needed\. Your text was retained\.$/.exec(message);
-  if (!match) return null;
+  const name = omittedImageName(message);
+  if (name === null) return null;
   const images = messages.findLast(item => item.role === 'user')?.images;
   const matches = images?.filter(image => 'url' in image &&
-    JSON.stringify(image.url.split('/').pop()) === match[1]);
+    image.url.split('/').pop() === name);
   const original = matches?.length === 1 && matches[0].originalName;
-  return original ? message.replace(match[1], () => JSON.stringify(original)) : message;
+  return original ? message.replace(/^Image "(?:[^"\\]|\\.)*"/, () => `Image ${JSON.stringify(original)}`) : message;
 }
 
 function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: unknown }): boolean {

@@ -18888,6 +18888,7 @@
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
       "turnPolicyUnsupported": "此引擎不能逐條核權。請易用他者（如 Codex），再於原處發訊。",
       "chooseAnotherModel": "另擇模型",
+      "imageOmitted": "圖「{{name}}」損，故略之。文已存，若需可另傳圖。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",

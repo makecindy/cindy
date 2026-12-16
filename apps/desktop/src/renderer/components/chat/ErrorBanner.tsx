@@ -1,3 +1,4 @@
+import { omittedImageName } from '@/lib/omittedImageName';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
@@ -960,10 +961,11 @@ export function ErrorBanner({
     }
   };
 
-  if (isRecoverable && errorReason === 'claude-image-omitted') {
+  const omittedName = isRecoverable && errorReason === 'claude-image-omitted' ? omittedImageName(error) : null;
+  if (omittedName !== null) {
     return (
       <ErrorNotice ref={bannerRef} className={cn('mx-auto', className)} style={style}
-        tone="neutral" message={error} onDismiss={onCancel} />
+        tone="neutral" message={t('chat.errorBanner.imageOmitted', { name: omittedName })} onDismiss={onCancel} />
     );
   }
 

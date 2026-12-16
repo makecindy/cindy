@@ -40,7 +40,7 @@ export default {
   },
   async check(page, ui) {
     if (ui.data.omittedImage) {
-      await page.locator('[data-notice-tone="neutral"]').getByText(ui.data.omittedImage, { exact: true }).waitFor();
+      await page.locator('[data-notice-tone="neutral"]').getByText(await ui.t('chat.errorBanner.imageOmitted', { name: '无法解码.png' }), { exact: true }).waitFor();
       assert.equal(await page.getByText(await ui.t('chat.errorBanner.replyFailed')).count(), 0);
       await ui.capture('omitted-image');
       return;
