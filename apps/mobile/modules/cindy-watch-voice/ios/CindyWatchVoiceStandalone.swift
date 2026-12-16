@@ -85,29 +85,43 @@ public struct CindyWatchStandaloneCredential: Codable, Sendable, Equatable {
     self.companions = companions
   }
 
+  var relayURL: URL? {
+    guard let parts = URLComponents(string: relayWsUrl), parts.scheme == "wss",
+          parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
+          parts.query == nil, parts.fragment == nil,
+          parts.percentEncodedPath.hasSuffix("/api/device-link/ws") else { return nil }
+    return parts.url
+  }
+
+  var isWellFormed: Bool {
+    version == 1 && ["cn", "global", "dev"].contains(realm)
+      && !accountId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !accessToken.isEmpty && accessToken.utf8.allSatisfy { (33...126).contains($0) }
+      && authScheme == "Bearer" && relayURL != nil
+      && issuedAtMs >= 0 && expiresAtMs > issuedAtMs && expiresAtMs <= 9_007_199_254_740_991
+  }
+
+  func permits(_ deviceId: String) -> Bool {
+    !deviceId.isEmpty && (knownHosts.contains { $0.deviceId == deviceId }
+      || primaryDeviceId == deviceId || companions.contains { $0.deviceId == deviceId })
+  }
+
   public func isValid(nowMs: Int64, expirySkewMs: Int64 = 30_000) -> Bool {
-    guard version == 1,
-          !accountId.isEmpty,
-          !accessToken.isEmpty,
-          authScheme == "Bearer",
-          relayWsUrl.hasPrefix("wss://") || relayWsUrl.hasPrefix("ws://") else {
-      return false
-    }
-    return expiresAtMs - nowMs > expirySkewMs
+    isWellFormed && nowMs >= 0 && issuedAtMs - nowMs <= 300_000
+      && expiresAtMs - nowMs > max(0, expirySkewMs)
   }
 
   public func needsProximityRefresh(nowMs: Int64, refreshWindowMs: Int64 = 15 * 60 * 1_000) -> Bool {
-    expiresAtMs - nowMs <= refreshWindowMs
+    !isValid(nowMs: nowMs, expirySkewMs: refreshWindowMs)
   }
 
   public static func fromDictionary(_ dict: [String: Any]) -> CindyWatchStandaloneCredential? {
-    guard let version = dict["version"] as? Int, version == 1,
+    guard Self.int64Value(dict["version"]) == 1,
           let accountId = (dict["accountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
           !accountId.isEmpty,
           let realm = dict["realm"] as? String,
           ["cn", "global", "dev"].contains(realm),
           let relayWsUrl = (dict["relayWsUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-          relayWsUrl.hasPrefix("wss://") || relayWsUrl.hasPrefix("ws://"),
           let authScheme = dict["authScheme"] as? String, authScheme == "Bearer",
           let accessToken = (dict["accessToken"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
           !accessToken.isEmpty,
@@ -141,8 +155,8 @@ public struct CindyWatchStandaloneCredential: Codable, Sendable, Equatable {
         canonicalSessionId: row["canonicalSessionId"] as? String
       )
     }
-    return CindyWatchStandaloneCredential(
-      version: version,
+    let credential = CindyWatchStandaloneCredential(
+      version: 1,
       accountId: accountId,
       realm: realm,
       relayWsUrl: relayWsUrl,
@@ -154,14 +168,12 @@ public struct CindyWatchStandaloneCredential: Codable, Sendable, Equatable {
       knownHosts: knownHosts,
       companions: companions
     )
+    return credential.isWellFormed ? credential : nil
   }
 
-  private static func int64Value(_ raw: Any?) -> Int64? {
-    if let v = raw as? Int64 { return v }
-    if let v = raw as? Int { return Int64(v) }
-    if let v = raw as? Double, v.isFinite, v >= 0 { return Int64(v.rounded()) }
-    if let v = raw as? NSNumber { return v.int64Value }
-    return nil
+  fileprivate static func int64Value(_ raw: Any?) -> Int64? {
+    guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    return Int64(exactly: number.doubleValue)
   }
 }
 
@@ -223,39 +235,43 @@ public final class CindyWatchKeychainCredentialStore: CindyWatchCredentialStorag
     self.account = account
   }
 
-  public func save(_ data: Data) -> Bool {
-    _ = clear()
-    let query: [String: Any] = [
+  private var query: [String: Any] {
+    [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,
       kSecAttrAccount as String: account,
-      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+  }
+
+  public func save(_ data: Data) -> Bool {
+    let attributes: [String: Any] = [
+      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
       kSecValueData as String: data,
     ]
-    let status = SecItemAdd(query as CFDictionary, nil)
-    return status == errSecSuccess
+    let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    if status != errSecItemNotFound { return status == errSecSuccess }
+    let item = query.merging(attributes) { _, new in new }
+    return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
   }
 
   public func load() -> Data? {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
+    var lookup = query
+    lookup[kSecReturnData as String] = true
+    lookup[kSecReturnAttributes as String] = true
+    lookup[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
-    guard status == errSecSuccess, let data = item as? Data else { return nil }
+    guard SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess,
+          let attributes = item as? [String: Any],
+          let data = attributes[kSecValueData as String] as? Data else { return nil }
+    if attributes[kSecAttrAccessible as String] as? String != (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String) {
+      guard save(data) else { return nil }
+      var migrated: CFTypeRef?
+      guard SecItemCopyMatching(lookup as CFDictionary, &migrated) == errSecSuccess else { return nil }
+    }
     return data
   }
 
   public func clear() -> Bool {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-    ]
     let status = SecItemDelete(query as CFDictionary)
     return status == errSecSuccess || status == errSecItemNotFound
   }
@@ -266,45 +282,47 @@ public final class CindyWatchStandaloneAuthManager {
   private let storage: CindyWatchCredentialStorage
   private let encoder = JSONEncoder()
   private let decoder = JSONDecoder()
-  private var cached: CindyWatchStandaloneCredential?
+  private var revoked = false
 
   public init(storage: CindyWatchCredentialStorage) {
     self.storage = storage
-    if let data = storage.load(),
-       let decoded = try? decoder.decode(CindyWatchStandaloneCredential.self, from: data) {
-      self.cached = decoded
-    }
   }
 
   @discardableResult
   public func store(_ credential: CindyWatchStandaloneCredential) -> Bool {
-    guard let data = try? encoder.encode(credential), storage.save(data) else {
-      return false
+    guard credential.isWellFormed else { return false }
+    if let current = currentCredential() {
+      guard current.issuedAtMs <= credential.issuedAtMs else { return false }
+      if current == credential { return true }
     }
-    cached = credential
+    guard let data = try? encoder.encode(credential), storage.save(data) else { return false }
+    revoked = false
     return true
   }
 
   public func currentCredential() -> CindyWatchStandaloneCredential? {
-    cached
+    guard !revoked, let data = storage.load(),
+          let credential = try? decoder.decode(CindyWatchStandaloneCredential.self, from: data),
+          credential.isWellFormed else { return nil }
+    return credential
   }
 
   public func validCredential(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)) -> CindyWatchStandaloneCredential? {
-    guard let cred = cached, cred.isValid(nowMs: nowMs) else { return nil }
+    guard let cred = currentCredential(), cred.isValid(nowMs: nowMs) else { return nil }
     return cred
   }
 
   @discardableResult
   public func revoke(matchingAccountId: String? = nil) -> Bool {
-    if let target = matchingAccountId, let current = cached, current.accountId != target {
+    if let target = matchingAccountId, let current = currentCredential(), current.accountId != target {
       return false
     }
-    cached = nil
+    revoked = true
     return storage.clear()
   }
 
   public func status(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)) -> CindyWatchStandaloneStatus {
-    guard let cred = cached else {
+    guard let cred = currentCredential() else {
       return CindyWatchStandaloneStatus(
         provisioned: false,
         valid: false,
@@ -325,6 +343,20 @@ public final class CindyWatchStandaloneAuthManager {
 
 public enum CindyWatchDeviceLinkWire {
   public static let protocolVersion = 1
+
+  static func flag(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+  }
+
+  static func acceptsHello(_ envelope: [String: Any], accountId: String) -> Bool {
+    guard envelope["kind"] as? String == "hello-ack", envelope["src"] == nil,
+          let payload = envelope["payload"] as? [String: Any],
+          CindyWatchStandaloneCredential.int64Value(payload["serverProtocolVersion"]) == Int64(protocolVersion),
+          payload["userId"] as? String == accountId,
+          let deviceId = payload["deviceId"] as? String, !deviceId.isEmpty else { return false }
+    return true
+  }
 
   public static func encodeHello(
     deviceName: String,
@@ -393,7 +425,8 @@ public enum CindyWatchDeviceLinkWire {
   public static func decodeEnvelope(_ text: String) -> [String: Any]? {
     guard let data = text.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let version = obj["v"] as? Int, version == protocolVersion,
+          obj["providerShare"] == nil, obj["sharedTask"] == nil,
+          CindyWatchStandaloneCredential.int64Value(obj["v"]) == Int64(protocolVersion),
           let kind = obj["kind"] as? String, !kind.isEmpty else {
       return nil
     }
@@ -406,5 +439,25 @@ public enum CindyWatchDeviceLinkWire {
       return nil
     }
     return String(data: data, encoding: .utf8)
+  }
+}
+
+struct CindyWatchTaskActivityCounts: Decodable, Equatable {
+  let schemaVersion: Int
+  let accountId: String
+  let version: String
+  let complete: Bool
+  let waitingCount: Int
+  let runningCount: Int
+  let unreadCount: Int
+  let badgeCount: Int
+
+  static func parse(_ data: Data, accountId: String) -> Self? {
+    guard let value = try? JSONDecoder().decode(Self.self, from: data), value.schemaVersion == 1,
+          value.accountId == accountId, value.complete, !value.version.isEmpty,
+          value.version.utf8.allSatisfy({ (48...57).contains($0) }),
+          value.waitingCount >= 0, value.runningCount >= 0, value.unreadCount >= 0, value.badgeCount >= 0,
+          value.badgeCount - value.unreadCount == value.waitingCount else { return nil }
+    return value
   }
 }

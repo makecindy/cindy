@@ -169,7 +169,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   @Published var showDispatch: Bool = false
   @Published var dispatchDraft: String = ""
   @Published var preferredHostId: String = UserDefaults.standard.string(forKey: "cindy.watch.host.v1") ?? "" {
-    didSet { UserDefaults.standard.set(preferredHostId, forKey: "cindy.watch.host.v1") }
+    didSet {
+      UserDefaults.standard.set(preferredHostId, forKey: "cindy.watch.host.v1")
+      if oldValue != preferredHostId, standaloneContext != nil { scheduleStandaloneRefresh() }
+    }
   }
   @Published private(set) var activeSessionDetail: WatchSessionDetailModel?
   @Published private(set) var approvals: [CindyWatchApprovalCardModel] = []
@@ -202,6 +205,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private let standaloneRelay = WatchStandaloneRelayClient()
   private let taskCache = CindyWatchTaskCache(directory: URL.applicationSupportDirectory)
   private var accountId = ""
+  private var primaryDeviceId: String?
 
   private var pendingSessionDeepLinkId: String?
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
@@ -219,10 +223,25 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private var standaloneRefreshPending = false
   private var standaloneRefreshTask: Task<Void, Never>?
   private var standaloneHostOnline: [String: Bool] = [:]
+  private var wakeTargets: [String: Set<String>] = [:]
+  private var wakeProbeTask: Task<Void, Never>?
+  private var standaloneConnectTask: Task<Void, Never>?
+  private var isForeground = false
+  private var pendingDispatch: CindyWatchSendAttempt?
+  private var pendingReply: CindyWatchSendAttempt?
+  private var latestDetailRequest: UUID?
+  private var offlineCounts: CindyWatchComplicationSnapshot?
+  private var foregroundTasksAllowed: Bool { isForeground && core.state.wristState == .raised }
+  private var standaloneContext: UUID? {
+    guard foregroundTasksAllowed, core.state.transportMode == .standaloneDirect,
+          standaloneRelay.isConnected else { return nil }
+    return standaloneRelay.connectionId
+  }
 
   override init() {
     super.init()
-    standaloneStatus = standaloneAuth.status()
+    isForeground = WKApplication.shared().applicationState == .active
+    reloadStandaloneStatus()
     hydrateCompanionsFromStandaloneCache()
     hydrateTasks()
     wireAudioCallbacks()
@@ -237,7 +256,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   private func hydrateCompanionsFromStandaloneCache() {
-    guard companions.isEmpty, let cred = standaloneAuth.currentCredential() else { return }
+    guard companions.isEmpty, let cred = standaloneAuth.validCredential() else { return }
     companions = cred.companions.map {
       WatchCompanionItem(
         id: $0.id,
@@ -250,7 +269,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         canonicalSessionId: $0.canonicalSessionId
       )
     }
-    if let first = companions.first {
+    if let first = companions.first(where: { $0.id == selectedCompanionId })
+      ?? companions.first(where: { cred.primaryDeviceId != nil && $0.deviceId == cred.primaryDeviceId })
+      ?? companions.first {
       selectedCompanionId = first.id
       activeCompanionName = first.name
       activeHostName = first.hostName ?? ""
@@ -271,13 +292,64 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   private func adoptAccount(_ id: String) {
     guard !id.isEmpty, id != accountId else { return }
+    if !accountId.isEmpty { forgetAccount() }
     accountId = id
     UserDefaults.standard.set(id, forKey: "cindy.watch.account.v1")
     tasks = taskCache.load(accountId: id)
   }
 
+  private var revokedThrough: Int64 {
+    (UserDefaults.standard.object(forKey: "cindy.watch.revokedThrough.v1") as? NSNumber)?.int64Value ?? 0
+  }
+
+  private func reloadStandaloneStatus() {
+    if let current = standaloneAuth.currentCredential(), current.issuedAtMs <= revokedThrough {
+      _ = standaloneAuth.revoke()
+    }
+    standaloneStatus = standaloneAuth.status()
+    primaryDeviceId = standaloneAuth.validCredential()?.primaryDeviceId
+  }
+
+  private func revokeStandalone() {
+    let lastIssue = standaloneAuth.currentCredential()?.issuedAtMs ?? Int64(Date().timeIntervalSince1970 * 1_000)
+    let key = "cindy.watch.revokedThrough.v1"
+    UserDefaults.standard.set(NSNumber(value: max(lastIssue, revokedThrough)), forKey: key)
+    offlineCounts = nil
+    primaryDeviceId = nil
+    _ = standaloneAuth.revoke()
+    standaloneStatus = standaloneAuth.status()
+    stopStandalone()
+  }
+
   private func forgetAccount() {
+    revokeStandalone()
     accountId = ""
+    preferredHostId = ""
+    pendingDispatch = nil
+    pendingReply = nil
+    pendingCreateRequestId = nil
+    isCreatingSession = false
+    dispatchDraft = ""
+    dispatchState = .idle
+    showDispatch = false
+    replyStatus = nil
+    submittingQuestionIds.removeAll()
+    wakingHostIds.removeAll()
+    focusedSession = nil
+    pendingSessionDeepLinkId = nil
+    companions = []
+    selectedCompanionId = ""
+    activeCompanionName = "Cindy"
+    activeHostName = ""
+    liveDraft = ""
+    captions = []
+    voiceSettings = nil
+    showCallScreen = false
+    watchStartRequestId = nil
+    WatchResultReader.shared.stop()
+    syncState(core.applyPhoneCallState(
+      callId: nil, phase: .idle, muted: false, playbackGeneration: core.state.playbackGeneration &+ 1
+    ))
     UserDefaults.standard.removeObject(forKey: "cindy.watch.account.v1")
     taskCache.clear()
     sessions = []
@@ -292,10 +364,17 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   var taskGroups: [CindyWatchTaskGroup] { CindyWatchTaskList.groups(tasks) }
 
   var dispatchHost: WatchHostItem? {
-    hosts.first { $0.id == preferredHostId } ?? hosts.first { $0.online } ?? hosts.first
+    let target = CindyWatchHostContract.dispatchTarget(
+      hosts: hosts.map { ($0.id, $0.online) }, preferred: preferredHostId,
+      companion: companions.first { $0.id == selectedCompanionId }?.deviceId, primary: primaryDeviceId,
+      recent: tasks.map { ($0.deviceId, $0.updatedAtMs) }
+    )
+    return hosts.first { $0.id == target }
   }
 
   func beginDispatch(_ text: String = "") {
+    guard !isCreatingSession else { return }
+    pendingDispatch = nil
     dispatchDraft = text
     dispatchState = .idle
     showDispatch = true
@@ -303,19 +382,59 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   func confirmDispatch() {
     let text = dispatchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, dispatchState != .sending else { return }
+    guard foregroundTasksAllowed, !text.isEmpty, dispatchState != .sending, dispatchState != .sent else { return }
     guard core.canSendCommands else {
       dispatchState = .failed("watch.dispatch.needsPhone")
       WKInterfaceDevice.current().play(.failure)
       return
     }
+    guard let target = dispatchHost, target.online else {
+      dispatchState = .failed("watch.dispatch.failed")
+      WKInterfaceDevice.current().play(.failure)
+      return
+    }
     dispatchState = .sending
-    createSession(initialMessage: text, deviceId: dispatchHost?.id)
+    createSession(initialMessage: text, deviceId: target.id)
     if !isCreatingSession { dispatchState = .failed("watch.dispatch.failed") }
   }
 
+  private func canSubmitInteraction() -> Bool {
+    guard foregroundTasksAllowed, standaloneContext != nil ||
+      (core.state.transportMode == .phoneCompanion && WCSession.isSupported() && WCSession.default.isReachable) else {
+      showHandoffHint = true
+      replaceApprovals(with: [])
+      publishQuestions([])
+      WKInterfaceDevice.current().play(.failure)
+      return false
+    }
+    return true
+  }
+
   func answerQuestion(_ item: WatchQuestionItem, option: String) {
-    guard !item.requiresPhone, item.options.contains(option), !submittingQuestionIds.contains(item.id) else { return }
+    guard canSubmitInteraction(), !item.requiresPhone, item.options.contains(option),
+          CindyWatchInteraction.isOrdinaryChoice(question: item.question, labels: item.options),
+          questions.contains(item), !submittingQuestionIds.contains(item.id) else { return }
+    if let context = standaloneContext {
+      submittingQuestionIds.insert(item.id)
+      Task {
+        guard self.standaloneContext == context else {
+          self.submittingQuestionIds.remove(item.id)
+          return
+        }
+        let ok = await self.resolveStandaloneInteraction(
+          deviceId: item.deviceId, sessionId: item.sessionId, requestId: item.id
+        ) { pending in
+          guard self.questions.contains(item) else { return nil }
+          return CindyWatchQuestionChoice.decision(
+            requestId: item.id, question: item.question, options: item.options, option: option, pending: pending
+          )
+        }
+        guard self.submittingQuestionIds.remove(item.id) != nil else { return }
+        if ok { self.questions.removeAll { $0.id == item.id } }
+        WKInterfaceDevice.current().play(ok ? .success : .failure)
+      }
+      return
+    }
     guard core.state.transportMode == .phoneCompanion, sendCommand([
       "type": "answer_question",
       "deviceId": item.deviceId,
@@ -335,12 +454,28 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func wakeHost(_ host: WatchHostItem) {
-    guard host.canWake, !host.online, !wakingHostIds.contains(host.id),
-          sendCommand(["type": "wake_host", "deviceId": host.id]) else {
+    guard foregroundTasksAllowed, hosts.contains(host), host.canWake, !host.online,
+          !wakingHostIds.contains(host.id) else { return }
+    if let context = standaloneContext, let proxy = hosts.first(where: {
+      $0.online && wakeTargets[$0.id]?.contains(host.id) == true
+    }) {
+      wakingHostIds.insert(host.id)
+      Task {
+        guard self.standaloneContext == context else { return }
+        let result = await self.standaloneResult(
+          proxy.id, CindyWatchHostContract.wakeChannel, [["op": "wake", "targetDeviceId": host.id]]
+        )
+        guard self.standaloneContext == context, self.wakingHostIds.contains(host.id) else { return }
+        let sent = CindyWatchHostContract.wakeSent(result, target: host.id, proxy: proxy.id)
+        if !sent { self.wakingHostIds.remove(host.id) }
+        WKInterfaceDevice.current().play(sent ? .success : .failure)
+      }
+    } else if core.state.transportMode == .phoneCompanion, sendCommand(["type": "wake_host", "deviceId": host.id]) {
+      wakingHostIds.insert(host.id)
+    } else {
       WKInterfaceDevice.current().play(.failure)
       return
     }
-    wakingHostIds.insert(host.id)
     Task {
       try? await Task.sleep(for: .seconds(60))
       self.wakingHostIds.remove(host.id)
@@ -348,7 +483,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func openOnPhone(deviceId: String, sessionId: String) {
-    showHandoffHint = false
+    showHandoffHint = !foregroundTasksAllowed
     if !sendCommand(["type": "open_on_phone", "deviceId": deviceId, "sessionId": sessionId]) {
       showHandoffHint = true
       WKInterfaceDevice.current().play(.failure)
@@ -387,15 +522,15 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     ]])
     guard scenario != "empty" else { return }
     sessions = [
-      row("report", "整理本周周报", "Prepare the weekly report", "waiting_approval", "周报已写好，等你确认后保存", "The report is ready to save"),
+      row("report", "整理本周周报", "Prepare the weekly report", "waiting_approval", "等你确认后，读取周报文件", "Waiting to read the weekly report"),
       row("photos", "给旅行照片分类", "Sort the travel photos", "running", "已分好 320 张，还剩 80 张", "Sorted 320 photos, 80 left"),
       row("trip", "比较三个周末行程", "Compare three weekend trips", "idle", "推荐莫干山，车程最短，天气也最好", "Moganshan is closest with the best weather"),
     ].compactMap(Self.parseSessionItem)
     _ = approvalQueue.replace(with: [CindyWatchApprovalCardModel(
       requestId: "preview-approval", sessionId: "report", deviceId: "preview-mac",
-      sessionTitle: chinese ? "整理本周周报" : "Prepare the weekly report", hostName: "Mac mini", toolName: "Write",
-      title: scenario == "risky" ? (chinese ? "发送邮件？" : "Send this email?") : (chinese ? "允许修改文件？" : "Allow editing this file?"),
-      detail: scenario == "risky" ? "mail" : (chinese ? "周报.md" : "weekly-report.md"), canAlwaysAllow: false,
+      sessionTitle: chinese ? "整理本周周报" : "Prepare the weekly report", hostName: "Mac mini", toolName: scenario == "risky" ? "SendMail" : "Read",
+      title: scenario == "risky" ? (chinese ? "发送邮件？" : "Send this email?") : (chinese ? "读取周报文件？" : "Read the weekly report?"),
+      detail: scenario == "risky" ? "mail" : (chinese ? "/Documents/周报.md" : "/Documents/weekly-report.md"), canAlwaysAllow: false,
       requiresPhone: scenario == "risky"
     )])
     publishApprovalQueue()
@@ -405,41 +540,54 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   private func wireStandaloneCallbacks() {
     standaloneRelay.onConnectionStateChanged = { [weak self] connected, error in
-      Task { @MainActor in
-        guard let self else { return }
-        self.standaloneStatus = self.standaloneAuth.status()
-        let actions = self.core.setStandaloneReady(connected)
-        self.syncState(actions)
-        if connected {
-          self.unavailableReason = "standaloneReady"
-          self.applyStandaloneHosts()
+      guard let self else { return }
+      self.standaloneStatus = self.standaloneAuth.status()
+      self.syncState(self.core.setStandaloneReady(connected))
+      if connected {
+        self.offlineCounts = nil
+        self.unavailableReason = "standaloneReady"
+        self.applyStandaloneHosts()
+        self.scheduleWakeProbe()
+        let context = self.standaloneContext
+        Task {
+          guard let context, self.standaloneContext == context else { return }
           await self.refreshStandaloneSessions()
-        } else {
-          self.standalonePingTimer?.invalidate()
-          self.standalonePingTimer = nil
-          self.standaloneCallId = nil
-          if self.core.state.phoneProximity == .awayStandalone {
-            self.unavailableReason = error == "standalone_auth_expired" ? "standaloneAuthExpired" : "phoneAway"
-          }
         }
-        self.publishComplicationSnapshot()
+      } else {
+        if error == "standalone_auth_expired", self.standaloneAuth.validCredential() != nil {
+          self.revokeStandalone()
+        }
+        self.cancelStandaloneReads()
+        self.standalonePingTimer?.invalidate()
+        self.standalonePingTimer = nil
+        self.standaloneCallId = nil
+        self.standaloneActiveDeviceId = nil
+        self.standaloneHostOnline.removeAll()
+        self.wakeTargets.removeAll()
+        self.wakingHostIds.removeAll()
+        if self.core.state.phoneProximity == .awayStandalone {
+          self.unavailableReason = error == "standalone_auth_expired" ? "standaloneAuthExpired" : "phoneAway"
+          self.hosts = self.hosts.map { WatchHostItem(id: $0.id, name: $0.name, online: false, canWake: false) }
+        }
       }
+      self.publishComplicationSnapshot()
     }
-    standaloneRelay.onRemotePush = { [weak self] _, channel, _ in
-      guard CindyWatchHostContract.isTaskPush(channel) else { return }
-      Task { @MainActor in self?.scheduleStandaloneRefresh() }
+    standaloneRelay.onRemotePush = { [weak self] peer, channel, _ in
+      guard let self, self.standaloneContext != nil, peer == self.standaloneTaskDeviceId(),
+            CindyWatchHostContract.isTaskPush(channel) else { return }
+      self.scheduleStandaloneRefresh()
     }
     standaloneRelay.onPresenceChanged = { [weak self] deviceId, _, online in
-      Task { @MainActor in
-        guard let self else { return }
-        self.standaloneHostOnline[deviceId] = online
-        self.applyStandaloneHosts()
-      }
+      guard let self, self.standaloneContext != nil, self.standaloneHostOnline[deviceId] != online else { return }
+      self.standaloneHostOnline[deviceId] = online
+      if !online { self.wakeTargets.removeValue(forKey: deviceId) }
+      self.applyStandaloneHosts()
+      self.scheduleWakeProbe()
+      if online || self.standaloneTaskDeviceId() != deviceId { self.scheduleStandaloneRefresh() }
     }
-    standaloneRelay.onVoiceCallPush = { [weak self] _, payload in
-      Task { @MainActor in
-        self?.handleStandaloneVoicePush(payload)
-      }
+    standaloneRelay.onVoiceCallPush = { [weak self] peer, payload in
+      guard let self, peer == self.standaloneActiveDeviceId else { return }
+      self.handleStandaloneVoicePush(payload)
     }
   }
 
@@ -540,7 +688,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     session.activate()
     refreshProximity(session)
     if !session.receivedApplicationContext.isEmpty {
-      handlePhonePayload(session.receivedApplicationContext)
+      handlePhonePayload(session.receivedApplicationContext, fromContext: true)
     }
   }
 
@@ -555,11 +703,11 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     } else {
       next = .awayStandalone
     }
+    if next != .awayStandalone { stopStandalone() }
     let actions = core.handleProximityChanged(next)
     syncState(actions)
     if next == .nearbyReachable {
-      standaloneRelay.disconnect()
-      syncState(core.setStandaloneReady(false))
+      offlineCounts = nil
       sendHello()
       if let focus = focusedSession {
         openSession(deviceId: focus.session.deviceId, sessionId: focus.session.id, focusId: focus.id)
@@ -571,45 +719,98 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         sendCommand(["type": "request_standalone_auth_sync"])
       }
     } else if next == .awayStandalone {
-      Task { await self.attemptStandaloneConnect() }
+      connectIfNeeded()
     }
     publishComplicationSnapshot()
   }
 
-  func attemptStandaloneConnect() async {
+  private func connectIfNeeded() {
+    guard foregroundTasksAllowed, core.state.phoneProximity == .awayStandalone,
+          standaloneConnectTask == nil, !standaloneRelay.isConnected else { return }
     standaloneStatus = standaloneAuth.status()
-    guard let cred = standaloneAuth.validCredential() else {
+    guard let credential = standaloneAuth.validCredential(), accountId == credential.accountId else {
       unavailableReason = standaloneStatus.provisioned ? "standaloneAuthExpired" : "phoneAway"
-      syncState(core.setStandaloneReady(false))
+      stopStandalone()
       return
     }
     isConnectingStandalone = true
-    _ = await standaloneRelay.connect(credential: cred)
-    isConnectingStandalone = false
+    standaloneConnectTask = Task {
+      guard !Task.isCancelled else { return }
+      let connected = await standaloneRelay.connect(credential: credential)
+      guard !Task.isCancelled else { return }
+      isConnectingStandalone = false
+      if !connected && foregroundTasksAllowed && standaloneAuth.validCredential() == credential {
+        await refreshOfflineCounts(credential)
+      }
+      if !Task.isCancelled { standaloneConnectTask = nil }
+    }
   }
 
-  func sceneBecameActive() {
-    guard WCSession.isSupported(), WCSession.default.delegate === self else { return }
-    refreshProximity(WCSession.default)
-  }
-
-  func sceneMovedToBackground() {
-    guard !core.state.phase.isLive, core.state.phase != .connecting else { return }
+  private func cancelStandaloneReads() {
     standaloneRefreshTask?.cancel()
     standaloneRefreshTask = nil
+    standaloneRefreshPending = false
+    wakeProbeTask?.cancel()
+    wakeProbeTask = nil
+    latestDetailRequest = nil
+  }
+
+  private func stopStandalone() {
+    cancelStandaloneReads()
+    standaloneConnectTask?.cancel()
+    standaloneConnectTask = nil
+    isConnectingStandalone = false
     standaloneRelay.disconnect()
   }
 
+  func sceneBecameActive() {
+    isForeground = true
+    guard WCSession.isSupported(), WCSession.default.delegate === self else { return }
+    reloadStandaloneStatus()
+    if tasks.isEmpty { hydrateTasks() }
+    hydrateCompanionsFromStandaloneCache()
+    refreshProximity(WCSession.default)
+    if standaloneContext != nil { scheduleStandaloneRefresh() }
+  }
+
+  func sceneMovedToBackground() {
+    isForeground = false
+    cancelStandaloneReads()
+    activeSessionDetail = nil
+    replaceApprovals(with: [])
+    publishQuestions([])
+    WatchResultReader.shared.stop()
+    if standaloneCallId == nil || core.state.phase == .connecting { stopStandalone() }
+  }
+
   private func applyStandaloneHosts() {
-    guard core.state.transportMode == .standaloneDirect,
-          let known = standaloneAuth.currentCredential()?.knownHosts else { return }
-    hosts = known.map {
-      WatchHostItem(id: $0.deviceId, name: $0.name, online: standaloneHostOnline[$0.deviceId] ?? $0.online, canWake: false)
+    guard standaloneContext != nil, let known = standaloneAuth.validCredential()?.knownHosts else { return }
+    let onlineIds = Set(known.filter { standaloneHostOnline[$0.deviceId] ?? $0.online }.map(\.deviceId))
+    hosts = known.map { host in
+      let online = onlineIds.contains(host.deviceId)
+      let canWake = !online && onlineIds.contains { wakeTargets[$0]?.contains(host.deviceId) == true }
+      return WatchHostItem(id: host.deviceId, name: host.name, online: online, canWake: canWake)
+    }
+    wakingHostIds.subtract(onlineIds)
+  }
+
+  private func scheduleWakeProbe() {
+    guard let context = standaloneContext, hosts.contains(where: { !$0.online }), wakeProbeTask == nil else { return }
+    wakeProbeTask = Task {
+      try? await Task.sleep(for: .milliseconds(500))
+      guard !Task.isCancelled, standaloneContext == context else { return }
+      defer { if !Task.isCancelled { wakeProbeTask = nil } }
+      for host in hosts where host.online {
+        let raw = await standaloneResult(host.id, CindyWatchHostContract.wakeChannel, [["op": "probe"]], timeoutNs: 5_000_000_000)
+        guard !Task.isCancelled, standaloneContext == context else { return }
+        wakeTargets[host.id] = CindyWatchHostContract.wakeTargets(raw)
+        applyStandaloneHosts()
+      }
     }
   }
 
   private func scheduleStandaloneRefresh() {
-    guard standaloneRefreshTask == nil else { return }
+    guard standaloneContext != nil, standaloneRefreshTask == nil else { return }
     standaloneRefreshTask = Task {
       try? await Task.sleep(for: .seconds(2))
       guard !Task.isCancelled else { return }
@@ -619,17 +820,15 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func refreshAll() {
+    guard foregroundTasksAllowed else { return }
     if core.state.transportMode == .phoneCompanion {
       sendCommand(["type": "sync_roster"])
       sendCommand(["type": "request_standalone_auth_sync"])
+    } else if standaloneContext != nil {
+      scheduleWakeProbe()
+      Task { await refreshStandaloneSessions() }
     } else {
-      Task {
-        if !standaloneRelay.isConnected {
-          await attemptStandaloneConnect()
-        } else {
-          await refreshStandaloneSessions()
-        }
-      }
+      connectIfNeeded()
     }
   }
 
@@ -705,6 +904,12 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
     let actions = core.handleWristChanged(next)
     syncState(actions)
+    if next != .raised {
+      cancelStandaloneReads()
+      if standaloneCallId == nil || core.state.phase == .connecting { stopStandalone() }
+    } else if isForeground {
+      connectIfNeeded()
+    }
     var payload: [String: Any] = ["type": "wrist_state", "state": next.rawValue]
     if let callId = core.state.callId {
       payload["callId"] = callId
@@ -848,6 +1053,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
           channel: "device-link:voice:call",
           args: [["op": "end", "callId": callId]]
         )
+        if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
       }
       return
     }
@@ -866,11 +1072,30 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func createSession(title: String? = nil, initialMessage: String? = nil, deviceId: String? = nil) {
-    guard core.canSendCommands, !isCreatingSession else { return }
+    guard foregroundTasksAllowed, core.canSendCommands, !isCreatingSession else { return }
     isCreatingSession = true
     let reqId = "wreq-\(UUID().uuidString.prefix(12))"
     if core.state.transportMode == .standaloneDirect {
-      Task { await self.createStandaloneSession(title: title, initialMessage: initialMessage, deviceId: deviceId) }
+      guard let context = standaloneContext, let target = deviceId ?? standaloneTaskDeviceId() else {
+        isCreatingSession = false
+        return
+      }
+      let attempt = CindyWatchSendAttempt.prepare(
+        deviceId: target, sessionId: nil, text: initialMessage ?? "", retry: pendingDispatch
+      )
+      pendingDispatch = attempt
+      pendingCreateRequestId = reqId
+      Task {
+        let delivered = self.standaloneContext == context && self.pendingCreateRequestId == reqId
+        let ok = delivered ? await self.createStandaloneTask(attempt, title: title, context: context) : false
+        guard self.pendingCreateRequestId == reqId else { return }
+        self.pendingCreateRequestId = nil
+        self.isCreatingSession = false
+        if ok { self.pendingDispatch = nil }
+        if self.dispatchState == .sending { self.dispatchState = ok ? .sent : .failed("watch.dispatch.failed") }
+        WKInterfaceDevice.current().play(ok ? .success : .failure)
+        if self.standaloneContext == context { await self.refreshStandaloneSessions() }
+      }
       return
     }
     var payload: [String: Any] = [
@@ -891,67 +1116,59 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
   }
 
-  private func createStandaloneSession(title: String?, initialMessage: String?, deviceId: String?) async {
-    defer { isCreatingSession = false }
-    guard let target = deviceId ?? standaloneTaskDeviceId(),
-          let sessionId = await createStandaloneTask(on: target, title: title) else {
-      if dispatchState == .sending { dispatchState = .failed("watch.dispatch.failed") }
-      WKInterfaceDevice.current().play(.failure)
-      return
-    }
-    var delivered = true
-    if let initialMessage, !initialMessage.isEmpty {
-      delivered = await enqueueStandaloneText(
-        initialMessage,
-        clientId: "watch-init-\(sessionId)",
-        deviceId: target,
-        sessionId: sessionId
-      )
-    }
-    if dispatchState == .sending { dispatchState = delivered ? .sent : .failed("watch.dispatch.messageFailed") }
-    WKInterfaceDevice.current().play(delivered ? .success : .failure)
-    await refreshStandaloneSessions()
-  }
-
-  private func createStandaloneTask(on deviceId: String, title: String?) async -> String? {
-    guard let defaults = await standaloneResult(deviceId, "maker:get-new-maker-defaults", ["claude-code"]) as? [String: Any] else {
-      return nil
-    }
+  private func createStandaloneTask(_ attempt: CindyWatchSendAttempt, title: String?, context: UUID) async -> Bool {
+    let deviceId = attempt.deviceId
+    let sessionId = attempt.sessionId
+    guard let defaults = await standaloneResult(deviceId, "maker:get-new-maker-defaults", ["claude-code"]) as? [String: Any],
+          standaloneContext == context else { return false }
     let agentKind = (defaults["selectedAgentKind"] as? String) ?? "claude-code"
+    guard ["claude-code", "codex", "pi"].contains(agentKind) else { return false }
     var route = defaults
     if agentKind != "claude-code" {
-      guard let selected = await standaloneResult(deviceId, "maker:get-new-maker-defaults", [agentKind]) as? [String: Any] else {
-        return nil
-      }
+      guard let selected = await standaloneResult(deviceId, "maker:get-new-maker-defaults", [agentKind]) as? [String: Any],
+            standaloneContext == context else { return false }
       route = selected
     }
-    let sessionId = "watch-\(UUID().uuidString.lowercased())"
     guard let options = CindyWatchHostContract.createOptions(
-      sessionId: sessionId,
-      defaults: route,
-      agentKind: agentKind,
-      title: title
-    ), let created = await standaloneResult(
+      sessionId: sessionId, defaults: route, agentKind: agentKind, title: title
+    ) else { return false }
+    if !attempt.text.isEmpty {
+      guard let message = CindyWatchHostContract.queuedMessage(
+        text: attempt.text, clientId: attempt.clientId, session: options, now: Date(), language: Self.messageLanguage
+      ) else { return false }
+      var request = options
+      request["firstMessage"] = message
+      let response = await standaloneRelay.invoke(
+        deviceId: deviceId, channel: CindyWatchHostContract.createAndEnqueueChannel,
+        args: [request], timeoutNs: 30_000_000_000
+      )
+      guard standaloneContext == context else { return false }
+      let error = response?["error"] as? [String: Any]
+      if error?["code"] as? String != "CHANNEL_NOT_ALLOWED" {
+        return CindyWatchHostContract.created(response, sessionId: sessionId)
+      }
+    }
+    guard let created = await standaloneResult(
       deviceId, "maker:create-session", [options], timeoutNs: 30_000_000_000
-    ) as? [String: Any] else { return nil }
-    return ((created["sessionId"] as? String) ?? (created["id"] as? String)) == sessionId ? sessionId : nil
+    ) as? [String: Any], standaloneContext == context,
+          ((created["sessionId"] as? String) ?? (created["id"] as? String)) == sessionId else { return false }
+    if attempt.text.isEmpty { return true }
+    return await enqueueStandaloneText(attempt)
   }
 
-  private func enqueueStandaloneText(_ text: String, clientId: String, deviceId: String, sessionId: String) async -> Bool {
-    guard let row = await standaloneResult(deviceId, "local-db:sessions:get", [sessionId]) as? [String: Any],
+  private func enqueueStandaloneText(_ attempt: CindyWatchSendAttempt) async -> Bool {
+    guard let context = standaloneContext,
+          let row = await standaloneResult(attempt.deviceId, "local-db:sessions:get", [attempt.sessionId]) as? [String: Any],
+          standaloneContext == context, row["id"] as? String == attempt.sessionId,
+          (row["workingDir"] as? String)?.isEmpty == false,
+          !["archived", "deleted"].contains(row["status"] as? String ?? ""),
           let message = CindyWatchHostContract.queuedMessage(
-            text: text,
-            clientId: clientId,
-            session: row,
-            now: Date(),
-            language: Self.messageLanguage
+            text: attempt.text, clientId: attempt.clientId, session: row, now: Date(), language: Self.messageLanguage
           ) else { return false }
     let result = await standaloneRelay.invoke(
-      deviceId: deviceId,
-      channel: "maker:input:enqueue",
-      args: [sessionId, message]
+      deviceId: attempt.deviceId, channel: "maker:input:enqueue", args: [attempt.sessionId, message]
     )
-    return result?["ok"] as? Bool == true
+    return standaloneContext == context && CindyWatchHostContract.accepted(result)
   }
 
   private func standaloneResult(
@@ -960,12 +1177,12 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     _ args: [Any],
     timeoutNs: UInt64 = 12_000_000_000
   ) async -> Any? {
-    guard let response = await standaloneRelay.invoke(
+    guard let context = standaloneContext, let response = await standaloneRelay.invoke(
       deviceId: deviceId,
       channel: channel,
       args: args,
       timeoutNs: timeoutNs
-    ), response["ok"] as? Bool == true else { return nil }
+    ), standaloneContext == context, response["ok"] as? Bool == true else { return nil }
     return response["result"]
   }
 
@@ -999,28 +1216,23 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   func sendSessionMessage(deviceId: String, sessionId: String, text: String) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard core.canSendCommands, !trimmed.isEmpty else { return }
-    let clientId = beginReply(sessionId: sessionId, isStop: false)
-    if core.state.transportMode == .standaloneDirect {
-      let focusId = focusedSession?.id
+    guard foregroundTasksAllowed, core.canSendCommands, !trimmed.isEmpty, replyStatus?.outcome != .sending else { return }
+    let attempt = CindyWatchSendAttempt.prepare(deviceId: deviceId, sessionId: sessionId, text: trimmed, retry: pendingReply)
+    pendingReply = attempt
+    let clientId = beginReply(sessionId: sessionId, isStop: false, clientId: attempt.clientId)
+    if let context = standaloneContext {
       Task {
-        guard await self.enqueueStandaloneText(
-          trimmed,
-          clientId: clientId,
-          deviceId: deviceId,
-          sessionId: sessionId
-        ) else {
+        guard self.standaloneContext == context else {
           self.finishReply(clientId, ok: false)
           return
         }
-        self.finishReply(clientId, ok: true)
-        if let focusId, self.focusedSession?.id == focusId {
-          await self.loadStandaloneSessionDetail(deviceId: deviceId, sessionId: sessionId, focusId: focusId)
-        }
+        let ok = await self.enqueueStandaloneText(attempt)
+        self.finishReply(clientId, ok: ok)
+        if ok { self.scheduleStandaloneRefresh() }
       }
       return
     }
-    let sent = sendCommand([
+    let sent = core.state.transportMode == .phoneCompanion && sendCommand([
       "type": "send_session_message",
       "deviceId": deviceId,
       "sessionId": sessionId,
@@ -1031,20 +1243,25 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func stopTask(deviceId: String, sessionId: String) {
-    guard core.canSendCommands else { return }
+    guard foregroundTasksAllowed, core.canSendCommands, replyStatus?.outcome != .sending else { return }
     let clientId = beginReply(sessionId: sessionId, isStop: true)
-    if core.state.transportMode == .standaloneDirect {
+    if let context = standaloneContext {
       Task {
+        guard self.standaloneContext == context else {
+          self.finishReply(clientId, ok: false)
+          return
+        }
         let result = await standaloneRelay.invoke(
           deviceId: deviceId,
           channel: "maker:input:stop",
-          args: [sessionId, ["keepQueue": true, "pauseQueue": true]]
+          args: [sessionId, ["keepQueue": true, "pauseQueue": true, "stopRequestId": String(UUID().uuidString.prefix(8)).lowercased()] as [String: Any]]
         )
-        self.finishReply(clientId, ok: result?["ok"] as? Bool == true)
+        self.finishReply(clientId, ok: self.standaloneContext == context && CindyWatchHostContract.accepted(result))
+        self.scheduleStandaloneRefresh()
       }
       return
     }
-    let sent = sendCommand([
+    let sent = core.state.transportMode == .phoneCompanion && sendCommand([
       "type": "stop_session",
       "deviceId": deviceId,
       "sessionId": sessionId,
@@ -1053,9 +1270,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     if !sent { finishReply(clientId, ok: false) }
   }
 
-  private func beginReply(sessionId: String, isStop: Bool) -> String {
-    let clientId = "wmsg-\(UUID().uuidString.prefix(16))"
+  private func beginReply(sessionId: String, isStop: Bool, clientId: String = "wmsg-\(UUID().uuidString)") -> String {
     replyStatus = WatchReplyStatus(clientId: clientId, sessionId: sessionId, isStop: isStop)
+    if standaloneContext != nil { return clientId }
     Task {
       try? await Task.sleep(for: .seconds(20))
       if self.replyStatus?.clientId == clientId, self.replyStatus?.outcome == .sending {
@@ -1067,6 +1284,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   private func finishReply(_ clientId: String, ok: Bool) {
     guard replyStatus?.clientId == clientId else { return }
+    if ok, pendingReply?.clientId == clientId { pendingReply = nil }
     replyStatus?.outcome = ok ? .done : .failed
     WKInterfaceDevice.current().play(ok ? .success : .failure)
   }
@@ -1076,8 +1294,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func resolveApproval(requestId: String, decision: CindyWatchApprovalDecision) {
-    guard core.canSendCommands else { return }
-    if decision != .deny, approvals.first(where: { $0.requestId == requestId })?.requiresPhone != false {
+    guard canSubmitInteraction() else { return }
+    guard let card = approvals.first(where: { $0.requestId == requestId }),
+          decision == .deny || (decision == .allowOnce && !card.requiresPhone &&
+            !CindyWatchApprovalPolicy.requiresPhone(toolName: card.toolName, detail: card.detail, riskSummary: card.riskSummary)) else {
       WKInterfaceDevice.current().play(.failure)
       return
     }
@@ -1087,21 +1307,41 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     submittingApprovalIds = approvalQueue.submittingIds
     WKInterfaceDevice.current().play(.click)
 
-    if core.state.transportMode == .standaloneDirect {
+    if let context = standaloneContext {
       Task {
-        let ok = await self.resolveStandaloneApproval(item: pending.item, decision: pending.decision)
-        self.finishApproval(requestId: requestId, resolved: ok)
+        guard self.standaloneContext == context else {
+          self.finishApproval(requestId: requestId, resolved: false)
+          return
+        }
+        let ok = await self.resolveStandaloneInteraction(
+          deviceId: pending.item.deviceId, sessionId: pending.item.sessionId, requestId: requestId
+        ) { list in
+          guard self.approvals.contains(pending.item) else { return nil }
+          return CindyWatchApprovalPolicy.decision(for: pending.item, pending: list, decision: pending.decision)
+        }
+        if self.submittingApprovalIds.contains(requestId) {
+          self.finishApproval(requestId: requestId, resolved: ok)
+        }
       }
       return
     }
 
-    sendCommand([
+    guard core.state.transportMode == .phoneCompanion, sendCommand([
       "type": "resolve_approval",
       "deviceId": pending.item.deviceId,
       "sessionId": pending.item.sessionId,
       "requestId": pending.item.requestId,
       "decision": pending.decision.rawValue,
-    ])
+    ]) else {
+      finishApproval(requestId: requestId, resolved: false)
+      return
+    }
+    Task {
+      try? await Task.sleep(for: .seconds(30))
+      if self.submittingApprovalIds.contains(requestId) {
+        self.finishApproval(requestId: requestId, resolved: false)
+      }
+    }
   }
 
   func loadVoiceSettings() {
@@ -1147,12 +1387,11 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   private func standaloneTaskDeviceId() -> String? {
-    let known = standaloneAuth.currentCredential()?.knownHosts ?? []
-    if known.contains(where: { $0.deviceId == preferredHostId }) { return preferredHostId }
-    return resolveStandaloneDeviceId()
+    dispatchHost?.id ?? resolveStandaloneDeviceId()
   }
 
   private func refreshStandaloneSessions() async {
+    guard standaloneContext != nil else { return }
     guard !standaloneRefreshRunning else {
       standaloneRefreshPending = true
       return
@@ -1161,32 +1400,39 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     repeat {
       standaloneRefreshPending = false
       await readStandaloneSessions()
-    } while standaloneRefreshPending && standaloneRelay.isConnected
+    } while standaloneRefreshPending && standaloneContext != nil
     standaloneRefreshRunning = false
   }
 
   private func readStandaloneSessions() async {
-    guard standaloneRelay.isConnected, let deviceId = standaloneTaskDeviceId() else { return }
+    guard let context = standaloneContext, let deviceId = standaloneTaskDeviceId() else { return }
     _ = await standaloneRelay.subscribeToTasks(on: deviceId)
+    guard standaloneContext == context else { return }
     guard let rows = await standaloneResult(
       deviceId, "local-db:sessions:list", CindyWatchHostContract.sessionListArgs
     ) as? [[String: Any]] else { return }
-    let active = CindyWatchHostContract.activeSnapshots(
+    guard standaloneContext == context, let activeRows = CindyWatchHostContract.activeRows(
       await standaloneResult(deviceId, "maker:list-active", CindyWatchHostContract.activeListArgs)
-    )
-    let hostName = standaloneAuth.currentCredential()?.knownHosts.first(where: { $0.deviceId == deviceId })?.name
+    ) else { return }
+    let active = CindyWatchHostContract.activeSnapshots(activeRows)
+    let hostName = hosts.first { $0.id == deviceId }?.name
     var nextSessions: [WatchSessionItem] = []
     var nextApprovals: [CindyWatchApprovalCardModel] = []
     var nextQuestions: [WatchQuestionItem] = []
     for row in rows.prefix(CindyWatchTaskList.limit) {
-      guard let id = row["id"] as? String, !id.isEmpty else { continue }
-      let title = (row["title"] as? String) ?? "Cindy"
+      guard standaloneContext == context, standaloneTaskDeviceId() == deviceId else { return }
+      guard let id = row["id"] as? String, !id.isEmpty,
+            !["archived", "deleted"].contains(row["status"] as? String ?? "") else { continue }
+      let title = String(((row["title"] as? String) ?? "Cindy").prefix(160))
       var approvalCount = 0
       var questionCount = 0
-      if active[id] != nil, let pending = await standaloneResult(
+      let phase = active[id]?["activityPhase"] as? String
+      if active[id] != nil, phase == nil || phase == "needs-interaction",
+         let pending = await standaloneResult(
         deviceId, "maker:get-pending-interactions", [id], timeoutNs: 5_000_000_000
       ) as? [[String: Any]] {
         for entry in pending {
+          guard entry["sessionId"] == nil || entry["sessionId"] as? String == id else { continue }
           if let card = Self.parseHostPendingPermission(
             entry, deviceId: deviceId, sessionId: id, sessionTitle: title, hostName: hostName
           ) {
@@ -1207,97 +1453,81 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
           deviceId: deviceId,
           hostName: hostName,
           title: title,
-          preview: (row["preview"] as? String) ?? "",
+          preview: CindyWatchHostContract.messageText(row["preview"] ?? row["lastMessagePreview"]) ?? "",
           status: CindyWatchSessionStatus(rawValue: status) ?? .idle,
-          updatedAtMs: CindyWatchHostContract.updatedAtMs(row),
+          updatedAtMs: max(
+            CindyWatchHostContract.updatedAtMs(row),
+            (active[id]?["activityLastActivityAtMs"] as? NSNumber)?.int64Value ?? 0
+          ),
           pendingApprovalCount: approvalCount,
           companionId: nil,
-          unread: (row["unread"] as? Bool) ?? false,
+          unread: (row["unread"] as? Bool) == true || (phase == "completed" && active[id]?["activityAttention"] as? Bool == true),
           pendingQuestionCount: questionCount
         )
       )
     }
-    guard core.state.transportMode == .standaloneDirect else { return }
+    guard standaloneContext == context, standaloneTaskDeviceId() == deviceId else { return }
     sessions = nextSessions
-    publishQuestions(nextQuestions)
-    replaceApprovals(with: nextApprovals)
+    publishQuestions(Array(nextQuestions.prefix(8)))
+    replaceApprovals(with: Array(nextApprovals.prefix(12)))
     publishComplicationSnapshot()
+    if let focus = focusedSession {
+      await loadStandaloneSessionDetail(deviceId: focus.session.deviceId, sessionId: focus.session.id, focusId: focus.id)
+    }
   }
 
   private func loadStandaloneSessionDetail(deviceId: String, sessionId: String, focusId: String? = nil) async {
-    let msgRes = await standaloneRelay.invoke(
-      deviceId: deviceId,
-      channel: "local-db:messages:list",
-      args: [sessionId, ["limit": 8]]
-    )
-    guard core.state.transportMode == .standaloneDirect,
-          focusId == nil || focusedSession?.id == focusId,
-          let rawMessages = msgRes?["result"] as? [[String: Any]] else { return }
-    let items: [WatchSessionMessageItem] = rawMessages.reversed().compactMap { row in
+    guard let context = standaloneContext, focusId == nil || focusedSession?.id == focusId else { return }
+    let request = UUID()
+    latestDetailRequest = request
+    guard let rawMessages = await standaloneResult(
+      deviceId, "local-db:messages:list", [sessionId, ["limit": 8]]
+    ) as? [[String: Any]], standaloneContext == context, latestDetailRequest == request,
+          focusId == nil || focusedSession?.id == focusId else { return }
+    let items: [WatchSessionMessageItem] = rawMessages.prefix(8).reversed().compactMap { row in
       guard let id = row["id"] as? String, let role = row["role"] as? String,
-            ["user", "assistant", "system", "error"].contains(role) else { return nil }
-      let text: String
-      if let s = row["content"] as? String {
-        text = s
-      } else if let obj = row["content"] as? [String: Any], let s = (obj["text"] as? String) ?? (obj["message"] as? String) {
-        text = s
-      } else {
-        return nil
-      }
-      return WatchSessionMessageItem(id: id, role: role == "error" ? "system" : role, text: String(text.prefix(512)), time: nil)
+            ["user", "assistant", "system", "error"].contains(role),
+            let text = CindyWatchHostContract.messageText(row["content"]) else { return nil }
+      return WatchSessionMessageItem(id: id, role: role == "error" ? "system" : role, text: text, time: nil)
     }
-    let title = sessions.first(where: { $0.id == sessionId })?.title ?? "Session"
-    let hostName = sessions.first(where: { $0.id == sessionId })?.hostName
+    let session = sessions.first { $0.id == sessionId && $0.deviceId == deviceId }
     activeSessionDetail = WatchSessionDetailModel(
       sessionId: sessionId,
       deviceId: deviceId,
-      title: title,
-      hostName: hostName,
-      companionId: sessions.first(where: { $0.id == sessionId })?.companionId,
+      title: session?.title ?? focusedSession?.session.title ?? "Cindy",
+      hostName: session?.hostName,
+      companionId: session?.companionId,
       messages: items
     )
   }
 
-  private func resolveStandaloneApproval(
-    item: CindyWatchApprovalCardModel,
-    decision: CindyWatchApprovalDecision
+  private func resolveStandaloneInteraction(
+    deviceId: String, sessionId: String, requestId: String,
+    decision: ([[String: Any]]) -> [String: Any]?
   ) async -> Bool {
-    guard let pendingRes = await standaloneRelay.invoke(
-      deviceId: item.deviceId,
-      channel: "maker:get-pending-interactions",
-      args: [item.sessionId]
-    ), (pendingRes["ok"] as? Bool) == true,
-          let list = pendingRes["result"] as? [[String: Any]] else {
-      return false
+    guard let context = standaloneContext else { return false }
+    defer { scheduleStandaloneRefresh() }
+    func pending() async -> [[String: Any]]? {
+      await standaloneResult(deviceId, "maker:get-pending-interactions", [sessionId]) as? [[String: Any]]
     }
-    guard let matched = list.first(where: {
-      (($0["request"] as? [String: Any])?["requestId"] as? String) == item.requestId
-    }), let req = matched["request"] as? [String: Any] else {
-      return true
+    func matches(_ entry: [String: Any]) -> Bool {
+      (entry["request"] as? [String: Any])?["requestId"] as? String == requestId
     }
-    var payload: [String: Any] = ["kind": "permission"]
-    if decision == .deny {
-      payload["behavior"] = "deny"
-      payload["reason"] = "User denied on Apple Watch"
-    } else {
-      payload["behavior"] = "allow"
-      if decision == .alwaysAllow && item.canAlwaysAllow,
-         let suggestions = req["suggestions"] as? [[String: Any]] {
-        let scoped = suggestions.filter { ($0["destination"] as? String) == "session" }
-        if !scoped.isEmpty {
-          payload["permissionUpdates"] = scoped
-        }
-      }
-    }
-    guard let res = await standaloneRelay.invoke(
-      deviceId: item.deviceId,
-      channel: "maker:resolve-interaction",
-      args: [item.requestId, payload]
-    ) else { return false }
-    return (res["ok"] as? Bool) == true
+    guard let list = await pending(), standaloneContext == context else { return false }
+    guard let entry = list.first(where: matches) else { return true }
+    guard entry["sessionId"] == nil || entry["sessionId"] as? String == sessionId,
+          let payload = decision(list) else { return false }
+    let response = await standaloneRelay.invoke(
+      deviceId: deviceId, channel: "maker:resolve-interaction", args: [requestId, payload]
+    )
+    guard standaloneContext == context else { return false }
+    if CindyWatchHostContract.accepted(response) { return true }
+    guard let after = await pending(), standaloneContext == context else { return false }
+    return !after.contains(where: matches)
   }
 
   private func startStandaloneCall() async {
+    guard standaloneContext != nil, core.state.phase == .connecting else { return }
     guard let comp = companions.first(where: { $0.id == selectedCompanionId }) ?? companions.first,
           let deviceId = comp.deviceId ?? resolveStandaloneDeviceId(),
           let botId = comp.botId else {
@@ -1476,6 +1706,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         playbackGeneration: core.state.playbackGeneration &+ 1
       )
       syncState(actions)
+      if !foregroundTasksAllowed { stopStandalone() }
     default:
       break
     }
@@ -1539,57 +1770,50 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     sessionId: String,
     sessionTitle: String
   ) -> WatchQuestionItem? {
-    guard let request = entry["request"] as? [String: Any],
-          request["kind"] as? String == "ask_user_question",
-          let requestId = request["requestId"] as? String, !requestId.isEmpty,
+    guard let request = entry["request"] as? [String: Any], request["kind"] as? String == "ask_user_question",
+          let id = request["requestId"] as? String, !id.isEmpty,
           let first = (request["questions"] as? [[String: Any]])?.first,
-          let question = first["question"] as? String, !question.isEmpty else { return nil }
+          let question = first["question"] as? String, !question.isEmpty,
+          CindyWatchInteraction.isCurrent(request, now: Date()) else { return nil }
+    let choice = entry["retainedDraft"] as? Bool == true ? nil : CindyWatchQuestionChoice(request)
     return WatchQuestionItem(
-      id: requestId,
-      sessionId: sessionId,
-      deviceId: deviceId,
-      sessionTitle: sessionTitle,
-      question: String(question.prefix(400)),
-      options: [],
-      requiresPhone: true
+      id: id, sessionId: sessionId, deviceId: deviceId, sessionTitle: sessionTitle,
+      question: String(question.prefix(400)), options: choice?.labels ?? [], requiresPhone: choice == nil
     )
   }
 
   private static func parseHostPendingPermission(
-    _ entry: [String: Any],
-    deviceId: String,
-    sessionId: String,
-    sessionTitle: String,
-    hostName: String?
+    _ entry: [String: Any], deviceId: String, sessionId: String, sessionTitle: String, hostName: String?
   ) -> CindyWatchApprovalCardModel? {
-    guard let req = entry["request"] as? [String: Any],
-          (req["kind"] as? String) == "permission",
-          let requestId = req["requestId"] as? String, !requestId.isEmpty else { return nil }
-    let toolName = (req["toolName"] as? String) ?? "Tool"
-    let title = (req["title"] as? String) ?? "Allow \(toolName)?"
-    let detail = (req["description"] as? String) ?? toolName
-    let suggestions = (req["suggestions"] as? [[String: Any]]) ?? []
-    let input = (req["input"] as? [String: Any]) ?? [:]
-    let target = ["file_path", "path", "notebook_path", "pattern"].compactMap { input[$0] as? String }.first ?? ""
-    let needsPhone = CindyWatchApprovalPolicy.requiresPhone(toolName: toolName, detail: target, riskSummary: nil)
-    let canAlways = !needsPhone && suggestions.contains { ($0["destination"] as? String) == "session" }
+    guard let request = entry["request"] as? [String: Any], request["kind"] as? String == "permission",
+          let id = request["requestId"] as? String, !id.isEmpty,
+          CindyWatchInteraction.isCurrent(request, now: Date()) else { return nil }
+    let tool = (request["toolName"] as? String) ?? "Tool"
+    let detail = entry["retainedDraft"] as? Bool == true ? nil : CindyWatchApprovalPolicy.reviewableDetail(request)
     return CindyWatchApprovalCardModel(
-      requestId: requestId,
-      sessionId: sessionId,
-      deviceId: deviceId,
-      sessionTitle: sessionTitle,
-      hostName: hostName,
-      toolName: toolName,
-      title: title,
-      detail: target.isEmpty ? detail : target,
-      riskSummary: nil,
-      canAlwaysAllow: canAlways,
-      createdAtMs: Int64(Date().timeIntervalSince1970 * 1_000),
-      requiresPhone: needsPhone
+      requestId: id, sessionId: sessionId, deviceId: deviceId, sessionTitle: sessionTitle,
+      hostName: hostName, toolName: tool, title: (request["title"] as? String) ?? tool,
+      detail: detail ?? "", canAlwaysAllow: false,
+      createdAtMs: CindyWatchHostContract.updatedAtMs(request), requiresPhone: detail == nil
     )
   }
 
+  private func refreshOfflineCounts(_ credential: CindyWatchStandaloneCredential) async {
+    guard let counts = await standaloneRelay.taskActivity(credential: credential), !Task.isCancelled,
+          foregroundTasksAllowed, core.state.transportMode == .offline,
+          standaloneAuth.validCredential() == credential, accountId == credential.accountId else { return }
+    offlineCounts = CindyWatchComplicationSnapshot(
+      needsYouCount: counts.waitingCount, runningCount: counts.runningCount,
+      updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
+    )
+    publishComplicationSnapshot()
+  }
+
   private func publishComplicationSnapshot() {
+    if let offlineCounts, core.state.transportMode == .offline {
+      CindyWatchComplicationStore.save(offlineCounts)
+      return
+    }
     CindyWatchComplicationStore.save(
       CindyWatchComplicationSnapshot(
         needsYouCount: tasks.filter { $0.bucket == .needsYou }.count,
@@ -1690,10 +1914,27 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
   }
 
-  private func handlePhonePayload(_ payload: [String: Any]) {
+  private func handlePhonePayload(_ payload: [String: Any], fromContext: Bool = false) {
     guard let type = payload["type"] as? String else { return }
+    if accountId.isEmpty, revokedThrough > 0,
+       !["snapshot", "standalone_auth_sync", "standalone_auth_revoke"].contains(type) { return }
     switch type {
     case "snapshot":
+      if payload["phoneAccountReady"] as? Bool == false, payload["reason"] as? String == "signIn" {
+        if !fromContext {
+          unavailableReason = "signIn"
+          replaceApprovals(with: [])
+          publishQuestions([])
+          activeSessionDetail = nil
+        }
+        publishComplicationSnapshot()
+        return
+      }
+      if let account = payload["accountId"] as? String {
+        if fromContext, accountId != account, !accountId.isEmpty || revokedThrough > 0 { return }
+        adoptAccount(account)
+      }
+      if standaloneContext != nil { return }
       if let reason = payload["reason"] as? String { unavailableReason = reason }
       selectedCompanionId = (payload["selectedCompanionId"] as? String) ?? ""
       if let rawList = payload["companions"] as? [[String: Any]] {
@@ -1715,16 +1956,12 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
           activeHostName = selected.hostName ?? ""
         }
       }
-      if let account = payload["accountId"] as? String { adoptAccount(account) }
-      if (payload["phoneAccountReady"] as? Bool) == false, (payload["reason"] as? String) == "signIn" {
-        forgetAccount()
-      }
       if let rawHosts = payload["hosts"] as? [[String: Any]] { applyHosts(rawHosts) }
-      if let rawQuestions = payload["questions"] as? [[String: Any]] { applyQuestions(rawQuestions) }
+      if foregroundTasksAllowed, let rawQuestions = payload["questions"] as? [[String: Any]] { applyQuestions(rawQuestions) }
       if let rawSessions = payload["sessions"] as? [[String: Any]] {
         applySessionsArray(rawSessions)
       }
-      if let rawApprovals = payload["approvals"] as? [[String: Any]] {
+      if foregroundTasksAllowed, let rawApprovals = payload["approvals"] as? [[String: Any]] {
         applyApprovalsArray(rawApprovals)
       }
       if let call = payload["call"] as? [String: Any] {
@@ -1802,7 +2039,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         WKInterfaceDevice.current().play((payload["ok"] as? Bool) == true ? .success : .failure)
       }
     case "session_detail":
-      if let d = payload["detail"] as? [String: Any],
+      if foregroundTasksAllowed, let d = payload["detail"] as? [String: Any],
          let sessionId = d["sessionId"] as? String,
          let deviceId = d["deviceId"] as? String,
          let title = d["title"] as? String,
@@ -1824,6 +2061,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         )
       }
     case "session_created":
+      guard let request = payload["clientRequestId"] as? String, request == pendingCreateRequestId else { return }
       isCreatingSession = false
       pendingCreateRequestId = nil
       if (payload["ok"] as? Bool) == true, let row = payload["session"] as? [String: Any],
@@ -1849,7 +2087,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         WKInterfaceDevice.current().play(.failure)
       }
     case "approval_update":
-      if let rawApprovals = payload["approvals"] as? [[String: Any]] {
+      if foregroundTasksAllowed, let rawApprovals = payload["approvals"] as? [[String: Any]] {
         applyApprovalsArray(rawApprovals)
         publishComplicationSnapshot()
       }
@@ -1866,18 +2104,30 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         applyVoiceSettingsDictionary(s, companionId: compId, deviceId: devId)
       }
     case "standalone_auth_sync":
-      if let rawBundle = payload["bundle"] as? [String: Any],
-         let cred = CindyWatchStandaloneCredential.fromDictionary(rawBundle) {
-        _ = standaloneAuth.store(cred)
+      guard let rawBundle = payload["bundle"] as? [String: Any],
+            let cred = CindyWatchStandaloneCredential.fromDictionary(rawBundle),
+            cred.isValid(nowMs: Int64(Date().timeIntervalSince1970 * 1_000)),
+            cred.issuedAtMs > revokedThrough, accountId.isEmpty || accountId == cred.accountId else { return }
+      let previous = standaloneAuth.currentCredential()
+      guard standaloneAuth.store(cred) else {
         standaloneStatus = standaloneAuth.status()
+        return
+      }
+      adoptAccount(cred.accountId)
+      primaryDeviceId = cred.primaryDeviceId
+      standaloneStatus = standaloneAuth.status()
+      if previous != cred {
+        stopStandalone()
+        hydrateCompanionsFromStandaloneCache()
+        connectIfNeeded()
       }
     case "standalone_auth_revoke":
-      let accountId = payload["accountId"] as? String
-      _ = standaloneAuth.revoke(matchingAccountId: accountId)
-      standaloneStatus = standaloneAuth.status()
-      standaloneRelay.disconnect()
-      syncState(core.setStandaloneReady(false))
-      if (payload["reason"] as? String) != "self_hosted_relay" { forgetAccount() }
+      if let target = payload["accountId"] as? String, !accountId.isEmpty, target != accountId { return }
+      if payload["reason"] as? String == "self_hosted_relay" {
+        revokeStandalone()
+      } else {
+        forgetAccount()
+      }
       publishComplicationSnapshot()
     default:
       break
@@ -1905,14 +2155,16 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     publishQuestions(raw.compactMap { row in
       guard let id = row["requestId"] as? String, let sessionId = row["sessionId"] as? String,
             let deviceId = row["deviceId"] as? String, let question = row["question"] as? String else { return nil }
+      let options = row["options"] as? [String] ?? []
       return WatchQuestionItem(
         id: id,
         sessionId: sessionId,
         deviceId: deviceId,
         sessionTitle: (row["sessionTitle"] as? String) ?? "Cindy",
         question: question,
-        options: (row["options"] as? [String]) ?? [],
-        requiresPhone: (row["requiresPhone"] as? Bool) ?? true
+        options: options,
+        requiresPhone: row["requiresPhone"] as? Bool != false ||
+          !CindyWatchInteraction.isOrdinaryChoice(question: question, labels: options)
       )
     })
   }
@@ -2027,6 +2279,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
           let sessionTitle = row["sessionTitle"] as? String,
           let toolName = row["toolName"] as? String,
           let title = row["title"] as? String else { return nil }
+    let detail = row["detail"] as? String ?? ""
+    let risk = row["riskSummary"] as? String
     return CindyWatchApprovalCardModel(
       requestId: requestId,
       sessionId: sessionId,
@@ -2035,11 +2289,12 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       hostName: row["hostName"] as? String,
       toolName: toolName,
       title: title,
-      detail: (row["detail"] as? String) ?? "",
-      riskSummary: row["riskSummary"] as? String,
-      canAlwaysAllow: (row["canAlwaysAllow"] as? Bool) ?? false,
+      detail: detail,
+      riskSummary: risk,
+      canAlwaysAllow: false,
       createdAtMs: (row["createdAtMs"] as? NSNumber)?.int64Value ?? 0,
-      requiresPhone: (row["requiresPhone"] as? Bool) ?? true
+      requiresPhone: row["requiresPhone"] as? Bool != false ||
+        CindyWatchApprovalPolicy.requiresPhone(toolName: toolName, detail: detail, riskSummary: risk)
     )
   }
 
@@ -2052,8 +2307,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     if phase == .error { watchStartRequestId = nil }
     let audioMode = (call["audioMode"] as? String).flatMap(CindyWatchAudioMode.init(rawValue:)) ?? .phoneAudio
     let muted = (call["muted"] as? Bool) ?? false
-    let playbackGen = UInt32((call["playbackGeneration"] as? Int) ?? 0)
-    let inputGen = UInt32((call["inputGeneration"] as? Int) ?? 0)
+    let playbackGen = UInt32(exactly: (call["playbackGeneration"] as? Int) ?? 0) ?? 0
+    let inputGen = UInt32(exactly: (call["inputGeneration"] as? Int) ?? 0) ?? 0
     inputGeneration = inputGen
     audioEngine.setInputGeneration(inputGen)
     if let name = call["companionName"] as? String, !name.isEmpty {
@@ -2092,7 +2347,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     Task { @MainActor in
-      self.handlePhonePayload(applicationContext)
+      self.handlePhonePayload(applicationContext, fromContext: true)
     }
   }
 

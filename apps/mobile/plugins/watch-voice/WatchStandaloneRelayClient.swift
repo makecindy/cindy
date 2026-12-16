@@ -1,6 +1,18 @@
 #if os(watchOS)
 import Foundation
 
+private final class WatchRelaySessionDelegate: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}
+
 @MainActor
 final class WatchStandaloneRelayClient {
   var onConnectionStateChanged: ((Bool, String?) -> Void)?
@@ -11,100 +23,121 @@ final class WatchStandaloneRelayClient {
   private var session: URLSession?
   private var task: URLSessionWebSocketTask?
   private var receiveTask: Task<Void, Never>?
+  private var expiryTask: Task<Void, Never>?
   private var pingTimer: Timer?
   private var activeCredential: CindyWatchStandaloneCredential?
-  private var helloAcked = false
+  private(set) var connectionId: UUID?
   private var openedPeers: Set<String> = []
-  private var pendingLinks: [String: [String: CheckedContinuation<Bool, Never>]] = [:]
-  private var connecting: (key: String, task: Task<Bool, Never>)?
+  private var pendingLinks: [String: (id: String, waiters: [CheckedContinuation<Bool, Never>])] = [:]
+  private var connecting: Task<Bool, Never>?
   private var subscribedPeers: Set<String> = []
-  private var pendingInvokes: [String: CheckedContinuation<[String: Any]?, Never>] = [:]
-  private var requestSeq = 0
-  private var lastError: String?
+  private var pendingInvokes: [String: (peer: String, continuation: CheckedContinuation<[String: Any]?, Never>)] = [:]
 
-  var isConnected: Bool { helloAcked && task != nil }
+  private var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
+  var isConnected: Bool { connectionId != nil && activeCredential?.isValid(nowMs: nowMs) == true }
 
-  func connect(credential: CindyWatchStandaloneCredential) async -> Bool {
-    guard credential.isValid(nowMs: Int64(Date().timeIntervalSince1970 * 1_000)) else {
-      lastError = "standalone_auth_expired"
-      onConnectionStateChanged?(false, lastError)
-      return false
-    }
-    if helloAcked, activeCredential?.accountId == credential.accountId,
-       activeCredential?.relayWsUrl == credential.relayWsUrl, task != nil {
-      return true
-    }
-    let key = "\(credential.accountId)|\(credential.relayWsUrl)"
-    if let connecting, connecting.key == key { return await connecting.task.value }
-    disconnect()
-    let attempt = Task { await self.open(credential: credential) }
-    connecting = (key, attempt)
-    let connected = await attempt.value
-    if connecting?.task == attempt { connecting = nil }
-    return connected
+  private static func makeSession() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.waitsForConnectivity = false
+    config.urlCredentialStorage = nil
+    config.httpCookieStorage = nil
+    config.urlCache = nil
+    return URLSession(configuration: config, delegate: WatchRelaySessionDelegate(), delegateQueue: nil)
   }
 
-  private func open(credential: CindyWatchStandaloneCredential) async -> Bool {
-    guard let url = URL(string: credential.relayWsUrl) else {
-      lastError = "invalid_relay_url"
-      onConnectionStateChanged?(false, lastError)
+  func taskActivity(credential: CindyWatchStandaloneCredential) async -> CindyWatchTaskActivityCounts? {
+    guard credential.isValid(nowMs: nowMs), let url = credential.relayURL,
+          var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+    parts.scheme = "https"
+    parts.path = String(parts.path.dropLast(2)) + "task-activity"
+    guard let endpoint = parts.url else { return nil }
+    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+    request.setValue("Bearer \(credential.accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+    let client = Self.makeSession()
+    defer { client.invalidateAndCancel() }
+    guard let (data, response) = try? await client.data(for: request), response.url == endpoint,
+          (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+    return CindyWatchTaskActivityCounts.parse(data, accountId: credential.accountId)
+  }
+
+  func connect(credential: CindyWatchStandaloneCredential) async -> Bool {
+    guard credential.isValid(nowMs: nowMs), let url = credential.relayURL else {
+      disconnect(error: "standalone_auth_expired")
       return false
     }
+    if activeCredential == credential {
+      if isConnected { return true }
+      if let connecting { return await connecting.value }
+    }
+    disconnect()
     activeCredential = credential
+    let attempt = Task { await self.open(url: url, credential: credential) }
+    connecting = attempt
+    let connected = await attempt.value
+    if connecting == attempt { connecting = nil }
+    return connected && activeCredential == credential && isConnected
+  }
+
+  private func open(url: URL, credential: CindyWatchStandaloneCredential) async -> Bool {
+    guard !Task.isCancelled, activeCredential == credential else { return false }
     var request = URLRequest(url: url)
-    request.setValue("\(credential.authScheme) \(credential.accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue("Bearer \(credential.accessToken)", forHTTPHeaderField: "Authorization")
     request.timeoutInterval = 12
 
-    let config = URLSessionConfiguration.default
-    config.waitsForConnectivity = false
-    let urlSession = URLSession(configuration: config)
+    let urlSession = Self.makeSession()
     let ws = urlSession.webSocketTask(with: request)
     session = urlSession
     task = ws
     ws.resume()
-
-    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
-    guard let helloJson = CindyWatchDeviceLinkWire.encodeHello(
-      deviceName: "Apple Watch",
-      appVersion: appVersion
-    ) else {
-      disconnect()
-      return false
+    let deadline = Task {
+      try? await Task.sleep(for: .seconds(12))
+      guard !Task.isCancelled, self.task === ws, self.connectionId == nil else { return }
+      self.disconnect(error: "standalone_network_unavailable")
     }
-
+    defer { deadline.cancel() }
     do {
-      try await ws.send(.string(helloJson))
+      guard let hello = CindyWatchDeviceLinkWire.encodeHello(deviceName: "Apple Watch", appVersion: appVersion)
+      else { throw URLError(.badURL) }
+      try await ws.send(.string(hello))
+      let ack = try await Self.receiveEnvelope(ws)
+      guard task === ws, !Task.isCancelled else { return false }
+      guard let ack, CindyWatchDeviceLinkWire.acceptsHello(ack, accountId: credential.accountId)
+      else { throw URLError(.badServerResponse) }
     } catch {
       guard task === ws else { return false }
-      lastError = "standalone_network_unavailable"
-      disconnect()
+      let unauthorized = (ws.response as? HTTPURLResponse)?.statusCode == 401
+      disconnect(error: unauthorized ? "standalone_auth_expired" : "standalone_network_unavailable")
       return false
     }
-
-    let acked = await awaitHelloAck(ws: ws)
-    guard task === ws else { return false }
-    if !acked {
-      lastError = lastError ?? "standalone_network_unavailable"
-      disconnect()
+    guard credential.isValid(nowMs: nowMs) else {
+      disconnect(error: "standalone_auth_expired")
       return false
     }
-
-    helloAcked = true
-    lastError = nil
-    onConnectionStateChanged?(true, nil)
+    connectionId = UUID()
+    expiryTask = Task {
+      try? await Task.sleep(for: .milliseconds(max(0, credential.expiresAtMs - self.nowMs - 30_000)))
+      guard !Task.isCancelled, self.task === ws else { return }
+      self.disconnect(error: "standalone_auth_expired")
+    }
     startReceiveLoop(ws: ws)
     startPingTimer()
+    onConnectionStateChanged?(true, nil)
     return true
   }
 
-  func disconnect() {
+  func disconnect(error: String? = nil) {
+    let hadConnection = activeCredential != nil
+    connecting?.cancel()
     connecting = nil
+    expiryTask?.cancel()
+    expiryTask = nil
     pingTimer?.invalidate()
     pingTimer = nil
     receiveTask?.cancel()
     receiveTask = nil
-    let hadConnection = helloAcked || task != nil
-    helloAcked = false
+    activeCredential = nil
+    connectionId = nil
     openedPeers.removeAll()
     subscribedPeers.removeAll()
     task?.cancel(with: .normalClosure, reason: nil)
@@ -112,58 +145,67 @@ final class WatchStandaloneRelayClient {
     session?.invalidateAndCancel()
     session = nil
     for deviceId in Array(pendingLinks.keys) { finishLink(deviceId, opened: false) }
-    for (_, cont) in pendingInvokes { cont.resume(returning: nil) }
+    for pending in pendingInvokes.values { pending.continuation.resume(returning: nil) }
     pendingInvokes.removeAll()
-    if hadConnection {
-      onConnectionStateChanged?(false, lastError)
-    }
+    if hadConnection || error != nil { onConnectionStateChanged?(false, error) }
   }
 
-  func ensureLink(to deviceId: String) async -> Bool {
-    guard isConnected, let ws = task else { return false }
-    if openedPeers.contains(deviceId) { return true }
-    let reqId = nextId(prefix: "wlink")
-    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
-    guard let frame = CindyWatchDeviceLinkWire.encodeLinkOpen(
-      id: reqId,
-      dst: deviceId,
-      controllerName: "Apple Watch",
-      appVersion: appVersion
-    ) else { return false }
+  private var appVersion: String {
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+  }
 
-    let alreadyOpening = pendingLinks[deviceId]?.isEmpty == false
+  private func ensureLink(to deviceId: String) async -> Bool {
+    guard isConnected, activeCredential?.permits(deviceId) == true, let ws = task else { return false }
+    if openedPeers.contains(deviceId) { return true }
+    let id = UUID().uuidString
+    guard let frame = CindyWatchDeviceLinkWire.encodeLinkOpen(
+      id: id, dst: deviceId, controllerName: "Apple Watch", appVersion: appVersion
+    ) else { return false }
     return await withCheckedContinuation { continuation in
-      pendingLinks[deviceId, default: [:]][reqId] = continuation
-      if !alreadyOpening {
-        Task {
-          do {
-            try await ws.send(.string(frame))
-          } catch {
-            self.finishLink(deviceId, opened: false)
-          }
+      if pendingLinks[deviceId] != nil {
+        pendingLinks[deviceId]?.waiters.append(continuation)
+        return
+      }
+      pendingLinks[deviceId] = (id, [continuation])
+      Task {
+        guard self.task === ws, self.pendingLinks[deviceId]?.id == id else { return }
+        do {
+          try await ws.send(.string(frame))
+        } catch {
+          if self.pendingLinks[deviceId]?.id == id { self.finishLink(deviceId, opened: false) }
         }
       }
       Task {
-        try? await Task.sleep(nanoseconds: 8_000_000_000)
-        self.pendingLinks[deviceId]?.removeValue(forKey: reqId)?.resume(returning: false)
+        try? await Task.sleep(for: .seconds(8))
+        if self.pendingLinks[deviceId]?.id == id { self.finishLink(deviceId, opened: false) }
       }
     }
   }
 
   private func finishLink(_ deviceId: String, opened: Bool) {
-    for continuation in (pendingLinks.removeValue(forKey: deviceId) ?? [:]).values {
-      continuation.resume(returning: opened)
+    guard let pending = pendingLinks.removeValue(forKey: deviceId) else { return }
+    if opened { openedPeers.insert(deviceId) }
+    for continuation in pending.waiters { continuation.resume(returning: opened) }
+  }
+
+  private func closeLink(_ peer: String) {
+    openedPeers.remove(peer)
+    subscribedPeers.remove(peer)
+    finishLink(peer, opened: false)
+    for (id, request) in pendingInvokes where request.peer == peer {
+      pendingInvokes.removeValue(forKey: id)?.continuation.resume(returning: nil)
     }
   }
 
   func subscribeToTasks(on deviceId: String) async -> Bool {
+    guard let current = connectionId else { return false }
     if subscribedPeers.contains(deviceId) { return true }
     let result = await invoke(
       deviceId: deviceId,
       channel: "device-link:subscribe",
       args: CindyWatchHostContract.subscriptionArgs(topics: ["sessions"])
     )
-    guard result?["ok"] as? Bool == true else { return false }
+    guard current == connectionId, openedPeers.contains(deviceId), result?["ok"] as? Bool == true else { return false }
     subscribedPeers.insert(deviceId)
     return true
   }
@@ -174,137 +216,107 @@ final class WatchStandaloneRelayClient {
     args: [Any],
     timeoutNs: UInt64 = 12_000_000_000
   ) async -> [String: Any]? {
-    guard await ensureLink(to: deviceId), let ws = task else { return nil }
-    let reqId = nextId(prefix: "winv")
-    guard let frame = CindyWatchDeviceLinkWire.encodeInvoke(
-      id: reqId,
-      dst: deviceId,
-      channel: channel,
-      args: args
-    ) else { return nil }
-
+    guard !Task.isCancelled, let ws = task, await ensureLink(to: deviceId),
+          task === ws, isConnected, openedPeers.contains(deviceId), !Task.isCancelled else { return nil }
+    let id = UUID().uuidString
+    guard let frame = CindyWatchDeviceLinkWire.encodeInvoke(id: id, dst: deviceId, channel: channel, args: args)
+    else { return nil }
     return await withCheckedContinuation { continuation in
-      pendingInvokes[reqId] = continuation
+      pendingInvokes[id] = (deviceId, continuation)
       Task {
+        guard self.task === ws, self.isConnected, self.pendingInvokes[id] != nil else { return }
         do {
           try await ws.send(.string(frame))
         } catch {
-          if let cont = self.pendingInvokes.removeValue(forKey: reqId) {
-            cont.resume(returning: nil)
-          }
+          self.pendingInvokes.removeValue(forKey: id)?.continuation.resume(returning: nil)
         }
       }
       Task {
         try? await Task.sleep(nanoseconds: timeoutNs)
-        if let cont = self.pendingInvokes.removeValue(forKey: reqId) {
-          cont.resume(returning: nil)
-        }
+        self.pendingInvokes.removeValue(forKey: id)?.continuation.resume(returning: nil)
       }
     }
   }
 
-  private func nextId(prefix: String) -> String {
-    requestSeq += 1
-    return "\(prefix)-\(requestSeq)-\(Int(Date().timeIntervalSince1970))"
-  }
-
-  private func awaitHelloAck(ws: URLSessionWebSocketTask) async -> Bool {
-    do {
-      let msg = try await ws.receive()
-      let text: String?
-      switch msg {
-      case .string(let s): text = s
-      case .data(let d): text = String(data: d, encoding: .utf8)
-      @unknown default: text = nil
-      }
-      guard let text, let env = CindyWatchDeviceLinkWire.decodeEnvelope(text) else { return false }
-      return (env["kind"] as? String) == "hello-ack"
-    } catch {
-      return false
+  private static func receiveEnvelope(_ ws: URLSessionWebSocketTask) async throws -> [String: Any]? {
+    switch try await ws.receive() {
+    case .string(let text): return CindyWatchDeviceLinkWire.decodeEnvelope(text)
+    case .data(let data): return String(data: data, encoding: .utf8).flatMap(CindyWatchDeviceLinkWire.decodeEnvelope)
+    @unknown default: return nil
     }
   }
 
   private func startReceiveLoop(ws: URLSessionWebSocketTask) {
-    receiveTask?.cancel()
     receiveTask = Task { [weak self] in
       while !Task.isCancelled {
         do {
-          let message = try await ws.receive()
-          let text: String?
-          switch message {
-          case .string(let s): text = s
-          case .data(let d): text = String(data: d, encoding: .utf8)
-          @unknown default: text = nil
+          let envelope = try await Self.receiveEnvelope(ws)
+          guard let self, self.task === ws, !Task.isCancelled else { return }
+          guard self.isConnected else {
+            self.disconnect(error: "standalone_auth_expired")
+            return
           }
-          if let text {
-            self?.handleInboundText(text)
-          }
+          if let envelope { self.handleInbound(envelope) }
         } catch {
-          guard let self, !Task.isCancelled, self.task === ws else { break }
-          self.lastError = "standalone_network_unavailable"
-          self.disconnect()
-          break
+          guard let self, !Task.isCancelled, self.task === ws else { return }
+          self.disconnect(error: "standalone_network_unavailable")
+          return
         }
       }
     }
   }
 
   private func startPingTimer() {
-    pingTimer?.invalidate()
     pingTimer = Timer.scheduledTimer(withTimeInterval: 20.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self, let ws = self.task, self.helloAcked else { return }
-        if let ping = CindyWatchDeviceLinkWire.encodePing(id: self.nextId(prefix: "wping")) {
-          try? await ws.send(.string(ping))
+        guard let self, let ws = self.task, self.isConnected,
+              let ping = CindyWatchDeviceLinkWire.encodePing(id: UUID().uuidString) else { return }
+        do {
+          try await ws.send(.string(ping))
+        } catch {
+          if self.task === ws { self.disconnect(error: "standalone_network_unavailable") }
         }
       }
     }
   }
 
-  private func handleInboundText(_ text: String) {
-    guard let env = CindyWatchDeviceLinkWire.decodeEnvelope(text),
-          let kind = env["kind"] as? String else { return }
+  private func handleInbound(_ env: [String: Any]) {
+    guard let kind = env["kind"] as? String, let payload = env["payload"] as? [String: Any] else { return }
     let src = env["src"] as? String
     let id = env["id"] as? String
-    let payload = env["payload"]
-
     switch kind {
     case "presence-changed":
-      if let snap = payload as? [String: Any],
-         let deviceId = snap["deviceId"] as? String {
-        let name = (snap["deviceName"] as? String) ?? (snap["selfName"] as? String) ?? deviceId
-        let online = ((snap["online"] as? Bool) ?? false) && ((snap["remoteControlEnabled"] as? Bool) ?? true)
-        onPresenceChanged?(deviceId, name, online)
-      }
+      guard src == nil, let peer = payload["deviceId"] as? String, activeCredential?.permits(peer) == true,
+            let online = CindyWatchDeviceLinkWire.flag(payload["online"]) else { return }
+      let available = online && (payload["remoteControlEnabled"] == nil ||
+        CindyWatchDeviceLinkWire.flag(payload["remoteControlEnabled"]) == true)
+      if !available { closeLink(peer) }
+      onPresenceChanged?(peer, payload["deviceName"] as? String ?? peer, available)
     case "link-accept":
-      if let peer = src {
-        openedPeers.insert(peer)
-        finishLink(peer, opened: true)
-      }
+      guard let peer = src, let id, pendingLinks[peer]?.id == id,
+            payload["appVersion"] is String, payload["allowlistHash"] is String else { return }
+      finishLink(peer, opened: true)
     case "link-close":
-      if let peer = src {
-        openedPeers.remove(peer)
-        subscribedPeers.remove(peer)
-        finishLink(peer, opened: false)
-      }
+      if let peer = src { closeLink(peer) }
     case "invoke-result":
-      if let reqId = id, let cont = pendingInvokes.removeValue(forKey: reqId) {
-        cont.resume(returning: payload as? [String: Any])
-      }
+      guard let id, let peer = src, pendingInvokes[id]?.peer == peer,
+            CindyWatchDeviceLinkWire.flag(payload["ok"]) != nil else { return }
+      pendingInvokes.removeValue(forKey: id)?.continuation.resume(returning: payload)
     case "relay-error":
-      if let reqId = id, let cont = pendingInvokes.removeValue(forKey: reqId) {
-        cont.resume(returning: ["ok": false, "error": payload ?? ["code": "INTERNAL", "message": "Relay error"]])
-      } else if let err = payload as? [String: Any], let dst = err["dst"] as? String {
-        finishLink(dst, opened: false)
+      guard let id, let peer = (pendingInvokes[id]?.peer ?? pendingLinks.first { $0.value.id == id }?.key),
+            src == nil || src == peer, payload["dst"] == nil || payload["dst"] as? String == peer else { return }
+      pendingInvokes.removeValue(forKey: id)?.continuation.resume(returning: ["ok": false, "error": payload])
+      if pendingLinks[peer]?.id == id { finishLink(peer, opened: false) }
+      if ["DEVICE_OFFLINE", "REMOTE_DISABLED"].contains(payload["code"] as? String ?? "") {
+        closeLink(peer)
+        onPresenceChanged?(peer, peer, false)
       }
     case "push":
-      if let peer = src, let push = payload as? [String: Any],
-         let channel = push["channel"] as? String {
-        if channel == "device-link:voice:call:event", let voicePayload = push["payload"] as? [String: Any] {
-          onVoiceCallPush?(peer, voicePayload)
-        } else if let inner = push["payload"] {
-          onRemotePush?(peer, channel, inner)
-        }
+      guard let peer = src, openedPeers.contains(peer), let channel = payload["channel"] as? String else { return }
+      if channel == "device-link:voice:call:event", let voice = payload["payload"] as? [String: Any] {
+        onVoiceCallPush?(peer, voice)
+      } else if let inner = payload["payload"] {
+        onRemotePush?(peer, channel, inner)
       }
     default:
       break
