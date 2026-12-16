@@ -439,7 +439,13 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, process.platform === 'win32' && shell.dialect === 'bash' ? 'wx' : 'a');
+    let out: number;
+    try {
+      out = fs.openSync(outputPath, process.platform === 'win32' && shell.dialect === 'bash' ? 'wx' : 'a');
+    } catch {
+      await file.cleanup();
+      return { text: 'Failed to open background command output.', isError: true };
+    }
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {

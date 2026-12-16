@@ -13,7 +13,7 @@ import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions }
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { findWindowsGitBash, runOnce, truncateOutput } from '../shell';
+import { findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -908,6 +908,29 @@ describe.runIf(posix)('Claude Code style Bash', () => {
 });
 
 describe('raw operations for Pi', () => {
+  it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('keeps existing output and removes the script when a background job name collides', async () => {
+    const tempDir = path.join(root, 'tmp');
+    const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
+    const open = fs.openSync;
+    let existing = '';
+    const probe = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (!existing && typeof file === 'string' && path.dirname(file) === tempDir && file.endsWith('.output')) {
+        existing = file;
+        fs.writeFileSync(file, 'prior job');
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await session.startBackground('echo new-job', project);
+      expect(result.isError).toBe(true);
+      expect(fs.readFileSync(existing, 'utf8')).toBe('prior job');
+      expect(fs.readdirSync(tempDir)).toEqual([path.basename(existing)]);
+    } finally {
+      probe.mockRestore();
+      await session.close();
+    }
+  });
+
   it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('captures both output streams from background Git Bash on Windows', async () => {
     const { executor } = makeExecutor();
     try {
