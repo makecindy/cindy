@@ -70,6 +70,46 @@ describe('project core memory budget', () => {
     expect(index).toContain('topic.md');
   });
 
+  it.each([
+    ['YAML frontmatter', '---\nexample: |\n  ~~~\n---'],
+    ['an HTML comment', '<!--\n```md\n-->'],
+    ['a fenced example', '~~~html\n<!--\n~~~'],
+  ])('ignores unmatched markers inside %s when finding the prefix and later pointers', async (_, block) => {
+    await writeFile(file, [block, '- Prefer quiet rooms.', 'x'.repeat(5000), '- travel.md'].join('\n'));
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index).toContain('- Prefer quiet rooms.');
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
+  it('keeps a UTF-8 prefix of an oversized preference bullet and the complete next pointer', async () => {
+    await writeFile(file, `- 偏好安静${'🌿'.repeat(100)}\n- travel.md`);
+    for (const limit of [72, 73, 74, 75]) {
+      const index = await readProjectCoreMemoryIndex(directory, limit);
+      expect(index.startsWith('- 偏好安静🌿')).toBe(true);
+      expect(Buffer.from(index).toString()).not.toContain('\uFFFD');
+      expect(Buffer.byteLength(index)).toBeLessThanOrEqual(limit);
+      expect(index.endsWith('\n- travel.md')).toBe(true);
+    }
+  });
+
+  it.each(['- Keep releases private.', '* CI/CD must stay private.', '+ 优先选择安静的房间。'])('uses the available space for a long preference starting with %s', async start => {
+    const line = `${start} ${'x'.repeat(5000)}`;
+    await writeFile(file, line);
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index.startsWith(line.slice(0, 2500))).toBe(true);
+    expect(Buffer.byteLength(index)).toBe(CORE_MEMORY_INDEX_MAX_BYTES);
+  });
+
+  it.each([
+    ['nested', `archive/${'topic-'.repeat(12)}.md`],
+    ['overlong', `${'topic-'.repeat(25)}.md`],
+  ])('never keeps a partial %s path from an oversized first bullet', async (_, target) => {
+    await writeFile(file, `- ${target}\n- travel.md`);
+    const index = await readProjectCoreMemoryIndex(directory, 72);
+    expect(index).not.toMatch(/archive|topic/);
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
   it('respects small byte limits, including the notice, without splitting Unicode or trailing paths', async () => {
     const line = '🌿绿茶'.repeat(200);
     await writeFile(file, `${line}\n- travel.md`);

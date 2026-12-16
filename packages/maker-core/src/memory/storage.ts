@@ -867,9 +867,12 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
-export function* coreLinesOutsideFences(body: string) {
+export function* coreLinesOutsideFences(body: string, { skipMetadata = false } = {}) {
+  const frontmatterEnd = skipMetadata && /^---\r?\n/.test(body) ? body.search(/\n---[ \t]*(?=\r?\n|$)/) : -1;
+  let inComment = false;
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
+    if (match.index < frontmatterEnd) continue;
     const line = match[0];
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
@@ -879,9 +882,14 @@ export function* coreLinesOutsideFences(body: string) {
       }
       continue;
     }
-    if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+    if (!inComment && marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
       fence = marker[1];
       continue;
+    }
+    if (skipMetadata) {
+      const opened = line.lastIndexOf('<!--');
+      if (inComment || opened >= 0) inComment = line.lastIndexOf('-->') <= opened;
+      if (inComment) continue;
     }
     yield match;
   }

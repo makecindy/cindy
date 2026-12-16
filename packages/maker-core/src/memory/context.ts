@@ -30,14 +30,8 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
   let prefixEnd = 0;
   let overflow = false;
   const pointers: string[] = [];
-  const frontmatterEnd = /^---\r?\n/.test(raw) ? raw.search(/\n---[ \t]*(?=\r?\n|$)/) : -1;
-  let comment = false;
-  for (const match of coreLinesOutsideFences(raw)) {
-    if (match.index < frontmatterEnd) continue;
+  for (const match of coreLinesOutsideFences(raw, { skipMetadata: true })) {
     const line = match[0];
-    const opened = line.lastIndexOf('<!--');
-    if (opened >= 0 || comment) comment = line.lastIndexOf('-->') <= opened;
-    if (comment) continue;
     if (!overflow) {
       const end = match.index + line.length;
       const bytes = Buffer.byteLength(raw.slice(prefixEnd, end));
@@ -57,12 +51,15 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
   }
 
   let prefix = raw.slice(0, prefixEnd);
-  if (!prefix && remaining > 0 && /^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(raw)) {
+  if (!prefix && remaining > 0) {
     const firstLine = raw.split(/[\r\n]/, 1)[0];
-    if (!firstLine.includes('<!--')) {
+    const bullet = /^[-*+] +/.exec(firstLine)?.[0] ?? '';
+    const text = firstLine.slice(bullet.length);
+    const isNotePath = /^\S+\.md(?:[?#]|\s|$)/i.test(text);
+    if (/^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text) && !isNotePath && !firstLine.includes('<!--')) {
       const buffer = Buffer.alloc(remaining);
       const written = buffer.write(firstLine);
-      prefix = buffer.toString('utf8', 0, written);
+      if (written > bullet.length) prefix = buffer.toString('utf8', 0, written);
     }
   }
   return [prefix.trimEnd() + notice, ...pointers].join('\n');
