@@ -3374,21 +3374,25 @@ export function MessageRenderer({
     if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
       saved, canUseReadingTail() ? readingTailRef.current : undefined,
     )) return 'ineligible';
-    const anchor = saved.anchor;
     const rows = listDataRef.current;
-    const key = anchor.identityKey ? (mobileMessageHistoryRowKeyByIdentity(rows, anchor.identityKey) ?? anchor.key) : anchor.key;
-    const index = rows.findIndex((item) => item.key === key);
-    if (index < 0) return 'waiting-for-row';
-    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
-      anchoredTurnTopKeyRef.current = null;
+    for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
+      const key = candidate.identityKey
+        ? (mobileMessageHistoryRowKeyByIdentity(rows, candidate.identityKey) ?? candidate.key)
+        : candidate.key;
+      const index = rows.findIndex((item) => item.key === key);
+      if (index < 0) continue;
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
+      reopeningAnchorRef.current = { anchor: { ...candidate, key }, expires: Date.now() + 1500, corrections: 0 };
+      nearBottomRef.current = false;
+      setIsAwayFromBottom(true);
+      markProgrammaticScroll(false);
+      void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: candidate.viewportOffset });
+      reconcileReopeningAnchor();
+      return 'applied';
     }
-    reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
-    nearBottomRef.current = false;
-    setIsAwayFromBottom(true);
-    markProgrammaticScroll(false);
-    void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: anchor.viewportOffset });
-    reconcileReopeningAnchor();
-    return 'applied';
+    return 'waiting-for-row';
   }, [canUseReadingTail, markProgrammaticScroll, reconcileReopeningAnchor]);
 
   useLayoutEffect(() => {
