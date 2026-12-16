@@ -24861,6 +24861,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Voltar à vista da equipa",
       "appendTitle": "Adicionar membros à equipa",
       "alreadyOnTeam": "Já faz parte da equipa",
       "existingCount_one": "{{count}} na equipa",

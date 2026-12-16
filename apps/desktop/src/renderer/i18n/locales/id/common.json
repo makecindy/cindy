@@ -24546,6 +24546,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Kembali ke kanvas",
       "appendTitle": "Tambahkan anggota tim",
       "alreadyOnTeam": "Sudah di tim",
       "existingCount_other": "{{count}} di tim",
