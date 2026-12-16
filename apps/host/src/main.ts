@@ -3036,6 +3036,8 @@ const hostScheduler = createHostScheduler({
     },
     broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
   }),
+  projectMutation: <T>(directory: string, mutation: () => Promise<T>): Promise<T> =>
+    wave4.runProjectMutation(directory, mutation),
   teammateProjects: {
     async readModelChain(config) {
       const companion = companionAssembly?.local();

@@ -73,6 +73,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean | 'explicit';
+  runProjectMutation?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['runProjectMutation'];
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   supportsProjectDesktopNotification?: boolean;
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
@@ -322,6 +323,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       storage,
       getDb: deps.getDb,
       logger: deps.logger,
+      ...(projectMutationRunner ? { runProjectMutation: projectMutationRunner } : {}),
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
       supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,
@@ -399,6 +401,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     }
     return _loader;
   }
+
+  const projectMutationRunner = runtime.runProjectMutation;
 
   async function resetScheduler(options?: { interrupted?: boolean }): Promise<void> {
     await runtime.beforeReset();

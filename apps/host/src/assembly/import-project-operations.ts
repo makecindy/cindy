@@ -109,7 +109,25 @@ export function createImportProjectOperations(ports: {
       return result;
     }));
   }
+  function runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+    const active = current();
+    return resources.run(directory, () => runWithScheduleWriteGuard({
+      assertOwner: active.assertReply, assertHold: assertWrite,
+    }, () => withCommittedProjectScheduleRead(async read => {
+      try {
+        active.assertReply();
+        projectOperationPath(directory, true);
+        const result = await read(guardedDb(active.client, active.assertReply));
+        active.assertReply();
+        return result;
+      } catch (error) {
+        active.committedReadFailure = { error };
+        throw error;
+      }
+    }, mutation)));
+  }
   return {
+    runProjectMutation,
     confirmLegacy(sender: unknown) {
       return execute(async () => {
         if (!ports.confirmLegacy) throw Error('Original migration window unavailable');
@@ -242,23 +260,7 @@ export function createImportProjectOperations(ports: {
       }, replyOrigins);
     },
     projectAutomation(deps: Omit<LoaderPorts, 'getDb' | 'runProjectMutation'>) {
-      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation(directory, mutation) {
-        const active = current();
-        return resources.run(directory, () => runWithScheduleWriteGuard({
-          assertOwner: active.assertReply, assertHold: assertWrite,
-        }, () => withCommittedProjectScheduleRead(async read => {
-          try {
-            active.assertReply();
-            projectOperationPath(directory, true);
-            const result = await read(guardedDb(active.client, active.assertReply));
-            active.assertReply();
-            return result;
-          } catch (error) {
-            active.committedReadFailure = { error };
-            throw error;
-          }
-        }, mutation)));
-      } });
+      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation });
       return {
         pendingImports: () => execute(() => loader.listPendingImports()),
         reconcile: (...args: Parameters<typeof loader.reconcile>) => execute(() => loader.reconcile(...args)),

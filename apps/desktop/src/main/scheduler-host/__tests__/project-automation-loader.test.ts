@@ -347,6 +347,112 @@ async function withConcurrentProject(
   }
 }
 
+describe('project automation mutations across loaders', () => {
+  async function withTwoLoaders(shareRunner: boolean, run: (h: {
+    dir: string;
+    files: Map<string, string>;
+    fileKey: (file: string) => string;
+    scheduler: Scheduler;
+    loaderA: ProjectAutomationLoader;
+    loaderB: ProjectAutomationLoader;
+    armGate: () => void;
+    started: Promise<void>;
+    release: () => void;
+  }) => Promise<void>) {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-two-loaders-'));
+    const fileKey = (file: string) => path.resolve(file);
+    const filePath = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+    const files = new Map([[filePath, JSON.stringify({ version: 1, schedules: [] })]]);
+    const stored = new Map<string, Schedule>();
+    const queue = new Map<string, Promise<unknown>>();
+    const runner = <T>(directory: string, work: () => Promise<T>): Promise<T> => {
+      const previous = queue.get(directory) ?? Promise.resolve();
+      const next = previous.then(work, work);
+      queue.set(directory, next.then(() => undefined, () => undefined));
+      return next;
+    };
+    const storage = {
+      list: async () => [...stored.values()].map(item => ({ ...item })),
+      get: async (id: string) => stored.has(id) ? { ...stored.get(id)! } : null,
+      insert: async (schedule: Schedule) => { stored.set(schedule.id, { ...schedule }); return schedule; },
+      update: async (id: string, patch: Partial<Schedule>) => {
+        const current = stored.get(id);
+        if (!current) return null;
+        const updated = { ...current, ...patch };
+        stored.set(id, updated);
+        return updated;
+      },
+      delete: async (id: string) => { stored.delete(id); },
+    };
+    let nextId = 0;
+    const scheduler = new Scheduler({
+      storage: storage as unknown as ScheduleStorage,
+      runner: { fire: vi.fn() },
+      generateId: () => 'schedule-' + (++nextId),
+    });
+    const makeLoader = () => new ProjectAutomationLoader({
+      scheduler,
+      storage,
+      ...(shareRunner ? { runProjectMutation: runner } : {}),
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => [] }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+      getTeammateProjectState: async (folder: string) => fileKey(folder) === fileKey(dir) ? 'active' as const : null,
+    });
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let renames = 0;
+    let armed = false;
+    const armGate = () => { renames = 0; armed = true; };
+    try {
+      vi.spyOn(fs, 'stat').mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      vi.spyOn(fs, 'readFile').mockImplementation(async (file) => {
+        const content = files.get(fileKey(String(file)));
+        if (content === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return content;
+      });
+      vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+      vi.spyOn(fs, 'writeFile').mockImplementation(async (file, content) => { files.set(fileKey(String(file)), String(content)); });
+      vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (armed && ++renames === 1) { entered(); await pending; }
+        files.set(fileKey(String(to)), files.get(fileKey(String(from)))!);
+        files.delete(fileKey(String(from)));
+      });
+      vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
+      await run({ dir, files, fileKey, scheduler, loaderA: makeLoader(), loaderB: makeLoader(), armGate, started, release });
+    } finally {
+      vi.restoreAllMocks();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('keeps a concurrent model update and a time save when both loaders share the project mutation runner', async () => {
+    await withTwoLoaders(true, async ({ dir, files, fileKey, scheduler, loaderA, loaderB, armGate, started, release }) => {
+      const configA = projectConfig({ id: 'first', followTeammateModel: true });
+      const configB = projectConfig({ id: 'second' });
+      await loaderA.upsertSchedule(dir, configA);
+      await loaderA.upsertSchedule(dir, configB);
+      const [scheduleA] = (await scheduler.list()).filter(item => item.projectConfigId === 'first');
+      armGate();
+      const stale = loaderB.upsertSchedule(dir, { ...configB, cronExpr: '30 10 * * *' });
+      await started;
+      const model = loaderA.updateScheduleModelRoute(scheduleA.id, async () => ({
+        model: 'pinned-model', modelAgentKind: 'codex' as const, providerId: 'pinned-provider',
+      }), undefined, () => {});
+      await new Promise<void>(resolve => setImmediate(resolve));
+      release();
+      await Promise.all([stale, model]);
+      const content = files.get(fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS)))!;
+      expect(content).toContain('pinned-model');
+      expect(content).toContain('30 10 * * *');
+    });
+  });
+});
+
 describe('project automations with a bound plugin-engine route', () => {
   const acp = { modelAgentKind: 'acp', model: 'fixture-acp', providerId: 'acp-plugin:fixture:engine' } as const;
   const pi = { modelAgentKind: 'pi', model: 'fixture-pi', providerId: 'fixture-pi-provider' } as const;

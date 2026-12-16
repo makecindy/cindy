@@ -276,6 +276,9 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
   }
   let draining: Promise<void> | undefined;
   return {
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+      return sources.runProjectMutation(directory, mutation);
+    },
     async checkout(context: HostIpcHandlerContext, input: unknown) {
       const body = requireObject(structuredClone(input));
       return invoke(context, () => git.checkout(context, body), {
