@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1152,37 +1153,111 @@ export function LayoutRoot({
     skipNextNativeCollapseRef,
     rightTabsWidthScope,
   );
-  const rememberSidebarWidth = useRef<() => void>(() => undefined);
-  rememberSidebarWidth.current = () => {
+  const pendingSidebarResizeRef = useRef<{
+    scope: RightTabsWidthScope;
+    roundedWidth: number;
+    alignedLayout: Layout | null;
+  } | null>(null);
+  const pendingResizeFrameRef = useRef<number | null>(null);
+  const prevResizeContextRef = useRef({
+    scope: rightTabsWidthScope,
+    collapsed: rightTabsCollapsed,
+    suppressed: suppressNonChatPanels,
+  });
+  const captureSidebarResizeSnapshot = useRef<
+    () => { scope: RightTabsWidthScope; roundedWidth: number; alignedLayout: Layout | null } | null
+  >(() => null);
+  const commitSidebarResizeSnapshot = useRef<
+    (
+      snapshot: { scope: RightTabsWidthScope; roundedWidth: number; alignedLayout: Layout | null },
+      isCurrentScope: boolean,
+    ) => void
+  >(() => undefined);
+
+  if (
+    pendingResizeFrameRef.current !== null &&
+    (prevResizeContextRef.current.scope !== rightTabsWidthScope ||
+      prevResizeContextRef.current.collapsed !== rightTabsCollapsed ||
+      prevResizeContextRef.current.suppressed !== suppressNonChatPanels)
+  ) {
+    pendingSidebarResizeRef.current =
+      pendingSidebarResizeRef.current ?? captureSidebarResizeSnapshot.current();
+  }
+  prevResizeContextRef.current = {
+    scope: rightTabsWidthScope,
+    collapsed: rightTabsCollapsed,
+    suppressed: suppressNonChatPanels,
+  };
+
+  captureSidebarResizeSnapshot.current = () => {
     if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels ||
-        sidebarPresentation.frozenWidth !== undefined) return;
+        sidebarPresentation.frozenWidth !== undefined) return null;
     const root = layoutRootRef.current;
     const width = root?.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0;
     const chat = root?.querySelector<HTMLElement>('[data-panel-drag-root="chat-main"]');
     if (!root || !chat || chat.getBoundingClientRect().width < CHAT_MIN_PX ||
-        width < NON_CHAT_FLOOR_PX || width > 16000) return;
+        width < NON_CHAT_FLOOR_PX || width > 16000) return null;
     const roundedWidth = Math.round(width);
     if (rightTabsWidthScope !== 'default') {
-      writeRightTabsPreferredWidth(rightTabsWidthScope, roundedWidth);
-      bumpScopedAnchor();
-      return;
+      return { scope: rightTabsWidthScope, roundedWidth, alignedLayout: null };
     }
     const latest = window.electronAPI.layout.getStateSync().layout;
     const next = alignExpandedPaneFractions(latest, root.getBoundingClientRect().width) ?? structuredClone(latest);
-    if (next.content.type !== 'split') return;
+    return { scope: 'default', roundedWidth, alignedLayout: next };
+  };
+
+  commitSidebarResizeSnapshot.current = (snapshot, isCurrentScope) => {
+    if (snapshot.scope !== 'default') {
+      writeRightTabsPreferredWidth(snapshot.scope, snapshot.roundedWidth);
+      if (isCurrentScope) bumpScopedAnchor();
+      return;
+    }
+    const next = snapshot.alignedLayout;
+    if (!next || next.content.type !== 'split') return;
     const pane = next.content.children.find((entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs')?.node;
-    if (pane?.type !== 'pane' || pane.preferredWidth === roundedWidth) return;
-    pane.preferredWidth = roundedWidth;
+    if (pane?.type !== 'pane' || pane.preferredWidth === snapshot.roundedWidth) return;
+    pane.preferredWidth = snapshot.roundedWidth;
     setLayout(next);
     void window.electronAPI.layout.set(next).catch(() => undefined);
   };
+
+  useLayoutEffect(() => {
+    const pending = pendingSidebarResizeRef.current;
+    if (pendingResizeFrameRef.current === null || !pending) return;
+    if (
+      pending.scope === rightTabsWidthScope &&
+      !rightTabsCollapsed &&
+      !suppressNonChatPanels
+    ) {
+      return;
+    }
+    cancelAnimationFrame(pendingResizeFrameRef.current);
+    pendingResizeFrameRef.current = null;
+    pendingSidebarResizeRef.current = null;
+    commitSidebarResizeSnapshot.current(pending, false);
+  }, [rightTabsCollapsed, rightTabsWidthScope, suppressNonChatPanels]);
+
   useEffect(() => {
-    let frame: number | null = null;
     const unsubscribe = window.electronAPI.onSidebarWindowUserResize?.(() => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { frame = null; rememberSidebarWidth.current(); });
+      pendingSidebarResizeRef.current = captureSidebarResizeSnapshot.current();
+      if (pendingResizeFrameRef.current !== null) cancelAnimationFrame(pendingResizeFrameRef.current);
+      const frameId = requestAnimationFrame(() => {
+        if (pendingResizeFrameRef.current !== frameId) return;
+        pendingResizeFrameRef.current = null;
+        const snapshot = captureSidebarResizeSnapshot.current() ?? pendingSidebarResizeRef.current;
+        pendingSidebarResizeRef.current = null;
+        if (snapshot) commitSidebarResizeSnapshot.current(snapshot, true);
+      });
+      pendingResizeFrameRef.current = frameId;
     });
-    return () => { unsubscribe?.(); if (frame !== null) cancelAnimationFrame(frame); };
+    return () => {
+      unsubscribe?.();
+      if (pendingResizeFrameRef.current !== null) {
+        cancelAnimationFrame(pendingResizeFrameRef.current);
+        pendingResizeFrameRef.current = null;
+      }
+      pendingSidebarResizeRef.current = null;
+    };
   }, []);
   const rootStyle = {
     containerType: 'inline-size',

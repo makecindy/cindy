@@ -1409,4 +1409,66 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       window.innerWidth = viewport;
     }
   });
+
+  it('原生窗口缩放通知后尚未执行下一帧就切换场景或收起，仍把实测宽度写入原场景桶而不丢弃或串台', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const cancelRaf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+
+    writeRightTabsPreferredWidth('group', 540);
+    writeRightTabsPreferredWidth('partner', 360);
+
+    try {
+      const rendered = render(renderScoped('group', true, 1200));
+      const root = screen.getByTestId('layout-root-content');
+      mockElementWidth(root, 1200);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 1200));
+      });
+
+      mockElementWidth(root, 1400);
+      mockPaneWidth('chat-main', 659);
+      mockPaneWidth('right-tabs', 740);
+      act(() => nativeResized());
+
+      mockPaneWidth('chat-main', 1039);
+      mockPaneWidth('right-tabs', 360);
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 1400));
+      });
+
+      expect(readRightTabsPreferredWidth('group')).toBe(740);
+      expect(readRightTabsPreferredWidth('partner')).toBe(360);
+      expect(cancelRaf).toHaveBeenCalled();
+
+      act(() => {
+        frames.splice(0).forEach((callback) => callback(0));
+      });
+      expect(readRightTabsPreferredWidth('group')).toBe(740);
+      expect(readRightTabsPreferredWidth('partner')).toBe(360);
+
+      mockPaneWidth('chat-main', 939);
+      mockPaneWidth('right-tabs', 460);
+      act(() => nativeResized());
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 1400));
+      });
+      expect(readRightTabsPreferredWidth('partner')).toBe(460);
+    } finally {
+      raf.mockRestore();
+      cancelRaf.mockRestore();
+    }
+  });
 });
