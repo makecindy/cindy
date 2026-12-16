@@ -18943,6 +18943,7 @@
       "viewBalance": "View balance",
       "pluginEngineSignIn": "Sign in",
       "pluginLoginRequired": "{{pluginName}} needs you to sign in. Sign in from the plugin settings, then try again.",
+      "openNamedPluginSettings": "Open {{pluginName}} settings",
       "openPluginSettings": "Open plugin settings",
       "viewBalanceTitle": "Open Usage and billing to check your balance and add funds",
       "credentialSwitchBusy": "Another Codex session is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those sessions finish.",

@@ -18843,6 +18843,7 @@
       "viewBalance": "残高を見る",
       "pluginEngineSignIn": "ログイン",
       "pluginLoginRequired": "{{pluginName}} へのログインが必要です。プラグイン設定でログインしてから、もう一度お試しください。",
+      "openNamedPluginSettings": "{{pluginName}} の設定を開く",
       "openPluginSettings": "プラグイン設定を開く",
       "viewBalanceTitle": "「使用量と請求」を開いて残高を確認・チャージ",
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このタスクで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",

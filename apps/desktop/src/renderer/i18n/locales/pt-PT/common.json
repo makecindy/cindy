@@ -19095,6 +19095,7 @@
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Iniciar sessão",
       "pluginLoginRequired": "Tens de iniciar sessão em {{pluginName}}. Inicia sessão nas definições do plugin e tenta novamente.",
+      "openNamedPluginSettings": "Abrir definições de {{pluginName}}",
       "openPluginSettings": "Abrir definições do plugin",
       "viewBalanceTitle": "Abrir Utilização e faturação para consultar o saldo e adicionar fundos",
       "credentialSwitchBusy": "Ainda está outra tarefa Codex em execução, pelo que ainda não é possível aplicar o fornecedor desta tarefa (o processo Codex partilhado precisa de ser reiniciado). Tente novamente quando essas tarefas terminarem.",

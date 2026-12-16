@@ -18834,6 +18834,7 @@
       "viewBalance": "覽餘資",
       "pluginEngineSignIn": "前往登入",
       "pluginLoginRequired": "{{pluginName}} 須登入。請於法器設定登入後再試。",
+      "openNamedPluginSettings": "啟 {{pluginName}} 設定",
       "openPluginSettings": "啟法器設定",
       "viewBalanceTitle": "開「耗用與計費」，覽餘資並儲值",
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",

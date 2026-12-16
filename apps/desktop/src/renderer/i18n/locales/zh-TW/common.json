@@ -18842,6 +18842,7 @@
       "viewBalance": "檢視餘額",
       "pluginEngineSignIn": "前往登入",
       "pluginLoginRequired": "{{pluginName}} 需要登入。請在插件設定中完成登入後再試一次。",
+      "openNamedPluginSettings": "開啟 {{pluginName}} 設定",
       "openPluginSettings": "開啟插件設定",
       "viewBalanceTitle": "開啟「用量和計費」檢視餘額並儲值",
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",

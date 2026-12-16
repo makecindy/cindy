@@ -18927,6 +18927,7 @@
       "viewBalance": "Lihat saldo",
       "pluginEngineSignIn": "Masuk",
       "pluginLoginRequired": "{{pluginName}} memerlukan login. Masuk melalui pengaturan plugin, lalu coba lagi.",
+      "openNamedPluginSettings": "Buka pengaturan {{pluginName}}",
       "openPluginSettings": "Buka pengaturan plugin",
       "viewBalanceTitle": "Buka “Penggunaan dan tagihan” untuk melihat saldo dan mengisi ulang",
       "credentialSwitchBusy": "Tugas Codex lain masih berjalan, jadi penyedia yang dipilih untuk tugas ini belum bisa diterapkan (proses Codex bersama perlu dimulai ulang). Klik “Coba lagi” setelah tugas tersebut selesai.",
