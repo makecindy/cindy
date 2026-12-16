@@ -8,17 +8,16 @@ import {
   useProviderShareFavoriteSources,
 } from '@/state/providerShareFavorites';
 import {
-  boundByokPluginEffort,
   isPluginEngineSelectable,
   isPureHostRoutedPluginEngine,
   isSamePluginEngineChoice,
   matchingHostRoutedPluginHarnesses,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  resolveHostRoutedPluginHarnessModelId,
   visiblePluginEngineChoices,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
-import { type PluginEngineEffort, isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
+import { hostRoutedHarnessOptions } from './hostRoutedHarnessOptions';
 import {
   boundByokEngineMessage,
   boundByokUnavailableKey,
@@ -2056,42 +2055,11 @@ function UnifiedModelPanelContent({
       </div>
     );
   };
-  const hostRoutedPluginOptions = (entry: ModelDisplayEntry, config: UnifiedRowConfig | null) => {
-    if (!pluginEngines) return [];
-    const provider = providers.find(item => item.id === entry.providerId);
-    if (!config && !provider?.connected) return [];
-    return matchingHostRoutedPluginHarnesses(pluginEngines.engines, entry, deviceId, provider).map(engine => {
-      const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, entry.providerId);
-      const routedModelId = resolveHostRoutedPluginHarnessModelId(
-        engine, entry, config?.agent, config?.wireModelId ?? entry.modelId,
-      );
-      const active = pluginEngines.active?.providerId === routedProviderId &&
-        pluginEngines.active.modelId === routedModelId &&
-        (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null);
-      const byokEffort = boundByokPluginEffort(engine, provider, routedModelId, active ? pluginEngines.active?.effort : undefined);
-      const choose = (effort: PluginEngineEffort | null, effortOnly = false) => runExternal(async () => {
-        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
-        const result = await apply({
-          providerId: routedProviderId,
-          modelId: routedModelId,
-          permissionMode: engine.defaultPermissionMode,
-          ...(effort ? { effort } : {}),
-          ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-        });
-        if (result !== false && !effortOnly) onPluginEnginePicked?.();
-        return result;
-      });
-      return {
-        engine,
-        providerId: routedProviderId,
-        active,
-        ...(byokEffort ? { byokEffort, onSelectEffort: (effort: PluginEngineEffort) => choose(effort, true) } : {}),
-        onSelect: () => {
-          void choose(byokEffort ? byokEffort.effort : config?.effort && isPluginEngineEffort(config.effort) ? config.effort : null);
-        },
-      };
+  const hostRoutedPluginOptions = (entry: ModelDisplayEntry, config: UnifiedRowConfig | null) =>
+    hostRoutedHarnessOptions({
+      entry, config, deviceId, pluginEngines, run: runExternal, onPicked: onPluginEnginePicked,
+      provider: providers.find(item => item.id === entry.providerId),
     });
-  };
   const boundPluginOptions = (row: Extract<UnifiedListRow, { boundPluginOnly: true }>, provider: ProviderView | undefined) => {
     if (!provider?.connected || !provider.byokPluginEngine || provider.hidden || provider.suspended ||
       (provider.byokPluginInstallState && provider.byokPluginInstallState !== 'installed')) return [];

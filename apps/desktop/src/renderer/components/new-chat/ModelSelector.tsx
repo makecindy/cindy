@@ -67,6 +67,7 @@ import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { ComposerEffortTrigger, type ComposerEffortShortcut } from './ComposerEffortTrigger';
+import { hostRoutedHarnessOptions } from './hostRoutedHarnessOptions';
 import { Select } from '@/components/ui/select';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
@@ -176,7 +177,19 @@ import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
-import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
+import {
+  agentKindOfEngine,
+  buildUnifiedRail,
+  engineOfAgentKind,
+  enginePreferenceModelIds,
+  entryModelIds,
+  entryWireIds,
+  readEntryPreference,
+  remoteAgentProviders,
+  resolveUnifiedRowConfig,
+  type UnifiedEngine,
+} from './unifiedModelSelection';
+import { editModelEngineOverrides, setModelEngineOverride } from '@/state/modelEnginePrefs';
 import {
   collectRemoteProviderGroups,
   providerGroupMemberOfRoute,
@@ -216,6 +229,7 @@ import {
   connectedProvidersForAgent,
   chatEligibleSourcesForModel,
   actualSourceIdForModel,
+  clampEffortToSupported,
   effectiveSourceIdForModel,
   displayNameOfStoredModelId,
   findCatalogModel,
@@ -229,6 +243,7 @@ import {
   providerOffersModel,
   providerWireProtocolForApi,
   resolveCodexCompatibilityWireProtocol,
+  resolveStoredModelEntry,
   sourcesForModel,
   unifiedModelEntries,
   visibleModelUnion,
@@ -5093,10 +5108,87 @@ export function ModelSelector({
   const shortcutAllowed = (effortField || (showEffortShortcut && morphEnabled)) && configurationEnabled === true &&
     showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !triggerRemoteModelLoading && !triggerRemoteModelLoadFailed));
   const shortcutEfforts = triggerProviderModel?.efforts ?? (effortField ? efforts : []);
-  const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
-    (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(currentAgentKind)) &&
-    !!(currentAgentKind === 'claude-code' ? cc.capabilities?.hasFastMode
-      : currentAgentKind === 'codex' ? codex.capabilities?.hasFastMode : pi.capabilities?.hasFastMode);
+  const shortcutFastCapableOf = (agent: AgentKind) =>
+    (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(agent)) &&
+    !!(agent === 'claude-code' ? cc.capabilities?.hasFastMode
+      : agent === 'codex' ? codex.capabilities?.hasFastMode : pi.capabilities?.hasFastMode);
+  const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind && shortcutFastCapableOf(currentAgentKind);
+  const canSwitchHarness = purpose === 'chat' && !effortField && shortcutAllowed && unifiedPanel &&
+    !pluginEnginePending && !activePluginModel && !shownModelGroupRow &&
+    !modelGroups?.managedMeta?.pendingSwitch && !!(onUnifiedSelect || sessionEngineFilter);
+  const hostProviderId = triggerEngine && pluginEngineHostProviderIdFromProviderId(triggerEngine.providerId);
+  const harnessProvider = !canSwitchHarness ? undefined : triggerEngine
+    ? providers.find((item) => item.id === hostProviderId) : triggerProvider;
+  const harnessModelId = triggerEngine?.modelId ?? modelId;
+  const harnessVisibilityVersion = useModelVisibilityVersion();
+  const harnessEntry = useMemo(() => {
+    void harnessVisibilityVersion;
+    if (!harnessProvider?.connected) return undefined;
+    return resolveStoredModelEntry(unifiedModelEntries({
+      providers: [harnessProvider],
+      ...(unifiedAgents ? { agents: unifiedAgents } : {}),
+      scope: actualRoute ? 'session' : 'draft',
+      isVisible: (id, model, agent) => providersOverride !== undefined ||
+        (sshCodexCurrent && agent === 'codex') || (deviceId
+          ? isDeviceModelVisible(remoteProviders.modelVisibilityOverrides, agent, id, model)
+          : isModelEnabled(agent, id, model)),
+      excludeProvider: (provider, agent) => !!excludeChatBridgedCodex && isLocalOnlyProviderForAgent(provider, agent),
+      excludeModel: (model) => !!excludeSubscriptionDirect && isSubscriptionDirectModel(model.id),
+    }), harnessProvider.id, harnessModelId);
+  }, [harnessProvider, harnessModelId, harnessVisibilityVersion, unifiedAgents, actualRoute, providersOverride,
+    sshCodexCurrent, deviceId, remoteProviders.modelVisibilityOverrides, excludeChatBridgedCodex, excludeSubscriptionDirect]);
+  const shortcutHarness: ComposerEffortShortcut['harness'] = (() => {
+    const entry = harnessEntry;
+    if (!entry || (!triggerEngine && (!currentAgentKind || !entry.candidates.includes(currentAgentKind)))) return undefined;
+    const providerId = entry.providerId;
+    const currentAgent = currentAgentKind && entry.candidates.includes(currentAgentKind) ? currentAgentKind : entry.recommended;
+    const value = engineOfAgentKind(currentAgent);
+    const currentEffort = triggerEngine?.effort ?? (effort || null);
+    const pluginHarnesses = hostRoutedHarnessOptions({
+      entry, provider: harnessProvider, deviceId, pluginEngines,
+      config: { agent: currentAgent, wireModelId: harnessModelId, effort: currentEffort },
+      run: (apply) => apply().catch(() => false),
+    });
+    if (entry.candidates.length + pluginHarnesses.length < 2 ||
+      (triggerEngine && !pluginHarnesses.some((option) => option.active))) return undefined;
+    const changeEngine = async (engine: UnifiedEngine) => {
+      const targetAgent = agentKindOfEngine(engine);
+      const wireModelId = entry.capabilities[targetAgent]?.wireModelId;
+      if ((!triggerEngine && engine === value) || !wireModelId) return;
+      const personalized = unifiedSelectionPolicy === 'personalized';
+      const memory = preferenceStore?.memoryForLocation?.(remoteAgent?.selectedDeviceId ?? null)
+        ?? preferenceStore?.memory ?? modelMemory;
+      const next = resolveUnifiedRowConfig({
+        entry,
+        forceEngine: engine,
+        ...(personalized ? {
+          memoryEffort: (agent) => readEntryPreference(entry, entryWireIds(entry, agent), (id, wireId) => memory?.getEffort(agent, id, wireId)),
+          memoryFast: (agent) => readEntryPreference(entry, entryWireIds(entry, agent), (id, wireId) => memory?.getFast(agent, id, wireId)),
+        } : {}),
+        agentFastModeCapable: shortcutFastCapableOf,
+      });
+      const nextEffort = clampEffortToSupported(currentEffort, next.efforts) ?? next.effort;
+      if (sessionEngineFilter) {
+        await sessionEngineFilter.onCrossEngineSelect({
+          providerId, modelId: wireModelId, targetAgent, effort: nextEffort ?? '', fast: next.fast, favoriteUid: null,
+        });
+      } else if (onUnifiedSelect) {
+        const owner = getDataOwnerGeneration();
+        const applied = onUnifiedSelect({
+          providerId, modelId: wireModelId, engine, fast: next.fast, favoriteUid: null,
+          ...(nextEffort ? { effort: nextEffort } : {}),
+        });
+        const succeeded = typeof applied === 'object' ? await applied : applied;
+        if (succeeded === false || !personalized || !isDataOwnerGenerationCurrent(owner)) return;
+        if (entry.aliasEntries) {
+          editModelEngineOverrides(providerId, entryModelIds(entry).map((id) => ({ modelId: id, agent: engine })));
+        } else {
+          (preferenceStore?.engines.set ?? setModelEngineOverride)(providerId, enginePreferenceModelIds(entry)[0]!, engine);
+        }
+      }
+    };
+    return { entry, value, pluginHarnesses, onChange: (engine) => { void changeEngine(engine).catch(() => {}); } };
+  })();
   const activeRouteEffort: ModelGroupQuickEffortConfig | null = (() => {
     if (!shownModelGroupRow || configurationEnabled !== true || activePluginModel || triggerEngine) return null;
     const routeDefaultLabel = t('modelGroups.picker.routeDefault');
@@ -5329,23 +5421,26 @@ export function ModelSelector({
     const lang = resolvedTranslationLanguage(i18n);
     if (triggerEngine) {
       const engine = triggerEngine.engine;
-      if (!engine || !triggerEngine.effort || !triggerEngineEffortLabel) return null;
+      if (!engine) return null;
       const session = !pluginEnginePending && pluginEngineSession ? pluginEngineSession : null;
       const byokEffort = effortForBoundRoute(engine, triggerEngine.providerId, triggerEngine.modelId);
       const row = byokEffort
         ?? pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
         .find((item) => item.id === triggerEngine.modelId);
       const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
-      if (!row || row.efforts.length < (effortField ? 1 : 2) || !(session || adjust)) return null;
+      const adjustableEffort = !!triggerEngine.effort && !!triggerEngineEffortLabel && !!row &&
+        row.efforts.length >= (effortField ? 1 : 2) && !!(session || adjust);
+      if (!adjustableEffort && !shortcutHarness) return null;
       const modelId = triggerEngine.modelId;
       const providerId = byokEffort ? triggerEngine.providerId : engine.providerId;
       return {
         kind: 'engine' as const,
-        label: triggerEngineEffortLabel,
-        title: triggerEngineFullEffortLabel ?? triggerEngineEffortLabel,
-        efforts: row.efforts,
+        label: triggerEngineEffortLabel ?? triggerEngine.name,
+        title: triggerEngineFullEffortLabel ?? triggerEngineEffortLabel ?? triggerEngine.name,
+        efforts: adjustableEffort ? row.efforts : [],
         effort: triggerEngine.effort,
-        recommended: row.defaultEffort ?? null,
+        recommended: row?.defaultEffort ?? null,
+        ...(shortcutHarness ? { harness: shortcutHarness } : {}),
         labelOf: (value: Effort) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
         compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: (value: Effort) => {
@@ -5405,14 +5500,17 @@ export function ModelSelector({
       };
     }
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
-    if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
-      !triggerProvider?.connected) return null;
+    const adjustableEffort = !!effortLabel && shortcutEfforts.length >= (effortField ? 1 : 2) && shortcutEfforts.includes(effort);
+    if ((!adjustableEffort && !shortcutHarness) || !triggerProvider?.connected) return null;
+    const shortcutLabel = effortLabel ?? (shortcutHarness?.value
+      ? agentOptionOf(shortcutHarness.value).label : t('newChat.modelSelector.effortLabel'));
     return {
       kind: 'model' as const,
-      label: effortLabel,
-      title: fullEffortLabel ?? effortLabel,
-      efforts: shortcutEfforts,
-      effort,
+      label: shortcutLabel,
+      title: fullEffortLabel ?? shortcutLabel,
+      efforts: adjustableEffort ? shortcutEfforts : [],
+      effort: adjustableEffort ? effort : null,
+      ...(shortcutHarness ? { harness: shortcutHarness } : {}),
       recommended: triggerProviderModel?.defaultEffort ?? null,
       labelOf,
       compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, currentModel, value, effortMeta.get(value)),

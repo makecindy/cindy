@@ -224,6 +224,51 @@ const props = {
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
 
+it.each([true, false])('offers a quick Harness switch only for a shared model (shared=%s)', async (shared) => {
+  const { ModelSelector } = await vi.importActual<typeof import('../ModelSelector')>('../ModelSelector');
+  const model = sshModel('shared-effort-model', { nativeApi: 'openai-responses', supportsFastMode: true });
+  const routing = { upstream: 'https://example.test', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } as const;
+  const provider: ProviderView = {
+    ...sshNativeCodexProvider([model]),
+    agents: shared ? ['codex', 'pi'] : ['codex'],
+    routing: { codex: routing, pi: routing },
+    models: { codex: [model], pi: [{ ...model, efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: false }] },
+  };
+  const onUnifiedSelect = vi.fn();
+  const onEffortChange = vi.fn();
+  const onFastModeChange = vi.fn();
+  const selectorProps: ComponentProps<typeof ModelSelector> = {
+    purpose: 'chat', modelId: model.id, currentProviderId: provider.id, vendorKey: 'codex', effort: 'high',
+    providersOverride: [provider], onModelChange: vi.fn(), onEffortChange, onFastModeChange, onUnifiedSelect,
+    useMorphPopover: true, showEffortShortcut: true, unifiedSelectionPolicy: 'official', remoteAgent: undefined,
+  };
+  const view = render(<ModelSelector {...selectorProps} />);
+  const trigger = view.container.querySelector<HTMLButtonElement>('[data-composer-effort-trigger]')!;
+  expect(trigger).not.toBeNull();
+  fireEvent.click(trigger);
+  const menu = screen.getByRole('dialog', { name: 'newChat.modelSelector.effortLabel' });
+  expect(within(menu).getByRole('slider')).toBeDefined();
+  const picker = within(menu).queryByRole('group', { name: 'settings.providers.models.advanced.engines' });
+  if (!shared) {
+    expect(picker).toBeNull();
+    return;
+  }
+  const pi = within(picker!).getByRole('button', { name: /^Pi/ });
+  const codex = within(picker!).getByRole('button', { name: /^Codex/ });
+  expect(codex.getAttribute('aria-pressed')).toBe('true');
+  expect(pi.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(pi);
+  expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith({
+    providerId: provider.id, modelId: model.id, engine: 'pi', effort: 'medium', fast: false, favoriteUid: null,
+  });
+  view.rerender(<ModelSelector {...selectorProps} vendorKey="pi" effort="medium" />);
+  expect(pi.getAttribute('aria-pressed')).toBe('true');
+  expect(codex.getAttribute('aria-pressed')).toBe('false');
+  expect(menu.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('medium');
+  expect(onEffortChange).not.toHaveBeenCalled();
+  expect(onFastModeChange).not.toHaveBeenCalled();
+});
+
 it('opens the IM takeover recovery picker without exposing a composer or sending a message', async () => {
   const onSend = vi.fn();
   const closed = vi.fn();
