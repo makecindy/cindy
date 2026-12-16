@@ -225,9 +225,15 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let background = false;
   let interactiveBoost = false;
   let dragBitrateActive = false;
+  let primaryDown = false;
+  let cancelDeferredMove: (() => void) | undefined;
   let interactiveBoostTimer: ReturnType<typeof setTimeout> | undefined;
   let applyEncoder: (() => Promise<boolean>) | null = null;
-  const clearInteractiveBoost = () => {
+  const clearInteractiveBoost = (resetInput = true) => {
+    if (resetInput) {
+      primaryDown = false;
+      cancelDeferredMove?.();
+    }
     clearTimeout(interactiveBoostTimer);
     interactiveBoostTimer = undefined;
     interactiveBoost = false;
@@ -264,6 +270,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     viewerHidden = false;
     background = false;
     clearInteractiveBoost();
+    cancelDeferredMove = undefined;
     applyEncoder = null;
     exchanging = false;
     clearTimeout(disconnectedTimer);
@@ -420,7 +427,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         return;
       }
       viewerHidden = command.hidden;
-      if (viewerHidden) clearInteractiveBoost();
+      if (viewerHidden) {
+        const retune = interactiveBoost || dragBitrateActive;
+        clearInteractiveBoost();
+        if (retune) void applyEncoder?.();
+      }
       native?.setPaused(viewerHidden);
       void applyViewerHidden().then((applied) => api.reply(command.id, applied).catch(() => {}));
       return;
@@ -456,7 +467,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen
             ? profile.windowsBitrate
             : 0;
-        let primaryDown = false;
         let moving = true;
         const tune = () =>
           updateVideoSenders((parameters, track) => {
@@ -1097,7 +1107,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (dragBitrate) {
             for (const event of events) {
               if (event.kind === 'release' || (event.kind === 'button' && event.button === 0)) {
-                primaryDown = event.kind === 'button' && event.down;
+                primaryDown = event.kind === 'button' && event.down && !viewerHidden && !background;
                 if (!primaryDown) dragBitrateActive = false;
               } else if (event.kind === 'move' && primaryDown && !native && !background && !viewerHidden) {
                 dragBitrateActive = true;
@@ -1116,13 +1126,36 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           interactiveBoostTimer = setTimeout(() => {
             if (current !== generation) return;
             const active = interactiveBoost || dragBitrateActive;
-            clearInteractiveBoost();
+            clearInteractiveBoost(false);
             if (active) void tune();
           }, DESKTOP_INTERACTIVE_BOOST_MS);
         };
         let lastReliableSequence = -1;
         let lastMoveSequence = -1;
         let pendingMove = 0;
+        let releasing = false;
+        type MoveBatch = { sequence: number; after?: number; events: DesktopInput[] };
+        let deferredMove: MoveBatch | undefined;
+        let moveDeadline: ReturnType<typeof setTimeout> | undefined;
+        const discardMove = () => {
+          clearTimeout(moveDeadline);
+          moveDeadline = undefined;
+          deferredMove = undefined;
+        };
+        cancelDeferredMove = discardMove;
+        const submitMove = (message: MoveBatch) => {
+          if (current !== generation || releasing || pendingMove >= 8) return;
+          noteInteractiveInput(message.events);
+          pendingMove++;
+          void api.input(lease, message.sequence, message.events, true)
+            .catch(() => {})
+            .finally(() => { pendingMove--; });
+        };
+        const flushMove = () => {
+          const move = deferredMove;
+          discardMove();
+          if (move && (move.after ?? 0) >= lastReliableSequence) submitMove(move);
+        };
         rtc.ondatachannel = ({ channel }) => {
           if (channel.label === 'input-move-v1') {
             channel.onmessage = ({ data }) => {
@@ -1132,11 +1165,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 return;
               }
               try {
-                const message = JSON.parse(data) as {
-                  sequence: number;
-                  after?: number;
-                  events: DesktopInput[];
-                };
+                const message = JSON.parse(data) as MoveBatch;
                 if (
                   !Number.isSafeInteger(message.sequence) ||
                   message.sequence < 0 ||
@@ -1154,15 +1183,14 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 if (message.after !== undefined && message.after < lastReliableSequence) return;
                 if (message.sequence <= lastMoveSequence) return;
                 lastMoveSequence = message.sequence;
-                noteInteractiveInput(message.events);
-                if (pendingMove >= 8) return;
-                pendingMove++;
-                void api
-                  .input(lease, message.sequence, message.events, true)
-                  .catch(() => {})
-                  .finally(() => {
-                    pendingMove--;
-                  });
+                if (releasing) return;
+                if ((message.after ?? 0) > Math.max(0, lastReliableSequence)) {
+                  deferredMove = message;
+                  moveDeadline ??= setTimeout(flushMove, 100);
+                  return;
+                }
+                discardMove();
+                submitMove(message);
               } catch {
                 channel.close();
               }
@@ -1196,7 +1224,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             cursorTimer = setInterval(sendCursor, 50);
           }
           let pending = 0;
-          let releasing = false;
           let requests = 0;
           let challenge = '';
           heartbeat = setInterval(() => {
@@ -1280,9 +1307,13 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 void api.stop().catch(() => {});
                 return;
               }
+              if (message.sequence <= lastReliableSequence) return;
+              lastReliableSequence = message.sequence;
               if (releasing) return;
               if (pending >= 8) {
                 releasing = true;
+                discardMove();
+                noteInteractiveInput([{ kind: 'release' }]);
                 void api
                   .input(lease, message.sequence, [{ kind: 'release' }])
                   .catch(() => channel.close())
@@ -1291,7 +1322,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   });
                 return;
               }
-              if (message.sequence > lastReliableSequence) lastReliableSequence = message.sequence;
               noteInteractiveInput(message.events);
               pending++;
               void api
@@ -1300,6 +1330,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 .finally(() => {
                   pending--;
                 });
+              if (deferredMove && (deferredMove.after ?? 0) <= message.sequence) flushMove();
             } catch {
               stop();
               void api.stop().catch(() => {});

@@ -4,6 +4,20 @@ import { DESKTOP_MOTION, desktopFrameChange } from '../../../shared/remoteDeskto
 
 type NativeFrame = string | NativeCaptureFrame | NativeUnchangedFrame | null;
 
+function macCaptureSize(width: number, height: number): [number, number] {
+  const long = Math.max(width, height);
+  const short = Math.min(width, height);
+  for (const alignment of [8, 2]) {
+    const minimum = Math.max(alignment, long * 0.95, long - 128);
+    for (let edge = long - (long % alignment); edge >= minimum; edge -= alignment) {
+      const other = Math.round((short * edge) / long);
+      if (other >= alignment && other % alignment === 0)
+        return width >= height ? [edge, other] : [other, edge];
+    }
+  }
+  return [width, height];
+}
+
 const MOTION_SAMPLE_MS = 150;
 async function jpegMotionSample(bytes: Uint8Array<ArrayBuffer>, width: number, height: number) {
   const desiredWidth = Math.ceil(width / 8);
@@ -62,6 +76,9 @@ export async function nativeCaptureStream(
   resume(): boolean;
   setPaused(paused: boolean): void;
 }> {
+  const mac = /^Mac/.test(navigator.platform) || /Macintosh/.test(navigator.userAgent);
+  let sourceWidth = 0;
+  let sourceHeight = 0;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -128,11 +145,18 @@ export async function nativeCaptureStream(
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
     try {
       if (stopped || !alive() || current !== epoch) return false;
-      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
+      if (sourceWidth !== bitmap.width || sourceHeight !== bitmap.height) {
+        sourceWidth = bitmap.width;
+        sourceHeight = bitmap.height;
+        const [width, height] = mac
+          ? macCaptureSize(sourceWidth, sourceHeight)
+          : [sourceWidth, sourceHeight];
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
       }
-      context.drawImage(bitmap, 0, 0);
+      if (canvas.width === sourceWidth && canvas.height === sourceHeight)
+        context.drawImage(bitmap, 0, 0);
+      else context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       pushFrame();
       const now = performance.now();
       const change = typeof frame === 'string' ? undefined : frame.change;

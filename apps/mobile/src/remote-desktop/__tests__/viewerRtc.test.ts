@@ -134,7 +134,7 @@ function viewer(
     },
     retained,
     release,
-    answer: async () => api.answer({ ...latest("offer"), sdp: "answer" }),
+    answer: async (sdp = "answer") => api.answer({ ...latest("offer"), sdp }),
     change: (state: string, peer = peers.at(-1)) => {
       peer.connectionState = state;
       peer.onconnectionstatechange();
@@ -634,6 +634,53 @@ it("does not wait when host candidates are unavailable", async () => {
   h.peers[0].onicecandidate({ candidate: relay });
   await h.answer();
   expect(h.latest("ice").candidates).toEqual([relay]);
+  h.api.stop();
+});
+
+it("bounds the host head start from the answer even for a late remote host", async () => {
+  const h = await configuredPeer();
+  const pc = h.peers[0];
+  for (const c of [candidate, relay]) pc.onicecandidate({ candidate: c });
+  pc.iceGatheringState = "complete";
+  await h.answer();
+  await vi.advanceTimersByTimeAsync(600);
+  await h.reply({ candidates: [candidate, relay], next: 2, complete: true });
+  await vi.advanceTimersByTimeAsync(49);
+  expect(pc.addIceCandidate.mock.calls).toEqual([[candidate]]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(pc.addIceCandidate.mock.calls).toEqual([[candidate], [relay]]);
+  expect(h.latest("ice")).toMatchObject({ candidates: [relay], after: 2 });
+  h.api.stop();
+});
+
+it("releases parked candidates immediately when remote gathering ends without a host", async () => {
+  const h = await configuredPeer();
+  const pc = h.peers[0];
+  for (const c of [candidate, relay]) pc.onicecandidate({ candidate: c });
+  await h.answer();
+  await h.reply({ candidates: [relay], next: 1 });
+  expect(pc.addIceCandidate).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(net.pollMs);
+  await h.reply({ complete: true });
+  expect(pc.addIceCandidate.mock.calls).toEqual([[relay]]);
+  expect(h.latest("ice")).toMatchObject({ candidates: [relay], after: 1 });
+  await vi.advanceTimersByTimeAsync(650);
+  expect(h.messages.filter((m) => m.type === "ice")).toHaveLength(3);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("counts host candidates embedded in the answer before releasing relay candidates", async () => {
+  const h = await configuredPeer();
+  const pc = h.peers[0];
+  for (const c of [candidate, relay]) pc.onicecandidate({ candidate: c });
+  pc.iceGatheringState = "complete";
+  await h.answer("v=0\r\na=" + candidate.candidate + "\r\n");
+  await h.reply({ candidates: [relay], next: 1, complete: true });
+  expect(pc.addIceCandidate).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(650);
+  expect(pc.addIceCandidate.mock.calls).toEqual([[relay]]);
+  expect(h.latest("ice")).toMatchObject({ candidates: [relay], after: 1 });
   h.api.stop();
 });
 

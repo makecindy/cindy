@@ -863,6 +863,7 @@ it('routes pure pointer moves over unordered input-move-v1 while keeping discret
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointermove', 200, 352);
   expect(unordered.send).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(unordered.send.mock.calls[0][0])).toMatchObject({ after: 0 });
   expect(reliable.send).not.toHaveBeenCalled();
   pointer('pointerdown', 200, 352);
   expect(reliable.send).toHaveBeenCalledTimes(1);

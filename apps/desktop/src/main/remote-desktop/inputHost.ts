@@ -341,6 +341,7 @@ export class DesktopInputHost {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
+  private captionArmed = false;
   private x11Geometry: string[] | null = null;
   private x11Layout: string | null = null;
   private linuxPoint: ((x: number, y: number) => { x: number; y: number }) | null = null;
@@ -360,6 +361,7 @@ export class DesktopInputHost {
     },
     private readonly onPointer?: (points: { x: number; y: number }[]) => (() => void) | void,
     private readonly onWindowDisplay?: (id: string, serial: number) => void,
+    private readonly setRemoteCaptionDrag?: (enabled: boolean, finalPoint?: { x: number; y: number }) => void,
   ) {}
   async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
     this.stop();
@@ -619,6 +621,11 @@ export class DesktopInputHost {
       events.some((event) => event.kind === 'scroll'),
     );
   }
+  private finishCaptionDrag(point?: { x: number; y: number }): void {
+    if (!this.captionArmed) return;
+    this.captionArmed = false;
+    this.setRemoteCaptionDrag?.(false, point);
+  }
   private checkX11Geometry(): void {
     if (
       this.x11Geometry &&
@@ -641,6 +648,7 @@ export class DesktopInputHost {
     const queueLimit = this.x11Geometry ? 262_144 : 32_768;
     if (this.queuedBytes + bytes > queueLimit || (!linuxX11 && !connection && (!child || child.stdin.destroyed))) {
       batch?.complete();
+      this.finishCaptionDrag();
       this.onFailure();
       return Promise.resolve(false);
     }
@@ -657,6 +665,23 @@ export class DesktopInputHost {
             : undefined;
         try {
           this.checkX11Geometry();
+          let finalPoint: { x: number; y: number } | undefined;
+          if (this.setRemoteCaptionDrag && (this.runtime.platform ?? process.platform) === 'win32') {
+            for (const event of events as DesktopInput[]) {
+              if (event.kind === 'release') {
+                this.finishCaptionDrag();
+                finalPoint = undefined;
+              } else if (event.kind === 'button' && event.button === 0) {
+                if (event.down) {
+                  this.captionArmed = true;
+                  this.setRemoteCaptionDrag(true);
+                  finalPoint = undefined;
+                } else {
+                  finalPoint = { x: event.x, y: event.y };
+                }
+              }
+            }
+          }
           if (linuxX11) {
             linuxX11.input(events as DesktopInput[]);
             await linuxX11.settled();
@@ -679,6 +704,8 @@ export class DesktopInputHost {
               });
             });
           }
+          if (generation === this.generation && finalPoint)
+            this.finishCaptionDrag(applied ? finalPoint : undefined);
         } finally {
           settled?.();
         }
@@ -688,7 +715,10 @@ export class DesktopInputHost {
     };
     return (batch ? batch.ready.then(send) : send())
       .catch(() => {
-        if (generation === this.generation) this.onFailure();
+        if (generation === this.generation) {
+          this.finishCaptionDrag();
+          this.onFailure();
+        }
         return false;
       })
       .finally(() => {
@@ -722,6 +752,7 @@ export class DesktopInputHost {
   }
   stop(): void {
     this.generation++;
+    this.finishCaptionDrag();
     this.followingDisplay = false;
     this.privacyPaused = false;
     this.window = null;

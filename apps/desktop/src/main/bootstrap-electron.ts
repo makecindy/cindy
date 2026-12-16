@@ -11308,11 +11308,11 @@ async function initializeReadyDesktop(): Promise<void> {
       revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,
-      setRemoteCaptionDrag(enabled) {
+      setRemoteCaptionDrag(enabled, finalPoint) {
         const win = mainWindowRef;
         if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
         void loadWindowsTaskbarNative().then((native) => {
-          if (!win.isDestroyed()) native.setRemoteCaptionDrag(win.getNativeWindowHandle(), enabled);
+          if (!win.isDestroyed()) native.setRemoteCaptionDrag(win.getNativeWindowHandle(), enabled, finalPoint);
         }).catch((error: unknown) => {
           windowDragLog.warn('Remote caption drag unavailable', error);
         });

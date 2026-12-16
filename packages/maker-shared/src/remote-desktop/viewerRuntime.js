@@ -1123,10 +1123,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       try {
         if (useMoveChannel) {
           const sequence = ++moveSeq;
-          moveDc.send(JSON.stringify({ sequence, after: seq, events }));
+          moveDc.send(JSON.stringify({ sequence, after: lastChannelSequence, events }));
         } else {
           const sequence = ++seq;
           dc.send(JSON.stringify({ sequence, events }));
+          lastChannelSequence = sequence;
           if (fieldTap) post({ type: "fieldTap", sequence });
         }
       } catch {
@@ -1994,7 +1995,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   /* BEGIN RTC */
 
-  var moveDc = null;
+  var moveDc = null, lastChannelSequence = 0;
   let statsTimer = null,
     statsSample = null,
     statsRevision = 0,
@@ -2072,12 +2073,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hostFirst[side].push(candidate);
     return true;
   }
-  function scheduleHostCheck(rtc, g, delay) {
-    clearTimeout(hostFirst.timer);
-    hostFirst.timer = setTimeout(() => {
-      if (rtc.connectionState !== "connected") finishHostCheck(rtc, g);
-    }, delay);
-  }
   function finishHostCheck(rtc, g) {
     if (g !== generation || pc !== rtc || !hostFirst) return;
     clearTimeout(hostFirst.timer);
@@ -2140,6 +2135,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pc = null;
     dc = null;
     moveDc = null;
+    lastChannelSequence = 0;
     if (typeof stopFastVideo === "function") stopFastVideo();
     video.onplaying = null;
     video.srcObject = null;
@@ -2236,17 +2232,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           await rtc.addIceCandidate(candidate);
         if (g !== generation) return;
         remoteSeen.add(key);
-        if (hostFirst && !hostFirst.checking && / typ host(?: |$)/i.test(candidate.candidate)) {
-          hostFirst.checking = true;
-          scheduleHostCheck(rtc, g, 650);
-        }
+        if (hostFirst && / typ host(?: |$)/i.test(candidate.candidate))
+          hostFirst.remoteHost = true;
       }
       if (g !== generation) return;
       localAck += batch.sent;
       remoteAfter = message.next;
       remoteComplete = message.complete === true;
       icePending = null;
-      if (!(
+      if (hostFirst && remoteComplete && !hostFirst.remoteHost)
+        finishHostCheck(rtc, g);
+      if (!icePending && !(
         remoteComplete &&
         rtc.iceGatheringState === "complete" &&
         localAck === localCandidates.length
@@ -2269,9 +2265,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           failRtc("connect-timeout");
       }, net.connectMs);
       if (hostFirst) {
-        if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate)))
-          scheduleHostCheck(rtc, g, 650);
-        else {
+        if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate))) {
+          hostFirst.remoteHost = /^a=candidate:.* typ host(?: |$)/im.test(message.sdp);
+          hostFirst.timer = setTimeout(() => {
+            if (rtc.connectionState !== "connected") finishHostCheck(rtc, g);
+          }, 650);
+        } else {
           localCandidates.push(...hostFirst.local);
           hostFirst = null;
         }

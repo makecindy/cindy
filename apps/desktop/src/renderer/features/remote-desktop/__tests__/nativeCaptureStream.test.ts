@@ -323,3 +323,41 @@ it('still ends an unheld stream after five seconds without frames and refuses to
   expect(h.track.stop).toHaveBeenCalled();
   expect(owner.resume()).toBe(false);
 });
+
+it.each([
+  [2560, 1654],
+  [2560, 1662],
+  [2560, 1665],
+  [1665, 2560],
+  [1728, 1117],
+])('aligns an already capped Mac capture at %i x %i in its original draw', async (width, height) => {
+  const h = setup();
+  vi.stubGlobal('navigator', { platform: 'MacIntel' });
+  Object.assign(h.bitmap, { width, height });
+  const owner = await nativeCaptureStream(async () => 'anBlZw==', () => true, vi.fn());
+  const { width: outWidth, height: outHeight } = h.canvas;
+  expect(outWidth % 8).toBe(0);
+  expect(outHeight % 8).toBe(0);
+  expect(outWidth).toBeLessThanOrEqual(width);
+  expect(outHeight).toBeLessThanOrEqual(height);
+  expect(Math.max(outWidth, outHeight)).toBeGreaterThanOrEqual(Math.max(width, height) * 0.95);
+  expect(Math.abs(outWidth * height - outHeight * width)).toBeLessThanOrEqual(
+    Math.max(width, height) / 2,
+  );
+  expect(h.drawImage).toHaveBeenCalledExactlyOnceWith(h.bitmap, 0, 0, outWidth, outHeight);
+  Object.assign(h.bitmap, { width: 1920, height: 1080 });
+  await vi.advanceTimersByTimeAsync(67);
+  expect(h.canvas).toMatchObject({ width: 1920, height: 1080 });
+  expect(h.drawImage).toHaveBeenLastCalledWith(h.bitmap, 0, 0);
+  owner.stop();
+});
+
+it.each(['Win32', 'Linux x86_64'])('leaves %s native capture dimensions untouched', async (platform) => {
+  const h = setup();
+  vi.stubGlobal('navigator', { platform });
+  Object.assign(h.bitmap, { width: 2560, height: 1665 });
+  const owner = await nativeCaptureStream(async () => 'anBlZw==', () => true, vi.fn());
+  expect(h.canvas).toMatchObject({ width: 2560, height: 1665 });
+  expect(h.drawImage).toHaveBeenCalledExactlyOnceWith(h.bitmap, 0, 0);
+  owner.stop();
+});

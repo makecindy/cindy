@@ -412,7 +412,7 @@ export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
   notifyRemoteDesktopEnabled?(enabled: boolean): void;
-  setRemoteCaptionDrag?(enabled: boolean): void;
+  setRemoteCaptionDrag?(enabled: boolean, finalPoint?: { x: number; y: number }): void;
   notifyRemoteDesktopSessionChanged?(state: { peer: string; controlling: boolean } | null): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
@@ -587,6 +587,7 @@ const input = new DesktopInputHost(
   undefined,
   (points) => controlledOverlay.viewerPointer(points),
   process.platform === 'darwin' ? (id, serial) => remoteDesktop.windowFocused(id, serial) : undefined,
+  (enabled, finalPoint) => controllerDirectory?.setRemoteCaptionDrag?.(enabled, finalPoint),
 );
 bindWindowsMuteHelper(() => resolveDesktopInputBinary());
 const clipboardCounter = new ClipboardCounter(resolveDesktopInputBinary);
@@ -1020,6 +1021,7 @@ async function offer(
       Boolean(handoff) ||
       (cursorOverlay === true &&
         (process.platform === 'darwin' ||
+          (process.platform === 'win32' && !settings && !!source && nativeAvailable && !gpuDisplay) ||
           x11Native ||
           gnome ||
           (hyprland && (await readLinuxCursorSupport()))));
@@ -1923,28 +1925,17 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       return;
     }
     try {
-      if (process.platform === 'win32') {
-        for (const event of events) {
-          if (event.kind === 'release' || (event.kind === 'button' && event.button === 0))
-            controllerDirectory?.setRemoteCaptionDrag?.(event.kind === 'button' && event.down);
-        }
-      }
       return input.input(events, sequence);
     } catch (error) {
-      controllerDirectory?.setRemoteCaptionDrag?.(false);
       void remoteDesktop.releaseControl(true);
       throw error;
     }
   },
   stopInput: () => {
-    controllerDirectory?.setRemoteCaptionDrag?.(false);
     input.stop();
     liveSession?.release();
   },
-  releaseInput: () => {
-    controllerDirectory?.setRemoteCaptionDrag?.(false);
-    return input.release();
-  },
+  releaseInput: () => input.release(),
   windowDisplay: process.platform === 'darwin' ? {
     switchInput: (id) => input.switchInput(id),
     moveHere: (id) => input.moveWindowHere(id),
