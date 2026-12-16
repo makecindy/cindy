@@ -25,6 +25,8 @@ export async function readFileBrowserPrefs(workdir: string): Promise<FileBrowser
   const cached = memory.get(workdir);
   if (cached) return cached;
   const raw = await AsyncStorage.getItem(storageKey(workdir)).catch(() => null);
+  const latest = memory.get(workdir);
+  if (latest) return latest;
   if (!raw) return DEFAULT_FILE_BROWSER_PREFS;
   try {
     const parsed = JSON.parse(raw) as Partial<FileBrowserPrefs>;
