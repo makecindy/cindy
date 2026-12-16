@@ -1,10 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { projectIdentityKeyForSession } from '../lib/projectGrouping';
 import {
+  localWorktreeSessionDirs,
   resolveDraftWorktreeBeforeSend,
   type DraftWorktreeSnapshot,
   type WorktreeDetectView,
 } from '../draftWorktreeReadiness';
+
+describe('local worktree project membership', () => {
+  const projects = [{ path: '/repo' }, { path: '/repo/app' }, { path: '/repo/docs' }];
+
+  it.each(['/repo/app', '/repo/docs'])('keeps %s in its own sidebar group across checkout', selected => {
+    const dirs = localWorktreeSessionDirs('/repo', selected, projects, false);
+    expect(dirs.workingDir).toBe('/repo');
+    const session = { ...dirs, remoteHostId: null };
+    expect(projectIdentityKeyForSession(session)).toBe(`local:${selected}`);
+    expect(projectIdentityKeyForSession({ ...session, workingDir: '/repo/.cindy-worktrees/job' }))
+      .toBe(`local:${selected}`);
+  });
+
+  it.each(['/repo', '/repo/other', '/repo/gone'])('keeps implicit membership for %s', selected => {
+    const options = [...projects, { path: '/repo/gone', missing: true }];
+    expect(localWorktreeSessionDirs('/repo', selected, options, false)).toEqual({ workingDir: '/repo' });
+  });
+
+  it('keeps the registered spelling of a Windows project', () => {
+    const options = [{ path: 'D:/Repo/App' }];
+    expect(localWorktreeSessionDirs('D:/Repo', 'd:\\repo\\app', options, true).projectDir).toBe('D:/Repo/App');
+  });
+});
 
 function makeWorktree(overrides: Partial<DraftWorktreeSnapshot> = {}): DraftWorktreeSnapshot {
   return {

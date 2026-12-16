@@ -89,6 +89,7 @@ export async function create(body?: {
   id?: string;
   title?: string;
   workingDir?: string;
+  projectDir?: string;
   workspaceKind?: WorkspaceKind;
   localPluginWorktree?: { name: string; sourceBranch: string; sparseProfile?: string };
   model?: string;

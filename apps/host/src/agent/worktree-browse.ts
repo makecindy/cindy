@@ -18,7 +18,8 @@ import type { WorktreeSizeMode } from '../../../desktop/src/main/worktree/worktr
 import { readRegisteredWorkspaceClutter } from '../../../desktop/src/main/worktree/workspaceClutter.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
-import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveMissingOwnedLeaf, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
+import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveBoundWorktreeBase, resolveMissingOwnedLeaf, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
+import { readWorktreeRegistryForScope } from './worktree-restore-status.js';
 import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
 
 export interface WorktreeBrowseRepository {
@@ -132,6 +133,17 @@ export function createWorktreeBrowseReads(profileDir: string) {
   }
 
   return {
+    async branchSyncBase(requested: string, { scope, owner }: BrowseScope) {
+      const entries = await readWorktreeRegistryForScope(await realpath(profileDir));
+      for (const [id, meta] of Object.entries(entries)) {
+        scope.signal?.throwIfAborted();
+        const row = scope.sessions.get(id);
+        if (!row || typeof meta?.baseRepo !== 'string' || path.relative(meta.baseRepo, requested) !== '') continue;
+        const base = await resolveBoundWorktreeBase(meta, row, owner).catch(() => null);
+        if (base) return base;
+      }
+      return null;
+    },
     async currentSize(sessionId: string, input: BrowseScope, signal: AbortSignal, admit: (meta: WorktreeMeta) => Promise<boolean>) {
       const row = input.scope.sessions.get(sessionId);
       const readRegistration = () => registry(input).find(entry => entry.sessionId === sessionId);

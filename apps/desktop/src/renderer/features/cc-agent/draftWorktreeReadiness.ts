@@ -1,3 +1,4 @@
+import { workingDirEquals } from '../../../shared/workingDir';
 import type { WorktreeDetectView } from '@/components/new-chat/WorktreeChipsRow';
 import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp } from '@/lib/worktree.types';
 import {
@@ -11,6 +12,19 @@ import {
   resolveEffectiveSparseProfile,
 } from '@/lib/worktreeSparseProfilePref';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
+
+export function localWorktreeSessionDirs(
+  baseRepo: string,
+  selectedDir: string | null | undefined,
+  projects: readonly { path: string; missing?: boolean }[],
+  windows: boolean,
+): { workingDir: string; projectDir?: string } {
+  if (!selectedDir || workingDirEquals(selectedDir, baseRepo, { windows })) return { workingDir: baseRepo };
+  const project = projects.find(
+    option => !option.missing && workingDirEquals(option.path, selectedDir, { windows }),
+  );
+  return project ? { workingDir: baseRepo, projectDir: project.path } : { workingDir: baseRepo };
+}
 
 export interface DraftWorktreeSnapshot {
   enabled: boolean;

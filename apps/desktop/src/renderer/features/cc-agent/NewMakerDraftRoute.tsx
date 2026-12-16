@@ -106,7 +106,7 @@ import {
 import { buildBranchConflictResolvePrompt } from '@/lib/branchConflictPrompt';
 import { buildBranchCleanupPrompt } from '@/lib/branchCleanupPrompt';
 import { checkDraftBranchBeforeStart } from './newMakerDraftBranchCheck';
-import { resolveDraftWorktreeBeforeSend } from './draftWorktreeReadiness';
+import { localWorktreeSessionDirs, resolveDraftWorktreeBeforeSend } from './draftWorktreeReadiness';
 import {
   FolderPickerPopover,
   type FolderPickerDeviceScope,
@@ -5665,6 +5665,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       wtUseMainOnce,
     ],
   );
+  const localWorktreeDirs = useCallback(
+    (baseRepo: string) => localWorktreeSessionDirs(baseRepo, effectiveWorkingDir, projectPickerOptions, window.electronAPI.platform === 'win32'),
+    [effectiveWorkingDir, projectPickerOptions],
+  );
   const draftLeadWorktreePath = wtExistingWorktree?.path;
   const localTeamLeadProject = useMemo(() => ({
     workingDir: effectiveWorkingDir,
@@ -6074,7 +6078,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 worktreeCreationStore.set(presetSessionId, { status: 'creating', name });
                 session = await createSessionRow({
                   id: presetSessionId, ...createFields, permissionMode: enginePermissionMode,
-                  fastMode: false, planModeEnabled: false, workingDir: baseRepo, workspaceKind: 'project',
+                  fastMode: false, planModeEnabled: false, ...localWorktreeDirs(baseRepo), workspaceKind: 'project',
                   localPluginWorktree: {
                     name,
                     sourceBranch,
@@ -6645,6 +6649,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       NEW_MAKER_DRAFT_KEY,
       effectiveWorkingDir,
+      localWorktreeDirs,
       effectiveRemoteHostId,
       isDeviceLinkDraft,
       effectiveDeviceLinkDeviceId,
@@ -7652,7 +7657,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: baseRepo,
+              ...localWorktreeDirs(baseRepo),
               workspaceKind: 'project',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
@@ -8520,6 +8525,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       providers,
       deviceProvidersUnsupported,
       effectiveWorkingDir,
+      localWorktreeDirs,
       effectiveRemoteHostId,
       isRemoteProjectDraft,
       isDeviceLinkDraft,
@@ -9191,7 +9197,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         goalSessionId = localDraftSessionIdRef.current;
         optimisticGoalTitle = normalizeAutoTitle(objective);
         if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
-        let goalWorkingDir = selectedWorkingDir;
+        let goalDirs: { workingDir?: string; projectDir?: string } = { workingDir: selectedWorkingDir };
         let goalWorktreeName = '';
         let goalWorktreeBranchName = '';
         if (useLocalGoalWorktree) {
@@ -9202,7 +9208,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             goalWorktreeName = (suggestResp.name ?? '').trim();
           }
           if (!goalWorktreeName) goalWorktreeName = `auto-${Date.now().toString(36).slice(-6)}`;
-          goalWorkingDir = baseRepo;
+          goalDirs = localWorktreeDirs(baseRepo);
           const startedAt = Date.now();
           setWtCreatingInfo({
             branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(goalWorktreeName),
@@ -9221,9 +9227,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           effort: draftInitialEffort ?? '',
           permissionMode: chatInitialPermissionMode,
           fastMode: effectiveFastMode,
-          workingDir: goalWorkingDir,
-          workspaceKind: goalWorkingDir ? 'project' : 'dialogue',
-          remoteHostId: goalWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+          ...goalDirs,
+          workspaceKind: goalDirs.workingDir ? 'project' : 'dialogue',
+          remoteHostId: goalDirs.workingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
           ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
           extraDirs: effectiveExtraDirs,
           writableDirs: effectiveWritableDirs,
@@ -9454,6 +9460,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       rememberRemotePermission,
       clearPendingLocalWorkdirModelRestore,
       effectiveWorkingDir,
+      localWorktreeDirs,
       dataOwnerId,
       createSession,
       carryDraftFavoriteAnchorToSession,
