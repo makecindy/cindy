@@ -4639,7 +4639,7 @@ describe('codex proxy host', () => {
     expect(disconnect).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
-  it('keeps the parent websocket while observing every subagent over HTTP', async () => {
+  it('keeps the parent websocket while routed and unregistered children use HTTP', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
