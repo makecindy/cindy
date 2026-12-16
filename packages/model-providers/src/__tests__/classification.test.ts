@@ -24,6 +24,34 @@ import {
 } from '../classification.js';
 
 describe('isModelSelectableForNewRoute', () => {
+  it.each([
+    'bge-m3', 'BAAI/BGE-M3', 'org/BAAI/bge-m3', 'qwen3.7-text-embedding',
+    'qwen3.7-text-embedding-flash', 'Qwen/Qwen3-Embedding-8B', 'cohere/embed-english-v3.0',
+    'voyage/voyage-4', 'jina-embeddings-v3', 'org/JinaAI/JINA-Embeddings-v3',
+    'google/embeddinggemma-300m', 'EmbeddingGemma:300m', 'local/embeddings',
+  ])('keeps %s out of chat even in a custom provider group without mode', (id) => {
+    const model = { id, group: 'custom:mine' };
+    expect(classifyModel(model)).toBe('embedding');
+    expect(isChatEligible({ id })).toBe(false);
+    expect(isAgentSelectableModel(model, { userProvider: true })).toBe(false);
+    expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(false);
+  });
+
+  it.each(['chat', 'responses'])('honors explicit %s over an embedding id', (mode) => {
+    const model = { id: 'BAAI/bge-m3', group: 'custom:mine', mode };
+    expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(true);
+    expect(isModelSelectableForNewRoute({ ...model, disabled: true }, { userProvider: true })).toBe(false);
+  });
+
+  it.each([
+    'bge-m3-chat', 'embedding-team/chat', 'myembeddingbot', 'gpt-4o-audio-preview',
+    'embeddings/chat', 'myembeddingsbot', 'embeddinggemmabot',
+  ])(
+    'preserves custom chat aliases such as %s', (id) => {
+      expect(isAgentSelectableModel({ id, group: 'custom:mine' }, { userProvider: true })).toBe(true);
+    },
+  );
+
   it('只允许未停用、未 retired 的 agent 对话模型进入新路由', () => {
     expect(isModelSelectableForNewRoute({ id: 'claude-opus-5' })).toBe(true);
     expect(isModelSelectableForNewRoute({ id: 'claude-opus-5', disabled: true })).toBe(false);

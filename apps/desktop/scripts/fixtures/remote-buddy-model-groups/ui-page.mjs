@@ -21,7 +21,7 @@ export default {
       'export const useDevicesProviders = keys => new Map(keys.map(key => [key, window.remoteBuddyModelsFixture.catalogs[key] ?? window.remoteBuddyModelsFixture.emptyCatalog]));' },
   },
   cases: {
-    'needs-default': { about: 'A buddy can copy a read-only remote default once it becomes available.' },
+    'empty-default': { about: 'A buddy can copy a read-only remote default once it becomes available.' },
     default: { about: 'Computer A edits a B-only smart route in B buddy settings; B receipts are read back before and after replacing it with a plain model.' },
     summary: { about: 'The model summary on Computer A identifies the B-only route already configured for the buddy on B.' },
   },
@@ -49,14 +49,14 @@ export default {
       calls: window.remoteBuddyModelsFixture.calls,
       saved: window.remoteBuddyModelsFixture.saved(),
     }));
-    if (ui.case === 'needs-default') {
+    if (ui.case === 'empty-default') {
       const add = settings.getByRole('combobox', { name: await ui.t('modelGroups.buddies.addOwn') });
-      const hint = settings.getByText(await ui.t('modelGroups.buddies.addOwnNeedsDefault'));
+      const hint = settings.getByText(await ui.t('modelGroups.buddies.chooseDefaultFirst'), { exact: true });
       await hint.waitFor();
       assert.equal(await add.isDisabled(), true);
       assert.equal(await add.getAttribute('aria-describedby'), await hint.getAttribute('id'));
       await settings.getByText(await ui.t('modelGroups.buddies.deviceDefaultReadOnly')).waitFor();
-      await ui.capture('no-remote-default');
+      await ui.capture('empty-default');
       await settings.getByRole('button', { name: await ui.t('modelGroups.settings.back') }).click();
       await page.evaluate(() => { window.remoteBuddyModelsFixture.defaultAvailable = true; });
       await page.getByRole('button', { name: 'Open B buddy settings' }).click();

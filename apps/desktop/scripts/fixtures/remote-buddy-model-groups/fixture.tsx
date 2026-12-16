@@ -63,7 +63,7 @@ const initial = [
   { ...asConcrete(B, 'b-original'), modelGroup: 'B-original' },
   asConcrete(B, 'b-plain'),
 ];
-const followsDefault = ctx.case === 'needs-default';
+const followsDefault = ctx.case === 'empty-default';
 let profile = {
   id: buddy.id, name: buddy.name, avatar: buddy.avatar, avatarColor: buddy.avatarColor, currentVersion: 1,
   capabilities: {

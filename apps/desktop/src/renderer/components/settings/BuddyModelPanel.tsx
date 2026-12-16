@@ -52,7 +52,7 @@ export function BuddyModelPanel({
   const hasDefault = defaultChain.length > 0;
   const canAdd = hasDefault && !disabled;
   const addHint = !hasDefault
-    ? t('modelGroups.buddies.addOwnNeedsDefault')
+    ? t('modelGroups.buddies.chooseDefaultFirst')
     : own.length === 0 ? t('modelGroups.buddies.allFollow') : undefined;
   const addOptions = useMemo(
     () => following.map((buddy) => ({ value: buddy.id, label: buddy.name })),

@@ -89,7 +89,7 @@ it('requires a copyable default only when adding a buddy and waits for the saved
     (device, id) => ok({ profile: id === following.id ? following : profile(device) }));
   render(<RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />);
   const add = await screen.findByRole<HTMLButtonElement>('combobox', { name: 'modelGroups.buddies.addOwn' });
-  const hint = screen.getByText('modelGroups.buddies.addOwnNeedsDefault');
+  const hint = screen.getByText('modelGroups.buddies.chooseDefaultFirst');
   expect(add.getAttribute('aria-describedby')).toBe(hint.id);
   expect(add.disabled).toBe(true);
   const own = screen.getByRole<HTMLButtonElement>('button', { name: 'Buddy on B / B only' });
@@ -110,12 +110,12 @@ it('requires a copyable default only when adding a buddy and waits for the saved
   const picker = () => screen.getByRole<HTMLButtonElement>('combobox', { name: 'modelGroups.buddies.addOwn' });
   expect(picker().disabled).toBe(false);
   expect(picker().hasAttribute('aria-describedby')).toBe(false);
-  expect(screen.queryByText('modelGroups.buddies.addOwnNeedsDefault')).toBeNull();
+  expect(screen.queryByText('modelGroups.buddies.chooseDefaultFirst')).toBeNull();
   await user.click(change);
   expect(picker().disabled).toBe(true);
   await act(async () => cleared.resolve(ok({ modelChain: [] })));
   expect(picker().disabled).toBe(true);
-  expect(screen.getByText('modelGroups.buddies.addOwnNeedsDefault').id).toBe(picker().getAttribute('aria-describedby'));
+  expect(screen.getByText('modelGroups.buddies.chooseDefaultFirst').id).toBe(picker().getAttribute('aria-describedby'));
   expect(settingsCalls('profile.update')).toHaveLength(0);
 });
 
