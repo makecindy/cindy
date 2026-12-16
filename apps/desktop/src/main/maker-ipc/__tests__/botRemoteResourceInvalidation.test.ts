@@ -1,8 +1,11 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { SQL } from 'drizzle-orm';
 import { botSessionLinks } from '../../localDb/schema.js';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 
 const h = vi.hoisted(() => ({
   boundaryPending: false,
@@ -10,11 +13,12 @@ const h = vi.hoisted(() => ({
   condition: undefined as SQL | undefined,
   ownerScope: 'owner-a',
   tap: vi.fn(),
-  realDb: false,
+  warn: vi.fn(),
   records: {} as Record<string, Record<string, unknown>>,
 }));
 
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: h.warn }) }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => ({ dataOwnerId: h.ownerScope, epoch: 1 }),
   tapWindowBroadcast: h.tap,
@@ -30,17 +34,6 @@ vi.mock('../botTaskResponsibility.js', () => ({
     return h.records[botId] ?? {};
   },
 }));
-vi.mock('../../localDb/client/current.js', () => ({
-  getDbClient: () => (h.realDb ? { drizzle: db } : {
-    drizzle: {
-      select: () => ({
-        from: () => ({
-          where: (condition: SQL) => { h.condition = condition; return { limit: h.limit }; },
-        }),
-      }),
-    },
-  }),
-}));
 
 import {
   scheduleBotRemoteResourceChangedForFollowedSession,
@@ -53,15 +46,79 @@ sqlite.exec("ALTER TABLE bot_session_links ADD COLUMN route_key TEXT; INSERT INT
 sqlite.exec("CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT); INSERT INTO bot_profiles VALUES ('bot-starter', 'active'), ('bot-taker', 'active'), ('bot-other', 'active'), ('bot-damaged', 'active'), ('bot-paused', 'paused')");
 sqlite.exec("CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, requesting_bot_id TEXT, child_session_id TEXT); INSERT INTO bot_delegations VALUES ('d1', 'bot-starter', 'task-1')");
 const db = drizzle(sqlite);
+const sqliteClient = { drizzle: db } as unknown as DbClient;
+const lookupClient = {
+  drizzle: {
+    select: () => ({
+      from: () => ({
+        where: (condition: SQL) => { h.condition = condition; return { limit: h.limit }; },
+      }),
+    }),
+  },
+} as unknown as DbClient;
 afterAll(() => sqlite.close());
 
 describe('Bot remote resource message invalidation', () => {
   beforeEach(() => {
     h.boundaryPending = false;
     h.ownerScope = 'owner-a';
+    setCurrentDbClient(lookupClient, h.ownerScope);
+    h.warn.mockClear();
     h.limit.mockReset();
     h.limit.mockImplementation(async (limit: number) => db.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey }).from(botSessionLinks).where(h.condition).limit(limit).all());
     h.tap.mockReset();
+  });
+
+  afterEach(() => clearCurrentDbClient());
+
+  it('skips a lookup when the same owner loses its DB before the microtask and accepts a fresh notification', async () => {
+    const staleProfile = vi.fn();
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, staleProfile);
+    clearCurrentDbClient();
+    await nextTurn();
+    expect(h.limit).not.toHaveBeenCalled();
+    expect(h.tap).not.toHaveBeenCalled();
+    expect(h.warn).not.toHaveBeenCalled();
+
+    setCurrentDbClient(sqliteClient, h.ownerScope);
+    const freshProfile = vi.fn();
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, freshProfile);
+    await vi.waitFor(() => expect(freshProfile).toHaveBeenCalledWith('bot-1'));
+    expect(staleProfile).not.toHaveBeenCalled();
+    expect(h.tap).toHaveBeenCalledOnce();
+  });
+
+  it.each(['synchronous throw', 'rejected query'])('contains a %s and releases the coalesced lookup', async failure => {
+    const error = Object.assign(new Error('lookup failed'), { code: 'ETIMEDOUT' });
+    if (failure === 'synchronous throw') h.limit.mockImplementationOnce(() => { throw error; });
+    else h.limit.mockRejectedValueOnce(error);
+    const notifyProfile = vi.fn();
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, notifyProfile);
+    scheduleBotRemoteResourceChangedForSession('session-1');
+    await nextTurn();
+    expect(h.limit).toHaveBeenCalledOnce();
+    expect(h.warn).toHaveBeenCalledOnce();
+    expect(h.warn).toHaveBeenCalledWith(expect.any(String), { code: 'ETIMEDOUT' });
+    expect(h.tap).not.toHaveBeenCalled();
+    expect(notifyProfile).not.toHaveBeenCalled();
+
+    scheduleBotRemoteResourceChangedForSession('session-1');
+    await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
+    expect(notifyProfile).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'client'])('drops a result if the %s changes during the query', async changed => {
+    h.limit.mockImplementationOnce(async () => {
+      if (changed === 'owner') h.ownerScope = 'owner-b';
+      else setCurrentDbClient(sqliteClient, h.ownerScope);
+      return [{ botId: 'bot-1', role: 'canonical' }];
+    });
+    const notifyProfile = vi.fn();
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, notifyProfile);
+    await nextTurn();
+    expect(h.limit).toHaveBeenCalledOnce();
+    expect(h.tap).not.toHaveBeenCalled();
+    expect(notifyProfile).not.toHaveBeenCalled();
   });
 
   it('coalesces canonical Session message writes into a generic collection invalidation', async () => {
@@ -116,7 +173,7 @@ describe('Bot remote resource message invalidation', () => {
   });
 
   it('refreshes the teammates that started or took over a task whose archive state changed', async () => {
-    h.realDb = true;
+    setCurrentDbClient(sqliteClient, h.ownerScope);
     h.records = { 'bot-taker': { 'task-1': { responsible: true, updatedAt: '2026-10-24T00:00:00Z' } },
       'bot-paused': { 'task-1': { responsible: true, updatedAt: '2026-10-24T00:00:00Z' } } };
     try {
@@ -124,7 +181,6 @@ describe('Bot remote resource message invalidation', () => {
       await vi.waitFor(() => expect(h.tap).toHaveBeenCalledTimes(2));
       expect(h.tap.mock.calls.map((call) => call[1].resourceRefs[0].id).sort()).toEqual(['bot-starter', 'bot-taker']);
     } finally {
-      h.realDb = false;
       h.records = {};
     }
   });

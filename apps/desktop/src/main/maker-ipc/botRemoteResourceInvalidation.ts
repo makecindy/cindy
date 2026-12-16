@@ -11,7 +11,8 @@ import {
   tapWindowBroadcast,
 } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
-import { getDbClient } from '../localDb/client/current.js';
+import { getDbClient, tryGetDbClient } from '../localDb/client/current.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { botDelegations, botProfiles, botSessionLinks } from '../localDb/schema.js';
 import {
   activeOwnerScopeKey,
@@ -87,11 +88,13 @@ export function scheduleBotRemoteResourceChangedForSession(
     return;
   }
   scheduledSessionLookups.set(key, notifyCanonicalProfile);
-  queueMicrotask(() => {
+  void Promise.resolve().then(async () => {
     const notifyProfile = scheduledSessionLookups.get(key);
     scheduledSessionLookups.delete(key);
     if (!isOwnerScopeCurrent(ownerScope)) return;
-    void getDbClient().drizzle
+    const client = tryGetDbClient();
+    if (!client) return;
+    const [link] = await client.drizzle
       .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey })
       .from(botSessionLinks)
       .where(and(
@@ -99,22 +102,19 @@ export function scheduleBotRemoteResourceChangedForSession(
         inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']),
         isNull(botSessionLinks.archivedAt),
       ))
-      .limit(1)
-      .then(([link]) => {
-        if (!link || !isOwnerScopeCurrent(ownerScope)) return;
-        if (link.role === 'group') {
-          const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
-          if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
-        } else {
-          broadcastBotRemoteResourceChanged(link.botId);
-          if (link.role === 'canonical') notifyProfile?.(link.botId);
-        }
-      })
-      .catch((error: unknown) => {
-        log.warn('resolve teammate Session invalidation failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
+      .limit(1);
+    if (!link || !isOwnerScopeCurrent(ownerScope) || tryGetDbClient() !== client) return;
+    if (link.role === 'group') {
+      const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
+      if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
+    } else {
+      broadcastBotRemoteResourceChanged(link.botId);
+      if (link.role === 'canonical') notifyProfile?.(link.botId);
+    }
+  }).catch((error: unknown) => {
+    log.warn('resolve teammate Session invalidation failed', {
+      code: extractSafeTransportErrorCode(error),
+    });
   });
 }
 
