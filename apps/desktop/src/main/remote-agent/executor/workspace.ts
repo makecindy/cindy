@@ -1091,12 +1091,35 @@ export class ExecutorWorkspace {
       return /(?:PATH|_DIRS)$/.test(name) || ['PERL5LIB', 'PERLLIB', 'RUBYLIB', 'TEXINPUTS', 'INCLUDE', 'LIB'].includes(name);
     };
     const listSeparator = dialect === 'cmd' ? ';' : ':';
+    const closesInnerWord = (
+      afterQuote: string | undefined,
+      outerContext: 'none' | 'single' | 'double',
+      shell: ShellPayloadKind,
+    ): boolean => {
+      if (
+        afterQuote === undefined
+        || (outerContext === 'single' && afterQuote === "'")
+        || (outerContext === 'double' && afterQuote === '"')
+      ) {
+        return true;
+      }
+      if (shell === 'posix') return /[\s/;|&()<>]/.test(afterQuote);
+      return /[\s/\\;|&()<>},:;\]]/.test(afterQuote);
+    };
     const commandBoundary = (text: string, index: number, start: number): 'separator' | 'punctuation' | null => {
       const char = text[index];
-      if (char === undefined || char === '/' || char === '\\') return 'separator';
-      const { quote: context, innerQuote, embeddedShellUnquoted } = commandContext(start);
+      if (char === undefined || char === '/') return 'separator';
+      const { quote: context, innerQuote, outerShell, embeddedShellUnquoted } = commandContext(start);
+      if (char === '\\') {
+        if (dialect === 'bash' && context !== 'none' && innerQuote === 'double' && text[index + 1] === '"') {
+          return closesInnerWord(text[index + 2], context, outerShell) ? 'separator' : null;
+        }
+        return 'separator';
+      }
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
-      if ((innerQuote === 'single' && char === "'") || (innerQuote === 'double' && char === '"')) return 'separator';
+      if ((innerQuote === 'single' && char === "'") || (innerQuote === 'double' && char === '"')) {
+        return closesInnerWord(text[index + 1], context, outerShell) ? 'separator' : null;
+      }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
       if (char === listSeparator && inPathList(start)) return 'separator';

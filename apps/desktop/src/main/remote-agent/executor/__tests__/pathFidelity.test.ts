@@ -389,6 +389,23 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c "python3 -c 'print(\\"${localCopy}\\")'"`);
       expect(workspace.mapCommand(`bash -c "bash -c \\"cat '${SHADOW} copy/marker.txt'\\""`))
         .toBe(`bash -c "bash -c \\"cat '${localCopy}/marker.txt'\\""`);
+      const localBackup = agentStyle(path.join(parent, 'p'));
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"-backup'`))
+        .toBe(`bash -c 'printf "%s\\n" "${localBackup}"-backup'`);
+      expect(workspace.mapCommand(`bash -c "printf '%s\\n' '${SHADOW}'-backup"`))
+        .toBe(`bash -c "printf '%s\\n' '${localBackup}'-backup"`);
+      expect(workspace.mapCommand(`bash -c "printf '%s\\n' \\"${SHADOW}\\"-backup"`))
+        .toBe(`bash -c "printf '%s\\n' \\"${localBackup}\\"-backup"`);
+      expect(workspace.mapCommand(`bash -c "printf '%s\\n' \\"${SHADOW}\\"\\"-backup\\""`))
+        .toBe(`bash -c "printf '%s\\n' \\"${localBackup}\\"\\"-backup\\""`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"\\-backup'`))
+        .toBe(`bash -c 'printf "%s\\n" "${localBackup}"\\-backup'`);
+      expect(workspace.mapCommand(`bash -c 'bash -c "printf %s \\"${SHADOW}\\"-backup"'`))
+        .toBe(`bash -c 'bash -c "printf %s \\"${localBackup}\\"-backup"'`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
+        .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print(["${SHADOW}"])'`))
+        .toBe(`python3 -c 'import os; print(["${agentStyle(workingDir)}"])'`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
         .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
 
@@ -418,12 +435,13 @@ describe('remote provider file paths', () => {
       expect(apostropheWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
         .toBe(`powershell -NoProfile -Command 'Remove-Item "/tmp/O'\\''Neil"'`);
 
+      const spacedLocal = agentStyle(path.join(root, 'John Doe', 'parent'));
       const spacedCmdWorkspace = new ExecutorWorkspace({
         workingDir,
-        aliases: [{ from: '/agent/project', to: 'C:/Users/John Doe/parent' }],
+        aliases: [{ from: '/agent/project', to: spacedLocal }],
       });
       expect(spacedCmdWorkspace.mapCommand(`cmd //c "rd /s /q /agent/project"`))
-        .toBe(`cmd //c "rd /s /q \\"C:/Users/John Doe/parent\\""`);
+        .toBe(`cmd //c "rd /s /q \\"${spacedLocal}\\""`);
 
       const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
       const startedAt = performance.now();
