@@ -5180,6 +5180,53 @@ describe("remote desktop controls", () => {
         .at(-1)?.topInset,
     ).toBe(64);
   });
+  it.each(["streaming", "fallback"])("ignores late editable clicks until fresh media via %s", async (recovery) => {
+    let finish!: (result: { editable: boolean }) => void;
+    const delayed = new Promise<{ editable: boolean }>((resolve) => { finish = resolve; });
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "editableClick") return request.sequence === 1 ? delayed : { editable: true };
+      const result = await original(...args);
+      return request.op === "capabilities" ? { ...result, platform: "win32", editableClick: true } : result;
+    });
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+    const tap = async (sequence: number) => {
+      await viewerMessage({ type: "fieldTap", sequence });
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+    };
+    const input = (sequence: number) => viewerMessage({
+      type: "input", sequence, events: [{ kind: "text", text: "synthetic" }],
+    });
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    await tap(1);
+    expect(requests()).toContainEqual(expect.objectContaining({ op: "editableClick", sequence: 1 }));
+    await media("reconnecting");
+    await act(async () => finish({ editable: true }));
+    expect.soft(panel()).toBeNull();
+    expect.soft(sent()).toContainEqual(expect.objectContaining({ type: "control", enabled: false, release: true }));
+    await media("streaming", "stale");
+    await input(2);
+    await tap(3);
+    expect.soft(requests().filter(({ op, sequence }) =>
+      (op === "input" && sequence === 2) || (op === "editableClick" && sequence === 3),
+    )).toHaveLength(0);
+    if (recovery === "fallback") {
+      await media("fallback");
+      await input(6);
+      expect.soft(requests()).not.toContainEqual(expect.objectContaining({ op: "input", sequence: 6 }));
+      await viewerMessage({ type: "framePresented" });
+    } else await media("streaming");
+    expect(sent().filter((message) => message.type === "control").at(-1)?.enabled).toBe(true);
+    await input(4);
+    expect(requests()).toContainEqual(expect.objectContaining({ op: "input", sequence: 4 }));
+    await tap(5);
+    expect(panel()).not.toBeNull();
+  });
   it("opens the phone keyboard only for an editable tap and keeps a dismissed keyboard down", async () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {

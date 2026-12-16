@@ -248,6 +248,31 @@ struct ReceiverTests {
     frames.stop(); drain()
     assert(rendered == 1 && track.sink == nil)
 
+    let resumed = RemoteDesktopReceiver(epoch: "video", audio: false, trickle: true, net: [:])
+    resumed.receive(message(resumed, "iceConfig"))
+    let resumedPeer = RTCPeerConnectionFactory.latest!
+    var streams = 0
+    resumed.emit = { if $0["type"] as? String == "streaming" { streams += 1 } }
+    resumed.onFrame = { _ in true }
+    resumed.peerConnection(resumedPeer, didStartReceivingOn: transceiver); drain()
+    let resumedSink = track.sink!
+    resumedSink.renderFrame(RTCVideoFrame()); drain()
+    assert(streams == 1)
+    resumed.peerConnection(resumedPeer, didChange: RTCPeerConnectionState.disconnected)
+    resumedSink.renderFrame(RTCVideoFrame()); drain()
+    resumed.peerConnection(resumedPeer, didChange: RTCPeerConnectionState.connected); drain()
+    resumedPeer.connectionState = .connected
+    let textEvents = [["kind": "text", "text": "synthetic"]]
+    let forwarded = resumed.sendInput(["sequence": 1, "events": textEvents])
+    guard streams == 1, !forwarded else {
+      print("Before fresh frame: streams=\(streams), forwarded=\(forwarded)")
+      exit(1)
+    }
+    assert(resumed.sendInput(["sequence": 2, "events": [["kind": "release"]]]))
+    resumedSink.renderFrame(RTCVideoFrame()); drain()
+    assert(streams == 2 && resumed.sendInput(["sequence": 3, "events": textEvents]))
+    resumed.stop()
+
     let (view, viewPeer) = start()
     var presenting = false; var authorized = false
     view.isPresenting = { presenting }; view.isPresentationAuthorized = { authorized }

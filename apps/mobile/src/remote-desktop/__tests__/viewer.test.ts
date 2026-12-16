@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
+import { REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
 import { DESKTOP_TRANSFORM_SCRIPT } from "../geometry";
 import { remoteDesktopViewerHtml } from "../viewerHtml";
 
@@ -127,6 +128,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
   const videoFrames = new Map<number, () => void>();
   let id = 0;
   const video = Object.assign(elements.video, {
+    currentTime: 0,
     videoWidth: 1920,
     videoHeight: 1080,
     readyState: 2,
@@ -140,7 +142,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     cancelVideoFrameCallback: (key: number) => videoFrames.delete(key),
   });
   const dataChannel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close() {} };
+  let peer: Peer;
   class Peer {
+    constructor() { peer = this; }
+    onconnectionstatechange?: () => void;
     connectionState = 'connected';
     localDescription = { sdp: "offer" };
     createDataChannel() {
@@ -158,12 +163,15 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
   const source = remoteDesktopViewerHtml("#fff", "#111", nativeMedia).match(
     /<script>([\s\S]*)<\/script>/,
   )![1];
+  const page = { hidden: false };
   vm.runInNewContext(source, {
     RTCPeerConnection: Peer,
     Date: { now: () => now },
     performance: { now: () => now },
     matchMedia: () => ({ matches: false }),
     document: {
+      get hidden() { return page.hidden; },
+      createElement: () => ({ getContext: () => null }),
       getElementById: (key: string) => elements[key],
       get activeElement() {
         return activeElement;
@@ -192,8 +200,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     },
     setInterval: (fn: () => void) => intervals.push(fn),
     clearInterval() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout: vi.isFakeTimers() ? setTimeout : () => 1,
+    clearTimeout: vi.isFakeTimers() ? clearTimeout : () => {},
     requestAnimationFrame: (fn: (time: number) => void) => {
       frames.set(++id, fn);
       return id;
@@ -208,6 +216,14 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     bgDraws,
     bgClear: bgContext.clearRect,
     videoFrames,
+    hideDocument: (hidden: boolean) => {
+      page.hidden = hidden;
+      documentListeners.visibilitychange({});
+    },
+    connection: (state: string) => {
+      peer.connectionState = state;
+      peer.onconnectionstatechange!();
+    },
     playVideo: () => {
       const config = messages.findLast((m) => m.type === "iceConfig");
       windowListeners.message({
@@ -220,7 +236,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
       videoFrames.clear();
       pending.forEach((fn) => fn());
     },
-    timeupdate: () => listeners["video:timeupdate"]({}),
+    timeupdate: () => {
+      video.currentTime += 1;
+      listeners["video:timeupdate"]({});
+    },
     send: (message: object) =>
       windowListeners.message({ data: JSON.stringify(message) }),
     flush: () => intervals.forEach((fn) => fn()),
@@ -1863,7 +1882,70 @@ describe("remote desktop network status layer", () => {
   });
 });
 
+describe("remote desktop frame recovery deadlines", () => {
+  it.each(["disconnect", "hidden before reconnect", "hidden after reconnect", "document hidden"])(
+    "gives the current recovery its own deadline after %s",
+    (scenario) => {
+      vi.useFakeTimers();
+      try {
+        const client = viewer(true);
+        client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+        client.playVideo();
+        client.videoFrame();
+        client.frame();
+        client.frame();
+        const fallback = () => client.messages.filter((message) => message.type === "fallback");
+        const hide = (hidden: boolean) => scenario === "document hidden"
+          ? client.hideDocument(hidden)
+          : client.send({ type: "statsVisibility", hidden });
+        client.connection("disconnected");
+        if (scenario === "hidden before reconnect") hide(true);
+        client.connection("connected");
+        vi.advanceTimersByTime(net.disconnectedMs / 2);
+        if (scenario === "disconnect") client.connection("disconnected");
+        else hide(true);
+        vi.advanceTimersByTime(net.disconnectedMs / 2 + 1);
+        expect(fallback()).toHaveLength(0);
+        if (scenario === "disconnect") client.connection("connected");
+        else hide(false);
+        vi.advanceTimersByTime(net.disconnectedMs - 1);
+        expect(fallback()).toHaveLength(0);
+        vi.advanceTimersByTime(1);
+        expect(fallback()).toHaveLength(1);
+        client.send({ type: "stop" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
 describe("remote desktop three-segment backdrop", () => {
+  it.each([true, false])("waits for fresh media after transport reconnects (frame callbacks: %s)", (callback) => {
+    const client = viewer(true, callback);
+    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+    client.send({ type: "control", enabled: true });
+    client.playVideo();
+    client.videoFrame();
+    client.frame();
+    client.frame();
+    const streams = () => client.messages.filter((message) => message.type === "streaming");
+    expect(streams()).toHaveLength(1);
+    client.connection("disconnected");
+    const release = client.messages.findLast((message) => message.type === "input");
+    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
+    client.connection("connected");
+    client.send({ type: "events", events: [{ kind: "text", text: "stale" }] });
+    expect.soft(client.dataChannel.send).not.toHaveBeenCalled();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(1);
+    if (callback) client.videoFrame();
+    else client.timeupdate();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(2);
+  });
   it.each([true, false])(
     "only repaints live video on media progress (frame callbacks: %s)",
     (callback) => {
