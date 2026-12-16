@@ -73,7 +73,7 @@ import {
   requiresAgentErrorConfigurationChange,
 } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { isClaudeInvalidImageError, isImageInputUnsupportedError } from '../../shared/inputError.js';
+import { isAcpCorruptMediaError, isClaudeInvalidImageError, isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
@@ -3892,10 +3892,11 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     const automatic = Boolean(opts?.auto || usageWait || networkWait);
-    const claudeInvalidImage = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
-      && this.deps.getAgentKind(sessionId) === 'claude-code'
-      && isClaudeInvalidImageError({ message: state.error });
-    if (automatic && claudeInvalidImage) {
+    const recoveryEngine = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
+      ? this.deps.getAgentKind(sessionId) : null;
+    const invalidMedia = (recoveryEngine === 'claude-code' && isClaudeInvalidImageError({ message: state.error }))
+      || (recoveryEngine === 'acp' && isAcpCorruptMediaError({ message: state.error, reason: state.errorReason }));
+    if (automatic && invalidMedia) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     if (!automatic) state.orcaReportsStopped = false;
@@ -3926,7 +3927,7 @@ export class AgentInputCoordinator {
     const freshFirstBeatCatalog =
       recoveryReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
       this.acpTransientRebuildRecoveries.get(recovery)?.freshFirstBeatCatalog === true;
-    const continuationOnly = claudeInvalidImage || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
+    const continuationOnly = invalidMedia || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
       (!freshFirstBeatCatalog && isContinuationOnlyAutoResumeReason(recoveryReason));
     const groupRecovery = recovery.kind === 'active-turn'
       && isBotGroupClientId(recovery.item.retrySourceClientId ?? recovery.item.clientId);
@@ -4047,7 +4048,7 @@ export class AgentInputCoordinator {
           mentions: undefined,
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          createOpts: automatic || reconnectNote !== undefined || (claudeInvalidImage && !hasProgress)
+          createOpts: automatic || reconnectNote !== undefined || (invalidMedia && !hasProgress)
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {

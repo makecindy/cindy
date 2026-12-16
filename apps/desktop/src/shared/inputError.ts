@@ -47,6 +47,13 @@ export function isPiPromptRpcTimeoutError(data: unknown): boolean {
   );
 }
 
+export function isAcpCorruptMediaError(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const { reason, message } = data as { reason?: unknown; message?: unknown };
+  return (reason == null || reason === 'acp-request-failed') && typeof message === 'string' &&
+    message.trim() === 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+}
+
 export function isClaudeInvalidImageError(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const rec = data as { message?: unknown; sdkError?: unknown; errorStatus?: unknown };
