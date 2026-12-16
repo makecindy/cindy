@@ -3,16 +3,20 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DL_VOICE_CALL_CHANNEL,
+  WOL_WAKE_CHANNEL,
   type RemoteVoiceCallPushPayload,
 } from '@cindy/device-link';
 
 const h = vi.hoisted(() => ({
+  routerPush: vi.fn(),
   current: true,
   appState: 'active' as string,
   appStateListeners: new Set<(state: string) => void>(),
   pushListeners: new Set<(deviceId: string, payload: RemoteVoiceCallPushPayload) => void>(),
   disconnectListeners: new Set<(deviceId: string) => void>(),
   auth: {
+    initialized: true,
+    recoveringSession: false,
     isAuthenticated: true,
     user: { id: 'owner' } as { id: string } | null,
     accountGeneration: 1,
@@ -125,7 +129,7 @@ vi.mock('expo-audio', () => ({
   requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: true })),
 }));
 vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: h.routerPush }),
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
@@ -150,7 +154,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     invoke: h.invoke,
     presenceVersion: 0,
     lastPresenceSnapshot: null,
-    getPresenceAvailability: () => true,
+    getPresenceAvailability: (deviceId: string) => h.devices.find((device) => device.deviceId === deviceId)?.online ?? true,
     readDeviceList: async () => ({ devices: h.devices }),
     holdBackgroundConnection: () => {
       const release = vi.fn();
@@ -191,7 +195,7 @@ import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { samplesToPcm16Bytes } from '@/watch-voice/codec';
-import { encodeBytesToBase64 } from '@/watch-voice/protocol';
+import { encodeBytesToBase64, type PhoneToWatchEvent } from '@/watch-voice/protocol';
 import {
   MockWatchConnectivityBus,
   SimulatedAppleWatchVoiceClient,
@@ -243,6 +247,8 @@ beforeEach(() => {
   h.saved = null;
   h.selfHostedRelay = null;
   h.auth = {
+    initialized: true,
+    recoveringSession: false,
     isAuthenticated: true,
     user: { id: 'owner' },
     accountGeneration: 1,
@@ -793,8 +799,18 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       });
       await Promise.resolve();
     });
-    await vi.waitFor(() => expect(resolvedCalls).toHaveLength(2));
-    expect(resolvedCalls[1]?.decision.permissionUpdates).toBeUndefined();
+    expect(resolvedCalls).toHaveLength(1);
+    const riskCommand = { type: 'resolve_approval', deviceId: 'pc', sessionId: 'sess-task-1', requestId: 'req-high-risk' } as const;
+    const outcomes: string[] = [];
+    const stopOutcomes = bus.onWatchEvent((event) => {
+      if (event.type === 'approval_result') outcomes.push(event.outcome);
+    });
+    await act(async () => { bus.sendCommandFromWatch({ ...riskCommand, decision: 'allow_once' }); });
+    await vi.waitFor(() => expect(outcomes).toEqual(['failed']));
+    expect(resolvedCalls).toHaveLength(1);
+    await act(async () => { bus.sendCommandFromWatch({ ...riskCommand, decision: 'deny' }); });
+    await vi.waitFor(() => expect(resolvedCalls[1]?.decision).toMatchObject({ behavior: 'deny' }));
+    stopOutcomes();
     await vi.waitFor(() => expect(watch.getState().approvals).toHaveLength(0));
 
     await act(async () => {
@@ -931,5 +947,128 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     h.auth.getAccessToken.mockResolvedValue(null);
     remoteSessionStore.clear();
     watch.dispose();
+  });
+
+  it('keeps the watch credential in step with sign-in state, account, and companion list', async () => {
+    const jwt = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 3_600 })).toString('base64url')}.s`;
+    h.auth.getAccessToken.mockResolvedValue(jwt);
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const events: PhoneToWatchEvent[] = [];
+    bus.onWatchEvent((event) => { events.push(event); });
+    const bridge = () => (
+      <WatchVoiceBridge nativeModule={bus.phoneNativeModule} standaloneRelayWsUrl="wss://relay.cindy.test/api/device-link/ws" />
+    );
+    const revokes = () => events.filter((event) => event.type === 'standalone_auth_revoke');
+    const bundles = () => events.flatMap((event) => event.type === 'standalone_auth_sync' ? [event.bundle] : []);
+
+    h.auth.initialized = false;
+    h.auth.isAuthenticated = false;
+    h.auth.user = null;
+    const view = render(bridge());
+    await act(async () => { await Promise.resolve(); });
+    expect(revokes()).toEqual([]);
+
+    h.auth.initialized = true;
+    view.rerender(bridge());
+    await vi.waitFor(() => expect(revokes().at(-1)).toEqual({ type: 'standalone_auth_revoke', reason: 'logout' }));
+    expect(bundles()).toEqual([]);
+
+    h.auth.isAuthenticated = true;
+    h.auth.user = { id: 'owner' };
+    view.rerender(bridge());
+    await vi.waitFor(() => expect(bundles().at(-1)).toMatchObject({ accountId: 'owner' }));
+    await vi.waitFor(() => expect(bundles().at(-1)?.companions.length).toBeGreaterThan(0));
+
+    h.auth.user = { id: 'second' };
+    h.auth.accountGeneration += 1;
+    view.rerender(bridge());
+    await vi.waitFor(() => expect(revokes().at(-1)).toEqual({ type: 'standalone_auth_revoke', reason: 'logout', accountId: 'owner' }));
+
+    view.unmount();
+    h.auth.user = { id: 'owner' };
+    h.auth.getAccessToken.mockResolvedValue(null);
+  });
+
+  it('answers a question, wakes a sleeping computer, and opens a task on the phone only while it is in use', async () => {
+    const question = { request: {
+      kind: 'ask_user_question', requestId: 'ask-1',
+      questions: [{ question: 'Which color fits?', options: [{ label: 'Blue' }, { label: 'Green' }] }],
+    } };
+    let pending: any[] = [question];
+    const resolved: unknown[] = [];
+    const wakes: unknown[] = [];
+    const devices = h.devices;
+    h.devices = [devices[0]!, { ...devices[1]!, online: false }];
+    remoteSessionStore.setDeviceSessions('pc', 'Studio Mac', [{
+      id: 'sess-ask', userId: 'owner', title: 'Design', workingDir: '/repo', model: 'm', status: 'active',
+      agentKind: 'cc', createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    } as any]);
+    remoteSessionStore.setPendingInteractions('sess-ask', pending as any, { deviceId: 'pc' });
+    h.invoke.mockImplementation(async (deviceId, channel, args) => {
+      if (channel === 'maker:get-pending-interactions') return pending;
+      if (channel === 'maker:resolve-interaction') {
+        resolved.push(args);
+        pending = [];
+        return { accepted: true };
+      }
+      if (channel === WOL_WAKE_CHANNEL) {
+        if (args?.[0]?.op === 'probe') {
+          return { version: 1, selfSubnets: ['192.168.1.0/24'], remotePowerEnabled: true, wakeableTargets: [{ deviceId: 'pc-2', subnetCidrs: ['192.168.1.0/24'] }] };
+        }
+        wakes.push([deviceId, args?.[0]]);
+        return { targetDeviceId: 'pc-2', proxyDeviceId: deviceId, packetsSent: 3, alreadyOnline: false };
+      }
+      return {};
+    });
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const events: PhoneToWatchEvent[] = [];
+    bus.onWatchEvent((event) => { events.push(event); });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    const last = <T extends PhoneToWatchEvent['type']>(type: T) =>
+      events.filter((event): event is Extract<PhoneToWatchEvent, { type: T }> => event.type === type).at(-1);
+
+    await vi.waitFor(() => expect(last('snapshot')).toMatchObject({
+      accountId: 'owner',
+      sessions: [{ id: 'sess-ask', status: 'waiting_approval', pendingQuestionCount: 1 }],
+      questions: [{ requestId: 'ask-1', options: ['Blue', 'Green'], requiresPhone: false }],
+    }));
+    await vi.waitFor(() => expect(last('hosts_update')?.hosts).toContainEqual(
+      { deviceId: 'pc-2', name: 'Mini Mac', online: false, canWake: true },
+    ));
+
+    const answer = { type: 'answer_question', deviceId: 'pc', sessionId: 'sess-ask', requestId: 'ask-1', option: 'Green' } as const;
+    await act(async () => {
+      bus.sendCommandFromWatch(answer);
+      bus.sendCommandFromWatch(answer);
+    });
+    await vi.waitFor(() => expect(last('question_result')?.outcome).toBe('resolved'));
+    expect(resolved).toEqual([['ask-1', expect.objectContaining({ answers: { 'Which color fits?': 'Green' } })]]);
+    expect(last('question_update')?.questions).toEqual([]);
+
+    await act(async () => { bus.sendCommandFromWatch({ type: 'wake_host', deviceId: 'pc-2' }); });
+    await vi.waitFor(() => expect(last('wake_result')).toEqual({ type: 'wake_result', deviceId: 'pc-2', ok: true }));
+    expect(wakes).toEqual([['pc', { op: 'wake', targetDeviceId: 'pc-2' }]]);
+
+    const stop = { type: 'stop_session', deviceId: 'pc', sessionId: 'sess-ask', clientId: 'stop-1' } as const;
+    await act(async () => {
+      bus.sendCommandFromWatch(stop);
+      bus.sendCommandFromWatch(stop);
+    });
+    await vi.waitFor(() => expect(last('session_message_result')).toMatchObject({ clientId: 'stop-1', ok: true }));
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:stop').map(([, , args]) => args))
+      .toEqual([['sess-ask', { keepQueue: true, pauseQueue: true }]]);
+
+    const open = { type: 'open_on_phone', deviceId: 'pc', sessionId: 'sess-ask' } as const;
+    h.appState = 'background';
+    await act(async () => { bus.sendCommandFromWatch(open); });
+    expect(last('open_on_phone_result')?.ok).toBe(false);
+    expect(h.routerPush).not.toHaveBeenCalled();
+    h.appState = 'active';
+    await act(async () => { bus.sendCommandFromWatch(open); });
+    expect(last('open_on_phone_result')?.ok).toBe(true);
+    expect(h.routerPush).toHaveBeenCalledWith({
+      pathname: '/sessions/[sessionId]', params: { sessionId: 'sess-ask', deviceId: 'pc' },
+    });
+    h.devices = devices;
   });
 });

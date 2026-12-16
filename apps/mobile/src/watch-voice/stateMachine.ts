@@ -606,7 +606,7 @@ export class WatchVoiceSessionMachine {
     if (!this.canSendCommands()) return;
     if (this.state.submittingApprovalIds.includes(input.requestId)) return;
     const item = this.state.approvals.find((a) => a.requestId === input.requestId);
-    if (!item) return;
+    if (!item || (item.requiresPhone && input.decision !== 'deny')) return;
     const safeDecision: WatchApprovalDecision =
       input.decision === 'always_allow' && (!item.canAlwaysAllow || Boolean(item.riskSummary))
         ? 'allow_once'

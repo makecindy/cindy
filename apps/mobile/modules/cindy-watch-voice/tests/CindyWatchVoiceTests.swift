@@ -383,8 +383,9 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertEqual(first.decision, .alwaysAllow)
     XCTAssertNil(queue.beginSubmit(requestId: "req-normal", decision: .alwaysAllow))
 
-    let riskSubmit = try XCTUnwrap(queue.beginSubmit(requestId: "req-risk", decision: .alwaysAllow))
-    XCTAssertEqual(riskSubmit.decision, .allowOnce)
+    XCTAssertNil(queue.beginSubmit(requestId: "req-risk", decision: .alwaysAllow))
+    XCTAssertNil(queue.beginSubmit(requestId: "req-risk", decision: .allowOnce))
+    XCTAssertEqual(queue.beginSubmit(requestId: "req-risk", decision: .deny)?.decision, .deny)
 
     queue.finishSubmit(requestId: "req-normal", remove: true)
     XCTAssertEqual(queue.items.map(\.requestId), ["req-risk"])

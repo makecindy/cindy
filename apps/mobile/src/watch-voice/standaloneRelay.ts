@@ -8,16 +8,17 @@ import {
   type RemoteVoiceCallPushPayload,
   type RemoteVoiceCallRequest,
 } from '@cindy/device-link';
-import type {
-  WatchApprovalDecision,
-  WatchApprovalItem,
-  WatchApprovalOutcome,
-  WatchSessionSummary,
-  WatchStandaloneAuthBundle,
-  WatchStandaloneAuthStatus,
-  WatchVoiceSelection,
-  WatchVoiceProtocol,
-  WatchVoiceSettingsSnapshot,
+import {
+  WATCH_VOICE_MAX_SESSIONS,
+  type WatchApprovalDecision,
+  type WatchApprovalItem,
+  type WatchApprovalOutcome,
+  type WatchSessionSummary,
+  type WatchStandaloneAuthBundle,
+  type WatchStandaloneAuthStatus,
+  type WatchVoiceSelection,
+  type WatchVoiceProtocol,
+  type WatchVoiceSettingsSnapshot,
 } from './protocol';
 
 export const WATCH_STANDALONE_EXPIRY_SKEW_MS = 30_000;
@@ -305,9 +306,9 @@ export class WatchStandaloneRelayClient {
   }
 
   async listSessions(deviceId: string): Promise<WatchSessionSummary[]> {
-    const res = await this.invoke<Array<Record<string, unknown>>>(deviceId, 'local-db:sessions:list', ['active']);
+    const res = await this.invoke<Array<Record<string, unknown>>>(deviceId, 'local-db:sessions:list', [WATCH_VOICE_MAX_SESSIONS, 'active']);
     if (!res.ok || !Array.isArray(res.result)) return [];
-    return res.result.slice(0, 16).map((row) => ({
+    return res.result.slice(0, WATCH_VOICE_MAX_SESSIONS).map((row) => ({
       id: String(row.id ?? ''),
       deviceId,
       title: String(row.title ?? 'Session').slice(0, 160),

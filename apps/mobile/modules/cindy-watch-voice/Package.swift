@@ -10,9 +10,12 @@ let package = Package(
       path: "ios",
       exclude: [
         "CindyWatchVoiceModule.swift",
+        "CindyWatchHandoffSubscriber.swift",
         "CindyWatchVoice.podspec",
       ],
       sources: [
+        "CindyWatchHostContract.swift",
+        "CindyWatchTaskCore.swift",
         "CindyWatchVoiceCodec.swift",
         "CindyWatchVoiceSessionState.swift",
         "CindyWatchVoiceStandalone.swift",
@@ -21,7 +24,8 @@ let package = Package(
     .testTarget(
       name: "CindyWatchVoiceTests",
       dependencies: ["CindyWatchVoiceCore"],
-      path: "tests"
+      path: "tests",
+      exclude: ["conclusion-vectors.json"]
     ),
   ]
 )

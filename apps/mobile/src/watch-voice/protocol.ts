@@ -9,8 +9,10 @@ export const WATCH_AUDIO_MAX_PAYLOAD_BYTES = 16_000;
 export const WATCH_AUDIO_MAX_PACKET_BYTES = 16_384;
 export const WATCH_VOICE_MAX_TRANSCRIPT_ITEMS = 8;
 export const WATCH_VOICE_MAX_COMPANIONS = 24;
-export const WATCH_VOICE_MAX_SESSIONS = 16;
+export const WATCH_VOICE_MAX_SESSIONS = 20;
 export const WATCH_VOICE_MAX_APPROVALS = 12;
+export const WATCH_VOICE_MAX_QUESTIONS = 8;
+export const WATCH_VOICE_MAX_HOSTS = 16;
 export const WATCH_VOICE_MAX_DETAIL_MESSAGES = 8;
 export const WATCH_VOICE_MAX_SETTINGS_MODELS = 16;
 export const WATCH_VOICE_MAX_SETTINGS_VOICES = 24;
@@ -106,8 +108,27 @@ export type WatchSessionSummary = {
   status: WatchSessionStatus;
   updatedAtMs: number;
   pendingApprovalCount: number;
+  pendingQuestionCount?: number;
+  conclusion?: string;
   companionId?: string;
   unread?: boolean;
+};
+
+export type WatchHostSummary = {
+  deviceId: string;
+  name: string;
+  online: boolean;
+  canWake: boolean;
+};
+
+export type WatchQuestionItem = {
+  requestId: string;
+  sessionId: string;
+  deviceId: string;
+  sessionTitle: string;
+  question: string;
+  options: string[];
+  requiresPhone: boolean;
 };
 
 export type WatchSessionMessagePreview = {
@@ -139,6 +160,7 @@ export type WatchApprovalItem = {
   detail: string;
   riskSummary?: string;
   canAlwaysAllow: boolean;
+  requiresPhone: boolean;
   createdAtMs: number;
 };
 
@@ -349,6 +371,16 @@ export type WatchToPhoneCommand =
       decision: WatchApprovalDecision;
     }
   | {
+      type: 'answer_question';
+      deviceId: string;
+      sessionId: string;
+      requestId: string;
+      option: string;
+    }
+  | { type: 'stop_session'; deviceId: string; sessionId: string; clientId: string }
+  | { type: 'wake_host'; deviceId: string }
+  | { type: 'open_on_phone'; deviceId: string; sessionId: string }
+  | {
       type: 'get_voice_settings';
       companionId?: string;
     }
@@ -370,6 +402,9 @@ export type PhoneToWatchEvent =
       reason: WatchUnavailableReason;
       companions: WatchCompanionSummary[];
       selectedCompanionId: string;
+      accountId?: string;
+      hosts?: WatchHostSummary[];
+      questions?: WatchQuestionItem[];
       sessions?: WatchSessionSummary[];
       approvals?: WatchApprovalItem[];
       call: WatchCallSnapshot | null;
@@ -444,6 +479,16 @@ export type PhoneToWatchEvent =
       outcome: WatchApprovalOutcome;
       message?: string;
     }
+  | { type: 'hosts_update'; hosts: WatchHostSummary[] }
+  | { type: 'question_update'; questions: WatchQuestionItem[] }
+  | {
+      type: 'question_result';
+      requestId: string;
+      sessionId: string;
+      outcome: WatchApprovalOutcome;
+    }
+  | { type: 'wake_result'; deviceId: string; ok: boolean }
+  | { type: 'open_on_phone_result'; deviceId: string; sessionId: string; ok: boolean }
   | {
       type: 'voice_settings';
       settings: WatchVoiceSettingsSnapshot;
@@ -759,6 +804,8 @@ function parseWatchSessionSummary(entry: unknown): WatchSessionSummary | null {
   const preview = typeof entry.preview === 'string' ? entry.preview.slice(0, 240) : '';
   const hostName = optionalBoundedString(entry.hostName, 128);
   const companionId = optionalBoundedString(entry.companionId, 128);
+  const pendingQuestionCount = nonNegativeSafeInt(entry.pendingQuestionCount, 99);
+  const conclusion = optionalBoundedString(entry.conclusion, 200);
   return {
     id,
     deviceId,
@@ -768,6 +815,8 @@ function parseWatchSessionSummary(entry: unknown): WatchSessionSummary | null {
     status,
     updatedAtMs: Math.round(updatedAtMs),
     pendingApprovalCount,
+    ...(pendingQuestionCount ? { pendingQuestionCount } : {}),
+    ...(conclusion ? { conclusion } : {}),
     ...(companionId ? { companionId } : {}),
     ...(entry.unread === true ? { unread: true } : {}),
   };
@@ -808,8 +857,46 @@ function parseWatchApprovalItem(entry: unknown): WatchApprovalItem | null {
     detail,
     ...(riskSummary ? { riskSummary } : {}),
     canAlwaysAllow: entry.canAlwaysAllow && !riskSummary,
+    requiresPhone: entry.requiresPhone !== false || Boolean(riskSummary),
     createdAtMs: Math.round(createdAtMs),
   };
+}
+
+function parseWatchHosts(raw: unknown): WatchHostSummary[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.slice(0, WATCH_VOICE_MAX_HOSTS).flatMap((entry) => {
+    if (!isPlainRecord(entry)) return [];
+    const deviceId = boundedString(entry.deviceId, 128);
+    const name = boundedString(entry.name, 128);
+    return deviceId && name
+      ? [{ deviceId, name, online: entry.online === true, canWake: entry.canWake === true }]
+      : [];
+  });
+}
+
+function parseWatchQuestions(raw: unknown): WatchQuestionItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.slice(0, WATCH_VOICE_MAX_QUESTIONS).flatMap((entry) => {
+    if (!isPlainRecord(entry)) return [];
+    const requestId = boundedString(entry.requestId, 128);
+    const sessionId = boundedString(entry.sessionId, 128);
+    const deviceId = boundedString(entry.deviceId, 128);
+    const sessionTitle = boundedString(entry.sessionTitle, 160);
+    const question = boundedString(entry.question, 400);
+    if (!requestId || !sessionId || !deviceId || !sessionTitle || !question) return [];
+    const options = Array.isArray(entry.options)
+      ? entry.options.filter((option): option is string => typeof option === 'string' && option.length > 0)
+      : [];
+    return [{
+      requestId,
+      sessionId,
+      deviceId,
+      sessionTitle,
+      question,
+      options,
+      requiresPhone: entry.requiresPhone !== false || options.length === 0,
+    }];
+  });
 }
 
 export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | null {
@@ -1046,6 +1133,29 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       if (!deviceId || !sessionId || !requestId || !decision) return null;
       return { type: 'resolve_approval', deviceId, sessionId, requestId, decision };
     }
+    case 'answer_question': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      const requestId = boundedString(raw.requestId, 128);
+      const option = typeof raw.option === 'string' && raw.option.length <= 240 ? raw.option : '';
+      if (!deviceId || !sessionId || !requestId || !option) return null;
+      return { type: 'answer_question', deviceId, sessionId, requestId, option };
+    }
+    case 'stop_session': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      const clientId = boundedString(raw.clientId, 128);
+      return deviceId && sessionId && clientId ? { type: 'stop_session', deviceId, sessionId, clientId } : null;
+    }
+    case 'wake_host': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      return deviceId ? { type: 'wake_host', deviceId } : null;
+    }
+    case 'open_on_phone': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      return deviceId && sessionId ? { type: 'open_on_phone', deviceId, sessionId } : null;
+    }
     case 'get_voice_settings': {
       const companionId = optionalBoundedString(raw.companionId, 128);
       return { type: 'get_voice_settings', ...(companionId ? { companionId } : {}) };
@@ -1202,6 +1312,9 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
       const supportedCodecs = rawCodecs.filter(
         (c): c is WatchAudioCodec => typeof c === 'string' && VALID_CODECS.has(c as WatchAudioCodec),
       );
+      const accountId = optionalBoundedString(raw.accountId, 128);
+      const hosts = parseWatchHosts(raw.hosts);
+      const questions = parseWatchQuestions(raw.questions);
       return {
         type: 'snapshot',
         protocolVersion,
@@ -1212,6 +1325,9 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
         selectedCompanionId: raw.selectedCompanionId.slice(0, 128),
         ...(sessions !== undefined ? { sessions } : {}),
         ...(approvals !== undefined ? { approvals } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(hosts ? { hosts } : {}),
+        ...(questions ? { questions } : {}),
         call,
         ...(standaloneStatus ? { standaloneStatus } : {}),
         capabilities: {
@@ -1411,6 +1527,31 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
         outcome,
         ...(message ? { message } : {}),
       };
+    }
+    case 'hosts_update': {
+      const hosts = parseWatchHosts(raw.hosts);
+      return hosts ? { type: 'hosts_update', hosts } : null;
+    }
+    case 'question_update': {
+      const questions = parseWatchQuestions(raw.questions);
+      return questions ? { type: 'question_update', questions } : null;
+    }
+    case 'question_result': {
+      const requestId = boundedString(raw.requestId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      if (!requestId || !sessionId || !VALID_APPROVAL_OUTCOMES.has(raw.outcome as WatchApprovalOutcome)) return null;
+      return { type: 'question_result', requestId, sessionId, outcome: raw.outcome as WatchApprovalOutcome };
+    }
+    case 'wake_result': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      return deviceId && typeof raw.ok === 'boolean' ? { type: 'wake_result', deviceId, ok: raw.ok } : null;
+    }
+    case 'open_on_phone_result': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      return deviceId && sessionId && typeof raw.ok === 'boolean'
+        ? { type: 'open_on_phone_result', deviceId, sessionId, ok: raw.ok }
+        : null;
     }
     case 'voice_settings': {
       if (!isPlainRecord(raw.settings)) return null;

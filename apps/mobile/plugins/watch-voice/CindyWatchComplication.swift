@@ -5,31 +5,35 @@ import WidgetKit
 struct CindyWatchComplicationEntry: TimelineEntry {
   let date: Date
   let snapshot: CindyWatchComplicationSnapshot
+
+  var relevance: TimelineEntryRelevance? {
+    if snapshot.needsYouCount > 0 { return TimelineEntryRelevance(score: 100) }
+    return TimelineEntryRelevance(score: snapshot.runningCount > 0 ? 50 : 0)
+  }
 }
 
 struct CindyWatchComplicationProvider: TimelineProvider {
   func placeholder(in context: Context) -> CindyWatchComplicationEntry {
-    CindyWatchComplicationEntry(
-      date: Date(),
-      snapshot: CindyWatchComplicationSnapshot(
-        companionName: "Cindy",
-        pendingApprovalCount: 0,
-        activeSessionTitle: "Talk to Cindy",
-        activeSessionStatus: "idle",
-        transportMode: "phone_companion",
-        updatedAtMs: 0
-      )
-    )
+    CindyWatchComplicationEntry(date: Date(), snapshot: .preview)
   }
 
   func getSnapshot(in context: Context, completion: @escaping (CindyWatchComplicationEntry) -> Void) {
-    completion(CindyWatchComplicationEntry(date: Date(), snapshot: CindyWatchComplicationStore.load()))
+    completion(CindyWatchComplicationEntry(
+      date: Date(),
+      snapshot: context.isPreview ? .preview : CindyWatchComplicationStore.load()
+    ))
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<CindyWatchComplicationEntry>) -> Void) {
-    let entry = CindyWatchComplicationEntry(date: Date(), snapshot: CindyWatchComplicationStore.load())
-    let refreshDate = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
-    completion(Timeline(entries: [entry], policy: .after(refreshDate)))
+    let snapshot = CindyWatchComplicationStore.load()
+    var entries = [CindyWatchComplicationEntry(date: Date(), snapshot: snapshot)]
+    let expiry = Date(timeIntervalSince1970: Double(snapshot.updatedAtMs) / 1_000).addingTimeInterval(3_600)
+    if snapshot.runningCount > 0, expiry > Date() {
+      entries.append(CindyWatchComplicationEntry(date: expiry, snapshot: snapshot.stale))
+    } else if snapshot.runningCount > 0 {
+      entries = [CindyWatchComplicationEntry(date: Date(), snapshot: snapshot.stale)]
+    }
+    completion(Timeline(entries: entries, policy: .never))
   }
 }
 
@@ -37,77 +41,62 @@ struct CindyWatchComplicationView: View {
   @Environment(\.widgetFamily) private var family
   let entry: CindyWatchComplicationEntry
 
-  private var deepLinkUrl: URL {
-    if entry.snapshot.pendingApprovalCount > 0 {
-      return URL(string: "cindywatch://approvals")!
-    }
-    return URL(string: "cindywatch://talk")!
+  private var needsYou: Int { entry.snapshot.needsYouCount }
+  private var running: Int { entry.snapshot.runningCount }
+  private var symbol: String {
+    needsYou > 0 ? "checkmark.shield.fill" : running > 0 ? "circle.dotted" : "mic.fill"
+  }
+  private var tint: Color { needsYou > 0 ? .orange : running > 0 ? .blue : .accentColor }
+  private var status: Text {
+    if needsYou > 0 { return Text("watch.widget.needsYou \(needsYou)") }
+    if running > 0 { return Text("watch.widget.running \(running)") }
+    return Text("watch.dispatch.title")
   }
 
   var body: some View {
-    Group {
-      switch family {
-      case .accessoryCircular:
-        ZStack {
-          AccessoryWidgetBackground()
-          VStack(spacing: 1) {
-            Image(systemName: entry.snapshot.pendingApprovalCount > 0 ? "checkmark.shield.fill" : "waveform")
-              .font(.system(size: 16, weight: .semibold))
-            if entry.snapshot.pendingApprovalCount > 0 {
-              Text("\(entry.snapshot.pendingApprovalCount)")
-                .font(.caption2.bold())
-            }
-          }
-        }
-      case .accessoryCorner:
-        Image(systemName: entry.snapshot.pendingApprovalCount > 0 ? "checkmark.shield.fill" : "waveform")
-          .font(.system(size: 18, weight: .semibold))
-          .widgetLabel {
-            Text(
-              entry.snapshot.pendingApprovalCount > 0
-                ? "\(entry.snapshot.pendingApprovalCount) Approve"
-                : entry.snapshot.companionName
-            )
-          }
-      case .accessoryRectangular:
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 4) {
-            Image(systemName: entry.snapshot.pendingApprovalCount > 0 ? "checkmark.shield.fill" : "waveform")
-              .font(.caption2.bold())
-            Text(entry.snapshot.pendingApprovalCount > 0 ? "Approval Needed" : entry.snapshot.companionName)
-              .font(.headline)
-              .lineLimit(1)
-          }
-          Text(rectangularSubtitle)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-      case .accessoryInline:
-        if entry.snapshot.pendingApprovalCount > 0 {
-          Label("\(entry.snapshot.companionName) · \(entry.snapshot.pendingApprovalCount) Approval", systemImage: "checkmark.shield.fill")
-        } else if entry.snapshot.activeSessionStatus == "running" {
-          Label("\(entry.snapshot.companionName) · Running", systemImage: "waveform")
-        } else {
-          Label("Talk to \(entry.snapshot.companionName)", systemImage: "waveform")
-        }
-      default:
-        Label(entry.snapshot.companionName, systemImage: "waveform")
-      }
-    }
-    .widgetURL(deepLinkUrl)
-    .containerBackground(.fill.tertiary, for: .widget)
+    content
+      .widgetURL(URL(string: needsYou > 0 ? "cindywatch://approvals" : "cindywatch://dispatch"))
+      .containerBackground(.clear, for: .widget)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text("Cindy"))
+      .accessibilityValue(status)
   }
 
-  private var rectangularSubtitle: String {
-    if entry.snapshot.pendingApprovalCount > 0 {
-      return "\(entry.snapshot.pendingApprovalCount) pending · Tap to review"
+  @ViewBuilder private var content: some View {
+    switch family {
+    case .accessoryCorner:
+      Image(systemName: symbol).font(.title2.weight(.semibold)).foregroundStyle(tint)
+        .widgetAccentable()
+        .widgetLabel { status }
+    case .accessoryRectangular:
+      HStack(spacing: 8) {
+        Image(systemName: symbol).font(.title2.weight(.semibold)).foregroundStyle(tint).widgetAccentable()
+        VStack(alignment: .leading, spacing: 1) {
+          Text("Cindy").font(.headline).widgetAccentable()
+          status.font(.body)
+          if needsYou > 0 && running > 0 {
+            Text("watch.widget.running \(running)").font(.footnote).foregroundStyle(.secondary)
+          }
+        }
+        Spacer(minLength: 0)
+      }
+    case .accessoryInline:
+      Label { status } icon: { Image(systemName: symbol) }
+    default:
+      ZStack {
+        AccessoryWidgetBackground()
+        if needsYou + running > 0 {
+          VStack(spacing: 0) {
+            Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(tint)
+            Text(needsYou > 0 ? needsYou : running, format: .number)
+              .font(.title2.weight(.semibold).monospacedDigit()).minimumScaleFactor(0.6)
+          }
+        } else {
+          Image(systemName: symbol).font(.title2.weight(.semibold)).foregroundStyle(tint)
+        }
+      }
+      .widgetAccentable()
     }
-    if let title = entry.snapshot.activeSessionTitle, !title.isEmpty {
-      return title
-    }
-    return "Tap to start voice chat"
   }
 }
 
@@ -119,13 +108,8 @@ struct CindyWatchComplication: Widget {
       CindyWatchComplicationView(entry: entry)
     }
     .configurationDisplayName("Cindy")
-    .description("One-tap voice chat and pending approval alerts on your watch face.")
-    .supportedFamilies([
-      .accessoryCircular,
-      .accessoryCorner,
-      .accessoryRectangular,
-      .accessoryInline,
-    ])
+    .description("watch.widget.description")
+    .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryRectangular, .accessoryInline])
   }
 }
 

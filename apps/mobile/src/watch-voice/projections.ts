@@ -21,11 +21,13 @@ import {
 import {
   WATCH_VOICE_MAX_APPROVALS,
   WATCH_VOICE_MAX_DETAIL_MESSAGES,
+  WATCH_VOICE_MAX_QUESTIONS,
   WATCH_VOICE_MAX_SESSIONS,
   WATCH_VOICE_MAX_SETTINGS_MODELS,
   WATCH_VOICE_MAX_SETTINGS_VOICES,
   type WatchApprovalDecision,
   type WatchApprovalItem,
+  type WatchQuestionItem,
   type WatchSessionMessagePreview,
   type WatchSessionStatus,
   type WatchSessionSummary,
@@ -33,6 +35,7 @@ import {
   type WatchVoiceSettingModelOption,
   type WatchVoiceSettingsSnapshot,
 } from './protocol';
+import { condenseWatchConclusion, projectWatchQuestionItem, watchApprovalRequiresPhone } from './taskProjections';
 
 export type WatchHostMeta = { name?: string; online?: boolean | null };
 
@@ -112,6 +115,7 @@ export function projectWatchApprovalItem(
     detail: detailSource.slice(0, 320),
     ...(riskSummary ? { riskSummary: riskSummary.slice(0, 240) } : {}),
     canAlwaysAllow: presentation.canAlwaysAllow && !riskSummary,
+    requiresPhone: Boolean(riskSummary) || watchApprovalRequiresPhone(item.request),
     createdAtMs,
   };
 }
@@ -190,8 +194,10 @@ export function buildWatchApprovalsAndSessions(input: {
 }): {
   sessions: WatchSessionSummary[];
   approvals: WatchApprovalItem[];
+  questions: WatchQuestionItem[];
 } {
   const approvals: WatchApprovalItem[] = [];
+  const questions: WatchQuestionItem[] = [];
   const seenRequestIds = new Set<string>();
   const projectedSessions: WatchSessionSummary[] = [];
 
@@ -209,7 +215,18 @@ export function buildWatchApprovalsAndSessions(input: {
 
     const pending = input.getPendingInteractions(session.id, deviceId);
     let sessionApprovalCount = 0;
+    let sessionQuestionCount = 0;
     for (const item of pending) {
+      if (item.request?.kind !== 'permission') {
+        if (remoteInteractionHandling(item) !== 'resolvable') continue;
+        sessionQuestionCount += 1;
+        const question = projectWatchQuestionItem(item, { sessionId: session.id, deviceId, sessionTitle: title });
+        if (question && !seenRequestIds.has(question.requestId)) {
+          seenRequestIds.add(question.requestId);
+          questions.push(question);
+        }
+        continue;
+      }
       const card = projectWatchApprovalItem(item, {
         sessionId: session.id,
         deviceId,
@@ -226,7 +243,7 @@ export function buildWatchApprovalsAndSessions(input: {
     const running = input.isSessionRunning(session.id, deviceId);
     const hasError = input.hasTerminalError(session.id);
     const status: WatchSessionStatus =
-      sessionApprovalCount > 0
+      sessionApprovalCount + sessionQuestionCount > 0
         ? 'waiting_approval'
         : running
           ? 'running'
@@ -242,15 +259,19 @@ export function buildWatchApprovalsAndSessions(input: {
         ) ?? input.actors.find((a) => a.externalId === companionBotId)
       : undefined;
 
+    const preview = input.getPreview(session).trim();
+    const conclusion = condenseWatchConclusion(preview);
     projectedSessions.push({
       id: session.id,
       deviceId,
       ...(hostName ? { hostName } : {}),
       title,
-      preview: input.getPreview(session).trim().slice(0, 240),
+      preview: preview.slice(0, 240),
       status,
       updatedAtMs,
       pendingApprovalCount: sessionApprovalCount,
+      ...(sessionQuestionCount ? { pendingQuestionCount: sessionQuestionCount } : {}),
+      ...(conclusion ? { conclusion } : {}),
       ...(matchedActor ? { companionId: matchedActor.id } : {}),
     });
   }
@@ -272,6 +293,7 @@ export function buildWatchApprovalsAndSessions(input: {
   return {
     sessions: projectedSessions.slice(0, WATCH_VOICE_MAX_SESSIONS),
     approvals: approvals.slice(0, WATCH_VOICE_MAX_APPROVALS),
+    questions: questions.slice(0, WATCH_VOICE_MAX_QUESTIONS),
   };
 }
 

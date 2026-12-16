@@ -15,7 +15,9 @@ final class WatchStandaloneRelayClient {
   private var activeCredential: CindyWatchStandaloneCredential?
   private var helloAcked = false
   private var openedPeers: Set<String> = []
-  private var pendingLinks: [String: CheckedContinuation<Bool, Never>] = [:]
+  private var pendingLinks: [String: [String: CheckedContinuation<Bool, Never>]] = [:]
+  private var connecting: (key: String, task: Task<Bool, Never>)?
+  private var subscribedPeers: Set<String> = []
   private var pendingInvokes: [String: CheckedContinuation<[String: Any]?, Never>] = [:]
   private var requestSeq = 0
   private var lastError: String?
@@ -32,7 +34,17 @@ final class WatchStandaloneRelayClient {
        activeCredential?.relayWsUrl == credential.relayWsUrl, task != nil {
       return true
     }
+    let key = "\(credential.accountId)|\(credential.relayWsUrl)"
+    if let connecting, connecting.key == key { return await connecting.task.value }
     disconnect()
+    let attempt = Task { await self.open(credential: credential) }
+    connecting = (key, attempt)
+    let connected = await attempt.value
+    if connecting?.task == attempt { connecting = nil }
+    return connected
+  }
+
+  private func open(credential: CindyWatchStandaloneCredential) async -> Bool {
     guard let url = URL(string: credential.relayWsUrl) else {
       lastError = "invalid_relay_url"
       onConnectionStateChanged?(false, lastError)
@@ -63,12 +75,14 @@ final class WatchStandaloneRelayClient {
     do {
       try await ws.send(.string(helloJson))
     } catch {
+      guard task === ws else { return false }
       lastError = "standalone_network_unavailable"
       disconnect()
       return false
     }
 
     let acked = await awaitHelloAck(ws: ws)
+    guard task === ws else { return false }
     if !acked {
       lastError = lastError ?? "standalone_network_unavailable"
       disconnect()
@@ -84,6 +98,7 @@ final class WatchStandaloneRelayClient {
   }
 
   func disconnect() {
+    connecting = nil
     pingTimer?.invalidate()
     pingTimer = nil
     receiveTask?.cancel()
@@ -91,12 +106,12 @@ final class WatchStandaloneRelayClient {
     let hadConnection = helloAcked || task != nil
     helloAcked = false
     openedPeers.removeAll()
+    subscribedPeers.removeAll()
     task?.cancel(with: .normalClosure, reason: nil)
     task = nil
     session?.invalidateAndCancel()
     session = nil
-    for (_, cont) in pendingLinks { cont.resume(returning: false) }
-    pendingLinks.removeAll()
+    for deviceId in Array(pendingLinks.keys) { finishLink(deviceId, opened: false) }
     for (_, cont) in pendingInvokes { cont.resume(returning: nil) }
     pendingInvokes.removeAll()
     if hadConnection {
@@ -116,24 +131,41 @@ final class WatchStandaloneRelayClient {
       appVersion: appVersion
     ) else { return false }
 
+    let alreadyOpening = pendingLinks[deviceId]?.isEmpty == false
     return await withCheckedContinuation { continuation in
-      pendingLinks[deviceId] = continuation
-      Task {
-        do {
-          try await ws.send(.string(frame))
-        } catch {
-          if let cont = self.pendingLinks.removeValue(forKey: deviceId) {
-            cont.resume(returning: false)
+      pendingLinks[deviceId, default: [:]][reqId] = continuation
+      if !alreadyOpening {
+        Task {
+          do {
+            try await ws.send(.string(frame))
+          } catch {
+            self.finishLink(deviceId, opened: false)
           }
         }
       }
       Task {
         try? await Task.sleep(nanoseconds: 8_000_000_000)
-        if let cont = self.pendingLinks.removeValue(forKey: deviceId) {
-          cont.resume(returning: false)
-        }
+        self.pendingLinks[deviceId]?.removeValue(forKey: reqId)?.resume(returning: false)
       }
     }
+  }
+
+  private func finishLink(_ deviceId: String, opened: Bool) {
+    for continuation in (pendingLinks.removeValue(forKey: deviceId) ?? [:]).values {
+      continuation.resume(returning: opened)
+    }
+  }
+
+  func subscribeToTasks(on deviceId: String) async -> Bool {
+    if subscribedPeers.contains(deviceId) { return true }
+    let result = await invoke(
+      deviceId: deviceId,
+      channel: "device-link:subscribe",
+      args: CindyWatchHostContract.subscriptionArgs(topics: ["sessions"])
+    )
+    guard result?["ok"] as? Bool == true else { return false }
+    subscribedPeers.insert(deviceId)
+    return true
   }
 
   func invoke(
@@ -208,8 +240,9 @@ final class WatchStandaloneRelayClient {
             self?.handleInboundText(text)
           }
         } catch {
-          self?.lastError = "standalone_network_unavailable"
-          self?.disconnect()
+          guard let self, !Task.isCancelled, self.task === ws else { break }
+          self.lastError = "standalone_network_unavailable"
+          self.disconnect()
           break
         }
       }
@@ -246,16 +279,13 @@ final class WatchStandaloneRelayClient {
     case "link-accept":
       if let peer = src {
         openedPeers.insert(peer)
-        if let cont = pendingLinks.removeValue(forKey: peer) {
-          cont.resume(returning: true)
-        }
+        finishLink(peer, opened: true)
       }
     case "link-close":
       if let peer = src {
         openedPeers.remove(peer)
-        if let cont = pendingLinks.removeValue(forKey: peer) {
-          cont.resume(returning: false)
-        }
+        subscribedPeers.remove(peer)
+        finishLink(peer, opened: false)
       }
     case "invoke-result":
       if let reqId = id, let cont = pendingInvokes.removeValue(forKey: reqId) {
@@ -264,9 +294,8 @@ final class WatchStandaloneRelayClient {
     case "relay-error":
       if let reqId = id, let cont = pendingInvokes.removeValue(forKey: reqId) {
         cont.resume(returning: ["ok": false, "error": payload ?? ["code": "INTERNAL", "message": "Relay error"]])
-      } else if let err = payload as? [String: Any], let dst = err["dst"] as? String,
-                let cont = pendingLinks.removeValue(forKey: dst) {
-        cont.resume(returning: false)
+      } else if let err = payload as? [String: Any], let dst = err["dst"] as? String {
+        finishLink(dst, opened: false)
       }
     case "push":
       if let peer = src, let push = payload as? [String: Any],

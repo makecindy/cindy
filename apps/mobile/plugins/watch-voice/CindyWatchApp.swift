@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 struct CindyWatchApp: App {
-  @StateObject private var controller = WatchVoiceController()
+  @StateObject private var controller = WatchVoiceController.shared
   @Environment(\.scenePhase) private var scenePhase
 
   var body: some Scene {
@@ -17,6 +17,8 @@ struct CindyWatchApp: App {
             sceneActive: nextPhase == .active,
             luminanceReduced: false
           )
+          if nextPhase == .active { controller.sceneBecameActive() }
+          if nextPhase == .background { controller.sceneMovedToBackground() }
         }
     }
   }
@@ -25,283 +27,12 @@ struct CindyWatchApp: App {
 struct WatchRootView: View {
   @ObservedObject var controller: WatchVoiceController
   @Environment(\.isLuminanceReduced) private var isLuminanceReduced
-  @State private var showCompanions = false
-  @State private var showSettings = false
 
   var body: some View {
-    NavigationStack {
-      List {
-        if !controller.approvals.isEmpty {
-          Section {
-            Button {
-              controller.showApprovalSheet = true
-            } label: {
-              HStack(spacing: 8) {
-                Image(systemName: "checkmark.shield.fill")
-                  .foregroundStyle(.cyan)
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(controller.approvals.count == 1 ? "Approval Needed" : "\(controller.approvals.count) Approvals")
-                    .font(.headline)
-                    .foregroundStyle(.cyan)
-                  Text(controller.approvals.first?.title ?? "")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-              }
-            }
-          }
-        }
-
-        if controller.snapshot.phase.isLive || controller.snapshot.phase == .paused {
-          Section {
-            Button {
-              controller.showCallScreen = true
-            } label: {
-              HStack(spacing: 8) {
-                Image(systemName: controller.snapshot.phase == .paused ? "pause.circle.fill" : "waveform")
-                  .foregroundStyle(controller.snapshot.phase == .paused ? .orange : .green)
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(controller.activeCompanionName)
-                    .font(.headline)
-                  Text(controller.snapshot.phase == .paused ? "Paused · Tap to Resume" : "Active Voice Call")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-              }
-            }
-          }
-        }
-
-        Section {
-          Button {
-            controller.startCall(audioMode: controller.preferredAudioMode)
-          } label: {
-            Label("Talk to \(controller.activeCompanionName)", systemImage: "waveform")
-              .font(.headline)
-          }
-          .tint(.green)
-          .disabled(controller.snapshot.transportMode == .offline)
-
-          Button {
-            controller.createSession()
-          } label: {
-            Label(
-              controller.isCreatingSession ? "Creating…" : "New Session",
-              systemImage: "square.and.pencil"
-            )
-          }
-          .disabled(controller.snapshot.transportMode == .offline || controller.isCreatingSession)
-        } header: {
-          Text(transportBannerTitle)
-        }
-
-        if !controller.sessions.isEmpty {
-          Section("Recent Sessions") {
-            ForEach(controller.sessions) { session in
-              Button {
-                controller.showSession(session)
-              } label: {
-                WatchSessionRowView(session: session)
-              }
-            }
-          }
-        }
+    WatchTaskHomeView(controller: controller)
+      .onChange(of: isLuminanceReduced) { _, dimmed in
+        controller.updateWristState(sceneActive: !dimmed, luminanceReduced: dimmed)
       }
-      .navigationTitle("Cindy")
-      .toolbar {
-        if !isLuminanceReduced {
-          ToolbarItem(placement: .topBarLeading) {
-            Button {
-              showSettings = true
-            } label: {
-              Image(systemName: "gearshape")
-            }
-          }
-          if !controller.companions.isEmpty {
-            ToolbarItem(placement: .topBarTrailing) {
-              Button {
-                showCompanions = true
-              } label: {
-                Image(systemName: "person.2")
-              }
-            }
-          }
-        }
-      }
-      .navigationDestination(item: $controller.selectedSession) { session in
-        WatchSessionDetailView(controller: controller, session: session)
-      }
-      .sheet(isPresented: $controller.showCallScreen) {
-        WatchVoiceCallView(controller: controller)
-      }
-      .sheet(isPresented: $controller.showApprovalSheet) {
-        WatchApprovalSheetView(controller: controller)
-      }
-      .sheet(isPresented: $showCompanions) {
-        List(controller.companions) { buddy in
-          Button {
-            controller.selectCompanion(buddy.id)
-            showCompanions = false
-          } label: {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(buddy.name).font(.headline)
-              if let host = buddy.hostName {
-                Text(buddy.hostOnline ? host : "\(host) · Offline")
-                  .font(.caption2)
-                  .foregroundStyle(.secondary)
-              }
-            }
-          }
-        }
-      }
-      .sheet(isPresented: $showSettings) {
-        WatchSettingsView(controller: controller)
-      }
-    }
-    .onChange(of: isLuminanceReduced) { _, dimmed in
-      controller.updateWristState(sceneActive: !dimmed, luminanceReduced: dimmed)
-    }
-  }
-
-  private var transportBannerTitle: String {
-    switch controller.snapshot.transportMode {
-    case .phoneCompanion:
-      return controller.activeHostName.isEmpty ? "Connected via iPhone" : controller.activeHostName
-    case .standaloneDirect:
-      return "Standalone Wi-Fi / Cellular"
-    case .offline:
-      if controller.snapshot.phoneProximity == .awayStandalone {
-        return controller.standaloneStatus.provisioned ? "Refresh Near iPhone" : "iPhone Away"
-      }
-      return "Open Cindy on iPhone"
-    }
-  }
-}
-
-struct WatchSessionRowView: View {
-  let session: WatchSessionItem
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      HStack(spacing: 5) {
-        Circle()
-          .fill(statusColor)
-          .frame(width: 7, height: 7)
-        Text(session.title)
-          .font(.headline)
-          .lineLimit(1)
-        Spacer(minLength: 2)
-        if session.pendingApprovalCount > 0 {
-          Text("\(session.pendingApprovalCount)")
-            .font(.caption2.bold())
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(Color.cyan.opacity(0.25))
-            .clipShape(Capsule())
-        }
-      }
-      if !session.preview.isEmpty {
-        Text(session.preview)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .lineLimit(2)
-      }
-      if let host = session.hostName {
-        Text(host)
-          .font(.system(size: 10))
-          .foregroundStyle(.tertiary)
-          .lineLimit(1)
-      }
-    }
-  }
-
-  private var statusColor: Color {
-    switch session.status {
-    case .waitingApproval: return .cyan
-    case .running: return .orange
-    case .error: return .red
-    case .idle: return session.unread ? .green : .secondary
-    }
-  }
-}
-
-struct WatchSessionDetailView: View {
-  @ObservedObject var controller: WatchVoiceController
-  let session: WatchSessionItem
-  @State private var replyText = ""
-
-  var body: some View {
-    let detail = controller.activeSessionDetail?.sessionId == session.id
-      && controller.activeSessionDetail?.deviceId == session.deviceId
-      ? controller.activeSessionDetail
-      : nil
-    ScrollView {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(session.title)
-          .font(.headline)
-          .lineLimit(2)
-        if let host = session.hostName {
-          Text(host)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-
-        if let pending = controller.pendingApproval(deviceId: session.deviceId, sessionId: session.id) {
-          WatchInlineApprovalCard(controller: controller, item: pending)
-        }
-
-        Button {
-          controller.startCall(
-            audioMode: controller.preferredAudioMode,
-            companionId: detail?.companionId ?? session.companionId
-          )
-        } label: {
-          Label("Voice Chat", systemImage: "waveform")
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(.green)
-        .disabled(controller.snapshot.transportMode == .offline)
-
-        TextField("Dictate reply…", text: $replyText)
-          .onSubmit {
-            let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            controller.sendSessionMessage(
-              deviceId: session.deviceId,
-              sessionId: session.id,
-              text: trimmed
-            )
-            replyText = ""
-          }
-
-        if let messages = detail?.messages, !messages.isEmpty {
-          ForEach(messages.suffix(4)) { msg in
-            VStack(alignment: .leading, spacing: 2) {
-              Text(msg.role == "user" ? "You" : "Cindy")
-                .font(.caption2.bold())
-                .foregroundStyle(msg.role == "user" ? .blue : .green)
-              Text(msg.text)
-                .font(.caption2)
-                .foregroundStyle(.primary)
-                .lineLimit(4)
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.gray.opacity(0.18))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-          }
-        } else if !session.preview.isEmpty {
-          Text(session.preview)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-      }
-      .padding(.horizontal, 4)
-    }
-    .navigationTitle("Session")
-    .onAppear { controller.beginSessionDetail(session) }
-    .onDisappear { controller.endSessionDetail(session) }
   }
 }
 
@@ -324,7 +55,7 @@ struct WatchVoiceCallView: View {
         Button {
           controller.showApprovalSheet = true
         } label: {
-          Label("Approval Needed", systemImage: "checkmark.shield.fill")
+          Label("watch.attention.count \(controller.approvals.count)", systemImage: "checkmark.shield.fill")
             .font(.caption2)
         }
         .buttonStyle(.bordered)
@@ -418,6 +149,7 @@ struct WatchVoiceCallView: View {
         } label: {
           Image(systemName: controller.snapshot.muted ? "mic.slash.fill" : "mic.fill")
         }
+        .accessibilityLabel(controller.snapshot.muted ? "watch.call.unmute" : "watch.call.mute")
         .buttonStyle(.bordered)
         .tint(controller.snapshot.muted ? .orange : .gray)
 
@@ -427,6 +159,7 @@ struct WatchVoiceCallView: View {
           } label: {
             Image(systemName: "hand.raised.fill")
           }
+          .accessibilityLabel("watch.call.interrupt")
           .buttonStyle(.bordered)
           .tint(.blue)
         }
@@ -436,6 +169,7 @@ struct WatchVoiceCallView: View {
         } label: {
           Image(systemName: "phone.down.fill")
         }
+        .accessibilityLabel("watch.call.end")
         .buttonStyle(.borderedProminent)
         .tint(.red)
       }
@@ -443,7 +177,7 @@ struct WatchVoiceCallView: View {
       Button {
         controller.resumeCall()
       } label: {
-        Label("Resume", systemImage: "play.fill")
+        Label("watch.call.resume", systemImage: "play.fill")
       }
       .buttonStyle(.borderedProminent)
       .tint(.green)
@@ -452,7 +186,7 @@ struct WatchVoiceCallView: View {
       Button {
         controller.startCall(audioMode: controller.preferredAudioMode)
       } label: {
-        Label("Talk", systemImage: "waveform")
+        Label("watch.call.start", systemImage: "waveform")
       }
       .buttonStyle(.borderedProminent)
       .tint(.green)
@@ -471,18 +205,16 @@ struct WatchVoiceCallView: View {
     }
   }
 
-  private var statusText: String {
+  private var statusText: LocalizedStringKey {
     switch controller.snapshot.phase {
-    case .idle:
-      return controller.snapshot.transportMode == .standaloneDirect ? "Standalone Ready" : (controller.activeHostName.isEmpty ? "Ready" : controller.activeHostName)
-    case .connecting: return "Connecting…"
-    case .listening: return controller.snapshot.muted ? "Muted" : "Listening"
-    case .thinking: return "Thinking…"
-    case .preparing: return "Preparing…"
-    case .speaking: return "Speaking · Tap to Interrupt"
-    case .reconnecting: return "Reconnecting…"
-    case .paused: return controller.snapshot.canResumeAfterInterruption ? "Interrupted · Tap Resume" : "Paused"
-    case .error: return controller.snapshot.error?.rawValue ?? "Unavailable"
+    case .idle: return "watch.call.ready"
+    case .connecting, .preparing: return "watch.call.connecting"
+    case .listening: return controller.snapshot.muted ? "watch.call.muted" : "watch.call.listening"
+    case .thinking: return "watch.call.thinking"
+    case .speaking: return "watch.call.speaking"
+    case .reconnecting: return "watch.call.reconnecting"
+    case .paused: return "watch.call.paused"
+    case .error: return "watch.call.unavailable"
     }
   }
 
@@ -498,126 +230,31 @@ struct WatchVoiceCallView: View {
   }
 }
 
-struct WatchApprovalSheetView: View {
-  @ObservedObject var controller: WatchVoiceController
-
-  var body: some View {
-    ScrollView {
-      if let item = controller.approvals.first {
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            Label(item.toolName, systemImage: "checkmark.shield.fill")
-              .font(.caption2.bold())
-              .foregroundStyle(.cyan)
-            Spacer()
-            if controller.approvals.count > 1 {
-              Text("1 / \(controller.approvals.count)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-          }
-          WatchInlineApprovalCard(controller: controller, item: item)
-        }
-        .padding(.horizontal, 4)
-      } else {
-        Text("All caught up")
-          .font(.headline)
-          .foregroundStyle(.secondary)
-      }
-    }
-  }
-}
-
-struct WatchInlineApprovalCard: View {
-  @ObservedObject var controller: WatchVoiceController
-  let item: CindyWatchApprovalCardModel
-
-  var body: some View {
-    let busy = controller.submittingApprovalIds.contains(item.requestId)
-    VStack(alignment: .leading, spacing: 6) {
-      Text(item.title)
-        .font(.headline)
-        .lineLimit(2)
-      Text(item.hostName.map { "\(item.sessionTitle) · \($0)" } ?? item.sessionTitle)
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      if !item.detail.isEmpty {
-        Text(item.detail)
-          .font(.system(size: 11, design: .monospaced))
-          .foregroundStyle(.primary)
-          .lineLimit(4)
-          .padding(6)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.gray.opacity(0.2))
-          .clipShape(RoundedRectangle(cornerRadius: 8))
-      }
-      if let risk = item.riskSummary, !risk.isEmpty {
-        Label(risk, systemImage: "exclamationmark.triangle.fill")
-          .font(.caption2)
-          .foregroundStyle(.orange)
-      }
-
-      Button {
-        controller.resolveApproval(requestId: item.requestId, decision: .allowOnce)
-      } label: {
-        Text(busy ? "Submitting…" : "Allow Once")
-          .frame(maxWidth: .infinity)
-      }
-      .buttonStyle(.borderedProminent)
-      .tint(.green)
-      .disabled(busy)
-
-      if item.canAlwaysAllow && item.riskSummary == nil {
-        Button {
-          controller.resolveApproval(requestId: item.requestId, decision: .alwaysAllow)
-        } label: {
-          Text("Always Allow")
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .tint(.blue)
-        .disabled(busy)
-      }
-
-      Button(role: .destructive) {
-        controller.resolveApproval(requestId: item.requestId, decision: .deny)
-      } label: {
-        Text("Deny")
-          .frame(maxWidth: .infinity)
-      }
-      .buttonStyle(.bordered)
-      .tint(.red)
-      .disabled(busy)
-    }
-  }
-}
-
 struct WatchSettingsView: View {
   @ObservedObject var controller: WatchVoiceController
   private let speeds: [Double] = [0.75, 1.0, 1.15, 1.25, 1.5]
 
   var body: some View {
     List {
-      Section("Connection") {
-        LabeledContent("Link", value: transportLabel)
-        LabeledContent("Host", value: controller.activeHostName.isEmpty ? "None" : controller.activeHostName)
-        LabeledContent("Standalone Auth", value: standaloneAuthLabel)
-        Button("Refresh Connection") {
+      Section("watch.settings.connection") {
+        LabeledContent("watch.settings.link") { Text(transportLabel) }
+        LabeledContent("watch.settings.host", value: controller.activeHostName.isEmpty ? "—" : controller.activeHostName)
+        LabeledContent("watch.settings.standalone") { Text(standaloneAuthLabel) }
+        Button("watch.settings.refresh") {
           controller.refreshAll()
         }
       }
 
-      Section("Audio Output") {
-        Picker("Default Audio", selection: $controller.preferredAudioMode) {
-          Text("Watch").tag(CindyWatchAudioMode.watchAudio)
+      Section("watch.settings.audio") {
+        Picker("watch.settings.audio", selection: $controller.preferredAudioMode) {
+          Text("watch.settings.watch").tag(CindyWatchAudioMode.watchAudio)
           Text("iPhone").tag(CindyWatchAudioMode.phoneAudio)
         }
       }
 
-      Section("Voice & Model") {
+      Section("watch.settings.voice") {
         if controller.isLoadingSettings {
-          ProgressView("Loading…")
+          ProgressView("watch.settings.loading")
         } else if let settings = controller.voiceSettings, !settings.models.isEmpty {
           let activeSelection = settings.selection ?? settings.resolvedDefault
           ForEach(settings.models) { model in
@@ -686,7 +323,7 @@ struct WatchSettingsView: View {
                   )
                 } label: {
                   HStack {
-                    Text(String(format: "Speed %.2gx", speed)).font(.caption)
+                    Text("watch.settings.speed \(String(format: "%.2f×", speed))").font(.caption)
                     Spacer()
                     if abs((active.speed ?? 1.0) - speed) < 0.01 {
                       Image(systemName: "checkmark").foregroundStyle(.green)
@@ -697,13 +334,13 @@ struct WatchSettingsView: View {
             }
           }
         } else {
-          Button("Load Voice Settings") {
+          Button("watch.settings.load") {
             controller.loadVoiceSettings()
           }
         }
       }
     }
-    .navigationTitle("Settings")
+    .navigationTitle("watch.settings.title")
     .onAppear {
       if controller.voiceSettings == nil {
         controller.loadVoiceSettings()
@@ -711,18 +348,16 @@ struct WatchSettingsView: View {
     }
   }
 
-  private var transportLabel: String {
+  private var transportLabel: LocalizedStringKey {
     switch controller.snapshot.transportMode {
-    case .phoneCompanion: return "iPhone Nearby"
-    case .standaloneDirect: return "Standalone Wi-Fi/Cell"
-    case .offline: return "Offline"
+    case .phoneCompanion: return "watch.settings.viaPhone"
+    case .standaloneDirect: return "watch.settings.direct"
+    case .offline: return "watch.settings.offline"
     }
   }
 
-  private var standaloneAuthLabel: String {
-    if controller.standaloneStatus.valid { return "Ready" }
-    if controller.standaloneStatus.provisioned { return "Expired" }
-    return "Bring iPhone Near"
+  private var standaloneAuthLabel: LocalizedStringKey {
+    controller.standaloneStatus.valid ? "watch.settings.ready" : "watch.settings.expired"
   }
 }
 #endif

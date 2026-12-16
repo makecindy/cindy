@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
+import { useRouter } from 'expo-router';
+import { AppState } from 'react-native';
 import {
   DL_VOICE_CALL_CHANNEL,
   type RemoteVoiceCallSelection,
@@ -16,6 +18,8 @@ import {
 import { useChatClient } from '@/chat/useChatServer';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { isDesktopDevicePlatform } from '@/device-link/machineStatusPresentation';
+import { mobileWolStore, probeMobileWolProxies, wakeMobileOfflineDevice } from '@/device-link/wolStore';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -43,6 +47,12 @@ import {
   projectWatchVoiceSettings,
   resolveWatchInteractionResilient,
 } from './projections';
+import {
+  buildWatchQuestionDecision,
+  projectWatchHosts,
+  watchApprovalRequiresPhone,
+  watchWakeProxies,
+} from './taskProjections';
 import {
   parseWatchToPhoneCommand,
   WATCH_CONTROL_PROTOCOL_VERSION,
@@ -74,7 +84,7 @@ type RemoteBotProfile = {
   templateId?: string;
 } | null;
 
-type HostMeta = { name?: string; online?: boolean | null };
+type HostMeta = { name?: string; online?: boolean | null; desktop?: boolean };
 type FocusedWatchDetail = { deviceId: string; sessionId: string; focusId: string; pending: boolean; initial: boolean };
 type HostTaskAgent = 'claude-code' | 'codex' | 'pi';
 type HostTaskDefaults = {
@@ -264,10 +274,14 @@ export function WatchVoiceBridge({
   const link = useDeviceLink();
   const latestAuth = useRef(auth);
   latestAuth.current = auth;
+  const router = useRouter();
+  const latestRouter = useRef(router);
+  latestRouter.current = router;
   const latestLink = useRef(link);
   latestLink.current = link;
   const presenceRefreshRef = useRef<(() => void) | null>(null);
   const authSyncRef = useRef<(() => void) | null>(null);
+  const syncedWatchAuth = useRef({ accountId: '', expiresAtMs: 0, roster: '', revoked: false });
 
   useEffect(() => {
     presenceRefreshRef.current?.();
@@ -275,7 +289,7 @@ export function WatchVoiceBridge({
 
   useEffect(() => {
     authSyncRef.current?.();
-  }, [auth.isAuthenticated, auth.user?.id, auth.accountGeneration]);
+  }, [auth.initialized, auth.recoveringSession, auth.isAuthenticated, auth.user?.id, auth.accountGeneration]);
 
   useEffect(() => {
     const watchNative = nativeModule !== undefined ? nativeModule : defaultNative;
@@ -285,6 +299,7 @@ export function WatchVoiceBridge({
     const deviceHosts = new Map<string, HostMeta>();
     const canonicalSessionsByActorId = new Map<string, string>();
     const inFlightApprovals = new Set<string>();
+    const inFlightQuestions = new Set<string>();
     const submittedMessageClientIds = new Set<string>();
     const createdSessionRequests = new Set<string>();
     let mounted = true;
@@ -309,8 +324,9 @@ export function WatchVoiceBridge({
     let lastPublishedTranscriptSig = '';
     let lastPublishedSessionsSig = '';
     let lastPublishedApprovalsSig = '';
-    let lastSyncedAuthExpiresAtMs = 0;
-    let lastSyncedAuthAccountId = '';
+    let lastPublishedQuestionsSig = '';
+    let lastPublishedHostsSig = '';
+    const syncedAuth = syncedWatchAuth.current;
     let standaloneStatus: WatchStandaloneAuthStatus = {
       provisioned: false,
       valid: false,
@@ -400,6 +416,34 @@ export function WatchVoiceBridge({
       });
     };
 
+    const listDesktopHosts = () =>
+      Array.from(deviceHosts.entries()).flatMap(([deviceId, stored]) => {
+        if (stored.desktop === false) return [];
+        const meta = hostMetaForDevice(deviceId);
+        return [{ deviceId, name: meta?.name || 'Cindy', online: meta?.online === true }];
+      });
+
+    const buildHosts = () => projectWatchHosts(listDesktopHosts(), mobileWolStore.getSnapshot().proxyEntries);
+
+    const publishHosts = (force = false) => {
+      if (!mounted || !reachable) return;
+      const hosts = buildHosts();
+      const hostsSig = JSON.stringify(hosts);
+      if (!force && hostsSig === lastPublishedHostsSig) return;
+      lastPublishedHostsSig = hostsSig;
+      void sendEvent({ type: 'hosts_update', hosts });
+    };
+
+    const refreshWakeSupport = async () => {
+      const hosts = listDesktopHosts();
+      if (!ownerCurrent() || !reachable || hosts.every((host) => host.online)) return;
+      await probeMobileWolProxies(
+        latestLink.current.invoke,
+        hosts.filter((host) => host.online).map((host) => host.deviceId),
+        { shouldContinue: () => ownerCurrent() && reachable },
+      );
+    };
+
     const buildCallSnapshot = (): WatchCallSnapshot | null => {
       const state = mobileVoiceCallStore.getState();
       if (!state.target || state.snapshot.phase === 'idle') return null;
@@ -468,44 +512,38 @@ export function WatchVoiceBridge({
       return base ? deviceLinkWsUrl(base) : '';
     };
 
+    const revokeStandaloneAuth = (why: 'logout' | 'self_hosted_relay') => {
+      if (syncedAuth.revoked) return;
+      const previousAccountId = syncedAuth.accountId;
+      syncedAuth.accountId = '';
+      syncedAuth.expiresAtMs = 0;
+      syncedAuth.roster = '';
+      syncedAuth.revoked = true;
+      deliverQueuedOrLiveEvent({
+        type: 'standalone_auth_revoke',
+        reason: why,
+        ...(previousAccountId ? { accountId: previousAccountId } : {}),
+      });
+    };
+
     const syncStandaloneAuth = async (force = false) => {
       if (!mounted || !paired || !watchAppInstalled) return;
       const currentAuth = latestAuth.current;
       if (!api.enabled || !currentAuth?.isAuthenticated || !currentAuth.user?.id) {
-        standaloneStatus = {
-          provisioned: false,
-          valid: false,
-          reason: 'signed_out',
-        };
-        if (lastSyncedAuthAccountId) {
-          const prevAccount = lastSyncedAuthAccountId;
-          lastSyncedAuthAccountId = '';
-          lastSyncedAuthExpiresAtMs = 0;
-          deliverQueuedOrLiveEvent({
-            type: 'standalone_auth_revoke',
-            reason: 'logout',
-            accountId: prevAccount,
-          });
-        }
+        standaloneStatus = { provisioned: false, valid: false, reason: 'signed_out' };
+        const signedOut = currentAuth?.initialized && !currentAuth.recoveringSession && !currentAuth.isAuthenticated;
+        if (signedOut) revokeStandaloneAuth('logout');
         return;
       }
 
       if (getActiveSelfHostedRelay()) {
-        standaloneStatus = {
-          provisioned: false,
-          valid: false,
-          reason: 'self_hosted_relay_unsupported',
-        };
-        if (lastSyncedAuthAccountId) {
-          lastSyncedAuthAccountId = '';
-          lastSyncedAuthExpiresAtMs = 0;
-          deliverQueuedOrLiveEvent({
-            type: 'standalone_auth_revoke',
-            reason: 'self_hosted_relay',
-          });
-        }
+        standaloneStatus = { provisioned: false, valid: false, reason: 'self_hosted_relay_unsupported' };
+        revokeStandaloneAuth('self_hosted_relay');
         return;
       }
+
+      const signedInAccountId = currentAuth.user.id;
+      if (syncedAuth.accountId && syncedAuth.accountId !== signedInAccountId) revokeStandaloneAuth('logout');
 
       if (typeof currentAuth.getAccessToken !== 'function') return;
       const wsUrl = resolveStandaloneRelayUrl();
@@ -513,10 +551,17 @@ export function WatchVoiceBridge({
 
       const now = Date.now();
       const accountId = currentAuth.user.id;
+      const companions = buildCompanions();
+      const roster = JSON.stringify([
+        selected?.homeDeviceId ?? '',
+        Array.from(deviceHosts.entries()).slice(0, 16).map(([deviceId, meta]) => [deviceId, meta.name ?? '']),
+        companions.map(({ id, name, deviceId, botId, canonicalSessionId }) => [id, name, deviceId, botId, canonicalSessionId]),
+      ]);
       const needsRefresh =
         force ||
-        lastSyncedAuthAccountId !== accountId ||
-        lastSyncedAuthExpiresAtMs - now <= WATCH_STANDALONE_REFRESH_WINDOW_MS;
+        syncedAuth.accountId !== accountId ||
+        syncedAuth.roster !== roster ||
+        syncedAuth.expiresAtMs - now <= WATCH_STANDALONE_REFRESH_WINDOW_MS;
       if (!needsRefresh) return;
 
       const token = await currentAuth.getAccessToken().catch(() => null);
@@ -541,10 +586,12 @@ export function WatchVoiceBridge({
         expiresAtMs: expMs,
         ...(selected?.homeDeviceId ? { primaryDeviceId: selected.homeDeviceId } : {}),
         knownHosts,
-        companions: buildCompanions(),
+        companions,
       };
-      lastSyncedAuthAccountId = accountId;
-      lastSyncedAuthExpiresAtMs = expMs;
+      syncedAuth.accountId = accountId;
+      syncedAuth.expiresAtMs = expMs;
+      syncedAuth.roster = roster;
+      syncedAuth.revoked = false;
       standaloneStatus = {
         provisioned: true,
         valid: expMs > now,
@@ -558,7 +605,9 @@ export function WatchVoiceBridge({
     const publishSnapshot = (includeContext = true) => {
       if (!mounted) return;
       const call = buildCallSnapshot();
-      const { sessions, approvals } = buildSessionsAndApprovals();
+      const { sessions, approvals, questions } = buildSessionsAndApprovals();
+      const hosts = buildHosts();
+      const accountId = api.enabled ? latestAuth.current.user?.id : undefined;
       const snapshot: PhoneToWatchEvent = {
         type: 'snapshot',
         protocolVersion: WATCH_CONTROL_PROTOCOL_VERSION,
@@ -567,6 +616,9 @@ export function WatchVoiceBridge({
         reason,
         companions: buildCompanions(),
         selectedCompanionId: selected?.id ?? '',
+        ...(accountId ? { accountId } : {}),
+        hosts,
+        questions,
         sessions,
         approvals,
         call,
@@ -591,11 +643,18 @@ export function WatchVoiceBridge({
       lastPublishedCallSig = JSON.stringify(call);
       lastPublishedSessionsSig = JSON.stringify(sessions);
       lastPublishedApprovalsSig = JSON.stringify(approvals);
+      lastPublishedQuestionsSig = JSON.stringify(questions);
+      lastPublishedHostsSig = JSON.stringify(hosts);
     };
 
     const publishSessionsAndApprovals = (force = false) => {
       if (!mounted || !reachable) return;
-      const { sessions, approvals } = buildSessionsAndApprovals();
+      const { sessions, approvals, questions } = buildSessionsAndApprovals();
+      const questionsSig = JSON.stringify(questions);
+      if (force || questionsSig !== lastPublishedQuestionsSig) {
+        lastPublishedQuestionsSig = questionsSig;
+        void sendEvent({ type: 'question_update', questions });
+      }
       const approvalsSig = JSON.stringify(approvals);
       if (force || approvalsSig !== lastPublishedApprovalsSig) {
         lastPublishedApprovalsSig = approvalsSig;
@@ -689,6 +748,7 @@ export function WatchVoiceBridge({
             deviceHosts.set(device.deviceId, {
               ...(name ? { name } : {}),
               online: Boolean(device.online && device.remoteControlEnabled !== false),
+              ...(device.platform ? { desktop: isDesktopDevicePlatform(device.platform) } : {}),
             });
           }
         }
@@ -703,6 +763,7 @@ export function WatchVoiceBridge({
         reason = selected ? 'ready' : 'noCompanions';
         publishSnapshot(true);
         void syncStandaloneAuth(false);
+        void refreshWakeSupport();
       } catch {
         if (valid()) {
           reason = 'connectionFailed';
@@ -888,6 +949,7 @@ export function WatchVoiceBridge({
         const snapName = (snap.deviceName || snap.selfName || '').trim();
         const prev = deviceHosts.get(snap.deviceId);
         deviceHosts.set(snap.deviceId, {
+          ...prev,
           name: snapName || prev?.name,
           online: snap.online && snap.remoteControlEnabled !== false,
         });
@@ -1186,40 +1248,43 @@ export function WatchVoiceBridge({
       void refreshFocusedDetail();
     };
 
-    const handleSendSessionMessageFromWatch = async (cmd: {
-      deviceId: string;
-      sessionId: string;
-      text: string;
-      clientId: string;
-    }) => {
+    const deliverWatchReply = async (
+      cmd: { deviceId: string; sessionId: string; clientId: string },
+      deliver: () => Promise<unknown>,
+    ) => {
       if (!ownerCurrent() || !reachable) return;
       if (submittedMessageClientIds.has(cmd.clientId)) return;
       submittedMessageClientIds.add(cmd.clientId);
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
+      const result = { type: 'session_message_result', clientId: cmd.clientId, sessionId: cmd.sessionId } as const;
       try {
-        await enqueueWatchText(cmd.deviceId, cmd.sessionId, cmd.text, cmd.clientId);
+        await deliver();
         if (!ownerCurrent()) return;
-        void sendEvent({
-          type: 'session_message_result',
-          clientId: cmd.clientId,
-          sessionId: cmd.sessionId,
-          ok: true,
-        });
+        void sendEvent({ ...result, ok: true });
         invalidateFocusedDetail(cmd.deviceId, cmd.sessionId);
       } catch (err) {
         submittedMessageClientIds.delete(cmd.clientId);
         if (!ownerCurrent()) return;
-        void sendEvent({
-          type: 'session_message_result',
-          clientId: cmd.clientId,
-          sessionId: cmd.sessionId,
-          ok: false,
-          error: err instanceof Error ? err.message.slice(0, 160) : 'send_failed',
-        });
+        void sendEvent({ ...result, ok: false, error: err instanceof Error ? err.message.slice(0, 160) : 'send_failed' });
       } finally {
         releaseConn?.();
       }
     };
+
+    const handleSendSessionMessageFromWatch = (cmd: {
+      deviceId: string;
+      sessionId: string;
+      text: string;
+      clientId: string;
+    }) => deliverWatchReply(cmd, () => enqueueWatchText(cmd.deviceId, cmd.sessionId, cmd.text, cmd.clientId));
+
+    const handleStopSessionFromWatch = (cmd: { deviceId: string; sessionId: string; clientId: string }) =>
+      deliverWatchReply(cmd, () => latestLink.current.invoke(
+        cmd.deviceId,
+        'maker:input:stop',
+        [cmd.sessionId, { keepQueue: true, pauseQueue: true }],
+        { background: true },
+      ));
 
     const handleResolveApprovalFromWatch = async (cmd: {
       deviceId: string;
@@ -1249,6 +1314,8 @@ export function WatchVoiceBridge({
         if (!matched) {
           outcome = 'already_resolved';
           remoteSessionStore.dismissInteraction(cmd.sessionId, cmd.requestId);
+        } else if (cmd.decision !== 'deny' && watchApprovalRequiresPhone(matched.request)) {
+          message = 'phone_required';
         } else {
           const decisionPayload = buildAuthoritativeWatchApprovalDecision(matched, cmd.decision);
           try {
@@ -1295,6 +1362,81 @@ export function WatchVoiceBridge({
         ...(message ? { message } : {}),
       });
       publishSessionsAndApprovals(true);
+    };
+
+    const handleAnswerQuestionFromWatch = async (cmd: {
+      deviceId: string;
+      sessionId: string;
+      requestId: string;
+      option: string;
+    }) => {
+      if (!ownerCurrent() || inFlightQuestions.has(cmd.requestId)) return;
+      inFlightQuestions.add(cmd.requestId);
+      const releaseConn = latestLink.current.holdBackgroundConnection?.();
+      let outcome: WatchApprovalOutcome = 'failed';
+      try {
+        const readPending = () =>
+          latestLink.current.invoke<PendingInteraction[]>(
+            cmd.deviceId,
+            'maker:get-pending-interactions',
+            [cmd.sessionId],
+            { background: true, noResultCache: true },
+          );
+        const pending = await readPending();
+        if (!ownerCurrent()) return;
+        const matched = pending.find((item) => readRequestId(item) === cmd.requestId);
+        if (!matched) {
+          outcome = 'already_resolved';
+        } else {
+          const decision = buildWatchQuestionDecision(matched, cmd.option);
+          if (decision) {
+            await resolveWatchInteractionResilient(
+              {
+                resolveInteraction: (id, value) =>
+                  latestLink.current.invoke(cmd.deviceId, 'maker:resolve-interaction', [id, value], { background: true }),
+                getPendingInteractions: readPending,
+              },
+              cmd.requestId,
+              decision,
+            );
+            outcome = 'resolved';
+          }
+        }
+        if (outcome !== 'failed') remoteSessionStore.dismissInteraction(cmd.sessionId, cmd.requestId);
+      } catch {
+        outcome = 'failed';
+      } finally {
+        inFlightQuestions.delete(cmd.requestId);
+        releaseConn?.();
+      }
+      if (!ownerCurrent()) return;
+      void sendEvent({ type: 'question_result', requestId: cmd.requestId, sessionId: cmd.sessionId, outcome });
+      publishSessionsAndApprovals(true);
+    };
+
+    const handleWakeHostFromWatch = async (deviceId: string) => {
+      if (!ownerCurrent() || !reachable || !deviceHosts.has(deviceId)) return;
+      const releaseConn = latestLink.current.holdBackgroundConnection?.();
+      let ok = false;
+      try {
+        await refreshWakeSupport();
+        if (!ownerCurrent()) return;
+        const online = listDesktopHosts().filter((host) => host.online).map((host) => host.deviceId);
+        const proxies = watchWakeProxies(deviceId, online, mobileWolStore.getSnapshot().proxyEntries);
+        ok = proxies.length > 0 && (await wakeMobileOfflineDevice(latestLink.current.invoke, deviceId, proxies)).ok;
+      } catch {
+        ok = false;
+      } finally {
+        releaseConn?.();
+      }
+      if (ownerCurrent()) void sendEvent({ type: 'wake_result', deviceId, ok });
+    };
+
+    const handleOpenOnPhoneFromWatch = (deviceId: string, sessionId: string) => {
+      if (!ownerCurrent()) return;
+      const ok = AppState.currentState === 'active';
+      if (ok) latestRouter.current.push({ pathname: '/sessions/[sessionId]', params: { sessionId, deviceId } });
+      void sendEvent({ type: 'open_on_phone_result', deviceId, sessionId, ok });
     };
 
     const handleVoiceSettingsFromWatch = async (
@@ -1398,6 +1540,7 @@ export function WatchVoiceBridge({
     const unsubSessionRemoval = remoteSessionStore.onSessionRemoved((deviceId, sessionId) => {
       if (focusedDetail?.deviceId === deviceId && focusedDetail.sessionId === sessionId) focusedDetail = undefined;
     });
+    const unsubWake = mobileWolStore.subscribe(() => publishHosts());
     const unsubRemoteSessions = remoteSessionStore.subscribe(() => {
       if (!mounted || !reachable) return;
       if (storePushTimer) return;
@@ -1545,6 +1688,18 @@ export function WatchVoiceBridge({
         case 'resolve_approval':
           void handleResolveApprovalFromWatch(cmd);
           return;
+        case 'answer_question':
+          void handleAnswerQuestionFromWatch(cmd);
+          return;
+        case 'stop_session':
+          void handleStopSessionFromWatch(cmd);
+          return;
+        case 'wake_host':
+          void handleWakeHostFromWatch(cmd.deviceId);
+          return;
+        case 'open_on_phone':
+          handleOpenOnPhoneFromWatch(cmd.deviceId, cmd.sessionId);
+          return;
         case 'get_voice_settings':
           void handleVoiceSettingsFromWatch(cmd.companionId);
           return;
@@ -1581,6 +1736,7 @@ export function WatchVoiceBridge({
       presenceRefreshRef.current = null;
       authSyncRef.current = null;
       unsubStore();
+      unsubWake();
       unsubRemoteSessions();
       unsubHistoryRefresh();
       unsubSessionRemoval();

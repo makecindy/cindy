@@ -636,6 +636,7 @@ public struct CindyWatchApprovalCardModel: Identifiable, Sendable, Equatable {
   public let riskSummary: String?
   public let canAlwaysAllow: Bool
   public let createdAtMs: Int64
+  public let requiresPhone: Bool
 
   public init(
     requestId: String,
@@ -648,7 +649,8 @@ public struct CindyWatchApprovalCardModel: Identifiable, Sendable, Equatable {
     detail: String,
     riskSummary: String? = nil,
     canAlwaysAllow: Bool,
-    createdAtMs: Int64 = 0
+    createdAtMs: Int64 = 0,
+    requiresPhone: Bool = false
   ) {
     self.requestId = requestId
     self.sessionId = sessionId
@@ -659,7 +661,9 @@ public struct CindyWatchApprovalCardModel: Identifiable, Sendable, Equatable {
     self.title = title
     self.detail = detail
     self.riskSummary = riskSummary
-    self.canAlwaysAllow = canAlwaysAllow && (riskSummary == nil || riskSummary?.isEmpty == true)
+    let risky = riskSummary?.isEmpty == false
+    self.requiresPhone = requiresPhone || risky
+    self.canAlwaysAllow = canAlwaysAllow && !requiresPhone && !risky
     self.createdAtMs = createdAtMs
   }
 }
@@ -689,7 +693,8 @@ public final class CindyWatchApprovalQueue {
     decision: CindyWatchApprovalDecision
   ) -> (item: CindyWatchApprovalCardModel, decision: CindyWatchApprovalDecision)? {
     guard !submittingIds.contains(requestId),
-          let item = items.first(where: { $0.requestId == requestId }) else {
+          let item = items.first(where: { $0.requestId == requestId }),
+          decision == .deny || !item.requiresPhone else {
       return nil
     }
     submittingIds.insert(requestId)

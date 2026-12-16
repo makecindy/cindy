@@ -511,7 +511,10 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       {
         targetName: 'CindyWatch',
         bundleIdentifier: 'com.xd.cindy.watchkitapp',
-        entitlements: { 'com.apple.security.application-groups': ['group.com.xd.cindy'] },
+        entitlements: {
+          'com.apple.security.application-groups': ['group.com.xd.cindy'],
+          'com.apple.developer.healthkit': true,
+        },
       },
       {
         targetName: 'CindyWatchWidgets',
@@ -677,12 +680,20 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     if (parsedApproval) {
       machine.dispatch({ type: 'phone_event', event: parsedApproval });
     }
-    const firstResolve = machine.dispatch({
+    const refusedAllow = machine.dispatch({
       type: 'user_resolve_approval',
       deviceId: 'mac-1',
       sessionId: 'sess-1',
       requestId: 'req-danger',
       decision: 'always_allow',
+    });
+    expect(refusedAllow.effects).toEqual([]);
+    const firstResolve = machine.dispatch({
+      type: 'user_resolve_approval',
+      deviceId: 'mac-1',
+      sessionId: 'sess-1',
+      requestId: 'req-danger',
+      decision: 'deny',
     });
     expect(firstResolve.effects).toContainEqual({
       type: 'send_command',
@@ -691,7 +702,7 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
         deviceId: 'mac-1',
         sessionId: 'sess-1',
         requestId: 'req-danger',
-        decision: 'allow_once',
+        decision: 'deny',
       },
     });
     const dupResolve = machine.dispatch({
