@@ -13,6 +13,11 @@ import type { BrowserWindow } from 'electron';
 import { SidebarWindowExpansion } from '../../../main/sidebarWindowExpansion';
 import { LayoutRoot } from '../LayoutRoot';
 import { ContentAvailableWidthProvider, usePanelWidth } from '../paneWidths';
+import {
+  clearAllRightTabsPreferredWidths,
+  readRightTabsPreferredWidth,
+  type RightTabsWidthScope,
+} from '../rightTabsWidthPrefs';
 
 const AVAIL = 1660;
 const CHAT_MIN = 400;
@@ -140,6 +145,7 @@ function committedShares(): Record<string, { fraction: number; share: number; px
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   currentLayout = createDefaultLayout();
   stubElectronLayoutApi();
 });
@@ -459,4 +465,144 @@ it('allows shrinking chat down to the narrow-window effective floor when availab
   const expectedMoved = 21 / 480;
   expect(children[0].fraction).toBeCloseTo(0.79 - expectedMoved, 5);
   expect(children[1].fraction).toBeCloseTo(0.21 + expectedMoved, 5);
+});
+
+describe('rightTabsWidthScope 分场景宽度记忆', () => {
+  function renderScoped(scope: RightTabsWidthScope, collapsed = false, availableWidth = 1200) {
+    return (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <ContentAvailableWidthProvider value={availableWidth}>
+          <div data-testid="row">
+            <LayoutRoot rightTabsCollapsed={collapsed} rightTabsWidthScope={scope} />
+          </div>
+        </ContentAvailableWidthProvider>
+      </BuiltinPanelBridgeProvider>
+    );
+  }
+
+  it('伙伴与群聊拖动宽度各自记忆且互不污染，也不覆盖普通任务布局', () => {
+    const rendered = render(renderScoped('partner'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    dragDividerLeft(rendered.container, -240);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('group'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    dragDividerLeft(rendered.container, 120);
+    expect(readRightTabsPreferredWidth('group')).toBe(720);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 720px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('partner'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('default'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('普通任务拖动宽度不会串台到未自定义过的伙伴或群聊', () => {
+    const rendered = render(renderScoped('default'));
+    dragDividerLeft(rendered.container, 150);
+    expect(setCalls).toHaveLength(1);
+    expect((setCalls[0].content as SplitNode).children[1].node).toHaveProperty('preferredWidth', 750);
+
+    rendered.rerender(renderScoped('partner'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('group'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('原生窗口边缘缩放按当前场景保存宽度，展开时按对应场景外扩且已展开切场景不晃动窗口', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
+
+    const rendered = render(renderScoped('partner', true));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false));
+    });
+    mockPaneWidth('chat-main', 839);
+    mockPaneWidth('right-tabs', 360);
+    act(() => nativeResized());
+    await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(360));
+    expect(setCalls).toHaveLength(0);
+
+    const expandCountBeforeSwitch = expand.mock.calls.length;
+    await act(async () => {
+      rendered.rerender(renderScoped('group', false));
+    });
+    expect(expand).toHaveBeenCalledTimes(expandCountBeforeSwitch);
+
+    mockPaneWidth('chat-main', 659);
+    mockPaneWidth('right-tabs', 540);
+    act(() => nativeResized());
+    await waitFor(() => expect(readRightTabsPreferredWidth('group')).toBe(540));
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', true));
+    });
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false));
+    });
+    expect(expand).toHaveBeenLastCalledWith(361);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('group', true));
+    });
+    await act(async () => {
+      rendered.rerender(renderScoped('group', false));
+    });
+    expect(expand).toHaveBeenLastCalledWith(541);
+  });
+
+  it('双击分割线仅重置当前场景宽度，清空分桶宽度后即时回到默认比例', () => {
+    const rendered = render(renderScoped('partner'));
+    dragDividerLeft(rendered.container, -240);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+
+    const grab = rendered.container.querySelector('[data-testid="layout-divider"] > div');
+    expect(grab).not.toBeNull();
+    fireEvent.doubleClick(grab!);
+    expect(readRightTabsPreferredWidth('partner')).toBe(600);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
+    expect(setCalls).toHaveLength(0);
+
+    act(() => {
+      clearAllRightTabsPreferredWidths();
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
 });
