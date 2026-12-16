@@ -1251,7 +1251,7 @@ function CommandPaletteContent({
                               aria-selected={selectedDevice.id === device.id}
                               className={cn(
                                 MENU_ITEM_CLASS,
-                                'flex cursor-pointer items-center rounded-md px-2 text-13',
+                                'flex cursor-pointer items-center rounded-lg px-2 text-13',
                                 highlightedIndex === index && 'bg-[var(--cmd-palette-item-hover)]',
                                 device.offline && 'text-[var(--text-tertiary)]',
                               )}
