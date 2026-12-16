@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { humanizeOutboxFailureError } from '@/device-link/remoteStatus';
-import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { AttachmentImageRow } from '@/session/AttachmentImageRow';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -313,6 +313,8 @@ export function PendingSendBubble({
   const waiting = item.phase === 'waiting';
   const pendingText = item.pendingDelivery && item.phase === 'sending';
   const queued = item.phase === 'queued' && !!item.actions;
+  const showEditLockReason = Platform.OS === 'android' && queued && statusShown
+    && item.editLocked === true && !item.waitingForRemoteAccount;
   const failedImages = item.thumbs.filter((thumb) => thumb.failed).length;
   const contentOpacity = useAnimatedOpacity(editing ? 0.38 : 1);
   const layout = buildMessageContentLayout({ screenWidth });
@@ -665,8 +667,12 @@ export function PendingSendBubble({
       {selected && pendingText && statusShown ? (
         <Text style={styles.rowHint}>{t('message.queue.pendingDeliveryHint')}</Text>
       ) : null}
-      {selected && item.hint ? (
-        <Text style={styles.rowHint} testID={`pendingSend.hint.${item.clientId}`}>{item.hint}</Text>
+      {(selected || showEditLockReason) && item.hint ? (
+        <Text
+          importantForAccessibility={!selected && showEditLockReason ? 'no-hide-descendants' : undefined}
+          style={styles.rowHint}
+          testID={`pendingSend.hint.${item.clientId}`}
+        >{item.hint}</Text>
       ) : null}
     </View>
   );

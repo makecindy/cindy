@@ -35,10 +35,11 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
 }));
 
-const { handlers, frames, durableThumbs } = vi.hoisted(() => ({
+const { handlers, frames, durableThumbs, platform } = vi.hoisted(() => ({
   handlers: new Map<string, Record<string, unknown>>(),
   frames: new Map<number, FrameRequestCallback>(),
   durableThumbs: new Map<string, string>(),
+  platform: { OS: 'ios' },
 }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
@@ -52,7 +53,7 @@ vi.mock('react-native', async () => {
   };
   class AnimatedValue { setValue() {} interpolate() { return 0; } }
   return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), TextInput: view('textarea'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
-    Platform: { OS: 'ios' }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
+    Platform: platform, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Animated: { View: view('div'), Value: AnimatedValue, timing: () => ({ start() {}, stop() {} }) },
     Easing: { bezier: () => (value: number) => value },
@@ -65,7 +66,13 @@ vi.mock('@react-native-menu/menu', async () => {
     return createElement('div', { 'data-testid': props.testID }, props.children);
   } };
 });
-vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', async () => {
+  const { createElement } = await import('react');
+  return { AnchoredPullDownMenu: (props: Record<string, unknown> & { children?: ReactNode }) => {
+    handlers.set(String(props.testID), props);
+    return createElement('div', { 'data-testid': props.testID }, props.children);
+  } };
+});
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
@@ -120,6 +127,7 @@ const item: MobilePendingSendItem = {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  platform.OS = 'ios';
   handlers.clear(); frames.clear();
   durableThumbs.clear();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -134,11 +142,12 @@ function show(
   viewerDeviceId: string | null = null,
   busy = false,
   onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
+  screenWidth?: number,
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
     onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
-  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
+  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId} screenWidth={screenWidth}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
     renderText={() => <MessageBodyText testID="link" onPress={openLink}>link</MessageBodyText>} />));
@@ -636,6 +645,49 @@ it('shows the source label above the bubble and announces it with the queued mes
   show();
   expect(host.querySelector('[data-testid="pendingSend.source.a"]')).toBeNull();
   expect(handlers.get('pendingSend.queueStatus.a')?.accessibilityLabel).toBe('message.queue.queuedMessageLabel');
+});
+
+it.each(['android', 'ios'])('explains an existing edit lock without selecting the queued message on %s', os => {
+  platform.OS = os;
+  const queued: QueuedRemoteMessage = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', files: [], model: 'test-model',
+    effort: '', permissionMode: 'ask', workingDir: '/tmp',
+    createOpts: { agentKind: 'codex', workingDir: '/tmp', model: 'test-model' },
+    chatMessage: { clientId: 'a', role: 'user', content: 'hello', createdAt: '2026-12-16T00:00:00.000Z' },
+  };
+  const makePending = (locked: boolean, editingClientId: string | null = null) => {
+    const presentation = buildQueueRowPresentation({
+      item: queued, originalIndex: 0, queueLength: 1,
+      projection: { ...EMPTY_INPUT_PROJECTION, queueEditLocks: locked ? ['a'] : [] },
+    });
+    const [row] = buildPendingSendItems({
+      queue: [queued], settling: [], outbox: [], editingClientId,
+      hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+      presentationByClientId: new Map([['a', presentation]]),
+    });
+    return { row, presentation };
+  };
+  const { row, presentation } = makePending(true);
+  show(row, null, null, false, undefined, 344);
+  const hint = () => host.querySelector('[data-testid="pendingSend.hint.a"]')?.textContent ?? null;
+  expect(presentation.hint).not.toBeNull();
+  expect(hint()).toBe(os === 'android' ? presentation.hint : null);
+  if (os === 'android') {
+    expect(handlers.get('pendingSend.hint.a')?.importantForAccessibility).toBe('no-hide-descendants');
+    expect(handlers.get('pendingSend.queueStatus.a')?.accessibilityHint).toBe(presentation.hint);
+  }
+  expect(select).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
+  expect(steer).not.toHaveBeenCalled();
+  show(row, 'a', null, false, undefined, 344);
+  expect(host.querySelectorAll('[data-testid="pendingSend.hint.a"]')).toHaveLength(1);
+  expect(handlers.get('pendingSend.hint.a')?.importantForAccessibility).toBeUndefined();
+  show(makePending(true, 'a').row, null, null, false, undefined, 344);
+  expect(hint()).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.editingHint.a"]')).not.toBeNull();
+  show(makePending(false).row, null, null, false, undefined, 344);
+  expect(hint()).toBeNull();
 });
 
 it('keeps cancellation available when a queued message has a stranded edit lock', () => {
