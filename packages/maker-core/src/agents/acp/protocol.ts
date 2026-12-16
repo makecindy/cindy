@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
+import { readAcpMcpInvocationId } from './mcp-tool-result.js';
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -205,6 +206,7 @@ export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'faile
 
 export interface AcpToolCallFields {
   toolCallId: string;
+  mcpInvocationId?: string | null;
   title?: string;
   name?: string;
   kind?: string;
@@ -351,6 +353,8 @@ export function normalizeToolCallFields(raw: unknown): AcpToolCallFields | null 
   const toolCallId = asNonEmptyString(record.toolCallId);
   if (!toolCallId) return null;
   const fields: AcpToolCallFields = { toolCallId };
+  const mcpInvocationId = readAcpMcpInvocationId(record._meta);
+  if (mcpInvocationId !== undefined) fields.mcpInvocationId = mcpInvocationId;
   const title = asNonEmptyString(record.title);
   if (title) fields.title = title;
   const name = asNonEmptyString(record.name);

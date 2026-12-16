@@ -8,6 +8,7 @@ import {
   type JSONRPCMessage, type RequestId, type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ANTIGRAVITY_MCP_CLIENT_NAME } from '@cindy/maker-shared/branding';
+import { readAcpMcpInvocationId } from '@cindy/maker-core';
 import {
   collectNativeToolMedia,
   type NativeToolMedia,
@@ -182,6 +183,7 @@ function textResult(text: string, isError = false) {
 export interface ObservedMcpToolCallResult {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input: unknown;
   fullText: string;
   isError: boolean;
@@ -239,7 +241,11 @@ function extractMcpToolResponse(
 }
 
 class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTransport {
-  private readonly inFlightToolCalls = new Map<RequestId, { toolName: string; input: unknown }>();
+  private readonly inFlightToolCalls = new Map<RequestId, {
+    toolName: string;
+    input: unknown;
+    invocationId?: string | null;
+  }>();
 
   constructor(
     options: StreamableHTTPServerTransportOptions,
@@ -252,13 +258,17 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
   override set onmessage(handler: Transport['onmessage']) {
     super.onmessage = handler && ((message, extra) => {
       if (this.onToolCallResult && isJSONRPCRequest(message) && message.method === 'tools/call') {
-        const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
+        const params = message.params as { name?: unknown; arguments?: unknown; _meta?: unknown } | undefined;
         if (typeof params?.name === 'string' && params.name.length > 0) {
           if (this.inFlightToolCalls.size >= MAX_IN_FLIGHT_OBSERVED_CALLS && !this.inFlightToolCalls.has(message.id)) {
             const oldest = this.inFlightToolCalls.keys().next().value;
             if (oldest !== undefined) this.inFlightToolCalls.delete(oldest);
           }
-          this.inFlightToolCalls.set(message.id, { toolName: params.name, input: params.arguments });
+          this.inFlightToolCalls.set(message.id, {
+            toolName: params.name,
+            input: params.arguments,
+            invocationId: readAcpMcpInvocationId(params._meta),
+          });
         }
       }
       return handler(message, extra);
@@ -276,11 +286,12 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
       if (pending) {
         this.inFlightToolCalls.delete(message.id);
         const extracted = extractMcpToolResponse(message);
-        if (extracted) {
+        if (extracted && pending.invocationId !== null) {
           this.onToolCallResult({
             serverName: this.observedServerName,
             toolName: pending.toolName,
             input: pending.input,
+            ...(pending.invocationId ? { invocationId: pending.invocationId } : {}),
             fullText: extracted.fullText,
             isError: extracted.isError,
             ...(extracted.processMedia?.length ? { processMedia: extracted.processMedia } : {}),

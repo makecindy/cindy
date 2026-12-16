@@ -133,8 +133,10 @@ export interface McpToolResultReceipt {
 export interface McpToolResultQuery {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input?: unknown;
   requireExactInput?: boolean;
+  discard?: boolean;
 }
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;

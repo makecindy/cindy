@@ -134,7 +134,7 @@ import {
   type AcpTurnUsage,
 } from './protocol.js';
 import { AcpGenerationTiming } from './generation-timing.js';
-import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
+import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome, type AcpMcpInvocationOwner } from './translator.js';
 import {
   buildAcpMcpFingerprints,
   diffMcpFingerprints,
@@ -892,6 +892,7 @@ export class AcpSession {
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
   private readonly cancelledToolCallIds = new Set<string>();
+  private suppressLegacyMcpBackfill = false;
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
@@ -1067,9 +1068,14 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
+    const mcpInvocationOwners = new Map<string, AcpMcpInvocationOwner>();
+    const takeMcpToolResult = init.options.takeMcpToolResult;
     const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
       blockIdPrefix,
-      ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
+      ...(takeMcpToolResult ? {
+        mcpInvocationOwners,
+        takeMcpToolResult: (query) => query.invocationId || !this.suppressLegacyMcpBackfill ? takeMcpToolResult(query) : null,
+      } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
     this.translator = createTranslator(`acp-${init.sessionId}`);
@@ -1953,7 +1959,7 @@ export class AcpSession {
         return;
       default: {
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
-        if (this.translator.isRejectedToolUpdate(update)) return;
+        if (this.translator.shouldIgnoreToolUpdate(update)) return;
         if (this.turn?.compaction) {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
@@ -2379,7 +2385,12 @@ export class AcpSession {
         const stopReason = normalizeStopReason(result);
         if (stopReason === 'cancelled' && turn.cancelTimer && turn.startedToolCallIds) {
           for (const { toolCallId } of this.translator.openTools()) {
-            if (turn.startedToolCallIds.has(toolCallId)) this.cancelledToolCallIds.add(toolCallId);
+            if (turn.startedToolCallIds.has(toolCallId)) {
+              this.cancelledToolCallIds.add(toolCallId);
+              if (this.translator.cancelMcpInvocation(toolCallId) === 'legacy') {
+                this.suppressLegacyMcpBackfill = true;
+              }
+            }
           }
         }
         if (!turn.cancelTimer && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {

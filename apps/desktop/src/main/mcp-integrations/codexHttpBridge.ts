@@ -576,6 +576,7 @@ async function startCodexHttpBridge(
               acpBucket.record(receipt);
               return;
             }
+            if (receipt.invocationId) return;
             recordHostMcpPresentationReceipt({
               sessionId: targetSessionId,
               serverName: receipt.serverName,

@@ -2294,6 +2294,70 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it('discards late MCP receipts for a cancelled call before a same-ID replacement settles', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const input = { tool: 'ghost_call', arguments: { value: 'same' } };
+    const invocation = (id: string) => ({ 'cindy/acpInvocationId': id });
+    const receipt = (owner: string, invocationId: string) => bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input,
+      invocationId,
+      fullText: JSON.stringify({ text: owner, xdt_card_id: `card-${owner}`, xdt_anchor_card_id: `anchor-${owner}` }),
+      isError: false,
+    });
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('51bc58bd-97eb-4530-bfaa-1b395d1fa5fa'), status: 'in_progress',
+      });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      receipt('A stale', '51bc58bd-97eb-4530-bfaa-1b395d1fa5fa');
+      expect(bucket.size()).toBe(0);
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('713bf49e-8e66-46f7-ab03-b35e1e25caed'), status: 'in_progress',
+      });
+      receipt('B current', '713bf49e-8e66-46f7-ab03-b35e1e25caed');
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('51bc58bd-97eb-4530-bfaa-1b395d1fa5fa'), status: 'completed', rawOutput: 'late A',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('713bf49e-8e66-46f7-ab03-b35e1e25caed'), status: 'completed',
+      });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.slice(beforeB).filter((event) => event.type === 'tool_result_full').map((event) => event.data)).toEqual([
+        {
+          toolUseId: 'same-id',
+          fullText: JSON.stringify({ text: 'B current', xdt_card_id: 'card-B current', xdt_anchor_card_id: 'anchor-B current' }),
+          isError: false,
+        },
+      ]);
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('accepts an explicit background declaration of a cancelled tool ID after the next prompt ends', async () => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);
