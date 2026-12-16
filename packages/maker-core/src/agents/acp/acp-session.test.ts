@@ -2539,6 +2539,69 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it('accepts a permission-introduced native call after a tagged MCP call reuses its ID', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const invocationId = 'b62d239a-d463-4784-9a79-047e7bbef3dd';
+    const mcpInput = { value: 'A' };
+    const nativeInput = { path: '/tmp/report' };
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'reused',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: mcpInput,
+        status: 'in_progress',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'reused',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: mcpInput,
+        status: 'completed',
+        rawOutput: 'A result',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const permission = await agent.requestPermission({
+        toolCall: { toolCallId: 'reused', name: 'Read', rawInput: nativeInput },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'reused',
+        name: 'Read',
+        rawInput: nativeInput,
+        status: 'completed',
+        rawOutput: 'B native result',
+      });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(2));
+
+      expect(events.filter((event) => event.type === 'tool_result_full').at(-1)?.data).toMatchObject({
+        toolUseId: 'reused',
+        fullText: 'B native result',
+        isError: false,
+      });
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('accepts an explicit background declaration of a cancelled tool ID after the next prompt ends', async () => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);
@@ -9140,6 +9203,45 @@ describe('ACP invocation lifecycle', () => {
     expect(nextResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
       toolUseId: 'reused',
       fullText: 'B native result',
+    });
+  });
+
+  it('keeps a tracked tagged invocation when permission accepts its existing tool call', () => {
+    const invocationId = '5a18b49e-1b57-44ee-9daf-c5d623087ecd';
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-permission-existing-invocation',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: new Map(),
+      takeMcpToolResult: () => null,
+    });
+    const fields = {
+      toolCallId: 'existing-tagged-call',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: { value: 'B' },
+      status: 'in_progress' as const,
+      mcpInvocationId: invocationId,
+    };
+
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      ...fields,
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    translator.acceptToolCall({ ...fields, mcpInvocationId: undefined }, false);
+
+    const result = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: fields.toolCallId,
+      name: fields.name,
+      rawInput: fields.rawInput,
+      status: 'completed',
+      rawOutput: 'tagged B result',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+
+    expect(result.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: fields.toolCallId,
+      fullText: 'tagged B result',
     });
   });
 

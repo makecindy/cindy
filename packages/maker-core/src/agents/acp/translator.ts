@@ -357,10 +357,12 @@ export class AcpUpdateTranslator {
     return { events, toolCall: { ...tool, ...fields } };
   }
 
-  acceptToolCall(fields: AcpToolCallFields): void {
+  acceptToolCall(fields: AcpToolCallFields, freshPermissionIntroduction = false): void {
     const tool = this.tools.get(fields.toolCallId);
-    if (!tool || tool.settled || typeof fields.mcpInvocationId !== 'string') return;
-    this.bindMcpInvocation(tool, fields.mcpInvocationId, true);
+    if (!tool || tool.settled) return;
+    if (typeof fields.mcpInvocationId === 'string' || freshPermissionIntroduction) {
+      this.bindMcpInvocation(tool, fields.mcpInvocationId, true);
+    }
   }
 
   rejectToolCall(toolCallId: string, message: string): AgentEvent[] {
