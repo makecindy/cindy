@@ -595,7 +595,7 @@ function draftEnableOrcaOptions(
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       modelGroup: cfg.modelGroup,
-      ...(cfg.routeTaskEffort ? { routeTaskEffort: cfg.routeTaskEffort } : {}),
+      ...(cfg.routeTaskEffort !== undefined ? { routeTaskEffort: cfg.routeTaskEffort } : {}),
       effort: cfg.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
       fast: cfg.fast,
       providerId: cfg.providerId ?? undefined,

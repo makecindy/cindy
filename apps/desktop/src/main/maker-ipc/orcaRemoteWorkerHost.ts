@@ -112,10 +112,10 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     if (request.modelGroup && !deps.modelGroupStart) fail('UNSUPPORTED_CAPABILITY', 'Worker model groups are unavailable');
     const routeTaskEffort = request.lead.routeTaskEffort;
     const explicitRouteEffort = isModelGroupTaskEffort(routeTaskEffort) ? routeTaskEffort : undefined;
-    if (routeTaskEffort !== undefined && explicitRouteEffort === undefined) {
+    if (modelGroup && routeTaskEffort != null && explicitRouteEffort === undefined) {
       log.debug('Ignoring unknown Worker route task effort');
     }
-    const taskEffort = explicitRouteEffort ?? request.effort;
+    const taskEffort = routeTaskEffort === null ? undefined : explicitRouteEffort ?? request.effort;
     const group = request.modelGroup ? await deps.modelGroupStart!.prepare(request.modelGroup, {
       keptModelName: request.model ?? '',
       ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } } : {}),

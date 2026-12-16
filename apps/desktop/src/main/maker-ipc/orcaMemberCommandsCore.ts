@@ -65,12 +65,15 @@ const log = createLogger('orca-worker-create-commands');
 function workerRouting(body: Record<string, unknown>) {
   const executionDeviceId = trimmed(body.executionDeviceId);
   const workingDir = trimmed(body.workingDir);
-  if (body.routeTaskEffort !== undefined && typeof body.routeTaskEffort !== 'string') {
+  const modelGroup = parseWorkerModelGroup(body.modelGroup);
+  const routeTaskEffort = body.routeTaskEffort;
+  const validRouteTaskEffort = routeTaskEffort === null || typeof routeTaskEffort === 'string';
+  if (modelGroup && routeTaskEffort !== undefined && !validRouteTaskEffort) {
     log.debug('Ignoring invalid Worker route task effort');
   }
   return {
-    ...(typeof body.routeTaskEffort === 'string' ? { routeTaskEffort: body.routeTaskEffort } : {}),
-    modelGroup: parseWorkerModelGroup(body.modelGroup),
+    ...(modelGroup && validRouteTaskEffort ? { routeTaskEffort } : {}),
+    modelGroup,
     effort: typeof body.effort === 'string' ? body.effort as OrcaWorkerEffort : undefined,
     fast: typeof body.fast === 'boolean' ? body.fast : body.fast === 'ultrafast' ? 'ultrafast' as const : undefined,
     providerId: trimmed(body.providerId),

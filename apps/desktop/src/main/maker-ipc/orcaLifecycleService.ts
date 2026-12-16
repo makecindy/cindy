@@ -38,7 +38,7 @@ export interface OrcaEnableTeamParams {
   label?: string;
   model?: string;
   modelGroup?: string;
-  routeTaskEffort?: string;
+  routeTaskEffort?: string | null;
   effort?: OrcaWorkerEffort;
   fast?: boolean | 'ultrafast';
   providerId?: string | null;

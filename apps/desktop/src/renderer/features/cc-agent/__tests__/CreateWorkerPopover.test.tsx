@@ -384,6 +384,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
         });
       }} />
       <button data-testid="pick-route-low" onClick={() => props.modelGroups?.taskEffort?.onChange('low')} />
+      <button data-testid="pick-route-default" onClick={() => props.modelGroups?.taskEffort?.onChange(null)} />
       <button data-testid="pick-model-group" onClick={() => props.modelGroups?.onSelect({ type: 'route', id: 'route-aesthetic' })} />
       <button data-testid="pick-remote-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', deviceId: 'agent-pc' })} />
       <button data-testid="pick-claude-model" onClick={() => props.onUnifiedSelect?.({ engine: 'cc', modelId: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fast: false, favoriteUid: null })} />
@@ -9326,9 +9327,12 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
 
     render(<CreateWorkerPopover {...props} />);
     expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+    await user.click(screen.getByTestId('pick-route-default'));
     await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     expect(onCreate).toHaveBeenCalledTimes(2);
-    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ routeTaskEffort: 'low' }));
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
+      modelGroup: 'src:luna', effort: 'high', routeTaskEffort: null,
+    }));
   });
 
   it('keeps an explicit route effort through long-term memory and clears it when selecting a direct model', async () => {
@@ -9377,9 +9381,8 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
-      modelGroup: 'route-aesthetic',
+      modelGroup: 'route-aesthetic', routeTaskEffort: null,
     }));
-    expect(onCreate.mock.lastCall?.[0]).not.toHaveProperty('routeTaskEffort');
     expect(readWorkerCreationPrefs().codex.model).toBe(DEFAULT_WORKER_CREATION_PREFS.codex.model);
     first.unmount();
 

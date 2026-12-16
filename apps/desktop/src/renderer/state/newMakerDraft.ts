@@ -63,7 +63,7 @@ export interface CollabWorkerConfig {
   botId?: string;
   model: string;
   modelGroup?: string;
-  routeTaskEffort?: string;
+  routeTaskEffort?: string | null;
   effort?: Effort;
   fast?: boolean | 'ultrafast';
   providerId?: string | null;
@@ -374,7 +374,8 @@ function sanitize(raw: unknown): NewMakerDraft {
       role,
       model,
       ...(modelGroup ? { modelGroup } : {}),
-      ...(modelGroup && typeof wc.routeTaskEffort === 'string' ? { routeTaskEffort: wc.routeTaskEffort } : {}),
+      ...(modelGroup && (wc.routeTaskEffort === null || typeof wc.routeTaskEffort === 'string')
+        ? { routeTaskEffort: wc.routeTaskEffort } : {}),
       effort: typeof wc.effort === 'string' ? (wc.effort as Effort) : undefined,
       fast: (typeof wc.fast === 'boolean' || wc.fast === 'ultrafast') ? wc.fast : undefined,
       providerId:

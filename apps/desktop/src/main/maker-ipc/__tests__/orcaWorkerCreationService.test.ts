@@ -667,8 +667,10 @@ it.each([
   { modelGroup: 'custom-luna', routeTaskEffort: 'xhigh', context: { effort: 'xhigh', taskEffort: true }, resultEffort: 'high' },
   { modelGroup: 'src:luna', routeTaskEffort: 'future-tier', context: undefined, resultEffort: 'high' },
   { modelGroup: 'src:luna', routeTaskEffort: undefined, context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low', withoutFallback: true },
 ])('resolves a Worker route once with the expected effort for $routeTaskEffort on $modelGroup', async ({
-  modelGroup, routeTaskEffort, context, resultEffort,
+  modelGroup, routeTaskEffort, context, resultEffort, withoutFallback,
 }) => {
   const prepare = vi.fn(async () => ({
     token: 'group-receipt',
@@ -677,10 +679,12 @@ it.each([
   const { deps } = createDeps({ modelGroupStart: { prepare } });
   const result = await createOrcaWorkerCreationService(deps).createWorker({
     leadSessionId: 'lead-1', role: 'developer', label: 'developer-1',
-    agent: 'claude-code', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', modelGroup, routeTaskEffort,
+    ...(withoutFallback ? {} : { agent: 'claude-code' as const, model: 'claude-sonnet-4-6', providerId: 'xd' }),
+    effort: 'medium', modelGroup, routeTaskEffort,
   });
   expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
-    keptModelName: 'claude-sonnet-4-6', ...(context ? { context } : {}),
+    keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
+    ...(context ? { context } : {}),
   });
   expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));

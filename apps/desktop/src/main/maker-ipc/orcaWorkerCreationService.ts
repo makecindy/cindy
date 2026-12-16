@@ -326,7 +326,7 @@ export interface OrcaWorkerCreateParams {
   providerId?: string | null;
   initialTask?: string;
   modelGroup?: string;
-  routeTaskEffort?: string;
+  routeTaskEffort?: string | null;
   initialTaskImages?: string[];
   retryRejectedInitialTask?: boolean;
   workingDir?: string;
@@ -477,7 +477,7 @@ export interface OrcaWorkerCreationDeps {
     useCompanionModelDefaults?: boolean;
     model?: string;
     modelGroup?: string;
-    routeTaskEffort?: string;
+    routeTaskEffort?: string | null;
     providerId?: string;
     agentDeviceId?: string | null;
     effort?: string;
@@ -1014,7 +1014,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(params.botId ? { botId: params.botId } : {}),
           ...(useCompanionModelDefaults ? { useCompanionModelDefaults: true } : {}),
           ...(params.modelGroup ? { modelGroup: params.modelGroup } : {}),
-          ...(params.modelGroup && isModelGroupTaskEffort(params.routeTaskEffort)
+          ...(params.modelGroup && params.routeTaskEffort !== undefined
             ? { routeTaskEffort: params.routeTaskEffort } : {}),
           ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
           ...(explicitSourceId ? { providerId: explicitSourceId } : {}),
@@ -1283,14 +1283,16 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
-    const routeTaskEffort = isModelGroupTaskEffort(workingParams.routeTaskEffort) ? workingParams.routeTaskEffort : undefined;
-    if (workingParams.routeTaskEffort !== undefined && routeTaskEffort === undefined) {
+    const requestedRouteEffort = workingParams.routeTaskEffort;
+    const routeTaskEffort = requestedRouteEffort === null || isModelGroupTaskEffort(requestedRouteEffort)
+      ? requestedRouteEffort : undefined;
+    if (workingParams.modelGroup && requestedRouteEffort !== undefined && routeTaskEffort === undefined) {
       routeEffortLog.debug('Ignoring unknown Worker route task effort');
     }
     const legacyModelGroupEffort = workingParams.modelGroup && workingParams.executionDeviceId === undefined
       && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
       ? workingParams.effort : undefined;
-    const callerExplicitModelGroupEffort = routeTaskEffort ?? legacyModelGroupEffort;
+    const callerExplicitModelGroupEffort = routeTaskEffort === null ? undefined : routeTaskEffort ?? legacyModelGroupEffort;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
       ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),

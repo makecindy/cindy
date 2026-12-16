@@ -174,6 +174,7 @@ describe('orca remote worker host', () => {
   it.each([
     { agentKind: 'pi' as const, routeTaskEffort: 'medium', expected: 'medium' },
     { agentKind: 'pi' as const, routeTaskEffort: 'future-tier', expected: 'high' },
+    { agentKind: 'pi' as const, routeTaskEffort: null, expected: undefined },
     { agentKind: 'acp' as const, routeTaskEffort: undefined, expected: 'high' },
   ])('admits and replays a routed $agentKind Worker once with requested effort $routeTaskEffort', async ({ agentKind, routeTaskEffort, expected }) => {
     const { deps, sessions } = setup();
@@ -212,7 +213,10 @@ describe('orca remote worker host', () => {
     expect(host.caps()).toMatchObject({ modelGroup: true });
     const first = await host.open({ ...request, modelGroup: 'coding', effort: 'high', lead: { ...request.lead, routeTaskEffort } });
     expect(first).toMatchObject({ agentKind, model: row.model, providerId: row.providerId, agentDeviceId: null, effort: 'low' });
-    expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: expected, taskEffort: true } }));
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('coding', {
+      keptModelName: '',
+      ...(expected ? { context: { effort: expected, taskEffort: true } } : {}),
+    });
     expect(admit).toHaveBeenCalledTimes(agentKind === 'acp' ? 1 : 0);
     expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ id: row.id }), expect.any(Function), 'group-receipt');
     await expect(host.open({ ...request, modelGroup: 'coding' })).resolves.toEqual(first);

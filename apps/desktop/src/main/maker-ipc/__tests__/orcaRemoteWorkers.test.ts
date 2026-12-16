@@ -310,6 +310,25 @@ describe('openRemoteWorker', () => {
     } finally { workers.stop(); }
   });
 
+  it('sends the route default intent in the Lead data and preserves fallback effort', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel, args) => {
+      if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, modelGroup: true });
+      if (channel === 'maker:orca:remote-worker:open') return ok({
+        sessionId: (args[0] as { sessionId: string }).sessionId, agentKind: 'claude-code',
+        model: 'luna', effort: 'low', workingDir: '/worker',
+      });
+      return undefined;
+    } });
+    try {
+      await expect(workers.openRemoteWorker({
+        ...openInput, model: 'fallback', modelGroup: 'coding', effort: 'high', routeTaskEffort: null,
+      })).resolves.toMatchObject({ ok: true, model: 'luna', proxySession: { effort: 'low' } });
+      const open = remoteInvoke.mock.calls.find(([, channel]) => channel === 'maker:orca:remote-worker:open');
+      expect(open?.[2][0]).toMatchObject({ modelGroup: 'coding', effort: 'high', lead: { routeTaskEffort: null } });
+      expect(open?.[2][0]).not.toHaveProperty('routeTaskEffort');
+    } finally { workers.stop(); }
+  });
+
   it.each([false, true])('opens the plugin Worker on a compatible host only (%s)', async supported => {
     const route = { agent: 'acp' as const, model: 'plugin-model', agentDeviceId: 'provider-pc',
       providerId: 'acp-plugin:example:engine' };

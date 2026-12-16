@@ -57,7 +57,7 @@ const queuedMember = z.object({
     agent: z.enum(['claude-code', 'codex', 'pi', 'acp']),
     model: z.string(),
     modelGroup: z.string().min(1).optional(),
-    routeTaskEffort: z.string().optional(),
+    routeTaskEffort: z.string().nullable().optional(),
     effort: z.string().optional(),
     fast: fastMode.optional(),
     providerId: locationId,

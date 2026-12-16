@@ -89,7 +89,7 @@ export interface CreateWorkerForm {
   agent: WorkerDraftValues['agent'] | 'acp';
   model: string;
   modelGroup?: string;
-  routeTaskEffort?: string;
+  routeTaskEffort?: string | null;
   effort?: Effort | PluginEngineEffort;
   fast?: boolean | 'ultrafast';
   providerId: string | null;
@@ -442,8 +442,9 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
         }
       : {}),
   };
-  const routeTaskEffort = !usingCompanionDefaults && isModelGroupTaskEffort(draft.routeTaskEffort)
-    ? { routeTaskEffort: draft.routeTaskEffort } : {};
+  const taskEffort = draft.routeTaskEffort ?? null;
+  const routeTaskEffort = !usingCompanionDefaults && (taskEffort === null || isModelGroupTaskEffort(taskEffort))
+    ? { routeTaskEffort: taskEffort } : {};
   if (activePluginEngine) {
     return {
       ...shared,
