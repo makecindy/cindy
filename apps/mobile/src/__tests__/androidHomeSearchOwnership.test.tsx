@@ -114,7 +114,6 @@ vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { getSessions: () => [] },
   RemoteSessionStoreSubscriptionGate: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('@/auth/authOwnerGeneration', () => ({ getMobileAuthOwner: () => 'test-owner' }));
 vi.mock('@/device-link/useDeviceLinkActions', () => {
   const invoke = vi.fn();
   return { useDeviceLinkActions: () => ({ invoke }) };
