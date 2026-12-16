@@ -154,7 +154,7 @@ export function useMobileBranchSync(input: {
     if (continuationRef.current && continuationRef.current.key !== key) {
       continuationRef.current = undefined;
     }
-    setSnapshot((old) => (old.key === key ? { ...old, busy: false } : { key }));
+    setSnapshot((old) => (old.key === key ? { ...old, busy: false, result: undefined } : { key }));
     if (enabled && deviceId && baseRepo && branch) {
       void refresh();
     }
