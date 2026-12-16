@@ -56,11 +56,34 @@ export interface GroupBotProjectOption {
   name: string;
 }
 
+export interface GroupBotProfileFallback {
+  agentKind: GroupBotModelAgentKind;
+  model: string;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+}
+
+export function extractGroupBotProfileFallback(capabilities: unknown): GroupBotProfileFallback | undefined {
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) return undefined;
+  const caps = capabilities as Record<string, unknown>;
+  const harness = caps.harness;
+  const agentKind: GroupBotModelAgentKind = harness === 'codex' || harness === 'pi' || harness === 'acp' ? harness : 'claude-code';
+  return {
+    agentKind,
+    model: typeof caps.model === 'string' ? caps.model : '',
+    providerId: typeof caps.providerId === 'string' ? caps.providerId : null,
+    agentDeviceId: typeof caps.agentDeviceId === 'string' ? caps.agentDeviceId : null,
+    effort: typeof caps.effort === 'string' ? caps.effort : null,
+  };
+}
+
 export interface GroupBotSettingsView {
   settings: GroupBotSettings;
   runtime: GroupBotRuntimeState;
   effectiveProjectDir: string | null;
   availableProjects: GroupBotProjectOption[];
+  botProfile?: GroupBotProfileFallback;
 }
 
 export type GroupBotSettingsPatch = Partial<GroupBotSettings>;
