@@ -135,15 +135,14 @@ import {
 } from './botRosterDisplay';
 import { botOpenRoute } from './botNavigation';
 import {
-  isHiddenRemoteBotsStorageEvent,
   isPinnedBotGroupsStorageEvent,
   readCollapsedTeammateAvatars,
-  readHiddenRemoteBotKeys,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
   readTeammatesViewMode,
   type TeammatesViewMode,
   unpinBotGroup,
+  useHiddenRemoteBotKeys,
   writeCollapsedTeammateAvatars,
   writeHiddenRemoteBotKeys,
   writePinnedBotGroups,
@@ -372,13 +371,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     writeTeammatesViewMode(dataOwnerId, mode);
   };
   const [showAllChats, setShowAllChats] = useState(false);
-  const [hiddenRemoteState, setHiddenRemoteState] = useState<{ ownerId: string | null; keys: string[] }>(() => ({
-    ownerId: dataOwnerId,
-    keys: readHiddenRemoteBotKeys(dataOwnerId),
-  }));
-  const hiddenRemoteKeys = hiddenRemoteState.ownerId === dataOwnerId
-    ? hiddenRemoteState.keys
-    : readHiddenRemoteBotKeys(dataOwnerId);
+  const hiddenRemoteKeys = useHiddenRemoteBotKeys(dataOwnerId);
   const [pinnedGroupsState, setPinnedGroupsState] = useState<{ ownerId: string | null; map: Record<string, number> }>(() => ({
     ownerId: dataOwnerId,
     map: readPinnedBotGroups(dataOwnerId),
@@ -394,7 +387,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     setViewMode(readTeammatesViewMode(dataOwnerId));
     setTemporaryListSource(null);
     setShowCollapsedAvatars(readCollapsedTeammateAvatars(dataOwnerId));
-    setHiddenRemoteState({ ownerId: dataOwnerId, keys: readHiddenRemoteBotKeys(dataOwnerId) });
     setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
     setShowHidden(false);
     setShowAllChats(false);
@@ -404,9 +396,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   useEffect(() => {
     if (!dataOwnerId || typeof window === 'undefined') return undefined;
     const onStorage = (event: StorageEvent) => {
-      if (isHiddenRemoteBotsStorageEvent(event, dataOwnerId)) {
-        setHiddenRemoteState({ ownerId: dataOwnerId, keys: readHiddenRemoteBotKeys(dataOwnerId) });
-      }
       if (isPinnedBotGroupsStorageEvent(event, dataOwnerId)) {
         setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
       }
@@ -630,16 +619,15 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     if (hiddenCount === 0) setShowHidden(false);
   }, [hiddenCount]);
   useEffect(() => {
-    if (hiddenRemoteState.ownerId !== dataOwnerId || hiddenRemoteState.keys.length === 0) return;
-    const pruned = pruneHiddenRemoteBotKeys(hiddenRemoteState.keys, {
+    if (hiddenRemoteKeys.length === 0) return;
+    const pruned = pruneHiddenRemoteBotKeys(hiddenRemoteKeys, {
       remoteBots,
       localBots: bots,
       cloud,
     });
-    if (pruned.length === hiddenRemoteState.keys.length) return;
-    setHiddenRemoteState({ ownerId: dataOwnerId, keys: pruned });
+    if (pruned.length === hiddenRemoteKeys.length) return;
     writeHiddenRemoteBotKeys(dataOwnerId, pruned);
-  }, [hiddenRemoteState, remoteBots, bots, cloud, dataOwnerId]);
+  }, [hiddenRemoteKeys, remoteBots, bots, cloud, dataOwnerId]);
   const hasAggregatePreferences = hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY);
   const aggregateMembers = hasAggregatePreferences ? organization.aggregateCindyMemberKeys : undefined;
   const observedLegacyCindyKeys = useMemo(() => legacyCindyMemberKeys(cloud, bots, remoteBots, isRetainedCloudBuddy),
@@ -1272,9 +1260,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const nextKeys = hidden
       ? (hiddenRemoteKeySet.has(key) ? hiddenRemoteKeys : [...hiddenRemoteKeys, key])
       : hiddenRemoteKeys.filter((item) => item !== key);
-    setHiddenRemoteState({ ownerId: dataOwnerId, keys: nextKeys });
-    writeHiddenRemoteBotKeys(dataOwnerId, nextKeys);
-    if (!hidden || !selected) return;
+    if (!writeHiddenRemoteBotKeys(dataOwnerId, nextKeys) || !hidden || !selected) return;
     const fallbackLocal = roster.visible[0];
     const fallbackRemote = visibleRemoteBots.find((candidate) => remoteBotKey(candidate) !== key);
     navigate(

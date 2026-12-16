@@ -20,7 +20,7 @@ import { useRemoteBots } from './useRemoteBots';
 import { Badge } from '@/components/ui/badge';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { hasTeammateOrganization, LEGACY_CINDY_ORGANIZATION_KEY, mergedCindyOrganizationKey, singletonCindyKey, teammateFolderPath } from './teammateOrganization';
-import { readHiddenRemoteBotKeys } from './teammatesSectionPrefs';
+import { useHiddenRemoteBotKeys } from './teammatesSectionPrefs';
 import { useTeammateOrganization } from './useTeammateOrganization';
 
 export interface TeammateSearchMatch {
@@ -39,6 +39,7 @@ export function useTeammateSearchMatches(
 ): TeammateSearchMatch[] {
   const cloud = useCompanionCloud();
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const hiddenRemoteKeys = useHiddenRemoteBotKeys(dataOwnerId);
   const allBots = useBotProfiles();
   const rosterRemoteBots = useRemoteBots();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
@@ -53,7 +54,7 @@ export function useTeammateSearchMatches(
     if (!query || lockedSessionGroupName !== null) return [];
     const includes = (...values: Array<string | null | undefined>) =>
       values.some((value) => Boolean(value) && value!.toLocaleLowerCase().includes(query));
-    const visibleRemote = partitionRemoteBotRoster(remoteBots, new Set(readHiddenRemoteBotKeys(dataOwnerId))).visible;
+    const visibleRemote = partitionRemoteBotRoster(remoteBots, new Set(hiddenRemoteKeys)).visible;
     const hasAggregatePreferences = hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY);
     const aggregateMembers = hasAggregatePreferences ? organization.aggregateCindyMemberKeys : undefined;
     const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote, isRetainedCloudBuddy)
@@ -99,7 +100,7 @@ export function useTeammateSearchMatches(
         avatar: group.avatarUrl ? group : group.members[0] ?? null,
       }));
     return [...local, ...remote, ...groupMatches];
-  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, buddyOrganizationKey, isRetainedCloudBuddy, cloud, dataOwnerId]);
+  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, buddyOrganizationKey, isRetainedCloudBuddy, cloud, hiddenRemoteKeys]);
 }
 
 export function TeammateSearchResults({

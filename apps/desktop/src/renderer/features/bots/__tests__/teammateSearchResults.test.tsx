@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TeammateSearchResults, useTeammateSearchMatches } from '../TeammateSearchResults';
@@ -85,6 +85,54 @@ describe('teammates in the sidebar-wide search', () => {
     } finally {
       localStorage.removeItem(key);
       writeHiddenRemoteBotKeys(owner, []);
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it.each([false, true])('refreshes inherited folder matches with the search still open (starts hidden: %s)', initiallyHidden => {
+    const owner = 'cindy-visibility-search';
+    const otherOwner = 'cindy-visibility-other';
+    const organization = JSON.stringify({
+      folders: [{ id: 'docs', name: 'Documents', parentId: null, collapsed: true }],
+      membership: { '[null,"cindy-default"]': 'docs' }, pins: [], legacyUnpinned: [],
+    });
+    const organizationKey = (id: string) => 'sidebar.teammateOrganization.v1.owner.' + id;
+    const visibilityKey = (id: string) => 'sidebar.hiddenRemoteBots.v1.owner.' + id;
+    const setVisibilityInAnotherWindow = (id: string, hidden: boolean) => {
+      const key = visibilityKey(id);
+      const newValue = JSON.stringify(hidden ? ['peer:cindy-default'] : []);
+      act(() => {
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, newValue, storageArea: localStorage }));
+      });
+    };
+    setDataOwnerGeneration(owner);
+    localStorage.setItem(organizationKey(owner), organization);
+    setVisibilityInAnotherWindow(owner, initiallyHidden);
+    mocks.profiles = [bot('cindy-default', 'Cindy')];
+    mocks.remoteBots = [{ id: 'cindy-default', deviceId: 'peer', deviceName: 'Peer', name: 'Cindy' }];
+    const view = renderHook(() => useTeammateSearchMatches('Documents', null));
+    const checkRoutes = (hidden: boolean) => expect.soft(view.result.current.map(match => match.route)).toEqual(hidden
+      ? ['/bots/cindy-default'] : ['/bots/cindy-default', '/bots/remote/peer/cindy-default']);
+    try {
+      checkRoutes(initiallyHidden);
+      setVisibilityInAnotherWindow(otherOwner, !initiallyHidden);
+      checkRoutes(initiallyHidden);
+      setVisibilityInAnotherWindow(owner, !initiallyHidden);
+      checkRoutes(!initiallyHidden);
+      setVisibilityInAnotherWindow(owner, initiallyHidden);
+      checkRoutes(initiallyHidden);
+      localStorage.setItem(organizationKey(otherOwner), organization);
+      act(() => setDataOwnerGeneration(otherOwner));
+      checkRoutes(!initiallyHidden);
+      setVisibilityInAnotherWindow(owner, initiallyHidden);
+      checkRoutes(!initiallyHidden);
+    } finally {
+      view.unmount();
+      for (const id of [owner, otherOwner]) {
+        localStorage.removeItem(organizationKey(id));
+        localStorage.removeItem(visibilityKey(id));
+      }
       setDataOwnerGeneration(null);
     }
   });
