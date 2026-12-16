@@ -1490,6 +1490,71 @@ describe('startBotCanonicalRotationMaintenance', () => {
     }
   });
 
+  it('aborts restore after an account switch before querying another candidate', async () => {
+    vi.useFakeTimers();
+    let active = true;
+    let finishHistory: (() => void) | undefined;
+    let candidateQueries = 0;
+    let historyQueries = 0;
+    let rotationQueries = 0;
+    const client = {
+      query: async <T,>(sqlText: string) => {
+        if (sqlText.includes('bp.canonical_session_id AS currentSessionId')) {
+          candidateQueries += 1;
+          return [0, 1, 2].map((index) => ({
+            botId: `bot-${index}`,
+            currentSessionId: `sess-new-${index}`,
+            payloadJson: JSON.stringify({ previousCanonicalSessionId: `sess-old-${index}` }),
+          })) as T[];
+        }
+        if (sqlText.includes("event_type = 'canonical-rotated'") && sqlText.includes('WHERE bot_id = ?')) {
+          historyQueries += 1;
+          await new Promise<void>((resolve) => {
+            finishHistory = resolve;
+          });
+          return [] as T[];
+        }
+        if (sqlText === BOT_CANONICAL_ROTATION_CANDIDATES_SQL) {
+          rotationQueries += 1;
+          return [] as T[];
+        }
+        throw new Error(`Unexpected maintenance query: ${sqlText}`);
+      },
+      drizzle: {},
+      tx: async () => {
+        throw new Error('Unexpected maintenance transaction');
+      },
+    } as unknown as DbClient;
+    const read = vi.fn(() => active
+      ? {
+          ...idleRestorePorts(),
+          client,
+          assertCurrent: () => {
+            if (!active) throw new Error('Account changed');
+          },
+          hasDraft: async () => true,
+        }
+      : null);
+    const stop = startBotCanonicalRotationMaintenance(read);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(candidateQueries).toBe(1);
+      expect(historyQueries).toBe(1);
+
+      active = false;
+      finishHistory?.();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(85_000);
+
+      expect(candidateQueries).toBe(1);
+      expect(historyQueries).toBe(1);
+      expect(rotationQueries).toBe(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+
   it('yields between restore candidates before querying the next companion', async () => {
     const events: string[] = [];
     const { sqlite, client } = createFixtureDb();
