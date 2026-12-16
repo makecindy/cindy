@@ -2527,6 +2527,22 @@
       "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Warna balon pesanmu",
+        "presets": "Warna",
+        "default": "Default",
+        "peach": "Draf pertama",
+        "yellow": "Fajar",
+        "sage": "Inspirasi",
+        "blue": "Alam mimpi",
+        "lavender": "Kucing malam",
+        "red": "Kalung merah",
+        "custom": "Warna khusus",
+        "preview": "Pratinjau pesan",
+        "sampleUser": "Bantu rapikan inspirasi hari ini.",
+        "sampleAssistant": "Baik, ayo susun idenya bersama.",
+        "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",
@@ -24458,6 +24474,7 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
+      "unassignedByLead": "Lead membagikan pekerjaan kepada anggota yang belum punya tugas",
       "anotherComputerHint": "Pilih komputer untuk menambah anggota",
       "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
@@ -24581,15 +24598,18 @@
       "templateLabel": "Apa yang dilakukan Worker",
       "templates": {
         "developer": {
-          "name": "Kembangkan"
+          "name": "Kembangkan",
+          "example": "Misalnya, buat fitur masuk"
         },
         "reviewer": {
           "name": "Tinjau",
-          "task": "Tinjau pekerjaan Lead dan beri saran."
+          "task": "Tinjau pekerjaan Lead dan beri saran.",
+          "example": "Misalnya, periksa apakah ada yang terlewat dalam perubahan ini"
         },
         "tester": {
           "name": "Tes",
-          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya."
+          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya.",
+          "example": "Misalnya, tambahkan pengujian untuk fitur baru"
         }
       },
       "removePreset": "Hapus {{role}}",
@@ -24653,6 +24673,9 @@
         "error": "Galat"
       },
       "worker": "Worker",
+      "reorderWorker": "Ubah urutan {{name}}",
+      "reorderListHint": "Seret untuk mengurutkan.",
+      "reorderHint": "Seret untuk mengurutkan. Urutan disimpan di komputer ini.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} berjalan",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} berjalan",
@@ -27665,10 +27688,10 @@
       "activityDays_other": "{{count}} hari",
       "entry_other": "Tugas yang dapat disesuaikan dengan pengaturan baru: {{count}} · Lihat",
       "title_other": "Sesuaikan tugas dengan pengaturan baru ({{count}})",
-      "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan tetap di sumber semula.",
+      "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan dipindahkan terakhir setelah giliran ini. Tugas pada sumber yang dinonaktifkan tetap dihitung untuk semua rentang.",
       "plannedTarget": "Setelah diterapkan → {{target}}",
       "pendingEntry_other": "Menunggu perpindahan: {{count}} · Lihat",
-      "otherComputers_other": "Di luar {{count}} tugas di komputer lain",
+      "otherComputers_other": "Tidak termasuk {{count}} tugas yang dibuat di komputer lain.",
       "pendingTitle": "Perpindahan sumber tertunda",
       "pendingDescription_other": "Menunggu perpindahan: {{count}} · Beralih saat pesan berikutnya",
       "error": "Penyelarasan tidak dapat diperbarui. Tinjau rencana terbaru lalu coba lagi.",
@@ -27680,6 +27703,7 @@
       "pendingList": "Tugas yang menunggu perpindahan",
       "waiting": "Menunggu pesan berikutnya",
       "taskCount_other": "{{count}} tugas",
+      "unchangedSources_other": "{{count}} sumber lainnya tetap sama",
       "unchanged": "Tetap di sumber awal: {{count}} ({{reasons}})",
       "older_other": "Tugas lama yang tidak disesuaikan: {{count}}.",
       "sourceUnknown": "Sumber tidak tersedia",

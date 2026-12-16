@@ -56,7 +56,7 @@ export interface OverrideSettingsFile<T> {
     options?: OverrideSettingsCommitOptions,
   ): Promise<OverrideSettingsSnapshot<T> & { status: 'ready' }>;
   onChanged(listener: () => void): () => void;
-  writePatch(patch: Partial<T>, options?: OverrideSettingsPatchOptions): void;
+  writePatch(patch: Partial<T>, options?: OverrideSettingsPatchOptions, beforePublish?: () => void): void;
   writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
@@ -305,7 +305,7 @@ export function createOverrideSettingsFile<T>(options: {
         const publish = () => {
           checkWritable();
           commitOptions.assertCurrent?.();
-          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
+          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized, checkWritable);
         };
         if (commitOptions.publishFence) commitOptions.publishFence(publish);
         else publish();
@@ -369,6 +369,8 @@ export function createOverrideSettingsFile<T>(options: {
       !(Object.keys(nextOverrides).length === 0 && cached?.readStatus === 'readable') &&
       isEqual(nextOverrides, currentOverrides)
     ) {
+      options.assertWritable?.();
+      beforePublish?.();
       return;
     }
     writeOverrides(nextOverrides, undefined, undefined, false, beforePublish);
@@ -400,7 +402,7 @@ export function createOverrideSettingsFile<T>(options: {
         }
         checkWritable();
         refreshLockedState();
-        writePatch(patch, writeOptions, writeOptions?.assertWritable ? checkWritable : undefined);
+        writePatch(patch, writeOptions, checkWritable);
       },
     );
   }
@@ -436,7 +438,7 @@ export function createOverrideSettingsFile<T>(options: {
         const patch = updater(current);
         if (patch === null) return current.value;
         checkWritable();
-        writePatch(patch, writeOptions, writeOptions?.assertWritable ? checkWritable : undefined);
+        writePatch(patch, writeOptions, checkWritable);
         return readState().value;
       },
     );
@@ -461,11 +463,17 @@ export function createOverrideSettingsFile<T>(options: {
     beforePublish?: () => void,
   ): void {
     if (Object.keys(overrides).length === 0) {
-      beforePublish?.();
-      reset();
+      reset(beforePublish);
       return;
     }
     const file = options.filePath();
+    const checkPublish = () => {
+      options.assertWritable?.();
+      beforePublish?.();
+      if (options.filePath() !== file) {
+        throw new Error(`${options.label} settings target path changed before publish`);
+      }
+    };
     const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
     let serialized = JSON.stringify(overrides, null, 2);
     if (maxBytes !== undefined && Buffer.byteLength(serialized, 'utf-8') > maxBytes) {
@@ -475,7 +483,7 @@ export function createOverrideSettingsFile<T>(options: {
       }
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
-    beforePublish?.();
+    checkPublish();
     const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
       | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
     let replaced = false;
@@ -483,11 +491,11 @@ export function createOverrideSettingsFile<T>(options: {
     try {
       try {
         identity = fs.fstatSync(fd, { bigint: true });
-        beforePublish?.();
+        checkPublish();
         fs.writeFileSync(fd, serialized, 'utf-8');
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
-      renameSyncWithRetry(tmp, file, true, beforePublish);
+      renameSyncWithRetry(tmp, file, true, checkPublish);
       replaced = true;
     } finally {
       if (!replaced && identity) {
@@ -505,13 +513,22 @@ export function createOverrideSettingsFile<T>(options: {
     notifyChanged();
   }
 
-  function reset(): T {
+  function reset(beforePublish?: () => void): T {
     const file = options.filePath();
+    const checkPublish = () => {
+      options.assertWritable?.();
+      beforePublish?.();
+      if (options.filePath() !== file) {
+        throw new Error(`${options.label} settings target path changed before publish`);
+      }
+    };
+    checkPublish();
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
     try {
       if (fs.existsSync(file)) {
+        checkPublish();
         fs.unlinkSync(file);
       }
     } catch (err) {
@@ -558,7 +575,7 @@ export function createOverrideSettingsFile<T>(options: {
         }
         checkWritable();
         invalidate();
-        return reset();
+        return reset(checkWritable);
       },
     );
   }

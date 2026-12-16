@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 
 export default {
   name: 'model-groups-source-detail', entry: './fixture.tsx', viewport: { width: 820, height: 1080 },
-  real: 'Production SourceRouteDetail + ModelGroupRoutePreview: flat numbered local accounts, BYOK, and shared sources with individual switches, zero nested auto rows, and flat dry-run trace',
+  real: 'Production source and model route settings, task alignment and provider task lists',
   notCovered: 'Main-process automatic route deduplication (covered by sourceRoutes.test.ts) and live provider IPC',
   stubs: {
+    'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ mode: "local", dataOwnerId: null, user: null });' },
     'src/renderer/hooks/useProviders': { partial: 'export const useProviders = () => window.sourceDetailFixture.local;' },
     'src/renderer/hooks/useDevicesProviders': { partial: 'export const useDevicesProviders = () => window.sourceDetailFixture.remote;' },
     'src/renderer/hooks/useControllableDevices': { partial: 'export const useSelectableDevices = () => window.sourceDetailFixture.selectable;' },
@@ -29,13 +30,33 @@ export default {
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
-    'alignment-all-closed': { about: 'No move entry when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
-    'alignment-running': { about: 'No move entry when all tasks are running', data: { mode: 'alignment', alignmentState: 'running' } },
+    'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
+    'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
+    'alignment-model-route': { about: 'Model route alignment and task list share a label for a device whose name is duplicated', data: { mode: 'alignment-model-route' } },
+    'alignment-many-sources': { about: 'Six of ten sources change, with the unchanged sources collapsed', data: { mode: 'alignment', alignmentState: 'many-sources' } },
+    'alignment-short-window': { about: 'The same ten sources in a short window with tasks visible', viewport: { width: 760, height: 440 }, data: { mode: 'alignment', alignmentState: 'many-sources' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'alignment-model-route') {
+      await page.locator('[data-model-group-route="fixture-model-alignment"]').click();
+      await page.locator('[data-model-group-alignment-entry]').click();
+      const dialog = page.getByRole('dialog');
+      const sourceNames = await dialog.locator('[data-alignment-source-changes] li [title]').allTextContents();
+      assert.deepEqual(sourceNames, ['演示订阅 · 本机回环', 'OpenAI · 演示 MBP (9)']);
+      const target = 'GPT-6-Luna · OpenAI · 演示 MBP (9)';
+      assert.equal(await dialog.locator('[data-provider-task-planned-target]').textContent(), await ui.t('modelGroups.alignment.plannedTarget', { target }));
+      await dialog.getByText('GPT-6 Luna', { exact: true }).waitFor();
+      await ui.capture('model-route-alignment');
+      await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('[data-model-alignment-task-list] [data-provider-tasks-pill] button').click();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').textContent(), await ui.t('settings.providers.tasksInUse.nextTurnTarget', { target }));
+      await ui.capture('model-route-task-list');
+      return;
+    }
     if (ui.case === 'alignment-note') {
       await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
       await ui.capture('switch-note');
@@ -43,10 +64,19 @@ export default {
     }
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
-      const count = ui.case === 'alignment-retiring' ? 2 : 3;
-      if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
+      const manySources = ui.data.alignmentState === 'many-sources';
+      const count = manySources ? 5 : ui.case === 'alignment-retiring' ? 2 : 3;
+      if (['alignment-blocked', 'alignment-all-closed'].includes(ui.case)) {
         await page.waitForFunction(() => window.alignmentFixtureReady);
-        assert.equal(await entry.count(), 0);
+        await entry.waitFor();
+        assert.equal(await entry.getAttribute('data-model-group-alignment-entry'), 'blocked');
+        await ui.capture('blocked-entry');
+        await entry.click();
+        const dialog = page.getByRole('dialog');
+        const reason = ui.case === 'alignment-all-closed' ? 'unavailable' : 'context';
+        await dialog.getByText(await ui.t(`modelGroups.alignment.stay.${reason}`), { exact: true }).waitFor();
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).count(), 0);
+        await ui.capture('blocked-dialog');
         return;
       }
       if (ui.case === 'alignment-activity-window') {
@@ -103,7 +133,7 @@ export default {
       }
       await entry.waitFor();
       assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count }));
-      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      if (ui.case === 'alignment-preview' || ui.case === 'alignment-running') await ui.capture('entry');
       await entry.click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
@@ -111,8 +141,85 @@ export default {
       const planned = dialog.locator('[data-provider-task-planned-target]');
       assert.equal(await planned.count(), count);
       assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
-      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
+      assert.equal(await planned.filter({ hasText: /GPT-6\.2-Sol/ }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      const olderText = await ui.t('modelGroups.alignment.older', { count: 4 });
+      const otherText = await ui.t('modelGroups.alignment.otherComputers', { count: 2 });
+      assert.equal(await dialog.locator('[data-alignment-scope-note]').textContent(), olderText + (ui.locale?.startsWith('zh') || ui.locale === 'ja' ? '' : ' ') + otherText);
+      if (manySources) {
+        const changes = dialog.locator('[data-alignment-source-changes="list"]');
+        const unchanged = dialog.locator('[data-alignment-unchanged-sources]');
+        const unchangedList = dialog.locator(`[id="${await unchanged.getAttribute('aria-controls')}"]`);
+        const body = dialog.locator('[data-provider-task-list-scroll]');
+        const heading = dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) });
+        const apply = dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') });
+        assert.equal(await changes.getByRole('listitem').count(), 6);
+        assert.match((await changes.getByRole('listitem').first().innerText()).replace(/\s+/g, ' '), /6\s*→\s*3/);
+        assert.equal((await unchanged.innerText()).trim(), await ui.t('modelGroups.alignment.unchangedSources', { count: 4 }));
+        assert.equal(await unchangedList.isVisible(), false);
+        const measureArea = () => dialog.evaluate(element => {
+          const panel = element.getBoundingClientRect();
+          const scroll = element.querySelector('[data-provider-task-list-scroll]').getBoundingClientRect();
+          const rows = [...element.querySelectorAll('.provider-task-row')].filter(row => row.querySelector('[data-provider-task-planned-target]'));
+          return {
+            height: panel.height, windowHeight: window.innerHeight,
+            visibleRows: rows.filter(row => {
+              const bounds = row.getBoundingClientRect();
+              return bounds.top >= scroll.top && bounds.bottom <= scroll.bottom + 1;
+            }).length,
+          };
+        });
+        const area = await measureArea();
+        assert.ok(area.visibleRows >= 2, `only ${area.visibleRows} complete task rows are visible`);
+        if (ui.case === 'alignment-short-window') assert.ok(area.height <= area.windowHeight - 23);
+        else assert.ok(area.height > 640 && area.height <= area.windowHeight * 0.85 + 1);
+        await ui.capture('alignment-dialog');
+        if (ui.case === 'alignment-short-window') {
+          await changes.press('End');
+          await page.waitForFunction(() => document.querySelector('[data-alignment-source-changes="list"]').scrollTop > 0);
+          await changes.press('Home');
+        } else assert.ok(await changes.evaluate(element => element.scrollHeight <= element.clientHeight + 1));
+        await unchanged.click();
+        assert.equal(await unchangedList.getByRole('listitem').count(), 4);
+        if (ui.case === 'alignment-short-window') assert.ok((await measureArea()).visibleRows >= 2);
+        await unchanged.click();
+        if (ui.case === 'alignment-short-window') {
+          const before = await Promise.all([heading.boundingBox(), apply.boundingBox()]);
+          await body.evaluate(element => { element.scrollTop = element.scrollHeight; });
+          assert.ok(await body.evaluate(element => element.scrollTop > 0));
+          assert.deepEqual(await Promise.all([heading.boundingBox(), apply.boundingBox()]), before);
+        }
+        return;
+      }
+      if (ui.case === 'alignment-running') {
+        assert.equal(await dialog.locator('[data-alignment-source-changes="cards"] li').count(), 3);
+        assert.equal(await dialog.locator('[data-alignment-unchanged-sources]').count(), 0);
+        const targets = await planned.allTextContents();
+        assert.equal(targets.filter(text => text.includes('演示电脑')).length, 1);
+        assert.equal(targets.filter(text => text.includes('Alex')).length, 2);
+        await ui.capture('remote-and-shared-destinations');
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await page.locator('[data-route-tasks-total] button').click();
+        await dialog.getByText('核对订单摘要', { exact: true }).waitFor();
+        const next = dialog.locator('[data-provider-task-next-turn]');
+        if (ui.role === 'before') assert.equal(await next.count(), 0);
+        else {
+          assert.equal(await next.count(), count);
+          const withoutLabel = async (texts, key) => {
+            const [prefix, suffix] = (await ui.t(key, { target: '__target__' })).split('__target__');
+            return texts.map(text => {
+              assert.ok(text.startsWith(prefix) && text.endsWith(suffix), text);
+              return text.slice(prefix.length, text.length - suffix.length).trim();
+            }).sort();
+          };
+          const expected = await withoutLabel(targets, 'modelGroups.alignment.plannedTarget');
+          const actual = await withoutLabel(await next.allTextContents(), 'settings.providers.tasksInUse.nextTurnTarget');
+          assert.deepEqual(actual, expected);
+        }
+        await ui.capture('ordinary-task-list');
+        return;
+      }
       if (ui.case === 'alignment-pending') {
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
         const pending = page.locator('[data-model-group-alignment-entry="pending"]');
@@ -322,6 +429,7 @@ export default {
         await pill(row).click();
         for (const title of titles) await dialog.getByText(title, { exact: true }).waitFor();
         assert.equal(await dialog.locator('.provider-task-row').count(), titles.length);
+        await page.locator('[role="tooltip"]').first().waitFor({ state: 'detached' });
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
       }

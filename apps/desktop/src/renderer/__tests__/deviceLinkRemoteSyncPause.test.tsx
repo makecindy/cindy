@@ -38,7 +38,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const SESSIONS_LIST = 'local-db:sessions:list';
@@ -142,6 +142,10 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      onWindowHiddenChange: (listener: Listener) => {
+        listeners.hidden = listener;
+        return () => { delete listeners.hidden; };
+      },
       deviceLink: {
         ...events,
         subscribe,
@@ -158,6 +162,257 @@ afterEach(() => {
   remoteProjectsStore.clear();
   setDataOwnerGeneration(null);
   vi.useRealTimers();
+});
+
+const archivedReads = (peer = 'old') => invoke.mock.calls.filter(
+  ([id, channel, args]) => id === peer && channel === SESSIONS_LIST && args[1] === 'archived',
+).length;
+const requestArchive = () => act(() => requestRemoteSessionStatus('old', 'archived'));
+
+async function startArchive(role: 'main' | 'sidebar' = 'sidebar', failure = 'IPC_ERROR') {
+  const hook = renderHook((active: boolean) => useDeviceLinkRemoteProjects(active, role), { initialProps: true });
+  await settle();
+  rejectWith('old', SESSIONS_LIST, failure);
+  requestArchive();
+  await advance(300);
+  expect(archivedReads()).toBe(1);
+  return hook;
+}
+
+describe('archived session retries follow the observing window', () => {
+  it('parks a failed sidebar read for five minutes and catches up once on return', async () => {
+    const { rerender } = await startArchive();
+    rerender(false);
+    const before = traffic('healthy');
+    await advance(FIVE_MINUTES);
+    expect(archivedReads() - 1).toBe(0);
+    expect(traffic('healthy')).toEqual(before);
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+
+    rejections.clear();
+    rerender(true);
+    rerender(false);
+    rerender(true);
+    await advance(1_000);
+    expect(archivedReads()).toBe(2);
+    expect(archivedReads('healthy')).toBe(0);
+    expect(traffic('healthy')[SESSIONS_LIST]).toBeGreaterThan(before[SESSIONS_LIST]);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(2);
+  });
+
+  it('preserves five minutes of foreground backoff and healthy peer reconciliation', async () => {
+    await startArchive();
+    const before = traffic('healthy')[SESSIONS_LIST];
+    await advance(FIVE_MINUTES);
+    expect(archivedReads() - 1).toBe(12);
+    expect(traffic('healthy')[SESSIONS_LIST] - before).toBe(4);
+    expect(archivedReads('healthy')).toBe(0);
+  });
+
+  it('checks native hiding inside the debounce even when the document remains visible', async () => {
+    await startArchive('main');
+    await advance(2_100);
+    expect(document.visibilityState).toBe('visible');
+    act(() => listeners.hidden(true));
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(1);
+    rejections.clear();
+    act(() => listeners.hidden(false));
+    await advance(300);
+    expect(archivedReads()).toBe(2);
+  });
+
+  it('defers an in-flight failure until the document is visible again', async () => {
+    await startArchive('main');
+    holdLists.add('old');
+    await advance(2_300);
+    expect(archivedReads()).toBe(2);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    const show = (state: DocumentVisibilityState) => act(() => {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    try {
+      show('hidden');
+      holdLists.clear();
+      rejectHeldLists('old', 'IPC_ERROR');
+      await advance(FIVE_MINUTES);
+      expect(archivedReads()).toBe(2);
+      expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+      rejections.clear();
+      show('visible');
+      await advance(300);
+      expect(archivedReads()).toBe(3);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it.each(['parked', 'debouncing', 'in-flight'])('discards a %s read when control is disabled', async (phase) => {
+    const { rerender } = await startArchive();
+    if (phase === 'in-flight') {
+      holdLists.add('old');
+      await advance(2_300);
+      expect(archivedReads()).toBe(2);
+    } else if (phase === 'debouncing') {
+      requestArchive();
+      await advance(100);
+    }
+    rerender(false);
+    if (phase === 'parked') await advance(5_000);
+    else expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(true);
+    const before = archivedReads();
+    holdLists.clear();
+    rejections.clear();
+    act(() => listeners.onControlTargetChanged({ deviceId: 'old', enabled: false, disabledControlDeviceIds: ['old'] }));
+    act(() => listeners.onControlTargetChanged({ deviceId: 'old', enabled: true, disabledControlDeviceIds: [] }));
+    await settle();
+    rejectHeldLists('old', 'IPC_ERROR');
+    await settle();
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+    rerender(true);
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(before);
+    expect(connected()).toContain('old');
+    requestArchive();
+    await advance(300);
+    expect(archivedReads()).toBe(before + 1);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+  });
+
+  it('keeps the original deadline through rapid visibility changes and preserves the next delay', async () => {
+    const { rerender } = await startArchive();
+    rerender(false);
+    await advance(1_000);
+    rerender(true);
+    await advance(1_299);
+    expect(archivedReads()).toBe(1);
+    await advance(1);
+    expect(archivedReads()).toBe(2);
+    rerender(false);
+    await advance(5_000);
+    rerender(true);
+    await advance(300);
+    expect(archivedReads()).toBe(3);
+    await advance(8_299);
+    expect(archivedReads()).toBe(3);
+    await advance(1);
+    expect(archivedReads()).toBe(4);
+  });
+
+  it('lets a fresh request take over a parked retry, including a hide during its debounce', async () => {
+    const { rerender } = await startArchive();
+    await advance(2_100);
+    rejections.clear();
+    requestArchive();
+    rerender(false);
+    await advance(300);
+    expect(archivedReads()).toBe(2);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+    rerender(true);
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(2);
+  });
+
+  it('parks short transient attempts without leaving loading set or advancing the backoff', async () => {
+    const { rerender } = await startArchive('sidebar', '[DEVICE_LINK_BUSY]');
+    rerender(false);
+    await advance(1_000);
+    expect(archivedReads()).toBe(1);
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+    rejectWith('old', SESSIONS_LIST, 'IPC_ERROR');
+    rerender(true);
+    await advance(300);
+    expect(archivedReads()).toBe(2);
+    await advance(2_300);
+    expect(archivedReads()).toBe(3);
+  });
+
+  it('keeps a stronger reseed queued behind a pending retry when the window hides', async () => {
+    const { rerender } = await startArchive();
+    holdLists.add('old');
+    await advance(2_300);
+    expect(archivedReads()).toBe(2);
+    act(() => requestRemoteReseed('old', 'archived'));
+    await advance(300);
+    rerender(false);
+    holdLists.clear();
+    rejections.clear();
+    rejectHeldLists('old', 'IPC_ERROR');
+    await settle();
+    expect(archivedReads()).toBe(3);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+  });
+
+  it('does not bypass a policy pause or read in a hidden window on genuine recovery', async () => {
+    const { rerender } = await startArchive('sidebar', ENCRYPTED_ONLY);
+    rejections.clear();
+    rerender(false);
+    await advance(60_000);
+    rerender(true);
+    await advance(60_000);
+    expect(archivedReads()).toBe(1);
+    rerender(false);
+    act(() => listeners.onResponsivenessChanged({ deviceId: 'old', unresponsive: false, recovered: true }));
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(1);
+    rerender(true);
+    await advance(300);
+    expect(archivedReads()).toBe(2);
+  });
+
+  it.each(['owner', 'device', 'link'])('ignores late results across a change of %s', async (scope) => {
+    const { rerender } = await startArchive();
+    holdLists.add('old');
+    await advance(2_300);
+    expect(archivedReads()).toBe(2);
+    rerender(false);
+    holdLists.clear();
+    rejections.clear();
+    act(() => {
+      if (scope === 'owner') setDataOwnerGeneration('next-owner', 2);
+      else if (scope === 'device') {
+        listeners.onPresenceChanged({ ...peers[0], deviceName: 'old', online: false });
+        listeners.onPresenceChanged({ ...peers[0], deviceName: 'old' });
+      } else {
+        listeners.onStatusChanged({ status: 'connecting', directDataDeviceIds: [] });
+        listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] });
+      }
+    });
+    await settle();
+    requestArchive();
+    rejectHeldLists('old', ENCRYPTED_ONLY);
+    await settle();
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(true);
+    await advance(300);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+    rerender(true);
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(3);
+  });
+
+  it('releases the pending retry on unmount', async () => {
+    const { unmount } = await startArchive();
+    await advance(2_100);
+    unmount();
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(1);
+    expect(listeners.hidden).toBeUndefined();
+  });
+
+  it('waits for main window activity after idle', async () => {
+    await startArchive('main');
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(13);
+    await advance(FIVE_MINUTES);
+    expect(archivedReads()).toBe(13);
+    rejections.clear();
+    act(() => { window.dispatchEvent(new Event('pointerdown')); });
+    await advance(300);
+    expect(archivedReads()).toBe(14);
+  });
 });
 
 describe('untrusted transport pauses background session sync', () => {

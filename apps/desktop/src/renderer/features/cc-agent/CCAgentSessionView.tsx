@@ -6536,7 +6536,7 @@ function CCAgentSessionContent({
       && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model
         && (currentRetryRoute.providerId ?? null) === (retained.item.createOpts.providerId ?? null)));
     const mergeCount = mergeableRunLengths.get(message.clientId) ?? 0;
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} viewerAccountId={authUser?.id ?? null} index={visibleIndex} count={visiblePendingQueue.length}
       mergeCount={retained ? 0 : mergeCount} onMerge={all => {
         const ids = visiblePendingQueue.slice(visibleIndex + 1 - (all ? mergeCount : 2), visibleIndex + 1).map(item => item.clientId);
         if (sessionId) void makerChatStore.mergeQueueItems(sessionId, ids)
@@ -6830,6 +6830,7 @@ function CCAgentSessionContent({
       agentKind={session?.agentKind}
       remoteHostId={session?.remoteHostId ?? null}
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
+      viewerAccountId={authUser?.id ?? null}
       catalogDeviceId={controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId}
       errorProviderDirectory={providers}
       sessionSource={session?.source}

@@ -1075,6 +1075,20 @@ describe('local-db:sessions:update handler wiring', () => {
     );
   });
 
+  it.each(['office', 'share:alex'])('keeps the alignment destination on %s in local renderer pushes only', (agentDeviceId) => {
+    const send = vi.fn();
+    h.windows = [{ trusted: true, isDestroyed: vi.fn(() => false), webContents: { send } }];
+    const binding = { selection: { type: 'route', id: 'r-main' }, routeName: 'Work Main', autoSwitch: true };
+    const patch = { modelGroupBinding: { ...binding, alignmentTarget: {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId,
+    } } };
+    broadcastSessionPatched('codex-local', patch);
+    expect(send).toHaveBeenCalledWith('local-db:sessions:patched', { sessionId: 'codex-local', patch });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local', patch: { modelGroupBinding: binding },
+    });
+  });
+
   it('isolates device-link and renderer failures while broadcasting a session patch', () => {
     const failedWindowSend = vi.fn(() => {
       throw new Error('window closed');

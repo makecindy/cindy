@@ -114,12 +114,13 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, onArchiveExistingMember, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
   devicesReady?: boolean;
+  draftMemoryScope?: React.ComponentProps<typeof WorkerTeamView>['draftMemoryScope'];
   directory?: string;
   directoryDeviceId?: string;
   worktreeChecked?: boolean;
@@ -127,6 +128,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
   initiallyEmpty?: boolean;
   initialMembers?: WorkerMemberDraft[];
   existingMembers?: readonly WorkerTeamExistingMember[];
+  onArchiveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onArchiveExistingMember'];
   activeCreationDeviceIds?: ReadonlySet<string | null>;
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
   firstMemberValues?: Partial<WorkerMemberDraft['values']>;
@@ -163,10 +165,12 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
         lead={{ name: 'Lead', computer: leadComputer }}
         draft={draft}
         existingMembers={existingMembers}
+        onArchiveExistingMember={onArchiveExistingMember}
         submitHint={submitHint}
         onDraftChange={setDraft}
         devices={devices}
         devicesReady={devicesReady}
+        draftMemoryScope={draftMemoryScope}
         roles={['developer', 'reviewer']}
         companions={[]}
         limits={limits}
@@ -545,6 +549,150 @@ describe('team planner header and footer', () => {
 });
 
 describe('team planner device layout', () => {
+  it('reserves space for remote computers before enabling the local add button', () => {
+    const remote = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true } as const;
+    const planner = (ready: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      devicesReady={ready} devices={ready ? [remote] : []} />;
+    const view = render(planner(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const local = screen.getByTestId('worker-team-local-device');
+    const grid = local.parentElement!;
+    const add = () => within(local).getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+    expect(grid.getAttribute('aria-busy')).toBe('true');
+    expect(within(grid).getByText('bots.cloud.loadingDevices')).toBeTruthy();
+    expect(grid.parentElement?.hasAttribute('data-local-columns')).toBe(false);
+    expect(add().disabled).toBe(true);
+
+    view.rerender(planner(true));
+    expect(grid.getAttribute('aria-busy')).not.toBe('true');
+    expect(within(grid).queryByText('bots.cloud.loadingDevices')).toBeNull();
+    expect(within(grid).getByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeTruthy();
+    expect(grid.parentElement?.hasAttribute('data-local-columns')).toBe(false);
+    expect(add().disabled).toBe(false);
+  });
+
+  it('keeps the fixed local add action available while checking remote residents', () => {
+    const planner = (devicesReady: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      existingMembers={[{ id: 'member', name: 'Reviewer', executionDeviceId: 'remote' }]} initiallyEmpty devicesReady={devicesReady} />;
+    const view = render(planner(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    expect(screen.queryByText('ccAgent.sidebar.deviceGroup.offline')).toBeNull();
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    fireEvent.click(settings.getByRole('button', { name: 'orca.teamView.addMember' }));
+    expect(screen.getByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
+    view.rerender(planner(true));
+    expect(screen.getByText('ccAgent.sidebar.deviceGroup.offline')).toBeTruthy();
+  });
+
+  it('keeps loaded remote members and their controls during refresh only for the same Lead', () => {
+    setDataOwnerGeneration(ownerId);
+    const owner = getDataOwnerGeneration();
+    const remote = { deviceId: 'remote', name: 'Mini', platform: 'darwin', supported: true, online: true } as const;
+    const onArchiveExistingMember = vi.fn();
+    const initialMembers = [{
+      id: 'draft',
+      values: { ...createWorkerDraft(false), selectedRole: 'developer', executionDeviceId: remote.deviceId },
+    }];
+    const planner = (team: string, ready: boolean, name: string, online = true) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      draftMemoryScope={workerTeamAppendDraftScope(owner, team)} devicesReady={ready} devices={ready ? [{ ...remote, online }] : []}
+      initialMembers={initialMembers} existingMembers={[{ id: 'member', name, executionDeviceId: remote.deviceId }]}
+      onArchiveExistingMember={onArchiveExistingMember} />;
+    const view = render(planner('first', false, 'Reviewer'));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const selectionName = 'orca.createWorker.templates.developer.name';
+    const archiveName = 'orca.rolePill.archiveWorkerAria';
+    expect(dialog.getAllByText('bots.cloud.loadingDevices').length).toBeGreaterThan(0);
+    expect(dialog.queryByText('Reviewer')).toBeNull();
+    expect(dialog.queryByRole('button', { name: selectionName })).toBeNull();
+
+    view.rerender(planner('first', true, 'Reviewer'));
+    const device = within(dialog.getByRole('region', { name: remote.name }));
+    const selectMember = device.getByRole('button', { name: selectionName });
+    const archiveMember = device.getByRole('button', { name: archiveName });
+    const submit = () => dialog.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 1' });
+    expect(selectMember.getAttribute('aria-describedby')).toBeNull();
+    expect(submit().disabled).toBe(false);
+
+    view.rerender(planner('first', false, 'Reviewer'));
+    expect(dialog.queryByText('bots.cloud.loadingDevices')).toBeNull();
+    expect(device.getByText('Reviewer')).toBeTruthy();
+    expect(device.getByRole('button', { name: selectionName })).toBe(selectMember);
+    expect(device.getByRole('button', { name: archiveName })).toBe(archiveMember);
+    expect(selectMember.getAttribute('aria-describedby')).toBeNull();
+    expect(submit().disabled).toBe(true);
+    fireEvent.click(selectMember);
+    expect(selectMember.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(archiveMember);
+    expect(onArchiveExistingMember).toHaveBeenCalledWith('member');
+
+    view.rerender(planner('first', true, 'Reviewer', false));
+    const offlineMember = dialog.getByRole('button', { name: selectionName });
+    expect(offlineMember.getAttribute('aria-describedby')).toBe('draft-error');
+    expect(dialog.getAllByText('orca.teamView.invalidMember').length).toBeGreaterThan(0);
+    expect(submit().disabled).toBe(true);
+
+    view.rerender(planner('second', true, 'Other reviewer'));
+    const nextDeviceCard = dialog.getByRole('region', { name: remote.name });
+    const nextDevice = within(nextDeviceCard);
+    const nextSelect = nextDevice.getByRole('button', { name: selectionName });
+    const nextArchive = nextDevice.getByRole('button', { name: archiveName });
+
+    view.rerender(planner('second', false, 'Other reviewer'));
+    expect(dialog.getByRole('region', { name: remote.name })).toBe(nextDeviceCard);
+    expect(nextDevice.getByText('Other reviewer')).toBeTruthy();
+    expect(nextDevice.getByRole('button', { name: selectionName })).toBe(nextSelect);
+    expect(nextDevice.getByRole('button', { name: archiveName })).toBe(nextArchive);
+
+    view.rerender(planner('third', false, 'Unloaded reviewer'));
+    expect(dialog.getAllByText('bots.cloud.loadingDevices').length).toBeGreaterThan(0);
+    expect(dialog.queryByRole('region', { name: remote.name })).toBeNull();
+    expect(dialog.queryByText('Unloaded reviewer')).toBeNull();
+    expect(dialog.queryByRole('button', { name: archiveName })).toBeNull();
+  });
+
+  it('keeps real warnings and never reuses a valid card for a different draft during refresh', () => {
+    const remote = { deviceId: 'remote', name: 'Mini', platform: 'darwin', supported: true, online: true } as const;
+    const valid = { id: 'dev', values: { ...createWorkerDraft(false), selectedRole: 'developer', executionDeviceId: remote.deviceId } };
+    const invalid = { id: 'qa', values: { ...valid.values, selectedRole: 'tester', model: 'missing' } };
+    const planner = (ready: boolean, developer = valid) => (
+      <Tooltip.Provider>
+        <WorkerTeamView open onClose={vi.fn()} lead={{ name: 'Lead' }}
+          draft={{ members: [developer, invalid], pinnedDevices: [], customRoles: [] }} onDraftChange={vi.fn()}
+          devicesReady={ready} devices={ready ? [remote] : []} roles={['developer', 'tester']} companions={[]}
+          limits={limitsWithRoom} Editor={Editor} restoreMember={() => createWorkerDraft(false)} changeRole={(values) => values}
+          validateMember={values => ready && values.model !== 'missing'} modelLabel={() => 'Model'} onSubmit={vi.fn()} />
+      </Tooltip.Provider>
+    );
+    const view = render(planner(true));
+    expect(document.getElementById('dev-error')).toBeNull();
+    expect(document.getElementById('qa-error')?.textContent).toBe('orca.teamView.invalidMember');
+    view.rerender(planner(false));
+    expect(document.getElementById('dev-error')).toBeNull();
+    expect(document.getElementById('qa-error')?.textContent).toBe('orca.teamView.invalidMember');
+    view.rerender(planner(false, { ...valid, values: { ...valid.values, model: 'missing' } }));
+    expect(document.getElementById('dev-error')?.textContent).toBe('orca.teamView.invalidMember');
+  });
+
+  it('reuses a single-computer layout on remount only for the same team', () => {
+    setDataOwnerGeneration(ownerId);
+    const open = (team: string, ready: boolean) => {
+      const view = render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} devicesReady={ready}
+        draftMemoryScope={workerTeamAppendDraftScope(getDataOwnerGeneration(), team)} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+      return view;
+    };
+    const columns = () => screen.getByRole('region', { name: 'orca.teamView.members' }).getAttribute('data-local-columns');
+    const first = open('first', true);
+    expect(columns()).toBe('1');
+    first.unmount();
+    const reopened = open('first', false);
+    expect(columns()).toBe('1');
+    reopened.unmount();
+    open('second', false);
+    expect(columns()).toBeNull();
+  });
+
   it('labels an unrecognized engine with its full name on the generic icon', () => {
     render(<OrcaTeamEngineMark kind="acp" name="Studio Engine" />);
     const mark = screen.getByRole('img', { name: 'Studio Engine' });
@@ -1033,6 +1181,24 @@ describe('team favorites', () => {
   beforeEach(() => {
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  });
+
+  it('flags a missing favorite computer only after the device list resolves', async () => {
+    setUpFavoriteStorage();
+    await makeFavorite('Remote setup', '/repo', { executionDeviceId: 'remote' });
+    await makeFavorite('Local setup');
+    const planner = (ready: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      favoritesContext={localFavoriteContext} devicesReady={ready} />;
+    const view = render(planner(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const favorite = await within(screen.getByRole('navigation')).findByRole('button', { name: 'Remote setup' });
+    const warning = () => within(favorite).queryByRole('img', { name: 'orca.teamView.favorites.invalid' });
+    expect(warning()).toBeNull();
+    expect(favorite.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Local setup' }).hasAttribute('disabled')).toBe(false);
+    view.rerender(planner(true));
+    expect(favorite.hasAttribute('disabled')).toBe(false);
+    expect(warning()).toBeTruthy();
   });
 
   it('describes a changed favorite as a one-time adjustment when appending members', async () => {

@@ -127,12 +127,12 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   const MAX_PASTED_IMAGE_NAME_CHARS = ${MAX_PASTED_IMAGE_NAME_CHARS};
   const SUPPORTED_PASTED_IMAGE_MIME_TYPES = new Set(${JSON.stringify(SUPPORTED_PASTED_IMAGE_MIME_TYPES)});
 
-  const post = (payload) => {
+  const post = (payload, serialized) => {
     // Native clears its atom selection when accepting a document, even when
     // its text is unchanged (Send snapshots). Allow the next selection through.
     if (payload.type === 'change' || payload.type === 'snapshot' || payload.type === 'hidden-snapshot'
       || payload.type === 'focus' || payload.type === 'blur') lastSelection = null;
-    if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+    if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(serialized || JSON.stringify(payload));
   };
   const isCaretAnchor = (node) =>
     Boolean(node && node.nodeType === Node.TEXT_NODE && String(node.nodeValue || '').startsWith(CARET_ANCHOR));
@@ -196,10 +196,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     while (root.firstChild) root.removeChild(root.firstChild);
     root.appendChild(fragment);
     applying = false;
-    lastSignature = JSON.stringify(readDocument());
-    reportHeight();
-    // A replacement can keep the box size and scrollTop while the text edge changes.
-    reportScrollEdge();
+    lastSignature = JSON.stringify(changeMessage());
+    reportLayout();
     if (focusAfter) placeCaretAtEnd();
   };
   const pushText = (nodes, text, slashCommand) => {
@@ -310,8 +308,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     root.addEventListener(name, () => { reportUserSelection = true; });
   });
   let lastReportedHeight = null;
-  const reportHeight = () => {
-    const height = Math.min(config.maxHeight, Math.max(${COMPOSER_SINGLE_LINE_HEIGHT}, root.scrollHeight));
+  const reportHeight = (scrollHeight) => {
+    const height = Math.min(config.maxHeight, Math.max(${COMPOSER_SINGLE_LINE_HEIGHT}, scrollHeight));
     // Viewport resizing can notify every frame without changing content height.
     if (height === lastReportedHeight) return;
     lastReportedHeight = height;
@@ -319,9 +317,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   };
   // 文字滚到哪一端：原生侧据此决定按在文字上上下拖动是滚动还是调高输入框。
   let lastScrollEdge = '';
-  const reportScrollEdge = () => {
+  const reportScrollEdge = (scrollHeight) => {
     // Sub-line overflow (padding rounding) still reads as fitting text.
-    const range = root.scrollHeight - root.clientHeight;
+    const range = scrollHeight - root.clientHeight;
     const fits = range < ${COMPOSER_TEXT_LINE_HEIGHT} / 2;
     const atTop = fits || root.scrollTop <= 2;
     const atBottom = fits || root.scrollTop >= range - 2;
@@ -330,19 +328,24 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     lastScrollEdge = key;
     post({ type: 'scroll-edge', atTop, atBottom });
   };
-  root.addEventListener('scroll', reportScrollEdge, { passive: true });
+  const reportLayout = () => {
+    const height = root.scrollHeight;
+    reportHeight(height);
+    reportScrollEdge(height);
+  };
+  root.addEventListener('scroll', () => reportScrollEdge(root.scrollHeight), { passive: true });
+  const changeMessage = () => Object.assign({ type: 'change', document: readDocument() }, documentId ? { documentId } : {});
   const notify = () => {
     // Preedit is visible draft content too. Native acknowledges these documents
     // without rendering them back into this DOM, preserving the IME and caret.
     if (applying) return;
-    const value = readDocument();
+    const value = changeMessage();
     const signature = JSON.stringify(value);
     if (signature !== lastSignature) {
       lastSignature = signature;
-      post(Object.assign({ type: 'change', document: value }, documentId ? { documentId } : {}));
+      post(value, signature);
     }
-    reportHeight();
-    reportScrollEdge();
+    reportLayout();
     reportSelection();
   };
   const setCaretAfter = (node, selection) => {
@@ -646,9 +649,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     insertNode(node) { insertAtSelection(node); },
     commitPaste(requestId, nodes) { commitPaste(requestId, nodes); },
     resolveSessionLink(href, label) { resolveSessionLink(href, label); },
-    setConfig(value) { applyConfig(value || {}); reportHeight(); reportScrollEdge(); },
+    setConfig(value) { applyConfig(value || {}); reportLayout(); },
   };
-  new ResizeObserver(() => { reportHeight(); reportScrollEdge(); }).observe(root);
+  new ResizeObserver(() => { reportLayout(); }).observe(root);
   render(config.document, false);
   post({ type: 'ready' });
 })();

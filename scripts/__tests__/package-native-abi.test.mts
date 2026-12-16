@@ -533,18 +533,38 @@ test('ordinary Desktop startup stays on its original path without both packaged 
     'bootstrap-electron', 'bootstrapElectron', 'dispatch',
   ];
   const calls: string[] = [];
+  const gpuExpressions: string[] = [];
   function visit(node: ts.Node) {
+    if (ts.isIfStatement(node) && node.expression.getText(entry) ===
+      'attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)') {
+      assert.ok(ts.isBlock(node.thenStatement) && !node.elseStatement);
+      assert.deepEqual(node.thenStatement.statements.map(statement => statement.getText(entry)), [
+        'earlyGpuPolicy = configureGpu(false, attachedClientData.root);',
+      ]);
+      calls.push('attachedGpu');
+      return;
+    }
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (ts.isIdentifier(callee)) calls.push(callee.text);
       if (ts.isPropertyAccessExpression(callee)) calls.push(callee.name.text);
       if (callee.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteral(node.arguments[0])
         && node.arguments[0].text === './bootstrap-electron.js') calls.push('bootstrap-electron');
+      if (ts.isIdentifier(callee) && callee.text === 'configureGpu') gpuExpressions.push(node.parent.getText(entry));
     }
     ts.forEachChild(node, visit);
   }
   visit(startDesktop.body);
   assert.deepEqual(calls.filter(call => ordinaryStages.includes(call)), ordinaryStages);
+  assert.deepEqual(gpuExpressions, [
+    'earlyGpuPolicy = configureGpu(false, linuxTarget ?? source)',
+    'earlyGpuPolicy ?? configureGpu(true)',
+  ]);
+  const attachedStages = [
+    'initializeInstanceConfig', 'configureGpu', 'attachAdoptedDesktop', 'prepareAttachedClientDataDir',
+    'attachedGpu', 'prepareCindyVersionStartup', 'configureUserDataDir', 'configureGpu',
+  ];
+  assert.deepEqual(calls.filter(call => attachedStages.includes(call)), attachedStages);
 });
 
 test('Desktop ABI runner prints the trace even if the smoke child is killed without output', { skip: process.platform === 'win32' && 'POSIX shell stands in for the packaged app' }, async () => {

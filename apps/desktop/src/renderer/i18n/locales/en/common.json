@@ -2530,6 +2530,22 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "userBubble": {
+        "title": "My message bubble color",
+        "presets": "Color",
+        "default": "Default",
+        "peach": "First Draft",
+        "yellow": "Daybreak",
+        "sage": "Spark",
+        "blue": "Dreamscape",
+        "lavender": "Night Cat",
+        "red": "Red Collar",
+        "custom": "Custom color",
+        "preview": "Message preview",
+        "sampleUser": "Help me organize today’s ideas.",
+        "sampleAssistant": "Sure, let’s work through your ideas together.",
+        "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",
@@ -24498,6 +24514,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
+      "unassignedByLead": "The Lead assigns work to members without initial instructions",
       "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
@@ -24621,15 +24638,18 @@
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
-          "name": "Develop"
+          "name": "Develop",
+          "example": "For example, implement sign-in"
         },
         "reviewer": {
           "name": "Review",
-          "task": "Take a look at the Lead’s work and give some suggestions."
+          "task": "Take a look at the Lead’s work and give some suggestions.",
+          "example": "For example, check for gaps in these changes"
         },
         "tester": {
           "name": "Test",
-          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce.",
+          "example": "For example, add tests for the new feature"
         }
       },
       "removePreset": "Remove {{role}}",
@@ -24693,6 +24713,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",
@@ -24706,6 +24728,7 @@
       "layoutMenuLabel": "Worker list layout",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Drag to reorder. Order is remembered on this computer.",
       "scrollWorkersLeft": "Scroll to earlier workers",
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",
@@ -27708,12 +27731,12 @@
       "entry_other": "Sessions that can move under the new settings: {{count}} · View",
       "title_one": "Adjust sessions to match the new settings ({{count}})",
       "title_other": "Adjust sessions to match the new settings ({{count}})",
-      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions stay put.",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions go last and switch after the current turn. Sessions on disabled sources are included regardless of the selected range.",
       "plannedTarget": "After applying → {{target}}",
       "pendingEntry_one": "{{count}} session waiting to switch · View",
       "pendingEntry_other": "{{count}} sessions waiting to switch · View",
-      "otherComputers_other": "Excludes {{count}} sessions on other computers",
-      "otherComputers_one": "Excludes {{count}} session on another computer",
+      "otherComputers_other": "Excludes {{count}} sessions created on other computers.",
+      "otherComputers_one": "Excludes {{count}} session created on another computer.",
       "pendingTitle": "Pending source changes",
       "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
       "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
@@ -27727,6 +27750,8 @@
       "waiting": "Waiting for the next message",
       "taskCount_one": "{{count}} session",
       "taskCount_other": "{{count}} sessions",
+      "unchangedSources_one": "{{count}} other source unchanged",
+      "unchangedSources_other": "{{count}} other sources unchanged",
       "unchanged": "Keep {{count}} in place ({{reasons}})",
       "older_one": "Older sessions staying in place: {{count}}.",
       "older_other": "Older sessions staying in place: {{count}}.",

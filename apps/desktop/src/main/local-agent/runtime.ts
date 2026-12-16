@@ -386,8 +386,11 @@ export async function openLocalAgentRuntime(
     notifyLoad = trackLoad?.(sessionId, route, next) ?? (() => {});
     next.setInteractionListener(async (request) => {
       if (request.kind === 'permission') {
-        if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
-          projection.failAtEnd(localize('INTERACTION_UNAVAILABLE', '分享供应商的凭据访问需要本人确认，当前应用无法接收。'));
+        if (typeof request.metadata?.hostOwnedConfirmation === 'string') {
+          const message = request.metadata.hostOwnedConfirmation === 'shared_provider_credential'
+            ? '分享供应商的凭据访问需要本人确认，当前应用无法接收。'
+            : '高风险本机操作需要本人确认，当前应用无法接收。';
+          projection.failAtEnd(localize('INTERACTION_UNAVAILABLE', message));
           return { kind: 'permission', behavior: 'deny', reason: 'host_interaction_unavailable' };
         }
         const hostTool = input.tools.some((tool) =>
