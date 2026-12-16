@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import {
   createWindowsShutdownCoordinator,
+  parseWindowsShutdownSignal,
   type WindowsShutdownCommitGuard,
   type WindowsShutdownCoordinator,
   type WindowsShutdownDispatchResult,
@@ -125,20 +126,40 @@ export function createIpcWindowsShutdownSource(
           if (replyId) sendAck(replyId, result);
         }).catch(() => {});
       };
+      const dispatchImmediate = (raw: unknown, replyId?: string) => {
+        if (!accepting) return;
+        let pending: Promise<WindowsShutdownDispatchResult>;
+        try {
+          pending = Promise.resolve(onEvent(raw));
+        } catch {
+          return;
+        }
+        void pending.then(
+          result => {
+            if (replyId) sendAck(replyId, result);
+          },
+          () => {},
+        );
+      };
       const onMessage = (message: unknown) => {
         if (!accepting) return;
         if (message && typeof message === 'object' && !Array.isArray(message)) {
           const rec = message as Record<string, unknown>;
           const replyId = typeof rec.replyId === 'string' && rec.replyId.trim() ? rec.replyId : undefined;
+          const parsed = parseWindowsShutdownSignal(message);
+          if (parsed && (parsed.type === 'source-error' || parsed.type === 'source-closed')) {
+            dispatchImmediate(message, replyId);
+            return;
+          }
           enqueue(message, replyId);
           return;
         }
         enqueue(message);
       };
-      const onDisconnect = () => { if (accepting) void onEvent({ type: 'source-closed' }).catch(() => {}); };
-      const onExit = () => { if (accepting) void onEvent({ type: 'source-closed' }).catch(() => {}); };
+      const onDisconnect = () => { dispatchImmediate({ type: 'source-closed' }); };
+      const onExit = () => { dispatchImmediate({ type: 'source-closed' }); };
       const onError = (error: Error) => {
-        if (accepting) void onEvent({ type: 'source-error', code: 'ipc-error', detail: error.message.slice(0, 256) }).catch(() => {});
+        dispatchImmediate({ type: 'source-error', code: 'ipc-error', detail: error.message.slice(0, 256) });
       };
       channel.on('message', onMessage);
       channel.on('disconnect', onDisconnect);
