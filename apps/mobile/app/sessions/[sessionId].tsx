@@ -10015,7 +10015,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const src = original ?? composerAnnotations.trayImageSourceUri(attachment.id, preview);
       const payload = buildMediaPayload({
         kind: 'image',
-        ...(original || isInlineRewindImage(attachment) ? { mimeType: attachment.mimeType } : {}),
+        mimeType: attachment.mimeType,
         previewable: !original,
         title: attachment.name,
         url: src,

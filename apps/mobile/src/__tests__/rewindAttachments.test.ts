@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
+import * as FileSystem from 'expo-file-system/legacy';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
@@ -500,7 +501,7 @@ describe('reopening a rewound draft', () => {
     expect((await reopenAndResend()).files).toMatchObject([file]);
   });
 
-  async function startReplacement(hidden: number, delay?: 'a' | 'b') {
+  async function startReplacement(hidden: number, delay?: 'a' | 'b' | 'both') {
     const { draft } = await rewindThenUpload();
     await vi.advanceTimersByTimeAsync(500);
     leave();
@@ -531,7 +532,7 @@ describe('reopening a rewound draft', () => {
       }
       if (channel !== 'maker:composer-draft:mutate' || mutation.op !== 'addAttachment') throw new Error('unexpected mutation');
       const { id, name, mimeType, size, ext, category } = mutation.attachment;
-      if (delay === name[0]) await blocked;
+      if (delay === 'both' || delay === name[0]) await blocked;
       if (snapshot.attachments.length >= 20) throw Object.assign(new Error('draft attachment limit reached'), { code: 'INVALID_PARAMS' });
       const attachment = { id, name, mimeType, size, ext, category, addedAt: 3, ...(category === 'image'
         ? { mediaUrl: 'cindy-media://blobs/' + name[0].repeat(64) + '.png' }
@@ -864,6 +865,60 @@ describe('reopening a rewound draft', () => {
     leave();
     const back = await open('host', 's1', true);
     expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual([b.name]);
+  });
+
+  it.each([
+    { kind: 'png', reopen: false, copying: 'a' }, { kind: 'txt', reopen: false, copying: 'b' },
+    { kind: 'txt', reopen: true, copying: 'a' }, { kind: 'png', reopen: true, copying: 'b' },
+  ])('uses confirmed b.$kind once during copy of $copying (reopened=$reopen)', async ({ kind, reopen, copying }) => {
+    const { next, snapshot, old, finish, writes, pick } = await startReplacement(19, 'both');
+    const b = await pick('b.' + kind);
+    const a = await pick('a.png', 0);
+    const local = localDraftAttachment('host', 's1', b.id)!;
+    let files = next.b.attachmentsRef.current;
+    if (reopen) {
+      leave();
+      files = (await open('host', 's1', true)).b.attachmentsRef.current;
+      expect(files[1].path).toBe(local.path);
+    } else {
+      expect(files[1].path).toBe(b.path);
+    }
+    const releaseAt = copying === 'a' ? localDraftAttachment('host', 's1', a.id)!.path : local.path;
+    const copy = FileSystem.copyAsync;
+    const spy = vi.spyOn(FileSystem, 'copyAsync').mockImplementation(async options => {
+      if (options.from === releaseAt) {
+        await act(async () => { finish(); await vi.advanceTimersByTimeAsync(500); });
+      }
+      await copy(options);
+    });
+    try {
+      const record = await prepareDelivery(files);
+      expect(bytes.has(local.path)).toBe(false);
+      expect(record.uploads.map(upload => upload.slot)).toEqual([0]);
+      const accepted: ComposerDraftAttachment = snapshot.attachments[19];
+      expect(record.item.attachmentSlots[1]).toMatchObject({
+        id: b.id, path: accepted.mediaUrl ?? accepted.stagedPath, url: accepted.mediaUrl,
+      });
+      expect(await deliver(record)).toEqual([a.name, b.name]);
+      expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+      expect(writes).toEqual(['addAttachment', 'addAttachment']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps GIFs read-only and PNGs editable after reopening extensionless draft copies', async () => {
+    const { pick } = await startReplacement(20);
+    await pick('a.gif');
+    await pick('b.png');
+    leave();
+    const { b } = await open();
+    const images = gallery(b.attachmentsRef.current);
+    expect(images.map(image => image.url)).toEqual(b.attachmentsRef.current.map(file => file.path));
+    expect(images[0].url).not.toMatch(/\.gif$/i);
+    expect(images.map(image => canAnnotateImageMime(image.payload.media.mimeType))).toEqual([false, true]);
+    expect(images.map(image => image.payload.media.mimeType)).toEqual(['image/gif', 'image/png']);
+    expect(await deliver(await prepareDelivery(b.attachmentsRef.current))).toEqual(['a.gif', 'b.png']);
   });
 
   it.each(['png', 'txt'] as const)('transfers only the retained %s to the durable outbox', async kind => {

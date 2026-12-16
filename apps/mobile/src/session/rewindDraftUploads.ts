@@ -127,7 +127,10 @@ export function draftUploadAttachment(scope: string, upload: DraftUpload): Remot
   }
 }
 
-export function confirmsDraftUpload(upload: DraftUpload, incoming: ComposerDraftAttachment) {
+export function confirmsDraftUpload(
+  upload: Pick<DraftUpload, 'id' | 'name' | 'size' | 'category'>,
+  incoming: ComposerDraftAttachment,
+) {
   return incoming.id === upload.id && incoming.name === upload.name && incoming.size === upload.size &&
     (upload.category === 'image' ? incoming.category === 'image' && !incoming.stagedPath && isValidComposerDraftBlobUrl(incoming.mediaUrl)
       : incoming.category !== 'image' && typeof incoming.stagedPath === 'string' && isRewindFilePath(incoming.stagedPath));
