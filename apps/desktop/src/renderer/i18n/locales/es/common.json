@@ -17918,6 +17918,7 @@
       "label": "Rama",
       "loading": "Cargando ramas…",
       "loadFailed": "No se pudieron cargar las ramas; toca para reintentar",
+      "empty": "No hay ramas disponibles. Haz clic para actualizar",
       "currentTooltip": "Rama actual",
       "sourceTooltip": "Rama de origen del worktree",
       "searchPlaceholder": "Buscar ramas",

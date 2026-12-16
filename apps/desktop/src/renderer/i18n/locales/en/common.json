@@ -17755,6 +17755,7 @@
       "label": "Branch",
       "loading": "Loading branches…",
       "loadFailed": "Failed to load branches — click to retry",
+      "empty": "No branches available. Click to refresh",
       "currentTooltip": "Current branch",
       "sourceTooltip": "Worktree source branch",
       "searchPlaceholder": "Search branches",

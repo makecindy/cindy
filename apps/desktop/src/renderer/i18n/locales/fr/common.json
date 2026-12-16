@@ -17918,6 +17918,7 @@
       "label": "Branche",
       "loading": "Chargement des branches…",
       "loadFailed": "Échec du chargement des branches : cliquez pour réessayer",
+      "empty": "Aucune branche disponible. Cliquez pour actualiser",
       "currentTooltip": "Branche actuelle",
       "sourceTooltip": "Branche source du worktree",
       "searchPlaceholder": "Rechercher des branches",
