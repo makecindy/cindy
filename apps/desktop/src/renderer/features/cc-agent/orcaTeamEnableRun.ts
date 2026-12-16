@@ -63,6 +63,7 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
           pluginModelName: form.agent === 'acp' ? form.model : undefined,
           routeName: worker?.modelGroupRouteName ?? modelLabel,
         }),
+        effort: worker?.effort,
       };
     }),
     existingNames,

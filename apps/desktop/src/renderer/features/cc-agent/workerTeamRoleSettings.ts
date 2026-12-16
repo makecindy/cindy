@@ -4,7 +4,7 @@ import type { WorkerDraftValues } from './workerFormDraft';
 export type TeamRoleEdit = 'model' | 'effort' | 'fast' | 'permission';
 type ModelSettings = Pick<WorkerDraftValues,
   'agent' | 'model' | 'effort' | 'fast' | 'providerSource' | 'agentDeviceId' |
-  'pluginEngine' | 'pluginEngineOrigin' | 'modelGroup' | 'modelGroupOrigin' |
+  'pluginEngine' | 'pluginEngineOrigin' | 'modelGroup' | 'modelGroupOrigin' | 'routeTaskEffort' |
   'modelSelectionChosen' | 'restoredModelSelection' | 'modelSettingsEdited'>;
 
 interface RoleSettings {
@@ -15,11 +15,11 @@ interface RoleSettings {
 export type TeamRoleSettings = ReadonlyMap<string, RoleSettings>;
 
 export function workerModelSnapshot({
-  agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
+  agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin, routeTaskEffort,
   pluginEngine, pluginEngineOrigin, modelSettingsEdited, modelSelectionChosen, restoredModelSelection,
 }: WorkerDraftValues): ModelSettings {
   return {
-    agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
+    agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin, routeTaskEffort,
     pluginEngine, pluginEngineOrigin, modelSettingsEdited, modelSelectionChosen, restoredModelSelection,
   };
 }
@@ -44,7 +44,12 @@ export function rememberTeamRoleEdit(
         modelGroupOrigin: draft.modelGroup ? 'restored' : null,
       });
     } else if (edit !== 'model' && draft.modelSettingsEdited) {
-      models.set(computer, { ...priorModel, [edit]: draft[edit], modelSettingsEdited: true });
+      models.set(computer, {
+        ...(edit === 'effort' && draft.modelGroup
+          ? { ...workerModelSnapshot(draft), modelGroupOrigin: 'restored', restoredModelSelection: true }
+          : { ...priorModel, [edit]: draft[edit] }),
+        modelSettingsEdited: true,
+      });
     } else {
       return settings;
     }
