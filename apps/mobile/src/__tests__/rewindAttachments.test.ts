@@ -12,7 +12,7 @@ import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { mergeMessageEditDraft } from '@/session/messageEdit';
 import {
   hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest, readSyncedComposerDraft, readSyncedComposerDraftSync,
-  localDraftAttachment,
+  hasStashedRewindAttachments, localDraftAttachment,
 } from '@/session/syncedComposerDraftStore';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { DURABLE_OUTBOX_PREFIX, persistDurableUploadResult, type DurableOutboxRecord } from '@/session/durableOutbox';
@@ -446,10 +446,17 @@ describe('reopening a rewound draft', () => {
     const writes: string[] = [];
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation(async (...args: unknown[]) => {
-      const [, channel, params] = args as [string, string, [string | { op: string; attachment: ComposerDraftAttachment }]];
+      const [, channel, params] = args as [string, string, [string | { op: string; attachment: ComposerDraftAttachment; attachmentId: string }]];
       const mutation = params[0];
       if (typeof mutation === 'string') return mutation === 's1' ? { ...snapshot, draft: snapshot } : original();
       writes.push(mutation.op);
+      if (mutation.op === 'removeAttachment') {
+        const id = mutation.attachmentId;
+        if (old.some(file => file.id === id)) throw new Error('unexpected old upload removal');
+        snapshot.attachments = snapshot.attachments.filter(file => file.id !== id);
+        snapshot.revision++;
+        return { applied: true, draft: { ...snapshot, attachments: [...snapshot.attachments] }, revision: snapshot.revision };
+      }
       if (channel !== 'maker:composer-draft:mutate' || mutation.op !== 'addAttachment') throw new Error('unexpected mutation');
       const { id, name, mimeType, size, ext, category } = mutation.attachment;
       if (delay === name[0]) await blocked;
@@ -477,7 +484,7 @@ describe('reopening a rewound draft', () => {
     }
     const a = await pick('a.png');
     const b = await pick('b.' + kind);
-    return { next, a, b, snapshot, writes, finish, old };
+    return { next, a, b, snapshot, writes, finish, old, pick };
   }
 
   it.each([18, 19].flatMap(count => (['png', 'txt'] as const).map(kind => ({ count, kind }))))(
@@ -501,6 +508,40 @@ describe('reopening a rewound draft', () => {
       expect(writes).toEqual(['addAttachment', 'addAttachment']);
     },
   );
+
+  it.each(['local', 'push', 'multiple'] as const)('keeps the remaining selection order after removal (%s)', async mode => {
+    const { next, a, b, old, snapshot, pick } = await fillDraft(19, 'png');
+    const remove = async (id: string) => {
+      next.b.attachmentsRef.current = next.b.attachmentsRef.current.filter(file => file.id !== id);
+      next.b.syncedComposerDraftRef.current!.syncRemovedAttachment(id);
+      await vi.advanceTimersByTimeAsync(500);
+    };
+    const kept = mode === 'multiple' ? await pick('d.txt') : b;
+    const local = localDraftAttachment('host', 's1', kept.id)!;
+    if (mode === 'multiple') await remove(b.id);
+    if (mode === 'push') {
+      snapshot.attachments = snapshot.attachments.filter(file => file.id !== a.id);
+      snapshot.revision++;
+      const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+      act(() => push('host', { sessionKey: 's1', op: 'removeAttachment', revision: snapshot.revision, updatedAt: 3, draft: snapshot }));
+    } else {
+      await remove(a.id);
+    }
+    const c = await pick('c.png');
+    const expected = [kept.name, c.name];
+    expect(next.b.attachmentsRef.current.map(f => f.name)).toEqual(expected);
+    const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+    act(() => push('host', { sessionKey: 's1', op: 'addAttachment', revision: snapshot.revision, updatedAt: 4, draft: snapshot }));
+    expect(next.b.attachmentsRef.current.map(f => f.name)).toEqual(expected);
+    leave();
+    const back = await open();
+    expect(back.b.attachmentsRef.current.map(f => f.name)).toEqual(expected);
+    await back.render({ connected: true });
+    expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual(expected);
+    expect(bytes.get(local.path)).toBe('x-' + kept.name[0]);
+    expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+    expect(snapshot.attachments.at(-1)?.id).toBe(c.id);
+  });
 
   async function prepareDelivery(files: RemoteSerializedAttachment[]) {
     const item = buildOutboxItem({
@@ -835,6 +876,21 @@ describe('reopening a rewound draft', () => {
     expect(sent.text).not.toContain('old draft');
   });
 
+  function submissionPaused(h: Awaited<ReturnType<typeof open>>, editing: { stashedAttachments: RemoteSerializedAttachment[] }) {
+    return page('syncedComposerDraft', {
+      ...h.b, ...rewindSource, hasStashedRewindAttachments, preserveLocalDraftOnRebind: false, auth: {}, invoke, remoteHistoryAvailable: false,
+      queueEditing: null, messageEditing: null, submittingMessageEdit: editing, messageEditSubmitting: true,
+      isCompanionSubpage: false, composerDraftHydrated: true,
+    }).paused;
+  }
+
+  it('leaves draft sync unchanged during an edit with an ordinary upload', async () => {
+    const h = await open('host', 's1', true);
+    await uploadImage(h);
+    expect(h.b.attachmentsRef.current).toHaveLength(1);
+    expect(submissionPaused(h, { stashedAttachments: h.b.attachmentsRef.current })).toBe(false);
+  });
+
   async function resumeOffline(h: Awaited<ReturnType<typeof open>>, mode: 'cancel' | 'failed' | 'sent' | 'queue' | 'saved' = 'cancel') {
     const { b, applyComposerDocument } = h;
     const editing = { stashedDocument: b.composerDocumentRef.current, stashedAttachments: b.attachmentsRef.current };
@@ -846,12 +902,7 @@ describe('reopening a rewound draft', () => {
     await h.render({ connected: false, paused: true });
     const submitting = mode === 'failed' || mode === 'sent';
     if (submitting) {
-      const { paused } = page('syncedComposerDraft', {
-        ...bindings, ...rewindSource, preserveLocalDraftOnRebind: false, auth: {}, invoke, remoteHistoryAvailable: false,
-        queueEditing: null, messageEditing: null, submittingMessageEdit: editing, messageEditSubmitting: true,
-        isCompanionSubpage: false, composerDraftHydrated: true,
-      });
-      await h.render({ connected: false, paused });
+      await h.render({ connected: false, paused: submissionPaused(h, editing) });
       expect((await h.resend()).files).toMatchObject([{ id: picked.id }]);
       if (mode === 'sent') {
         b.sendInFlightRef.current = true;
@@ -884,6 +935,70 @@ describe('reopening a rewound draft', () => {
     const sent = await reopenAndResend();
     expect(sent.text).toBe(text);
     expect(sent.files).toMatchObject([{ url: image.url }, inline, file, { id: attachment.id }]);
+  });
+
+  it.each(['failed', 'sent', 'cancel', 'queue', 'saved'] as const)(
+    'protects a retained upload through edit and reopen (%s)', async mode => {
+      const { a, b } = await fillDraft(19, 'txt');
+      leave();
+      const h = await open();
+      const local = localDraftAttachment('host', 's1', b.id)!;
+      h.applyComposerDocument(textComposerDocument('stashed'));
+      await resumeOffline(h, mode);
+      expect(bytes.get(local.path)).toBe('x-b');
+      leave();
+      const back = await open();
+      const text = mode === 'failed' ? 'resend\n\nstashed' : mode === 'saved' ? 'stashed\n\nresend' : 'stashed';
+      expect(back.b.draftRef.current).toBe(text);
+      expect(back.b.attachmentsRef.current.map(file => file.id)).toEqual([a.id, b.id]);
+      await back.render({ connected: true });
+      expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual([a.name, b.name]);
+    },
+  );
+
+  it.each(['expired', 'accepted'] as const)('reconciles a retained upload %s while editing', async mode => {
+    const { a, b, finish, snapshot } = await fillDraft(19, 'txt', 'b');
+    leave();
+    const h = await open();
+    const { b: state } = h;
+    const editing = { stashedDocument: state.composerDocumentRef.current, stashedAttachments: state.attachmentsRef.current };
+    const uri = editing.stashedAttachments[1].path;
+    state.attachmentsRef.current = [picked];
+    await h.render({ connected: false, paused: true });
+    if (mode === 'expired') await vi.advanceTimersByTimeAsync(86_400_000);
+    snapshot.attachments.shift();
+    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(500); });
+    expect(state.attachmentsRef.current).toEqual([picked]);
+    expect(bytes.has(uri)).toBe(false);
+    page('restoreMessageEditStash', {
+      ...state, applyComposerDocument: h.applyComposerDocument, composerDocumentHasContent, normalizeComposerDocument,
+      composerInputRef: { current: null },
+    })(editing, 'replace');
+    await h.render({ connected: false });
+    expect(state.attachmentsRef.current.map(f => f.id)).toEqual(mode === 'expired' ? [a.id] : [a.id, b.id]);
+    if (mode === 'accepted') expect(state.attachmentsRef.current[1].path).toBe('/host/drafts/b.txt');
+    expect(await deliver(await prepareDelivery(state.attachmentsRef.current))).toEqual(
+      mode === 'expired' ? [a.name] : [a.name, b.name],
+    );
+  });
+
+  it('retains the original upload after a failed edit finishes offscreen', async () => {
+    const { a, b, next } = await fillDraft(19, 'png');
+    const stash = textComposerDocument('stashed');
+    await next.render({ connected: false });
+    next.applyComposerDocument(stash);
+    await next.render({ connected: false, paused: true });
+    unmount();
+    const saved = vi.fn();
+    page('persistMessageEditDraft', {
+      ...next.b, ...syncedDraft, mergeMessageEditDraft, readComposerDocumentDraftSync: () => stash,
+      saveComposerDraft: saved, stashedAttachments: next.b.attachmentsRef.current,
+    })('s1', { stash, replacement: textComposerDocument('resend') });
+    expect(saved).toHaveBeenCalledWith('s1', 'resend\n\nstashed');
+    leave();
+    const back = await open('host', 's1', false, undefined, 'resend\n\nstashed');
+    expect(back.b.attachmentsRef.current.map(f => f.id)).toEqual([a.id, b.id]);
+    expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual([a.name, b.name]);
   });
 
   it.each(['offline', 'online', 'addAttachment', 'setText', 'resumeEdit'] as const)(

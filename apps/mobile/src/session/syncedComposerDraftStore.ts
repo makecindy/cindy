@@ -5,7 +5,7 @@ import type {
   ComposerDraftMutateResult,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
-import { readCachedRewindAttachments } from '@/session/rewindAttachmentSource';
+import { isRewindAttachmentId, readCachedRewindAttachments } from '@/session/rewindAttachmentSource';
 import {
   claimDraftUpload, confirmsDraftUpload, draftUploadAttachment, onDraftUploadExpiry,
   prepareDraftUploads, releaseDraftUpload, type DraftUpload,
@@ -351,6 +351,34 @@ onDraftUploadExpiry(() => {
   }
 });
 
+export function hasStashedRewindAttachments(
+  deviceId: string | null | undefined, sessionKey: string, files: readonly RemoteSerializedAttachment[],
+) {
+  if (files.some(file => isRewindAttachmentId(file.id))) return true;
+  if (!deviceId || !files.length) return false;
+  const cached = memoryCache.get(makeCacheKey(currentAccountKey(), deviceId, sessionKey));
+  const skipped = cached?.skippedHostAttachmentIds;
+  if (!cached || !skipped?.length) return false;
+  return files.some(({ id }) => skipped.includes(id) || cached.localUploads?.some(file => file.id === id)
+    || cached.attachments.some(file => file.id === id));
+}
+
+export function rebaseDraftUploads(
+  previous: SyncedComposerDraftCacheEntry | undefined,
+  attachments: readonly ComposerDraftAttachment[],
+  uploads: DraftUpload[],
+) {
+  if (!previous?.localUploads?.length || !uploads.length) return uploads;
+  const order = previous.attachments.map(file => file.id);
+  for (const file of previous.localUploads) order.splice(file.position, 0, file.id);
+  const visible = new Set([...attachments, ...uploads].map(file => file.id));
+  const remaining = order.filter(id => visible.has(id));
+  return uploads.map(upload => {
+    const position = remaining.indexOf(upload.id);
+    return position < 0 || position === upload.position ? upload : { ...upload, position };
+  });
+}
+
 export function retainDraftUploads(
   deviceId: string, sessionKey: string, current: readonly RemoteSerializedAttachment[],
   take: (id: string, claim: (uri: string) => boolean) => void, pending: Set<string>,
@@ -406,11 +434,12 @@ export function writeSyncedComposerDraft(
   if (!accountKey || !deviceId || !sessionKey) return;
   if (entry) entry = visibleDraftEntry(entry);
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
-  const previous = memoryCache.get(cKey)?.localUploads;
+  const prior = memoryCache.get(cKey);
+  const previous = prior?.localUploads;
   if (entry?.localUploads?.length) {
     const { localUploads, attachments } = entry;
     const uploads = localUploads.filter(upload => !attachments.some(file => confirmsDraftUpload(upload, file)));
-    entry = { ...entry, localUploads: uploads.length ? uploads : undefined,
+    entry = { ...entry, localUploads: uploads.length ? rebaseDraftUploads(prior, attachments, uploads) : undefined,
       attachments: attachments.filter(file => !uploads.some(upload => upload.id === file.id)) };
   }
   const released = previous?.filter(upload => !entry?.localUploads?.some(

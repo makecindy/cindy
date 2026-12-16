@@ -115,7 +115,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads } from '@/session/syncedComposerDraftStore';
+import { hasStashedRewindAttachments, localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -1033,7 +1033,7 @@ import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowse
 import * as Clipboard from 'expo-clipboard';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
-import { isInlineRewindImage, isRewindAttachmentId, rewindImageUrl } from '@/session/rewindAttachmentSource';
+import { isInlineRewindImage, rewindImageUrl } from '@/session/rewindAttachmentSource';
 import {
   buildRewindDraftAttachments,
   buildRewindPreviewState,
@@ -5639,7 +5639,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     paused: Boolean(
       queueEditing ||
         messageEditing ||
-        submittingMessageEdit?.stashedAttachments.some(file => isRewindAttachmentId(file.id)) ||
+        (submittingMessageEdit && hasStashedRewindAttachments(deviceId, sessionId, submittingMessageEdit.stashedAttachments)) ||
         isCompanionSubpage ||
         !sessionId ||
         !deviceId ||
