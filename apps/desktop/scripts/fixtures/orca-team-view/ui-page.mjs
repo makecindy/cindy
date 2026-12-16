@@ -644,6 +644,17 @@ export default {
           return [style.borderRadius, style.borderWidth, style.height, style.width];
         };
         assert.deepEqual(await modelTrigger.evaluate(shape), await permissionTrigger.evaluate(shape));
+        await project.waitFor();
+        const layout = button => {
+          const [mark, label] = button.children;
+          const icon = mark.querySelector('svg') ?? mark;
+          const left = button.getBoundingClientRect().left;
+          return [icon.getBoundingClientRect().left - left, mark.getBoundingClientRect().width,
+            label.getBoundingClientRect().left - left].map(Math.round);
+        };
+        const modelLayout = await modelTrigger.evaluate(layout);
+        assert.deepEqual(await permissionTrigger.evaluate(layout), modelLayout);
+        assert.deepEqual(await project.evaluate(layout), modelLayout);
       }
       await ui.capture('model-field', { locator: settings });
       await modelTrigger.click();

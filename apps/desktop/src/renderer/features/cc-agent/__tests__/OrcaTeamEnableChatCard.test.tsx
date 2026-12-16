@@ -9,7 +9,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
-import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { OrcaTeamEnableChatCard, OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
 import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
@@ -138,6 +138,33 @@ it('updates the same local card in the background and retries only a definite fa
   expect(makerChatStore.getSnapshot(lead).messages).toEqual([localCard]);
   expect(send).not.toHaveBeenCalled();
   expect(persist).not.toHaveBeenCalled();
+});
+
+it('retries a failed member without a team view', async () => {
+  const lead = 'lead-without-team-view';
+  const enableFirst = vi.fn<() => Promise<OrcaMemberCreationResult>>()
+    .mockResolvedValueOnce({
+      status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') },
+    })
+    .mockResolvedValueOnce(created(lead, 1, true));
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, undefined, {})!;
+  await run.queue.start();
+
+  render(<OrcaTeamEnableChatCard sessionId={lead} runId={run.id} />);
+  expect(screen.queryByRole('button', { name: '查看团队' })).toBeNull();
+  const retry = screen.getByRole('button', { name: '重试创建失败的成员' });
+  expect(retry.closest('header')).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(retry);
+    await run.queue.start();
+  });
+  expect(enableFirst).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('已就绪 1 / 1 人')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试创建失败的成员' })).toBeNull();
 });
 
 it('replaces an unresolved route with the actual model after the final member is created', async () => {

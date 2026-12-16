@@ -703,27 +703,37 @@ export default {
     await page.evaluate(() => globalThis.collabStart.releaseTeamFirst());
     const partial = page.getByRole('region', { name: await ui.t('orca.teamChatCard.partial'), exact: true });
     const finished = page.getByRole('region', { name: await ui.t('orca.teamChatCard.finished'), exact: true });
+    const captureNarrowCard = async (card, name) => {
+      for (const width of [360, 480]) {
+        const layout = await card.evaluate((element, width) => {
+          element.style.maxWidth = width + 'px';
+          const header = element.querySelector('header');
+          const [title, count] = header.querySelector('[aria-live]').children;
+          const titleBox = title.getBoundingClientRect();
+          const countBox = count.getBoundingClientRect();
+          const buttons = [...header.querySelectorAll('button')];
+          const group = buttons[0].parentElement.getBoundingClientRect();
+          const headerBox = header.getBoundingClientRect();
+          return {
+            titleAligned: Math.abs(titleBox.y + titleBox.height / 2 - countBox.y - countBox.height / 2) < 1,
+            countVisible: count.scrollWidth <= count.clientWidth && countBox.right <= headerBox.right + 1,
+            groupAligned: Math.abs(group.right - headerBox.right) < 1,
+            buttonsTogether: buttons.every(button => {
+              const box = button.getBoundingClientRect();
+              return Math.abs(box.top - group.top) < 1 && box.right <= group.right + 1
+                && getComputedStyle(button).whiteSpace === 'nowrap';
+            }),
+          };
+        }, width);
+        await ui.capture(name + '-' + width, { locator: card });
+        await card.evaluate(element => element.style.removeProperty('max-width'));
+        assert.deepEqual(layout, { titleAligned: true, countVisible: true, groupAligned: true, buttonsTogether: true });
+      }
+    };
     if (ui.case === 'partial') {
       await partial.waitFor();
       await ui.capture('chat-partial', { locator: partial });
-      if (ui.role !== 'before') {
-        const wrapping = await partial.evaluate((card) => {
-          card.style.maxWidth = '280px';
-          const header = card.querySelector('header');
-          const title = header.querySelector('h3').getBoundingClientRect();
-          const buttons = [...header.querySelectorAll('button')];
-          const container = header.getBoundingClientRect();
-          const metrics = buttons.map(button => {
-            const box = button.getBoundingClientRect();
-            return { rowGap: box.top - title.bottom, overflow: box.right - container.right, textOverflow: button.scrollWidth - button.clientWidth };
-          });
-          return metrics;
-        });
-        await ui.capture('chat-partial-narrow', { locator: partial });
-        await partial.evaluate(card => card.style.removeProperty('max-width'));
-        assert.ok(wrapping.every(({ rowGap, overflow, textOverflow }) => rowGap >= 0 && overflow <= 1 && textOverflow <= 1),
-          JSON.stringify(wrapping));
-      }
+      if (ui.role !== 'before') await captureNarrowCard(partial, 'chat-partial');
       await partial.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       await panel.getByText(await ui.t('orca.teamProgress.status.not-created'), { exact: true }).waitFor();
       await ui.capture('partial-creation');
@@ -733,6 +743,7 @@ export default {
     await finished.waitFor();
     assert.equal(await finished.getByRole('listitem').count(), count);
     await ui.capture('chat-summary', { locator: finished });
+    if (singleMember && ui.role !== 'before') await captureNarrowCard(finished, 'chat-summary');
     await finished.getByRole('button', { name: viewTeamLabel, exact: true }).click();
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).waitFor();
     await canvas.locator('[data-creating="true"]').waitFor({ state: 'detached' });
