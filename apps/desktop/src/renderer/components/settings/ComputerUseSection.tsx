@@ -424,20 +424,15 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
   const { value: backendConfig, setValue: setBackendConfig } = backendRead;
   const browserBackendKind = backendConfig?.active ?? null;
+  const [browserBackendPending, setBrowserBackendPending] = useState(false);
+  const externalBrowserActive = browserBackendKind === 'external' && !browserBackendPending;
   const shouldRefreshAvailabilityOnReturn =
-    browserBackendKind === 'external' &&
+    externalBrowserActive &&
     availability !== null &&
     (!availability.detected || availability.snapPackaged === true);
 
-  const previousBackendKindRef = useRef(browserBackendKind);
-
   useEffect(() => {
-    const previousBackendKind = previousBackendKindRef.current;
-    previousBackendKindRef.current = browserBackendKind;
     if (!shouldRefreshAvailabilityOnReturn) return;
-    if (previousBackendKind !== null && previousBackendKind !== 'external') {
-      refreshAvailability();
-    }
     const handleReturn = () => {
       if (document.visibilityState === 'hidden') return;
       refreshAvailability();
@@ -448,14 +443,14 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       window.removeEventListener('focus', handleReturn);
       document.removeEventListener('visibilitychange', handleReturn);
     };
-  }, [browserBackendKind, refreshAvailability, shouldRefreshAvailabilityOnReturn]);
-  const setBrowserBackendKind = useCallback(
-    (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
-      setBackendConfig((current) => (current && active ? { ...current, active } : current));
+  }, [refreshAvailability, shouldRefreshAvailabilityOnReturn]);
+  const applyBrowserBackendKind = useCallback(
+    (active: 'external' | 'rsb-webview' | 'user-browser') => {
+      if (active === 'external' && browserBackendKind !== 'external') retryAvailability();
+      setBackendConfig((current) => (current ? { ...current, active } : current));
     },
-    [setBackendConfig],
+    [browserBackendKind, retryAvailability, setBackendConfig],
   );
-  const [browserBackendPending, setBrowserBackendPending] = useState(false);
   const [browserBackendRecovering, setBrowserBackendRecovering] = useState(false);
   const [browserBackendHealth, setBrowserBackendHealth] = useState<BrowserBackendHealth | null>(
     null,
@@ -672,22 +667,19 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     async (kind: 'external' | 'rsb-webview' | 'user-browser') => {
       if (browserBackendPending) return;
       if (browserBackendKind === kind) return;
-      const prev = browserBackendKind;
       browserBackendHealthSeqRef.current += 1;
-      setBrowserBackendKind(kind);
       setBrowserBackendPending(true);
       try {
         const res = await window.electronAPI.browserBackend.setKind(kind);
-        setBrowserBackendKind(res.active);
+        applyBrowserBackendKind(res.active);
       } catch (err) {
         log.error('browserBackend.setKind failed', err);
-        setBrowserBackendKind(prev);
         toast.error(t('settings.computerUse.browserBackend.toggleFailed'));
       } finally {
         setBrowserBackendPending(false);
       }
     },
-    [browserBackendKind, browserBackendPending, setBrowserBackendKind, t],
+    [browserBackendKind, browserBackendPending, applyBrowserBackendKind, t],
   );
 
   const handleToggleRealProfile = useCallback(
@@ -747,7 +739,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     try {
       const result = await window.electronAPI.browserBackend.recover();
       browserBackendHealthSeqRef.current += 1;
-      setBrowserBackendKind(result.health.active);
+      applyBrowserBackendKind(result.health.active);
       setBrowserBackendHealth(result.health);
       if (result.ok) {
         toast.success(t('settings.computerUse.browserBackend.health.recovered'));
@@ -762,7 +754,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     } finally {
       setBrowserBackendRecovering(false);
     }
-  }, [browserBackendPending, browserBackendRecovering, setBrowserBackendKind, t]);
+  }, [browserBackendPending, browserBackendRecovering, applyBrowserBackendKind, t]);
 
   useEffect(() => {
     if (!driverUpdatePending) {
@@ -1539,21 +1531,21 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               onSetUpUserBrowser={() => void handleSetUpUserBrowser()}
             />
           ) : null}
-          {browserBackendKind === 'external' ? (
+          {externalBrowserActive ? (
             <BrowserRealProfileSubsection
               enabled={useRealProfile}
               pending={useRealProfilePending}
               onToggle={(next) => void handleToggleRealProfile(next)}
             />
           ) : null}
-          {browserBackendKind === 'external' ? (
+          {externalBrowserActive ? (
             <ConfigurationReadStatus
               label={t('settings.computerUse.configurationRead.browserDetection')}
               status={availabilityRead.status}
               retry={availabilityRead.retry}
             />
           ) : null}
-          {browserBackendKind === 'external' && availability !== null ? (
+          {externalBrowserActive && availability !== null ? (
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
@@ -1621,7 +1613,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
         </SettingsCard>
 
-        {browserBackendKind === 'external' && availability?.detected && !availability.snapPackaged ? (
+        {externalBrowserActive && availability?.detected && !availability.snapPackaged ? (
           <p className={SETTINGS_HINT}>
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>

@@ -843,4 +843,80 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
   });
+
+  it('replaces the unfinished detection from the inactive browser when standalone activation completes', async () => {
+    const inactive = deferred<BrowserAvailability>();
+    api.getBrowserStatus
+      .mockReturnValueOnce(inactive.promise)
+      .mockResolvedValueOnce({ detected: true, browserKind: 'chrome', executablePath: '/test/chrome' });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('external'));
+    await waitFor(() => expect(api.getBrowserStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+
+    await act(async () => {
+      inactive.resolve({ detected: false, browserKind: null, executablePath: null });
+    });
+    expect(screen.getByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.notDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds standalone actions while switching away and restores them if the switch fails', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: true });
+    api.getBrowserStatus.mockResolvedValue({ detected: true, browserKind: 'chrome', executablePath: '/test/chrome' });
+    const change = deferred<void>();
+    api.setBackendKind.mockImplementation(async () => {
+      await change.promise;
+      throw new Error('switch failed');
+    });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.rsbWebview.title' }));
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeNull();
+    await act(async () => { change.resolve(); });
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeTruthy();
+  });
+
+  it('waits for the standalone backend to activate before refreshing browser availability', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'rsb-webview', useRealProfile: false });
+    const activation = deferred<void>();
+    let externalActive = false;
+    api.getBrowserStatus.mockImplementation(async () => ({
+      detected: externalActive,
+      browserKind: externalActive ? 'chrome' : null,
+      executablePath: externalActive ? '/usr/bin/google-chrome' : null,
+    }));
+    api.setBackendKind.mockImplementation(async (kind: 'external' | 'rsb-webview' | 'user-browser') => {
+      if (kind === 'external') {
+        await activation.promise;
+        externalActive = true;
+      }
+      return { active: kind };
+    });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+    await waitFor(() => expect(api.getBrowserStatus).toHaveBeenCalledOnce());
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('external'));
+    expect(api.getBrowserStatus).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeNull();
+    expect(screen.queryByText('settings.computerUse.browser.notDetected')).toBeNull();
+    await act(async () => { activation.resolve(); });
+
+    await waitFor(() => expect(api.getBrowserStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
 });
