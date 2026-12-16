@@ -227,20 +227,24 @@ export function createRemoteMediaDiskCache(
       if (version !== undefined && !validFileVersion(version)) return null;
       if (!await tryInit()) return null;
       const key = cacheKeyOf(sourceUrl);
-      const entry = entries?.get(key);
-      if (!entry) return null;
-      if (version !== undefined && entry.version !== version) {
-        return null;
-      }
-      const exists = await Promise.resolve(io.fileExists(entry.name)).catch(() => false);
-      const sizeMatches = !io.fileSize || await Promise.resolve(io.fileSize(entry.name)).catch(() => -1) === entry.size;
-      if (entries?.get(key) !== entry) return null;
-      if (!exists || !sizeMatches) {
+      let entry = entries?.get(key);
+      if (!entry || (version !== undefined && entry.version !== version)) return null;
+      const { name } = entry;
+      for (;;) {
+        const exists = await Promise.resolve(io.fileExists(name)).catch(() => false);
+        const sizeMatches = !io.fileSize || await Promise.resolve(io.fileSize(name)).catch(() => -1) === entry.size;
+        const current = entries?.get(key);
+        if (current !== entry) {
+          if (!current || current.name !== name || current.version !== entry.version) return null;
+          entry = current;
+          continue;
+        }
+        if (exists && sizeMatches) break;
         entries?.delete(key);
         return null;
       }
-      const uri = io.fileUri(entry.name);
-      retain?.(uri, () => protectEntry(key, entry.name));
+      const uri = io.fileUri(name);
+      retain?.(uri, () => protectEntry(key, name));
       entry.lastUsedAt = now();
       if (options.persistAccess) await persistIndex().catch(() => undefined);
       return { uri, mimeType: entry.mimeType, size: entry.size,

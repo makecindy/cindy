@@ -95,6 +95,69 @@ describe('remoteMediaDiskCache', () => {
     await cache.store(URL_A, 'https://new', 'application/pdf', 1000, 'b'.repeat(64));
     expect(await cache.lookup(URL_A)).toMatchObject({ version: 'b'.repeat(64), size: 1000 });
   });
+  it.each(['download', 'inline'] as const)('rechecks the same revision after a concurrent %s write', async (write) => {
+    const { io, files } = memoryIO();
+    const version = 'a'.repeat(64);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const fileSize = vi.fn(async (name: string) => files.get(name) ?? -1);
+    io.fileSize = fileSize;
+    io.writeFileBase64 = (name, text) => {
+      const size = Buffer.from(text, 'base64').length;
+      files.set(name, size);
+      return size;
+    };
+    const cache = createRemoteMediaDiskCache(io);
+    await cache.store(URL_A, 'file:///first', 'image/png', 1000, version);
+    if (write === 'download') {
+      vi.spyOn(io, 'fileExists').mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        return true;
+      });
+    } else {
+      fileSize.mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        return -1;
+      });
+    }
+    const retain = vi.fn();
+    const pending = cache.lookup(URL_A, version, retain);
+    await started.promise;
+    const stored = write === 'download'
+      ? await cache.store(URL_A, 'file:///second', 'image/png', 1000, version)
+      : await cache.storeBytes(URL_A, Buffer.alloc(1000).toString('base64'), 'image/png', version);
+    finish.resolve();
+    expect(stored).toBe(true);
+    const uri = io.fileUri(`${cacheKeyOf(URL_A)}-${version}.png`);
+    expect(await pending).toEqual({ uri, version, mimeType: 'image/png', size: 1000 });
+    expect(retain).toHaveBeenCalledExactlyOnceWith(uri, expect.any(Function));
+  });
+
+  it.each(['replace', 'remove'] as const)('never retains an obsolete file after a concurrent %s', async (action) => {
+    const { io } = memoryIO();
+    const version = 'a'.repeat(64);
+    const next = 'b'.repeat(64);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<number>();
+    io.fileSize = vi.fn(async () => 1000).mockImplementationOnce(() => {
+      started.resolve();
+      return finish.promise;
+    });
+    const cache = createRemoteMediaDiskCache(io);
+    await cache.store(URL_A, 'file:///first', 'image/png', 1000, version);
+    const retain = vi.fn();
+    const pending = cache.lookup(URL_A, version, retain);
+    await started.promise;
+    if (action === 'remove') await cache.remove(URL_A);
+    else await cache.store(URL_A, 'file:///second', 'image/png', 1000, next);
+    finish.resolve(1000);
+    expect(await pending).toBeNull();
+    expect(retain).not.toHaveBeenCalled();
+    if (action === 'replace') expect(await cache.lookup(URL_A, next)).toMatchObject({ version: next });
+  });
+
   it('leaves a replaced revision readable for a file action after the chat lease ends', async () => {
     const { io, files } = memoryIO();
     const cache = createRemoteMediaDiskCache(io);
