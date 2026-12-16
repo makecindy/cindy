@@ -24,7 +24,7 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-17
+verified: 2026-12-16
 verifiedRevision: 65094d039bc13cf6e9b7e330fd134c603e31e101
 ---
 
