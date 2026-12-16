@@ -20,7 +20,7 @@ import { workerTeamAppendDraftScope } from '../workerTeamDraftMemory';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
 import { createWorkerDraft, type WorkerMemberDraft } from '../workerFormDraft';
 import type { WorkerTeamDevice, WorkerTeamDraft, WorkerTeamExistingMember, WorkerTeamLimits } from '../workerTeamDraft';
-import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const refiningAfterStop = vi.hoisted(() => new Set<string>());
@@ -403,6 +403,36 @@ it('shows permission icons only on existing members with a known effective mode'
   expect(card('Automatic').getByRole('img', { name: 'orca.teamView.memberPermissionLabel' }).classList.contains('lucide-sparkles')).toBe(true);
   expect(card('Full access').getByRole('img', { name: 'orca.teamView.memberPermissionLabel' }).classList.contains('lucide-lock-open')).toBe(true);
   expect(card('Unknown').queryByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeNull();
+});
+
+it.each([
+  { projectLabel: 'Release workspace', hasModel: true },
+  { projectLabel: undefined, hasModel: true },
+  { projectLabel: undefined, hasModel: false },
+])('places the team membership indicator on the final row ($projectLabel, model: $hasModel)', ({ projectLabel, hasModel }) => {
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[{
+    id: 'existing', name: 'Existing member', executionDeviceId: null,
+    modelGroupRouteName: hasModel ? 'Demo route' : undefined, projectLabel,
+  }]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+
+  const member = within(screen.getByRole('group', { name: 'Existing member' }));
+  const indicator = member.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' });
+  expect(indicator.hasAttribute('title')).toBe(false);
+  expect(indicator.tabIndex).toBe(-1);
+  expect(member.queryByText('orca.teamView.alreadyOnTeam')).toBeNull();
+  expect(indicator.parentElement?.textContent).toBe(projectLabel ?? (hasModel ? 'Demo route' : ''));
+  if (hasModel) expect(member.getByText('Demo route')).toBeTruthy();
+});
+
+it('shows the team membership tooltip on hover', async () => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[{
+    id: 'existing', name: 'Existing member', executionDeviceId: null,
+  }]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  await user.hover(screen.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' }));
+  expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamView.alreadyOnTeam');
 });
 
 function recordForFirstMember() {
@@ -1014,7 +1044,7 @@ describe('team planner device layout', () => {
     if (remoteDraft || remoteExisting) expect(devices.lastElementChild).toBe(screen.getByRole('region', { name: 'Mini' }));
     const existingDevice = remoteExisting ? screen.getByRole('region', { name: 'Mini' }) : local;
     expect(existingDevice.querySelector('.worker-team-device-members')?.firstElementChild?.textContent).toContain('Existing member');
-    expect(within(existingDevice).getByText('orca.teamView.alreadyOnTeam')).toBeTruthy();
+    expect(within(existingDevice).getByRole('img', { name: 'orca.teamView.alreadyOnTeam' })).toBeTruthy();
     expect(local.lastElementChild?.contains(within(local).getByRole('button', { name: 'orca.teamView.addMember' }))).toBe(true);
   });
 
@@ -1299,12 +1329,9 @@ describe('team favorites', () => {
     expect(canvas.getByText('Existing worker')).toBeTruthy();
   });
 
-  it.each([
-    { dev: false, flag: '1' },
-    { dev: true, flag: undefined },
-  ])('hides favorites in dev=$dev with flag=$flag even when the host supports them', async ({ dev, flag }) => {
-    vi.stubEnv('DEV', dev);
-    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+  it('hides favorites in a production build with team mode disabled even when the host supports them', async () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
     setUpFavoriteStorage();
     await makeFavorite('Existing favorite');
     openFavorites();
@@ -1561,6 +1588,50 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('distinguishes a missing companion during refresh from a confirmed mismatch or a replaced draft', () => {
+    setUpFavoriteStorage();
+    const device = { deviceId: 'remote', name: 'Mini', platform: null, supported: true, online: true, supportsCompanionWorker: true };
+    const bot = {
+      deviceId: device.deviceId, deviceName: device.name, id: 'reviewer', name: 'Tutor', online: true,
+      avatar: '', avatarColor: '', description: '', preview: '', activityAt: 1, sessionId: null,
+    };
+    const companion = { ...bot, bot, key: 'remote:reviewer', kind: 'remote' as const, supported: true };
+    const values = {
+      ...createWorkerDraft(false), executionDeviceId: device.deviceId, selectedBotKey: companion.key,
+      remoteDirMode: 'path' as const, remoteDir: '/repo',
+    };
+    const draft = (field: 'directoryUnchecked' | 'project'): WorkerMemberDraft => ({
+      id: 'tutor', values, favoriteProjectIssues: [{ field, value: favoriteFieldValue(values, field) }],
+    });
+    const member = draft('directoryUnchecked');
+    const submit = vi.fn();
+    const planner = (ready: boolean, companions: (typeof companion)[], current = member, lead = 'Lead') => (
+      <Tooltip.Provider>
+        <WorkerTeamView open onClose={vi.fn()} lead={{ name: lead }} favoritesContext={localFavoriteContext}
+          draft={{ members: [current], pinnedDevices: [], customRoles: [] }} onDraftChange={vi.fn()}
+          devicesReady={ready} devices={ready ? [device] : []} roles={[]} companions={companions}
+          limits={limitsWithRoom} Editor={Editor} restoreMember={() => createWorkerDraft(false)} changeRole={(v) => v}
+          validateMember={() => true} modelLabel={() => 'Model'} onSubmit={submit} />
+      </Tooltip.Provider>
+    );
+    const warning = () => document.getElementById('tutor-error')?.textContent;
+    const directory = 'orca.teamView.favorites.fix.directoryUnchecked';
+    const view = render(planner(false, []));
+    expect(document.getElementById('tutor-error')).toBeNull();
+    view.rerender(planner(true, [companion]));
+    expect(warning()).toBe(directory);
+    view.rerender(planner(false, []));
+    expect(screen.getByRole('button', { name: 'Tutor' }).getAttribute('aria-describedby')).toBe('tutor-error');
+    expect(warning()).toBe(directory);
+    view.rerender(planner(false, [{ ...companion, supported: false }]));
+    expect(warning()).toBe(`${directory} orca.teamView.favorites.fix.companion`);
+    view.rerender(planner(false, [], draft('project')));
+    expect(warning()).toBe('orca.teamView.favorites.fix.project orca.teamView.favorites.fix.executionDevice orca.teamView.favorites.fix.companion');
+    view.rerender(planner(false, [], member, 'Other Lead'));
+    expect(document.getElementById('tutor-error')).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('keeps the restored remote directory blocked after reconnecting until it is checked successfully', async () => {
     setUpFavoriteStorage();
     const invoke = vi.fn().mockResolvedValueOnce({ kind: 'missing' }).mockResolvedValueOnce({ kind: 'dir' });
@@ -1579,10 +1650,23 @@ describe('team favorites', () => {
     expect(error()).toContain('orca.teamView.favorites.fix.directoryUnchecked');
     expect(invoke).not.toHaveBeenCalled();
 
-    result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
-      devices={[{ ...device, online: true }]} />);
-    expect(start().disabled).toBe(true);
-    expect(error()).toBe('orca.teamView.favorites.fix.directoryUnchecked');
+    const online = { ...device, online: true };
+    const show = (current: WorkerTeamDevice | null, warning: string) => {
+      result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
+        devicesReady={current !== null} devices={current ? [current] : []} />);
+      expect(error()).toBe(warning);
+      expect(start().disabled).toBe(true);
+      fireEvent.click(start());
+      expect(submit).not.toHaveBeenCalled();
+    };
+    const unchecked = 'orca.teamView.favorites.fix.directoryUnchecked';
+    const unavailable = `${unchecked} orca.teamView.favorites.fix.executionDevice`;
+    show(online, unchecked);
+    show(null, unchecked);
+    show(device, unavailable);
+    show(null, unavailable);
+    show({ ...online, supported: false }, unavailable);
+    show(online, unchecked);
     expect(invoke).not.toHaveBeenCalled();
 
     await act(async () => apply());

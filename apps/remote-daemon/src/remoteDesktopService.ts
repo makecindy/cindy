@@ -56,11 +56,17 @@ export interface ExternalVideoSink {
 
 export interface PlatformDesktopAdapter {
   canCapture?: () => Promise<boolean>;
+  hostMute?: {
+    available(): Promise<boolean>;
+    set(enabled: boolean): Promise<void>;
+  };
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
   readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
+  editableAvailable?(): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -179,6 +185,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
@@ -200,6 +207,12 @@ export class RemoteDesktopService {
         if (!this.adapter.readFrame) return null;
         return this.adapter.readFrame(displayId, cursorOverlay);
       },
+      ...(this.adapter.hostMute ? {
+        hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
+        stopHostMute: () => this.adapter.hostMute!.set(false),
+      } : {}),
+      editableAvailable: this.adapter.editableAvailable,
+      editableAt: this.adapter.editableAt,
       startInput: async (displayId) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {

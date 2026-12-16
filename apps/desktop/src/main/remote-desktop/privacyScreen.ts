@@ -26,7 +26,10 @@ const log = createLogger('remote-desktop:privacy');
 
 const pageUrl = (html: string) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 
-const windowsTaskbarWorkaround = () => process.platform === 'win32' && release() === '10.0.26300';
+const WINDOWS_11_FIRST_BUILD = 22_000;
+
+const windowsTaskbarWorkaround = () =>
+  process.platform === 'win32' && Number(release().split('.')[2]) >= WINDOWS_11_FIRST_BUILD;
 
 type WindowsShell = Awaited<ReturnType<typeof loadWindowsTaskbarNative>>;
 

@@ -4126,3 +4126,128 @@ it.each([
     expect(model?.compat).toMatchObject({ supportsMidConvoEffort: true });
   } else expect(model?.compat).not.toHaveProperty('supportsMidConvoEffort');
 });
+
+describe('discovered Seedance video model maxTokens fallback', () => {
+  it('sets maxTokens to 12288 for discovered Volcengine Seedance models without explicit metadata and leaves non-Seedance models unchanged', () => {
+    const discovered = parseModelsListResponse({
+      data: [
+        { id: 'doubao-seedance-2-5-flash-261115' },
+        { id: 'doubao-seedance-2-5-260628' },
+        { id: 'doubao-1-5-pro-32k' },
+      ],
+    })!;
+    const config = {
+      id: 'volcengine-ark-byok',
+      name: 'Volcengine Ark',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: mergeDiscoveredRuntimeModels([], discovered),
+        },
+      },
+    };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] },
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-260628')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-1-5-pro-32k')?.maxTokens).toBeUndefined();
+  });
+
+  it('prefers explicit catalog or bundled maxTokens over the Seedance fallback and matches wireModelId aliases', () => {
+    const config = {
+      id: 'volcengine-ark-explicit',
+      name: 'Volcengine Ark Explicit',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: [
+            { id: 'doubao-seedance-2-5-flash-261115' },
+            { id: 'doubao-seedance-2-5-bundled' },
+            {
+              id: 'custom-ark-endpoint',
+              selectedInterface: {
+                profileId: 'volcengine-ark',
+                providerId: 'volcengine-ark-explicit',
+                revision: '1',
+                api: 'openai-completions' as const,
+                wireModelId: 'doubao-seedance-2-5-flash-261115',
+                route: {
+                  wireProtocol: 'openai-chat' as const,
+                  baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+                },
+                defaults: {},
+                compatibility: [],
+                preferred: true,
+              },
+            },
+          ],
+        },
+      },
+    };
+    const explicitCatalog: Catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [
+        {
+          id: 'volcengine-ark-explicit',
+          name: 'Volcengine Ark Explicit',
+          source: 'user',
+          agents: ['pi'],
+          auth: { method: 'apiKey' },
+          routing: {},
+          models: {
+            pi: [
+              {
+                id: 'doubao-seedance-2-5-flash-261115',
+                name: 'Seedance Explicit',
+                contextWindow: 32_768,
+                maxOutput: 8_192,
+                efforts: [],
+                defaultEffort: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const bundledMap = new Map<string, Map<string, PiBundledModelInfo>>([
+      [
+        'volcengine-ark-explicit',
+        new Map<string, PiBundledModelInfo>([
+          [
+            'doubao-seedance-2-5-bundled',
+            {
+              id: 'doubao-seedance-2-5-bundled',
+              api: 'openai-completions',
+              baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+              name: 'Seedance Bundled',
+              reasoning: false,
+              input: ['text', 'image'],
+              contextWindow: 32_768,
+              maxTokens: 16_384,
+            },
+          ],
+        ]),
+      ],
+    ]);
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      bundledMap,
+      explicitCatalog,
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(8_192);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-bundled')?.maxTokens).toBe(16_384);
+    expect(models.find((m) => m.id === 'custom-ark-endpoint')?.maxTokens).toBe(12_288);
+  });
+});

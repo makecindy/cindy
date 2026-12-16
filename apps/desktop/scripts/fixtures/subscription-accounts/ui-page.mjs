@@ -13,6 +13,8 @@ export default {
   notCovered:
     'Real browser sign-in, credentials, native CLI processes or transport; fixture supplies account metadata only',
   cases: {
+    'plugin-engine-capacity': { about: 'A weekly quota with separate remaining and total estimates', viewport: { width: 680, height: 320 } },
+    'plugin-engine-capacity-narrow': { about: 'Weekly estimates at 320-pixel content width', viewport: { width: 320, height: 350 } },
     'plugin-engine-quota-timeout': { about: 'Cached quota, an inline timeout and a pending retry on the affected account' },
     'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
     'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
@@ -31,6 +33,7 @@ export default {
     narrow: { about: '320-pixel content width without clipped account controls' },
     'narrow-weight': { about: '320-pixel content width with task limit, weight, assignment and account menu controls' },
     codex: { about: 'Codex accounts and weight strategy' },
+    'codex-login-unconfirmed': { about: 'Codex could not confirm the ChatGPT account after signing in' },
     'codex-no-usage': { about: 'A signed-in second Codex account retains reset controls without usage data' },
     'codex-no-usage-narrow': { about: 'Second-account reset controls without usage data at 320-pixel content width' },
     error: { about: 'Unavailable status read and inline retry on focus' },
@@ -117,6 +120,14 @@ export default {
     }
     if (ui.case !== 'loading') await expandAccounts(page);
     assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+    if (ui.case.startsWith('plugin-engine-capacity')) {
+      const strip = page.getByTestId('subscription-account-capacity');
+      await strip.getByText(await ui.t('subscriptionAccounts.capacity.remainingAmount', { remaining: '~$41' }), { exact: true }).waitFor();
+      await strip.getByText(await ui.t('subscriptionAccounts.capacity.totalWithTokens', { full: '~$53', tokens: '142M' }), { exact: true }).waitFor();
+      assert.equal(await strip.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+      await ui.capture('weekly-capacity');
+      return;
+    }
     if (ui.case.startsWith('plugin-engine')) {
       const rows = page.getByTestId('subscription-account');
       await rows.nth(0).getByText('me@z.ai', { exact: true }).waitFor();
@@ -158,6 +169,14 @@ export default {
       await page.getByRole('button', { name: await ui.t('subscriptionAccounts.add'), exact: true }).click();
       await page.getByText(await ui.t('subscriptionAccounts.providerManagedAuth'), { exact: true }).waitFor();
       await ui.capture('provider-auth');
+      return;
+    }
+    if (ui.case === 'codex-login-unconfirmed') {
+      await page.getByRole('button', {
+        name: await ui.t('subscriptionAccounts.loginAccountAria', { name: 'long.work.account@research.example.com' }), exact: true,
+      }).click();
+      await page.getByText(await ui.t('subscriptionAccounts.codexLoginUnconfirmed'), { exact: true }).waitFor();
+      await ui.capture('codex-login-unconfirmed');
       return;
     }
     if (ui.case === 'error') {

@@ -1,4 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import {
   isSessionRightStatusWaitingOrError,
   type SessionRightStatus,
@@ -58,6 +59,7 @@ export interface SidebarDisplayFilterRules {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
+  pluginSources?: PluginSessionFilter;
 }
 
 export type SidebarTaskLiveActivity = Omit<NonNullable<SidebarRightStatusInput['liveActivity']>, 'phase'> & {
@@ -266,6 +268,13 @@ function isSessionHiddenWithPrepared(
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
   if (vendorPredicate && !vendorPredicate(normalized)) return true;
+  if (
+    rules.pluginSources !== undefined
+    && rules.pluginSources !== 'all'
+    && !matchesPluginSessionSource(normalized, rules.pluginSources)
+  ) {
+    return true;
+  }
 
   if (projectsSet !== null) {
     if (isDialogue) {
