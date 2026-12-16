@@ -776,6 +776,7 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
             emit({
               v: 1,
               kind: 'link-accept',
+              id: env.id,
               src: env.dst,
               payload: { appVersion: '1.0.0', allowlistHash: 'h' },
             });
@@ -792,6 +793,11 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
                   result: [{ id: 'sess-standalone-1', title: 'CI Fix', preview: 'Running tests', status: 'active' }],
                 },
               });
+            } else if (env.payload.channel === 'maker:list-active') {
+              emit({
+                v: 1, kind: 'invoke-result', id: env.id, src: env.dst,
+                payload: { ok: true, result: { format: 'active-sessions-v2', sessions: [] } },
+              });
             } else if (env.payload.channel === 'maker:get-pending-interactions') {
               emit({
                 v: 1,
@@ -805,7 +811,8 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
                       request: {
                         kind: 'permission',
                         requestId: 'req-standalone-1',
-                        suggestions: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
+                        toolName: 'Read',
+                        input: { file_path: '/work/report.md' },
                       },
                     },
                   ],
@@ -854,13 +861,17 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     expect(sessions).toHaveLength(1);
     expect(sessions[0]?.id).toBe('sess-standalone-1');
 
-    const outcome = await client.resolveApproval('mac-1', 'sess-standalone-1', 'req-standalone-1', 'always_allow');
+    expect(await client.resolveApproval('mac-1', 'sess-standalone-1', 'req-standalone-1', 'always_allow')).toBe('failed');
+    const { projectWatchApprovalItem } = await import('@/watch-voice/projections');
+    const item = projectWatchApprovalItem({
+      request: { kind: 'permission', requestId: 'req-standalone-1', toolName: 'Read', input: { file_path: '/work/report.md' } },
+    }, { deviceId: 'mac-1', sessionId: 'sess-standalone-1', sessionTitle: 'CI Fix' })!;
+    const outcome = await client.resolveApproval('mac-1', 'sess-standalone-1', 'req-standalone-1', 'allow_once', item);
     expect(outcome).toBe('resolved');
     const resolveCall = receivedInvokes.find((c) => c.channel === 'maker:resolve-interaction');
-    expect(resolveCall?.args[1]).toMatchObject({
+    expect(resolveCall?.args[1]).toEqual({
       kind: 'permission',
       behavior: 'allow',
-      permissionUpdates: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
     });
 
     const settings = await client.getVoiceSettings('mac-1', 'cindy', 'cindy-default');
