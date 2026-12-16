@@ -35149,6 +35149,49 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  it.each(['upload', 'compaction'] as const)('holds a deferred %s timeout until awake and accepts recovery while held', async phase => {
+    vi.useFakeTimers();
+    let held = false;
+    let onAwake: (() => void) | undefined;
+    const agent = new CodexAgent(createDeps({}, {
+      codexReconnectSleepGate: () => ({
+        now: () => Date.now(),
+        hold: () => held,
+        subscribeAwake: listener => { onAwake = listener; return () => { onAwake = undefined; }; },
+      }),
+    }));
+    const { host, handle, handlers, seen } = await startReconnectTurn(agent, 'deferred-sleep');
+    try {
+      const compact = { threadId: 'start-thread-id', turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } } as const;
+      if (phase === 'compaction') handlers.itemStarted?.(compact);
+      emitReconnect(handlers, 1);
+      if (phase === 'upload') {
+        handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      } else {
+        emitReconnect(handlers, 2);
+      }
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      held = true;
+      emitReconnect(handlers, 3);
+      emitReconnect(handlers, 4);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.request.mock.calls.map(([method]) => method)).not.toContain(Method.TurnInterrupt);
+      expect(onAwake).toBeDefined();
+      if (phase === 'compaction') handlers.itemCompleted?.(compact);
+      held = false;
+      onAwake?.();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onAwake).toBeUndefined();
+      const expected = phase === 'upload' ? 1 : 0;
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(expected);
+      expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(expected);
+      expect(handle.isTurnRunning?.()).toBe(phase === 'compaction');
+    } finally {
+      await handle.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['enforce', 'shadow'] as const)('accounts for sleep in the reconnect watchdog only in %s', async mode => {
     vi.useFakeTimers();
     const enforcing = mode === 'enforce';
