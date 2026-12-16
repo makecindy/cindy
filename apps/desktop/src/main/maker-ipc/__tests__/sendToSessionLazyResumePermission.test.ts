@@ -15,7 +15,7 @@ import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandof
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
-import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
+import { assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
 import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
 import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
@@ -272,7 +272,7 @@ function botTaskDispatchHarness(
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
     isProviderShareAgentDeviceId,
-    assertTaskActionCurrent, hasTaskActionAuthorization, captureTaskActionDeliveryGuard: () => undefined,
+    assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt, captureTaskActionDeliveryGuard: () => undefined,
     TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
