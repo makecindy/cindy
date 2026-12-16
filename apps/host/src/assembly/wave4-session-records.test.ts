@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { recordProjectRoot } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { removeRecentWorkdir, upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { readAtResourceRootGrants, recordProjectRoot, setProjectDirectories } from '../../../desktop/src/main/projectDirectoryStore.js';
 import { deepseekAdapter } from '../../../desktop/src/main/session-import/sources/deepseek.js';
 import { geminiAdapter } from '../../../desktop/src/main/session-import/sources/gemini.js';
 import type { SourceAdapter } from '../../../desktop/src/main/session-import/types.js';
@@ -295,7 +296,7 @@ async function relocation(context: TestContext) {
   f.raw.prepare(`INSERT INTO session_imports (session_id,source,source_session_id,mode,status,imported_at,updated_at)
     VALUES (?, 'gemini', 'first', 'handoff', 'action',1,1)`).run(sessionId);
   const read = () => f.raw.prepare('SELECT working_dir FROM sessions WHERE id=?').pluck().get(sessionId);
-  const move = (signal?: AbortSignal) => a.call(prefix + 'relocate', [{ sessionId, workingDir }], signal);
+  const move = (target = workingDir, signal?: AbortSignal) => a.call(prefix + 'relocate', [{ sessionId, workingDir: target }], signal);
   const hooks = { before: undefined as undefined | (() => Promise<void> | void), after: undefined as undefined | (() => void), writes: 0 };
   const tx = f.client.tx.bind(f.client);
   f.client.tx = (async (name: string, args: unknown, transfers?: unknown[], check?: () => void) => {
@@ -304,8 +305,32 @@ async function relocation(context: TestContext) {
     if (name === 'sessionImport.execute') { hooks.writes++; hooks.after?.(); }
     return receipt;
   }) as typeof f.client.tx;
-  return { ...f, a, workingDir, read, move, hooks };
+  return { ...f, a, sessionId, workingDir, read, move, hooks };
 }
+
+test('relocate accepts a native picker path for a stored recent project root only', { timeout }, async t => {
+  const f = await relocation(t);
+  const stored = normalizeWorkingDirForStorage(f.workingDir);
+  assert.ok(stored);
+  await setProjectDirectories('local:' + stored, [{ path: stored, access: 'write' }], () => {});
+  const [attachment] = readAtResourceRootGrants([f.workingDir]);
+  assert.ok(attachment.attachmentScope);
+  assert.notEqual((await f.move()).status, 200);
+  assert.equal(await upsertRecentWorkdir(f.workingDir), true);
+  assert.equal(readAtResourceRootGrants([f.workingDir])[0].root.path, stored);
+  const traversal = [f.workingDir, '..', path.basename(f.workingDir)].join(path.sep);
+  assert.notEqual((await f.move(traversal)).status, 200);
+  if (process.platform === 'win32') {
+    assert.notEqual((await f.move(stored)).status, 200);
+    assert.notEqual((await f.move(f.workingDir.toUpperCase())).status, 200);
+  }
+  assert.equal(f.read(), 'old');
+  assert.equal(f.hooks.writes, 0);
+  assert.deepEqual(await result(f.move()), { ok: true });
+  assert.equal(f.hooks.writes, 1);
+  assert.equal(f.read(), stored);
+  assert.equal(f.raw.prepare('SELECT status FROM session_imports WHERE session_id=?').pluck().get(f.sessionId), 'ready');
+});
 
 test('relocate requires an approved directory and delivers the committed change across hold', { timeout }, async t => {
   const f = await relocation(t);
@@ -319,13 +344,14 @@ test('relocate requires an approved directory and delivers the committed change 
   assert.equal(f.hooks.writes, 1);
 });
 
-for (const reason of ['hold', 'replacement', 'symlink', 'navigation'] as const) {
+for (const reason of ['hold', 'replacement', 'symlink', 'navigation', 'revocation'] as const) {
   test('relocate writes nothing when the last SQLite check observes ' + reason, { timeout }, async t => {
     const f = await relocation(t);
-    await f.grant(f.workingDir);
+    assert.equal(await upsertRecentWorkdir(f.workingDir), true);
     let checked = false;
     f.hooks.before = async () => {
       if (reason === 'hold') f.hold();
+      else if (reason === 'revocation') assert.equal((await removeRecentWorkdir(f.workingDir)).deleted, true);
       else if (reason === 'navigation') assert.equal((await f.a.retire()).status, 200);
       else {
         const old = f.workingDir + '-old';
@@ -353,7 +379,7 @@ for (const reason of ['release', 'account', 'generation', 'abort'] as const) {
       if (reason === 'generation') commitVolatileAppSession('cloud', 'fixture', true);
       if (reason === 'abort') ctrl.abort();
     };
-    if (reason === 'abort') await assert.rejects(f.move(ctrl.signal), { name: 'AbortError' });
+    if (reason === 'abort') await assert.rejects(f.move(f.workingDir, ctrl.signal), { name: 'AbortError' });
     else assert.notEqual((await f.move()).status, 200);
     assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
     assert.equal(f.hooks.writes, 1);
