@@ -246,6 +246,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       options.publish(channel, payload, ownerStamp);
     }
   };
+  const refreshRoster = (admitted: () => void) => {
+    try {
+      admitted();
+      if (canWritePluginProjection()) publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) });
+    } catch {}
+  };
   const findGhost = (id: string) => current() ? options.manager.findInstalledInstance(id)
     ?? findInstalledGhostByInstanceId(options.manager.list(), id) ?? null : null;
   const getGhost = (id: string) => {
@@ -1506,7 +1512,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           throwHostPluginInstallError(result.rejection);
         }
         committed = true;
-        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
+        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(check); }
         catch { log.warn('ghost update history unavailable'); }
         suspended.delete(id);
         runtime.resetFuse(id);
@@ -1589,7 +1595,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   return {
     mountCardDelivery: cardDelivery.mount,
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     archiveServices: { bindingStore, handoff, taskPlugins },
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {

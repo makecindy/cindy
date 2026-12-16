@@ -104,6 +104,7 @@ export function createHostRemotePluginManagement(options: {
             try {
               if (prior) recordGhostUpdated(instanceKey);
               else recordGhostAdded(instanceKey);
+              runtime.refreshRoster(check);
             } catch {
             }
           },
