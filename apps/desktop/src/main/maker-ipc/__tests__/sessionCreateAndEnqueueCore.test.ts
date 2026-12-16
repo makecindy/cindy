@@ -1358,6 +1358,7 @@ describe('runSessionCreateAndEnqueue', () => {
           workDir: opts.workingDir,
           capabilities: {},
         },
+        didCreateSessionRow: true,
         didInjectOrcaInstructions: false,
         didInjectProjectContext: false,
       })),

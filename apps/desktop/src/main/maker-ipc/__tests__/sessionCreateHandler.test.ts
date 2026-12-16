@@ -219,6 +219,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     );
     const bootstrapSession = vi.fn(async (opts: { id?: string; workingDir: string }) => ({
       session: createSessionStub({ id: opts.id, workDir: opts.workingDir }),
+      didCreateSessionRow: true,
       didInjectOrcaInstructions: false,
       didInjectProjectContext: false,
     }));
@@ -402,7 +403,8 @@ describe('maker session CREATE_SESSION IPC handler', () => {
         order.push(`bootstrap:${opts.id}`);
         return {
           session: createSessionStub({ id: opts.id }),
-          didInjectOrcaInstructions: false,
+          didCreateSessionRow: true,
+      didInjectOrcaInstructions: false,
           didInjectProjectContext: false,
         };
       }),
@@ -521,7 +523,8 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     const deps = createDeps({
       bootstrapSession: vi.fn(async (opts: { id?: string }) => ({
         session: createSessionStub({ id: opts.id ?? 'bound-session' }),
-        didInjectOrcaInstructions: false,
+        didCreateSessionRow: true,
+      didInjectOrcaInstructions: false,
         didInjectProjectContext: true,
       })),
       isModelGroupBound: vi.fn((sessionId: string) => sessionId === 'bound-session' || sessionId === 'bound-deferred'),
