@@ -745,7 +745,7 @@ export function WorkerTeamView({
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
-      <div key={id} className="group/member relative min-w-0">
+      <div key={id} className="group/member relative flex min-w-0 flex-col">
         <button
           type="button"
           data-team-action
@@ -760,7 +760,7 @@ export function WorkerTeamView({
           ].filter(Boolean).join(' ') || undefined}
           disabled={showingProgress}
           className={cn(
-            'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            'grid w-full min-w-0 grow content-start gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             isSelected
               ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]'
               : 'border-[var(--border-default)] enabled:hover:bg-[var(--surface-hover)]',
@@ -830,7 +830,7 @@ export function WorkerTeamView({
       ? <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} /> : null;
     return (
       <div key={member.id} data-team-action data-existing-team-member role="group" aria-label={name}
-        className="grid min-w-0 gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
+        className="grid min-w-0 content-start gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
         <span className="flex min-w-0 items-start gap-1.5 text-13 font-medium">
           <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
           <span className="flow-root min-w-0 flex-1 py-0.5 leading-5">
