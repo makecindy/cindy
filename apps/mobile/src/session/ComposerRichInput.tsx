@@ -7,7 +7,6 @@ import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reani
 import { File, Paths } from 'expo-file-system';
 import * as Clipboard from 'expo-clipboard';
 import {
-  normalizeComposerDocument,
   composerDocumentProjectedText,
   composerCaretPosition,
   composerSelectionOffset,
@@ -448,9 +447,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           if (message.pendingPaste || message.documentId !== pending.documentId) { rejectSnapshot(); return; }
         }
         if ((message.documentId ?? 0) !== webDocumentRef.current.id) return;
-        const next = parseStoredComposerDocument(message.document);
-        if (!next) { if (pending) rejectSnapshot(); return; }
-        const normalized = normalizeComposerDocument(next);
+        const normalized = parseStoredComposerDocument(message.document);
+        if (!normalized) { if (pending) rejectSnapshot(); return; }
         if (pending) {
           pendingSnapshotRef.current = null;
           clearTimeout(pending.timer);

@@ -1978,7 +1978,8 @@ export function WorktreeStorageChip({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setPendingMainArchive(null);
         }}
-        title={`${t('ccAgent.sidebar.confirmArchive.title')} · ${target.title?.trim() || target.id}`}
+        title={t('ccAgent.sidebar.confirmArchive.title')}
+        subject={target.title?.trim() || target.id}
         description={[baseDescription, scheduleNotice].filter(Boolean).join(' ')}
         confirmText={defaultConfirmText}
         cancelText={t('ccAgent.sidebar.confirmArchive.cancel')}

@@ -862,7 +862,8 @@ describe('group timeline', () => {
     expect(hasActiveNativeModal()).toBe(true);
     expect(byId('botGroup.mention.identity')?.textContent).toContain('Cindy');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('王悦 的伙伴');
-    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪');
+    expect(byId('botGroup.mention.identity')?.textContent).not.toContain('咪咪 (王悦)');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('已暂停');
     expect(byId('botGroup.mention.identity')?.textContent).not.toContain('groupChat.');
     expect(h.chat.act).not.toHaveBeenCalled();
@@ -877,7 +878,8 @@ describe('group timeline', () => {
     expect(hasActiveNativeModal()).toBe(false);
     expect(node.textContent).toContain('@咪咪 看看这段正文');
     await act(async () => mention.click());
-    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪');
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('王悦 的伙伴');
     expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 201, y: 406 });
   });
 

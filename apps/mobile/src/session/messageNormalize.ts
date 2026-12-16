@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -150,6 +151,7 @@ export interface NormalizedRemoteMessage {
   turnTotalTokens?: number;
   errorReason?: string;
   errorProviderId?: string;
+  actionRequired?: AcpActionRequiredDetails;
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   orcaCard?: OrcaCollabCard;
   agentSender?: MessageSender;
@@ -439,15 +441,16 @@ export function normalizeRemoteMessages(
         readString(message.agentMeta?.errorProviderId)?.trim() ||
         undefined;
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
+      const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        describeAgentAuthError(rawText) ??
+        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
           rawText,
           c?.outputLimit,
           c?.reconnectHandoff,
-          errorProviderId ? { providerId: errorProviderId } : undefined,
+          { providerId: errorProviderId, actionRequired },
         );
       const errText = guidance ?? localizeUnclassifiedAgentError(rawText, options.sessionSource);
       result.push({
@@ -460,6 +463,7 @@ export function normalizeRemoteMessages(
         rawError: rawText,
         ...(errorReason ? { errorReason } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(actionRequired ? { actionRequired } : {}),
         ...(!guidance ? { errorSummaryKey: unclassifiedAgentErrorI18nKey(rawText, options.sessionSource) } : {}),
         align: 'agent',
         createdAt: message.createdAt,

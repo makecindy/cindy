@@ -740,6 +740,7 @@ function RemoteFilePreviewContent() {
             <FilePreviewPage
               deviceId={deviceId}
               absolutePathOf={absolutePathOf}
+              retainPlayer={index === pageIndex}
               active={screenFocused && Math.abs(index - pageIndex) <= 1}
               visible={screenFocused && index === pageIndex}
               onHtmlPanChange={reportHtmlPan}
@@ -823,6 +824,7 @@ function RemoteFilePreviewContent() {
 }
 
 function FilePreviewPage({
+  retainPlayer,
   deviceId,
   absolutePathOf,
   active,
@@ -852,6 +854,7 @@ function FilePreviewPage({
   deviceId: string;
   absolutePathOf(relPath: string): string;
   active: boolean;
+  retainPlayer: boolean;
   exportToMedia: ExportToMedia;
   exportToUrl: ExportToUrl;
   prepareHtmlPreview: PrepareMobileHtmlPreview;
@@ -906,6 +909,7 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
+    if (!active && !retainPlayer) return null;
     content = (
       <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
@@ -916,7 +920,7 @@ function FilePreviewPage({
       <TextPreviewPage
         key={JSON.stringify([
           maker.fileBrowser.cacheScope, deviceId, sshMediaContext?.remoteHostId, sshMediaContext?.sessionId,
-          workdir, item.relPath,
+          workdir, item.relPath, item.mtimeMs, item.sizeBytes,
         ])}
         cacheScope={maker.fileBrowser.cacheScope}
         deviceId={deviceId}
@@ -1361,7 +1365,7 @@ function TextPreviewPage({
   } | null>(null);
   const cacheable = !!workdir;
   const [state, setState] = useState<TextPreviewState>(() => {
-    const cached = cacheable ? getCachedPreviewText(cacheScope, workdir, item.relPath, item.mtimeMs, deviceId) : null;
+    const cached = cacheable ? getCachedPreviewText(cacheScope, workdir, item.relPath, item.mtimeMs, deviceId, item.sizeBytes) : null;
     return cached
       ? {
           status: 'ready',
@@ -1418,7 +1422,7 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId);
+        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
         completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
