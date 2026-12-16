@@ -338,7 +338,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
         return { action: 'allow' };
       },
     });
-    const policy = createRuntimeModelRequestProxyPolicy({ readSettings, control: () => control });
+    const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, readSettings, control: () => control });
     const common = { ...ports(), withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy };
     const codex = claude ? undefined : createCodexProxyHost({
       ...common,

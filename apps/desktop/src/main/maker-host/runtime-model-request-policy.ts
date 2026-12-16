@@ -1,3 +1,4 @@
+import { readCodexRouteGeneration } from './codexRouteGeneration.js';
 import { createLogger } from '../logger.js';
 import { hasCompanionPayloadPlugins, readRuntimePluginSettings, readTaskRuntimePluginSettings } from './runtime-plugin-settings.js';
 import { getGhostRuntimePluginControl } from '../cindy-brain/index.js';
@@ -11,6 +12,7 @@ export const {
   transformWebSocketModelRequest,
   prepareManagedModelRequest,
 } = createRuntimeModelRequestProxyPolicy({
+  readCodexRouteGeneration,
   control: () => getGhostRuntimePluginControl(),
   readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
   readTaskSettings: (sessionId) => readTaskRuntimePluginSettings(sessionId),

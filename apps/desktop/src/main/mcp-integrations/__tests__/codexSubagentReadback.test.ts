@@ -141,7 +141,7 @@ describe('Codex subagent MCP readback', () => {
         readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true,
         screen: async () => ({ ...verdict, ghostId: 'folder', ghostName: 'Folder' }),
       });
-      const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+      const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, control: () => control, readSettings });
       const raw = Buffer.from(JSON.stringify(request));
       const identity = { sessionId: 'task-a', agentKind: 'codex' as const, independentTurnBudget: true };
       const check = vi.fn(async (instance: string, tool: string) => instance === 'folder' && tool === 'cindy_toolfold_read');

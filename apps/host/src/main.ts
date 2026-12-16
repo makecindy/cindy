@@ -2068,6 +2068,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     mcpRuntime = createHostMcpRuntime({ appServerIds: pluginGateway.appServerIds,
       getRemoteMcpBridgeToken: providerConfig.remoteBridgeToken });
     const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: id => agentGraph?.maker.getSession(id)?.readCurrentContext()?.routeGeneration,
       control: () => taskPlugins.getGhostRuntimePluginControl(),
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
     });

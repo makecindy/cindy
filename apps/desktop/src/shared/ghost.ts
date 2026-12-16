@@ -7317,8 +7317,16 @@ export interface GhostRuntimePointData {
   retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
+export interface GhostRequestCapabilities {
+  inputKind: 'full' | 'incremental' | 'server-session' | 'unknown';
+  supportsFullReplay: boolean;
+  prewarm: boolean;
+  routeGeneration?: string;
+}
+
 export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
   phase: 'payload';
+  capabilities?: GhostRequestCapabilities;
   requestId?: string;
   requestStartedAt?: number;
   route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };

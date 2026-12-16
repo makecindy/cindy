@@ -51,6 +51,7 @@ export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
 export interface ModelRequestPayloadRunInput {
   sessionId: string;
   requestIdentity?: ModelRequestIdentity;
+  routeGeneration?: string;
   onRequestIdentity?: (identity: ModelRequestIdentity) => void;
   route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
@@ -108,6 +109,19 @@ function activeModelPayloadTokens(retention: ToolResultRetention, sessionId: str
     for (const token of tokens) keep.add(token);
   }
   return keep;
+}
+
+function modelInputKind({ route, request }: ModelRequestPayloadRunInput): NonNullable<GhostModelPayloadPointData['capabilities']>['inputKind'] {
+  if (!request || route.agentKind !== 'codex') return 'unknown';
+  const { previous_response_id: previous, conversation, input } = request;
+  if (conversation != null) {
+    if (previous != null) return 'unknown';
+    const id = typeof conversation === 'object' && 'id' in conversation ? conversation.id : conversation;
+    return typeof id === 'string' && id.trim() ? 'server-session' : 'unknown';
+  }
+  if (previous != null) return typeof previous === 'string' && previous.trim() ? 'incremental' : 'unknown';
+  if (request.generate === false || (request.type != null && request.type !== 'response.create')) return 'unknown';
+  return (Array.isArray(input) && input.length > 0) || (typeof input === 'string' && input.length > 0) ? 'full' : 'unknown';
 }
 
 export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
@@ -292,6 +306,12 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       sessionId: input.sessionId,
       requestId,
       requestStartedAt,
+      capabilities: {
+        inputKind: modelInputKind(input),
+        supportsFullReplay: false,
+        prewarm: input.route.agentKind === 'codex' && input.request?.generate === false,
+        ...(input.routeGeneration ? { routeGeneration: input.routeGeneration } : {}),
+      },
       route: input.route,
       phase: 'payload',
       request: pluginRequest,
@@ -401,6 +421,7 @@ export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCom
 }
 
 export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps & {
+  readCodexRouteGeneration(sessionId: string): string | undefined;
   hasCompanionPayloadPlugins?(): boolean;
   readCompanionPayloadTargets?(sessionId: string, signal?: AbortSignal): Promise<readonly CompanionPayloadTarget[]>;
 }) {
@@ -457,8 +478,11 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     if (!identity.sessionId || identity.requestEligible?.() === false || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
+    const routeGeneration = identity.agentKind === 'codex' && !identity.independentTurnBudget
+      ? deps.readCodexRouteGeneration(identity.sessionId) : undefined;
     const outcome = await runner.runPayload({
       sessionId: identity.sessionId,
+      routeGeneration,
       onRequestIdentity: identity.onRequestIdentity,
       route: {
         agentKind: identity.agentKind,
@@ -473,6 +497,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       onCompanionRewrite,
     });
     if (identity.requestEligible?.() === false) return null;
+    if (routeGeneration && deps.readCodexRouteGeneration(identity.sessionId) !== routeGeneration) return null;
     if (outcome.kind === 'transformed') return outcome.request;
     if (outcome.kind === 'skip' || outcome.kind === 'block') {
       throw new ProxyPluginAbortError(outcome.kind, outcome.reason);

@@ -233,6 +233,10 @@ cindy.send({
 
     主线程不要求声明此字段，旧插件在主线程保持原有行为；在受检查的子代理中，未声明取回工具的旧插件变换不会生效。不认识该字段的旧宿主不会执行此项检查，须按执行宿主版本核验兼容性。
   - 宿主可在 `msg.data` 上附加 `requestId` 和 `requestStartedAt`。同一次 payload 处理中的插件收到同一随机 ID。时间为宿主开始处理该请求的 Unix 毫秒值。两者均独立于供应商正文和插件回复用的 `hookId`，无需回传。
+  - `msg.data.capabilities` 是可选的本次请求说明。旧宿主缺省时，按输入未知、不能重放处理。不要将它写入 `transform.request`。
+    - `inputKind` 描述进入钩子前的输入形式。Codex 的 `full` 表示当前请求携带独立输入，仍可能已经过原生压缩，不能据此推断包含全部聊天记录。带有效 `previous_response_id` 的请求为 `incremental`，即使增量为空也不能删除续接 ID。依赖 `conversation` 的请求为 `server-session`。字段冲突、无法判断和其他引擎返回 `unknown`。
+    - `prewarm` 指示 Codex 的 `generate: false` 预热。当前 `supportsFullReplay` 为 `false`。需要完整历史的插件应在预热、增量、服务端会话或不确定时放行，已有改写权限和裁决不变。
+    - 本机 Codex 主请求可带 `routeGeneration`，与同一会话的 `cindy.contextUsage` 代次同源。缺省时无法核对。切线时丢弃旧代次的待处理结果。单次请求用 `requestId` 关联，代次不可代替请求 ID。
   - 收到 payload 不能证明请求已发送或已计费。另订阅 `turn` 后，可以用同一会话内的 `requestId` 关联 [回合用量](plugin-event-subscriptions.md#元数据旁听与消息钩子)。本机 Pi 主请求，以及经本机代理且能唯一核对用量的 Codex、Claude Code 请求支持此关联，包括已进入钩子的子代理请求。Pi 子进程和跳过钩子的子代理仅提供可核对的用量，不提供正文关联。ACP 用量分段暂不提供对应 ID。
   - **大载荷上下文（超过 1 MiB 触发三档压缩，上限 4 MiB）**：请求正文超过 1 MiB 时，宿主按三档（> 4 000 字符留 2 000 字符预览 → > 512 字符留 256 字符预览 → > 256 字符零预览）把超长字符串字段替换为占位符 `__cindy_retained__:<token>`，并在 `msg.data.retained` 附 `[{ token, chars, preview }]`。`token` 为按会话与原文内容派生的确定性 16 位十六进制句柄（宿主进程内随机密钥 HMAC，不可猜测）：留存表按会话隔离，每个会话保留其**最近一次模型请求**的外置集合，跨轮未改动的历史长文本复用同一 `token` 且不重复写盘，退出最近请求的旧条目随即清理；当宿主总留存磁盘占用触达 512 MiB 上限时，超额新条目在写盘前直接跳过、读回如实返回空页，但不影响本次请求按内存快照逐字节还原。worker 空闲回收后仍可凭当前请求内的 `token` 通过 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 分页读回；内容变动或不同会话生成不同 `token`。插件删除或改写旧消息即可完成折叠，未改动的占位符在返回 `transform` 后由宿主按本次请求的原文**逐字节还原**（保住前缀缓存）。
   - **冷启动预热**：任务开启新一轮发送准备时，宿主会对本任务选中的 `will-model-request` / `did-tool-result` / `will-tool-call` 插件及其按需 Node 工作进程做非阻塞预热，减少冷启动落入 1 秒请求预算的概率。

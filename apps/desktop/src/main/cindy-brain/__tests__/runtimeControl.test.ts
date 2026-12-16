@@ -679,6 +679,7 @@ describe('task runtime plugin control', () => {
         payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
       }] : []);
       const policy = createRuntimeModelRequestProxyPolicy({
+        readCodexRouteGeneration: () => undefined,
         control: () => f.control, readSettings: () => undefined,
         hasCompanionPayloadPlugins: () => granted, readCompanionPayloadTargets,
       });
@@ -733,7 +734,7 @@ describe('task runtime plugin control', () => {
       eligible = false;
       return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...request, input: 'folded' } };
     });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, control: () => f.control, readSettings: () => settings });
     const identity = { sessionId: 'main', agentKind: 'codex' as const, requestEligible: () => eligible };
     if (transport === 'WebSocket') {
       expect(await policy.transformWebSocketModelRequest(raw, request, identity)).toBe(raw);
@@ -744,13 +745,56 @@ describe('task runtime plugin control', () => {
     expect(f.screen).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [{ input: ['a'] }, 'full', false],
+    [{ input: [], previous_response_id: 'r1' }, 'incremental', false],
+    [{ input: ['d'], previous_response_id: 'r1' }, 'incremental', false],
+    [{ conversation: { id: 'c' } }, 'server-session', false],
+    [{ conversation: 'c', previous_response_id: 'r1' }, 'unknown', false],
+    [{ input: ['a'], previous_response_id: ' ' }, 'unknown', false],
+    [{ input: ['a'], generate: false }, 'unknown', true],
+    [{ input: [] }, 'unknown', false],
+  ] as const)('reports transport input for %j without modifying the request', async (body, inputKind, prewarm) => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const f = fixture(settings);
+    const policy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: id => id === 'main' ? 'g1' : undefined,
+      control: () => f.control, readSettings: () => settings,
+    });
+    const request = { type: 'response.create', model: 'm1', ...body };
+    const wire = Buffer.from(JSON.stringify(request));
+    f.screen.mockResolvedValueOnce({ action: 'allow' });
+    expect(await policy.transformWebSocketModelRequest(wire, request, { sessionId: 'main', agentKind: 'codex' })).toBe(wire);
+    expect(f.screen.mock.calls[0]?.[1]).toMatchObject({
+      request, requestId: expect.any(String), requestStartedAt: expect.any(Number),
+      capabilities: { inputKind, prewarm, supportsFullReplay: false, routeGeneration: 'g1' },
+    });
+  });
+
+  it('discards a late rewrite after the Codex route changes', async () => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const f = fixture(settings);
+    let generation = 'before';
+    const policy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: () => generation, control: () => f.control, readSettings: () => settings,
+    });
+    const request = { model: 'm1', input: 'original' };
+    const wire = Buffer.from(JSON.stringify(request));
+    f.screen.mockImplementationOnce(async () => {
+      generation = 'after';
+      return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...request, input: 'changed' } };
+    });
+    expect(await policy.transformWebSocketModelRequest(wire, request, { sessionId: 'main', agentKind: 'codex' })).toBe(wire);
+    expect(generation).toBe('after');
+  });
+
   it('accepts an unknown child transform only after checking its declared readback tool and plugin instance', async () => {
     const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
     const request = { model: 'm1', input: 'original' };
     const rewritten = { ...request, input: 'folded' };
     const raw = Buffer.from(JSON.stringify(request));
     const f = fixture(settings);
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, control: () => f.control, readSettings: () => settings });
     const check = vi.fn(async (instance: string, tool: string) => instance === 'folder-instance' && tool === 'read_original');
     const identity = { sessionId: 'main', agentKind: 'codex' as const, isReadbackAvailable: check };
     const send = () => policy.transformWebSocketModelRequest(raw, request, identity);
@@ -781,6 +825,7 @@ describe('task runtime plugin control', () => {
       }] : [],
     };
     const policy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: () => undefined,
       control: () => control, readSettings: () => settings, readTaskSettings: () => undefined,
       ...companionSettings,
     });
@@ -820,6 +865,7 @@ describe('task runtime plugin control', () => {
         : { action: 'allow' },
     });
     const policy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: () => undefined,
       control: () => control, readSettings: () => settings, readTaskSettings: () => settings,
       hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async () => [{
@@ -860,6 +906,7 @@ describe('task runtime plugin control', () => {
       );
       const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen, onApplied });
       const policy = createRuntimeModelRequestProxyPolicy({
+        readCodexRouteGeneration: () => undefined,
         control: () => control, readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
         readCompanionPayloadTargets: async () => [
           { pluginId: 'folder', onFailure: 'allow', payloadScope: {
@@ -1066,6 +1113,7 @@ describe('task runtime plugin control', () => {
       });
 
       const policy = createRuntimeModelRequestProxyPolicy({
+        readCodexRouteGeneration: () => undefined,
         control: () => f.control,
         readSettings: () => settings,
         retention,
@@ -1238,6 +1286,7 @@ describe('task runtime plugin control', () => {
       return { action: 'allow' };
     });
     const policy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: () => undefined,
       control: () => f.control,
       readSettings: () => settings,
       retention,
@@ -1372,6 +1421,7 @@ describe('task runtime plugin control', () => {
       return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...payload.request, metadata: { tagged: true } } };
     });
     const policy = createRuntimeModelRequestProxyPolicy({
+      readCodexRouteGeneration: () => undefined,
       control: () => f.control,
       readSettings: () => settings,
       retention,

@@ -563,7 +563,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       ...(declared ? { readbackTool: 'read_original' } : {}),
     }));
     const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, control: () => control, readSettings });
     const probe = vi.fn(async () => true);
     const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
       transformWebSocketModelRequest: policy.transformWebSocketModelRequest,
@@ -610,7 +610,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       };
     });
     const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, control: () => control, readSettings });
     const probe = vi.fn(async () => readable);
     const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
       withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy,
@@ -755,7 +755,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       ...(declared ? { readbackTool: 'read_original' } : {}),
     }));
     const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const policy = createRuntimeModelRequestProxyPolicy({ readCodexRouteGeneration: () => undefined, control: () => control, readSettings });
     const probe = vi.fn(async () => false);
     const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
       withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy,
