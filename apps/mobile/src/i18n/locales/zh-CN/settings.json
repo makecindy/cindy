@@ -54,8 +54,8 @@
     "reset": "恢复默认"
   },
   "appearance": {
-    "chatSnow": "对话飘雪",
-    "chatSnowSaveFailed": "未能保存对话飘雪设置，请稍后重试。",
+    "chatWinterCat": "节日猫咪",
+    "chatWinterCatSaveFailed": "无法保存此外观设置。",
     "title": "外观",
     "modeLabel": "显示模式",
     "options": {

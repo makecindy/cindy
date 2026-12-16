@@ -18,7 +18,7 @@ vi.mock('@/platform/gestureHandler', () => ({}));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ mode: 'light' }) }));
-vi.mock('@/theme/chatSnowPreference', () => ({ useChatSnowActive: () => true }));
+vi.mock('@/theme/chatWinterCatPreference', () => ({ useChatWinterCatActive: () => true }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => mock.animating }));
 vi.mock('react-native', async () => {
   const { useImperativeHandle } = await import('react');
@@ -52,18 +52,15 @@ vi.mock('@/session/ChatWinterCatArt', () => ({
   winterCatSize: { width: 44, height: 59 },
   winterCatPerchHeight: 59,
   hitsWinterCatFace: (x: number, y: number) => x >= 6 && x <= 30 && y > 4 && y < 32,
-  ChatWinterCatArt: ({ eyes, gaze, headSnow, backSnow, powder }: {
+  ChatWinterCatArt: ({ eyes, gaze }: {
     eyes: string;
     gaze: { x: number };
-    headSnow: { value: number };
-    backSnow: { value: number };
-    powder: { value: number };
-  }) => createElement('output', {}, [eyes, gaze.x, headSnow.value, backSnow.value, powder.value].join(' ')),
+  }) => createElement('output', {}, [eyes, gaze.x].join(' ')),
 }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it('lets head snow settle before back snow and wakes toward either side of the actual caret', () => {
+it('sleeps until the caret moves and follows it in either direction', () => {
   vi.useFakeTimers();
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -79,17 +76,14 @@ it('lets head snow settle before back snow and wakes toward either side of the a
     render();
     act(() => vi.advanceTimersByTime(12_420));
     expect(status()[0]).toBe('asleep');
-    act(() => vi.advanceTimersByTime(3_100));
-    render();
-    expect(status().slice(2, 4)).toEqual(['1', '0']);
-    act(() => vi.advanceTimersByTime(1_500));
-    render();
-    expect(status().slice(2, 4)).toEqual(['1', '1']);
+    expect(pose.doze.value).toBe(1);
+    act(() => vi.advanceTimersByTime(4_600));
+    expect(status()[0]).toBe('asleep');
 
     act(() => ref.current!.lookAtCaret({ x: 42, y: 358 }, true));
     expect(status()[0]).toBe('open');
     expect(Number(status()[1])).toBeLessThan(0);
-    expect(status().slice(2)).toEqual(['0', '0', '1']);
+    expect(pose.doze.value).toBe(0);
     act(() => ref.current!.lookAtCaret({ x: 290, y: 358 }, true));
     expect(Number(status()[1])).toBeGreaterThan(0);
 
@@ -99,8 +93,8 @@ it('lets head snow settle before back snow and wakes toward either side of the a
     mock.animating = false;
     render();
     act(() => vi.advanceTimersByTime(15_000));
-    expect(status().slice(0, 4)).toEqual(['open', '0', '0', '0']);
-    expect(status()[0]).toBe('open');
+    expect(status()).toEqual(['open', '0']);
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     act(() => root.unmount());
     mock.animating = true;

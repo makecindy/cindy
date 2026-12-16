@@ -14,23 +14,23 @@ import { ActionInfoRow, ChoicePickerRow, SettingsGroup, SettingsSwitchRow } from
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { THEME_PREFERENCES, useTheme } from '@/theme';
-import { setChatSnowEnabled, supportsChatSnow, useChatSnowEnabled } from '@/theme/chatSnowPreference';
+import { setChatWinterCatEnabled, supportsChatWinterCat, useChatWinterCatEnabled } from '@/theme/chatWinterCatPreference';
 import { supportsAppWallpaper, useAppWallpaper } from '@/theme/wallpaper';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
-function ChatSnowSetting() {
+function ChatWinterCatSetting() {
   const { t } = useTranslation();
-  const chatSnowEnabled = useChatSnowEnabled();
+  const chatWinterCatEnabled = useChatWinterCatEnabled();
   return (
     <SettingsSwitchRow
-      label={t('settings.appearance.chatSnow')}
+      label={t('settings.appearance.chatWinterCat')}
       onValueChange={value => {
-        void setChatSnowEnabled(value).catch(() => {
-          Alert.alert(t('settings.appearance.chatSnow'), t('settings.appearance.chatSnowSaveFailed'));
+        void setChatWinterCatEnabled(value).catch(() => {
+          Alert.alert(t('settings.appearance.chatWinterCat'), t('settings.appearance.chatWinterCatSaveFailed'));
         });
       }}
-      switchTestID="settings.appearance.chatSnow"
-      value={chatSnowEnabled}
+      switchTestID="settings.appearance.chatWinterCat"
+      value={chatWinterCatEnabled}
     />
   );
 }
@@ -134,7 +134,7 @@ export default function AppearanceSettingsScreen() {
           testID="settings.wallpaper.open"
         />}
         <UserBubbleSettings />
-        {supportsChatSnow(Platform.OS) ? <ChatSnowSetting /> : null}
+        {supportsChatWinterCat(Platform.OS) ? <ChatWinterCatSetting /> : null}
         {appIconChoice ? <AppIconSettings choice={appIconChoice} /> : null}
       </SettingsGroup>
     </SettingsSubpage>

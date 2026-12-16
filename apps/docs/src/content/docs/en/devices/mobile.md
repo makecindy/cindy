@@ -11,10 +11,9 @@ sources:
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/settings/appearance.tsx"
-  - "apps/mobile/src/session/ChatSnow.tsx"
-  - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/ChatWinterCat.tsx"
+  - "apps/mobile/src/theme/chatWinterCatPreference.ts"
   - "apps/mobile/app/sessions/[sessionId].tsx"
-  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -24,7 +23,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
-verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
+verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -44,11 +43,11 @@ The suggestion stays hidden while you have a draft. Clear the draft and dismiss 
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
 
-## December snow on iPhone and iPad
+## Holiday cat on iPhone and iPad
 
-Snow appears by default each December, based on the local date on your device. It falls across new sessions, direct chats, and group chats. Snow rests on the message field and the separate + button. With iOS Reduce Motion enabled, only the drifts appear. Both effects stop outside December.
+In December, a cat appears above the message field in one-on-one chats when there’s enough room. Tap its face to wake it or press and hold to pick it up.
 
-Turn off **Snow in chats** in **Settings** → **Appearance** to keep snow off on this device, even after a restart or next December. Turning the switch back on enables snow only during December.
+To hide the cat on this device, turn off **Holiday cat** in **Settings** → **Appearance**. If you previously turned off **Snow in chats**, the cat stays off.
 
 ## Start a task on Apple Watch
 

@@ -37,11 +37,10 @@ export function hitsWinterCatChest(x: number, y: number) {
 }
 
 const fur = '#1c1b21';
-const snow = '#fbf9f4';
+const eyeWhite = '#fbf9f4';
 const winterCatStroke = {
   silhouette: 2.7,
   expression: 1.8,
-  powder: 0.55,
 } as const;
 const earLeft = 'M12.4 34 C12 23 12.7 13.5 14.4 7.6 Q15.4 4.6 17.4 6.9 C20.6 11.4 24.2 17 27.8 23 L13 26Z';
 const earRight = 'M61.6 34 C62 23 61.3 13.5 59.6 7.6 Q58.6 4.6 56.6 6.9 C53.4 11.4 49.8 17 46.2 23 L61 26Z';
@@ -59,8 +58,6 @@ const droopyEye = 'M-6.3 0 C-2 1.5 2 1.5 6.3 0 C5 6.4 -5 6.4 -6.3 0Z';
 const boredEye = 'M-6.1 0 C-5 -3.2 5 -3.2 6.1 0 C6.1 7.6 -6.1 7.6 -6.1 0Z';
 const eyesClosed = 'M-5.8 -0.8 Q0 4.1 5.8 -0.8';
 const eyesSmile = 'M-5.7 1.3 Q0 -2.8 5.7 1.3';
-const snowHead = 'M22 22 C22 19 24 17 27 17 Q30 12 35 14 C39 10 45 12 46 16 Q52 16 52 21 C52 24 48 23 44 23 Q38 25 32 23 C27 23 22 25 22 22Z';
-const snowBack = 'M54 52 Q54 48 59 48 C62 44 68 46 69 49 Q74 48 75 54 C80 56 79 62 76 62 C70 57 65 55 58 55 Q54 55 54 52Z';
 
 export type WinterCatExpression = 'open' | 'bored' | 'asleep' | 'smile' | 'yawn';
 export type WinterCatGaze = { x: number; y: number; turn: number };
@@ -70,10 +67,6 @@ type DrawingProps = {
   eyes: WinterCatExpression;
   gaze: WinterCatGaze;
   doze: SharedValue<number>;
-  headSnow: Animated.Value;
-  headSnowSize: Animated.Value;
-  backSnow: Animated.Value;
-  backSnowSize: Animated.Value;
   shake: Animated.Value;
   stretch: Animated.Value;
   breath: Animated.Value;
@@ -81,7 +74,6 @@ type DrawingProps = {
   leftEar: Animated.Value;
   rightEar: Animated.Value;
   pawTap: Animated.Value;
-  powder: Animated.Value;
 };
 
 const origin = (x: number, y: number) => [(x - left) * unit, (y - top) * unit, 0];
@@ -109,13 +101,12 @@ function Layer({ children, outline }: { children: ReactNode; outline?: readonly 
 }
 
 export function ChatWinterCatArt({
-  mode, eyes, gaze, doze, headSnow, headSnowSize, backSnow, backSnowSize, shake, stretch, breath,
-  tailSway, leftEar, rightEar, pawTap, powder,
+  mode, eyes, gaze, doze, shake, stretch, breath,
+  tailSway, leftEar, rightEar, pawTap,
 }: DrawingProps) {
   const clip = useId();
   const rim = mode === 'dark' ? ['#add8ed', '#a69aab', '#f6b6aa'] as const : ['#7891ad', '#5e555e', '#ac7b78'] as const;
 
-  const snowRim = mode === 'light' ? ['#827e80', '#867779', '#a78683'] as const : rim;
   const resting = eyes === 'asleep';
   const headPose = useAnimatedStyle(() => {
     const amount = doze.value;
@@ -154,13 +145,6 @@ export function ChatWinterCatArt({
           <Animated.View style={[layer, { transformOrigin: origin(56, 83), transform: body }]}>
             <Layer outline={outline}><Path d={flank} /></Layer>
           </Animated.View>
-          <Animated.View style={[layer, {
-            opacity: backSnow,
-            transformOrigin: origin(64, 60),
-            transform: [{ scaleX: backSnowSize.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }) }, { scaleY: backSnowSize }],
-          }]}>
-            <Layer outline={outline && snowRim}><Path fill={outline ? undefined : snow} d={snowBack} /></Layer>
-          </Animated.View>
           <Layer outline={outline}>
             <Path d={resting ? tuckedLeft : forelegLeft} />
             <Path d={resting ? tuckedRight : forelegRight} />
@@ -184,7 +168,7 @@ export function ChatWinterCatArt({
                         <G key={side} transform={`translate(${x + offset} 38) scale(${1.07 * squash} 1.07)`}>
                           {eyes === 'smile' || resting ? (
                             <Path d={eyes === 'smile' ? eyesSmile : eyesClosed} fill="none"
-                              stroke={snow} strokeWidth={winterCatStroke.expression} strokeLinecap="round" />
+                              stroke={eyeWhite} strokeWidth={winterCatStroke.expression} strokeLinecap="round" />
                           ) : (
                             <>
                               <Defs>
@@ -193,7 +177,7 @@ export function ChatWinterCatArt({
                                 </ClipPath>
                               </Defs>
                               <G clipPath={`url(#${eyeId})`}>
-                                <Rect x={-7} y={-7} width={14} height={14} fill={snow} />
+                                <Rect x={-7} y={-7} width={14} height={14} fill={eyeWhite} />
                                 <Ellipse cx={gaze.x} cy={gaze.y} rx={2.4} ry={3.8} fill={fur} />
                               </G>
                             </>
@@ -204,13 +188,6 @@ export function ChatWinterCatArt({
                   </>
                 )}
               </Layer>
-              <Animated.View style={[layer, {
-                opacity: headSnow,
-                transformOrigin: origin(37, 23),
-                transform: [{ scaleX: headSnowSize.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }) }, { scaleY: headSnowSize }],
-              }]}>
-                <Layer outline={outline && snowRim}><Path fill={outline ? undefined : snow} d={snowHead} /></Layer>
-              </Animated.View>
             </Reanimated.View>
           </Animated.View>
           {!resting && (
@@ -237,22 +214,6 @@ export function ChatWinterCatArt({
     <View pointerEvents="none" style={layer}>
       {paint(rim)}
       {paint()}
-      <Animated.View style={[layer, {
-        opacity: powder.interpolate({ inputRange: [0, 0.12, 0.6, 1], outputRange: [0, 1, 0.8, 0] }),
-        transform: [
-          { translateY: powder.interpolate({ inputRange: [0, 0.28, 1], outputRange: [0, -7, 9] }) },
-          { scaleX: powder.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.45] }) },
-        ],
-      }]}>
-        <Layer>
-          <G fill={snow} stroke={rim[0]} strokeWidth={winterCatStroke.powder}>
-            <Circle cx={22} cy={24} r={2.2} /><Circle cx={30} cy={11} r={1.6} />
-            <Circle cx={43} cy={17} r={1.9} /><Circle cx={50} cy={23} r={1.4} />
-            <Circle cx={56} cy={35} r={2.3} /><Circle cx={70} cy={43} r={1.75} />
-            <Circle cx={77} cy={50} r={2.2} /><Circle cx={82} cy={39} r={1.25} />
-          </G>
-        </Layer>
-      </Animated.View>
     </View>
   );
 }

@@ -12,7 +12,7 @@ let revision = 0;
 let committedRevision = 0;
 let pendingWrites = 0;
 
-export function supportsChatSnow(platform: string): boolean {
+export function supportsChatWinterCat(platform: string): boolean {
   return platform === 'ios';
 }
 
@@ -73,7 +73,7 @@ function load() {
   return loaded;
 }
 
-export function setChatSnowEnabled(value: boolean): Promise<void> {
+export function setChatWinterCatEnabled(value: boolean): Promise<void> {
   const read = load();
   const change = ++revision;
   pendingWrites += 1;
@@ -96,18 +96,18 @@ export function setChatSnowEnabled(value: boolean): Promise<void> {
   return write;
 }
 
-function useSnowSnapshot(snapshot: () => boolean) {
+function useWinterCatSnapshot(snapshot: () => boolean) {
   const value = useSyncExternalStore(subscribe, snapshot, () => false);
   useEffect(() => { void load(); }, []);
   return value;
 }
 
-export function useChatSnowEnabled(): boolean {
-  return useSnowSnapshot(() => enabled);
+export function useChatWinterCatEnabled(): boolean {
+  return useWinterCatSnapshot(() => enabled);
 }
 
-export function useChatSnowActive(): boolean {
-  return useSnowSnapshot(() => enabled && new Date().getMonth() === 11);
+export function useChatWinterCatActive(): boolean {
+  return useWinterCatSnapshot(() => enabled && new Date().getMonth() === 11);
 }
 
 export const __testing = {

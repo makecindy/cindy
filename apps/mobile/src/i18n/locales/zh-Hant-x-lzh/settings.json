@@ -54,8 +54,8 @@
     "reset": "復預設"
   },
   "appearance": {
-    "chatSnow": "言談飛雪",
-    "chatSnowSaveFailed": "言談飛雪之設未能存，請稍後再試。",
+    "chatWinterCat": "節慶之貓",
+    "chatWinterCatSaveFailed": "此外觀設定未能儲存。",
     "title": "儀容",
     "modeLabel": "顯示之式",
     "options": {

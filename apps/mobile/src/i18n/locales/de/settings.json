@@ -54,8 +54,8 @@
     "reset": "Auf Standard zurücksetzen"
   },
   "appearance": {
-    "chatSnow": "Schneeeffekt im Chat",
-    "chatSnowSaveFailed": "Die Einstellung für den Schneeeffekt konnte nicht gespeichert werden.",
+    "chatWinterCat": "Festtagskatze",
+    "chatWinterCatSaveFailed": "Diese Einstellung konnte nicht gespeichert werden.",
     "title": "Darstellung",
     "modeLabel": "Darstellung",
     "options": {

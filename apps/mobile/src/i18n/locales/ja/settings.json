@@ -54,8 +54,8 @@
     "reset": "初期設定に戻す"
   },
   "appearance": {
-    "chatSnow": "チャットの雪エフェクト",
-    "chatSnowSaveFailed": "雪エフェクトの設定を保存できませんでした。もう一度お試しください。",
+    "chatWinterCat": "ホリデーの猫",
+    "chatWinterCatSaveFailed": "外観設定を保存できません。",
     "title": "外観",
     "modeLabel": "表示モード",
     "options": {

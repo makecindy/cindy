@@ -11,10 +11,9 @@ sources:
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/settings/appearance.tsx"
-  - "apps/mobile/src/session/ChatSnow.tsx"
-  - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/ChatWinterCat.tsx"
+  - "apps/mobile/src/theme/chatWinterCatPreference.ts"
   - "apps/mobile/app/sessions/[sessionId].tsx"
-  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -24,7 +23,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
-verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
+verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -44,11 +43,11 @@ verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
 
-## iPhone 和 iPad 的 12 月对话飘雪
+## iPhone 和 iPad 上的节日猫咪
 
-每年按设备本地时间，12 月默认在新建任务、单聊和群聊的对话区飘雪。输入框和独立的「＋」按钮上沿会有积雪。开启 iOS 的「减弱动态效果」后，只显示静态积雪。其他月份自动停止这两种效果。
+每年 12 月，单聊输入框上方空间足够时会出现一只小猫。轻点猫脸可以叫醒它，长按可以拎起它。
 
-在 **设置** → **外观** 关闭 **对话飘雪**，这台设备会记住选择，重启和次年 12 月也会保持关闭。重新打开后，仅在 12 月生效。
+要隐藏小猫，在 **设置** → **外观** 关闭 **节日猫咪**。如果之前在这台设备上关闭过 **对话飘雪**，猫咪会保持关闭。
 
 ## 在 Apple Watch 上派活
 
