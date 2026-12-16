@@ -109,7 +109,7 @@ export function createImportProjectOperations(ports: {
       return result;
     }));
   }
-  function runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+  function runProjectMutationScoped<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
     const active = current();
     return resources.run(directory, () => runWithScheduleWriteGuard({
       assertOwner: active.assertReply, assertHold: assertWrite,
@@ -127,7 +127,9 @@ export function createImportProjectOperations(ports: {
     }, mutation)));
   }
   return {
-    runProjectMutation,
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>): Promise<T> {
+      return execute(() => runProjectMutationScoped(directory, mutation));
+    },
     confirmLegacy(sender: unknown) {
       return execute(async () => {
         if (!ports.confirmLegacy) throw Error('Original migration window unavailable');
@@ -260,7 +262,7 @@ export function createImportProjectOperations(ports: {
       }, replyOrigins);
     },
     projectAutomation(deps: Omit<LoaderPorts, 'getDb' | 'runProjectMutation'>) {
-      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation });
+      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation: runProjectMutationScoped });
       return {
         pendingImports: () => execute(() => loader.listPendingImports()),
         reconcile: (...args: Parameters<typeof loader.reconcile>) => execute(() => loader.reconcile(...args)),
