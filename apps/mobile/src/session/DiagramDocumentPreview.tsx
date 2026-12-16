@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useTranslation } from "react-i18next";
@@ -57,6 +57,18 @@ export function DiagramDocumentPreview({
     }).replace(/</g, "\\u003c");
     return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;font-src data:"><style>html,body{margin:0;min-height:100%;background:${colors.surface}}#diagram{width:100%;min-height:100vh}</style><script>var mxLoadResources=false;var mxLoadStylesheets=false;</script><script>${drawioJs.replace(/<\/script/gi, "<\\/script")}</script></head><body><div id="diagram" class="mxgraph"></div><script>try{const el=document.getElementById('diagram');el.setAttribute('data-mxgraph',JSON.stringify(${options}));GraphViewer.createViewerForElement(el);}catch{window.ReactNativeWebView.postMessage('error');}</script></body></html>`;
   }, [drawio, drawioJs, source, colors.surface, mode]);
+  const renderer = useMemo(() => ({}), [html, retry]);
+  const activeRenderer = useRef<typeof renderer | null>(null);
+  useLayoutEffect(() => {
+    if (!html || failed) return;
+    activeRenderer.current = renderer;
+    return () => {
+      if (activeRenderer.current === renderer) activeRenderer.current = null;
+    };
+  }, [html, failed, renderer]);
+  const failRenderer = () => {
+    if (activeRenderer.current === renderer) setFailed(true);
+  };
   if (!drawio)
     return (
       <View style={styles.fill}>
@@ -101,9 +113,11 @@ export function DiagramDocumentPreview({
       originWhitelist={["about:*"]}
       onShouldStartLoadWithRequest={(request) => request.url === "about:blank"}
       onMessage={(event) => {
+        if (activeRenderer.current !== renderer) return;
         if (event.nativeEvent.data === "error") setFailed(true);
       }}
-      onError={() => setFailed(true)}
+      onError={failRenderer}
+      onRenderProcessGone={failRenderer}
       allowFileAccess={false}
       allowUniversalAccessFromFileURLs={false}
       javaScriptCanOpenWindowsAutomatically={false}
