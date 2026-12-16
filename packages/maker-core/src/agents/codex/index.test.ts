@@ -34942,6 +34942,87 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } as never);
   }
 
+  it('keeps one reconnect budget when HTTPS retries without a compaction event', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-retry');
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(90_000);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } },
+      } as never);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true, errorStatus: 502 }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadFork)).toHaveLength(0);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('bounds repeated compaction retries without timing out silent summarization', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'compact-retries');
+      handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { id: 'compact', type: 'contextCompaction' } } as never);
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      emitReconnect(handlers, 3);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('waits for explicit retry after a slow HTTPS upload outlasts the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-late');
+      emitReconnect(handlers, 1);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('discards an expired retry deadline on progress after HTTPS fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-progress');
+      emitReconnect(handlers, 1);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      expect(host.request.mock.calls.map(([method]) => method)).not.toContain(Method.TurnInterrupt);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([true, false])('lets native compaction finish before applying reconnect timeout (reconnect first: %s)', async (reconnectFirst) => {
     vi.useFakeTimers();
     vi.stubEnv('XDT_CODEX_IDLE_TIMEOUT_MS', '600000');
