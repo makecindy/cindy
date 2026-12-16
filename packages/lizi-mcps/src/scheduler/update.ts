@@ -154,7 +154,7 @@ export function registerScheduleUpdateTool(
       notify: z
         .object({
           desktop: z.boolean(),
-          feishu: z.boolean(),
+          feishu: z.boolean().describe('飞书个人完成通知。飞书群投递由绑定的群会话决定。'),
         })
         .optional(),
       groupDelivery: z
