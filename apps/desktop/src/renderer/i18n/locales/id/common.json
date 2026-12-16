@@ -17815,7 +17815,6 @@
     "branchChip": {
       "label": "Branch",
       "loading": "Memuat branch…",
-      "empty": "Tidak ada branch yang tersedia. Klik untuk memuat ulang",
       "loadFailed": "Gagal memuat daftar branch. Klik untuk mencoba lagi",
       "empty": "Tidak ada branch yang tersedia. Klik untuk memuat ulang",
       "currentTooltip": "Branch saat ini",
