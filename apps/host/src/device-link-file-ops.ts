@@ -9,6 +9,7 @@ import { resolveWorkspacePathCached } from '../../desktop/src/main/pathResolver.
 import { checkRemoteWorkingDir } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
 import {
   createFileBrowserRemoteOpHandler,
+  READ_ONLY_FILE_BROWSER_REMOTE_OPS,
   type RemoteOpArgs,
 } from '../../desktop/src/main/file-browser/deviceOpCore.js';
 
@@ -18,8 +19,8 @@ export interface HostDeviceLinkFileOpsPorts {
 
 export interface HostFileOpRegistrationDeps extends HostDeviceLinkFileOpsPorts {
   assertCurrent: () => void;
-  refuseWhileHeld: () => void;
-  captureWriteAdmission?: () => () => void;
+  captureAccess: (write: boolean) => () => void;
+  captureWriteAdmission: () => () => void;
 }
 
 export interface HostInvokeRegistrar {
@@ -43,17 +44,19 @@ export function registerHostFileOpChannels(
   };
 
   registry.register('text-file:read-preview', async ([params]) => {
-    deps.assertCurrent();
+    const checkAccess = deps.captureAccess(false);
+    checkAccess();
     const result = await readTextFilePreview(params, {
       isPathAllowed,
       canServeFileTransfer: false,
     });
-    deps.assertCurrent();
+    checkAccess();
     return result;
   });
 
   registry.register('fs:resolve-path', async ([raw]) => {
-    deps.assertCurrent();
+    const checkAccess = deps.captureAccess(false);
+    checkAccess();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return { status: 'none' as const, candidates: [] as string[] };
     }
@@ -61,35 +64,48 @@ export function registerHostFileOpChannels(
     if (typeof params.href !== 'string' || typeof params.workingDir !== 'string') {
       return { status: 'none' as const, candidates: [] as string[] };
     }
-    try {
-      const result = await resolveWorkspacePathCached(params.href, params.workingDir, {
-        isPathAllowed,
-        refresh: params.refresh === true,
-      });
-      deps.assertCurrent();
-      return result;
-    } catch (err) {
+    const result = await resolveWorkspacePathCached(params.href, params.workingDir, {
+      isPathAllowed,
+      refresh: params.refresh === true,
+    }).catch((err) => {
       log.warn('fs:resolve-path failed', {
         error: err instanceof Error ? err.message : String(err),
       });
-      return { status: 'none' as const, candidates: [] as string[] };
-    }
+      return null;
+    });
+    if (result === null) return { status: 'none' as const, candidates: [] as string[] };
+    checkAccess();
+    return result;
   });
 
   const handleFileBrowserRemoteOp = createFileBrowserRemoteOpHandler({
     checkRemoteWorkingDir: (dir) => checkRemoteWorkingDir(dir),
     getRipgrepBinaryPath: () => resolveRipgrepBinaryPath(),
-    captureWriteAdmission: () => (deps.captureWriteAdmission ? deps.captureWriteAdmission() : deps.refuseWhileHeld),
-    assertWriteAllowed: () => deps.refuseWhileHeld(),
+    captureWriteAdmission: () => deps.captureWriteAdmission(),
     assertCurrent: () => deps.assertCurrent(),
     capabilities: {
       fileRead: false,
       dirExport: false,
       folderAttachment: false,
     },
+    resolveWorkdirExecution: (_workdir, localProbe) =>
+      Promise.resolve(
+        localProbe.allowed
+          ? { kind: 'local' as const }
+          : localProbe.reason === 'timeout' || localProbe.reason === 'unavailable'
+            ? { kind: 'unavailable' as const, reason: localProbe.reason }
+            : { kind: 'local' as const },
+      ),
   });
 
-  registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, async ([args]) =>
-    handleFileBrowserRemoteOp(args as RemoteOpArgs),
-  );
+  registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, async ([args]) => {
+    const op = (args as RemoteOpArgs | undefined)?.op;
+    const checkAccess = deps.captureAccess(
+      !(typeof op === 'string' && READ_ONLY_FILE_BROWSER_REMOTE_OPS.has(op)),
+    );
+    checkAccess();
+    const result = await handleFileBrowserRemoteOp(args as RemoteOpArgs);
+    checkAccess();
+    return result;
+  });
 }

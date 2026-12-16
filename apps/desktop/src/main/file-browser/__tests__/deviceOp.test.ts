@@ -411,7 +411,7 @@ describe('file-browser device-op', () => {
         workdir: '/remote/proj',
         relPath: 'a.ts',
         content: 'x',
-      });
+      }, expect.objectContaining({ beforeSend: expect.any(Function) }));
       sshRequestMock.mockReset();
     });
 
@@ -1321,7 +1321,7 @@ describe('file-browser device-op', () => {
       relPath: 'a.md',
       content: original,
       expectedResolvedPath: 'actual/a.md',
-    });
+    }, expect.objectContaining({ beforeSend: expect.any(Function) }));
   });
 
   it('nested SSH: returns target-change failures without rejecting the device invocation', async () => {
@@ -1349,7 +1349,7 @@ describe('file-browser device-op', () => {
       relPath: 'alias/a.md',
       content: 'retained draft',
       expectedResolvedPath: 'original/a.md',
-    });
+    }, expect.objectContaining({ beforeSend: expect.any(Function) }));
   });
 
   describe('thumbnail op(手机网格缩略图)', () => {

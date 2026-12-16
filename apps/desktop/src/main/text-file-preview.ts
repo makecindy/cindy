@@ -114,10 +114,10 @@ export async function readTextFilePreview(
       };
     }
 
-    let stat: fs.Stats;
+    let stat: fs.BigIntStats;
     let realPath: string;
     try {
-      stat = await fs.promises.stat(filePath);
+      stat = await fs.promises.stat(filePath, { bigint: true });
       realPath = await fs.promises.realpath(filePath);
     } catch {
       return {
@@ -147,19 +147,22 @@ export async function readTextFilePreview(
       };
     }
 
-    if (stat.size > maxBytes) {
-      return { success: false, reason: 'oversize', size: stat.size, limitMb };
+    if (stat.size > BigInt(maxBytes)) {
+      return { success: false, reason: 'oversize', size: Number(stat.size), limitMb };
     }
 
     const openFlags =
       fs.constants.O_RDONLY |
+      (process.platform !== 'win32' && typeof fs.constants.O_NOFOLLOW === 'number'
+        ? fs.constants.O_NOFOLLOW
+        : 0) |
       (process.platform !== 'win32' && typeof fs.constants.O_NONBLOCK === 'number'
         ? fs.constants.O_NONBLOCK
         : 0);
     const fh = await fs.promises.open(realPath, openFlags);
     let data: Buffer;
     try {
-      const fdStat = await fh.stat();
+      const fdStat = await fh.stat({ bigint: true });
       if (!fdStat.isFile()) {
         return {
           success: false,
@@ -169,8 +172,17 @@ export async function readTextFilePreview(
           limitMb,
         };
       }
-      if (fdStat.size > maxBytes) {
-        return { success: false, reason: 'oversize', size: fdStat.size, limitMb };
+      if (fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) {
+        return {
+          success: false,
+          error: 'File changed during preview',
+          reason: 'read_failed',
+          size: 0,
+          limitMb,
+        };
+      }
+      if (fdStat.size > BigInt(maxBytes)) {
+        return { success: false, reason: 'oversize', size: Number(fdStat.size), limitMb };
       }
       data = await readBoundedHandle(fh, maxBytes);
     } finally {

@@ -118,15 +118,14 @@ export type WorkdirExecution =
 export interface FileBrowserRemoteOpPorts {
   checkRemoteWorkingDir: (workdir: string) => Promise<RemoteWorkingDirCheckResult>;
   getRipgrepBinaryPath: () => string;
-  captureWriteAdmission?: () => () => void;
-  assertWriteAllowed?: () => void;
-  assertCurrent?: () => void;
-  capabilities?: {
-    fileRead?: boolean;
-    dirExport?: boolean;
-    folderAttachment?: boolean;
+  captureWriteAdmission: () => () => void;
+  assertCurrent: () => void;
+  capabilities: {
+    fileRead: boolean;
+    dirExport: boolean;
+    folderAttachment: boolean;
   };
-  resolveWorkdirExecution?: (
+  resolveWorkdirExecution: (
     workdir: string,
     localProbe: RemoteWorkingDirCheckResult,
   ) => Promise<WorkdirExecution>;
@@ -195,7 +194,7 @@ export function createFileBrowserRemoteOpHandler(
   ports: FileBrowserRemoteOpPorts,
 ): (args: RemoteOpArgs) => Promise<unknown> {
   return async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
-    ports.assertCurrent?.();
+    ports.assertCurrent();
     if (!args || typeof args.op !== 'string' || typeof args.workdir !== 'string' || !args.workdir) {
       return badRemoteOp('invalid remote-op args');
     }
@@ -213,20 +212,18 @@ export function createFileBrowserRemoteOpHandler(
         gzip: true as const,
         showIgnoredDirs: true as const,
         completeDirectoryListing: true as const,
-        fileRead: caps?.fileRead === true,
-        dirExport: caps?.dirExport === true,
-        folderAttachment: caps?.folderAttachment === true && !sharedTask,
+        fileRead: caps.fileRead,
+        dirExport: caps.dirExport,
+        folderAttachment: caps.folderAttachment && !sharedTask,
       };
     }
 
     const isReadOnlyOp = READ_ONLY_FILE_BROWSER_REMOTE_OPS.has(args.op);
-    const assertWriteAllowed = isReadOnlyOp
-      ? undefined
-      : (ports.captureWriteAdmission?.() ?? ports.assertWriteAllowed);
+    const assertWriteAllowed = isReadOnlyOp ? undefined : ports.captureWriteAdmission();
     assertWriteAllowed?.();
 
     const guardResult = await ports.checkRemoteWorkingDir(args.workdir);
-    ports.assertCurrent?.();
+    ports.assertCurrent();
     if (!guardResult.allowed && guardResult.reason === 'invalid') {
       const rejection = remoteWorkingDirRejectionToIpcError(guardResult.reason);
       throwIpcError(rejection.code, rejection.message);
@@ -236,12 +233,7 @@ export function createFileBrowserRemoteOpHandler(
       ? sharedTaskEndpoint.remoteHostId
         ? { kind: 'ssh', hostId: sharedTaskEndpoint.remoteHostId }
         : { kind: 'local' }
-      : ports.resolveWorkdirExecution
-        ? await ports.resolveWorkdirExecution(args.workdir, guardResult)
-        : !guardResult.allowed &&
-            (guardResult.reason === 'timeout' || guardResult.reason === 'unavailable')
-          ? { kind: 'unavailable', reason: guardResult.reason }
-          : { kind: 'local' };
+      : await ports.resolveWorkdirExecution(args.workdir, guardResult);
     const workdir =
       exec.kind === 'local' && guardResult.allowed && guardResult.workingDir
         ? guardResult.workingDir
@@ -283,7 +275,7 @@ export function createFileBrowserRemoteOpHandler(
       }
     }
 
-    ports.assertCurrent?.();
+    ports.assertCurrent();
     assertWriteAllowed?.();
 
     if (sharedTask && sharedTaskEndpoint) {
@@ -318,12 +310,12 @@ export function createFileBrowserRemoteOpHandler(
             }
           : undefined;
       const result = await ports.executeSshOp({ hostId, args, writeContent, gate });
-      ports.assertCurrent?.();
+      ports.assertCurrent();
       return result;
     }
 
     const result = await executeLocalOp(ports, args, workdir, writeContent, assertWriteAllowed);
-    ports.assertCurrent?.();
+    ports.assertCurrent();
     return result;
   };
 }

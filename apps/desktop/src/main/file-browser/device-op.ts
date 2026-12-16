@@ -27,7 +27,8 @@ import {
   type RemoteWorkingDirCheckResult,
 } from '../device-link/remote-workdir-guard.js';
 import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
-import { activeOwnerScopeKey } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { agentNetMediaCacheScope } from '../device-link/agentNetMediaRouting.js';
 import { resolveCompatMp4ForFile } from '../device-link/videoCompatCacheCore.js';
 import {
@@ -331,9 +332,30 @@ async function executeDesktopSshRemoteOp(params: {
   }
 }
 
+function assertFileBrowserCurrent(): void {
+  if (isAppSessionBoundaryPending()) {
+    throwIpcError('OWNER_CHANGED', 'File operation belongs to an inactive account');
+  }
+}
+
+function captureFileBrowserWriteAdmission(): () => void {
+  const owner = getActiveDataOwnerPushStamp();
+  const assertOwner = () => {
+    assertFileBrowserCurrent();
+    const current = getActiveDataOwnerPushStamp();
+    if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+      throwIpcError('OWNER_CHANGED', 'File operation belongs to an inactive account');
+    }
+  };
+  assertOwner();
+  return assertOwner;
+}
+
 const handleRemoteOp = createFileBrowserRemoteOpHandler({
   checkRemoteWorkingDir: (dir) => checkRemoteWorkingDir(dir),
   getRipgrepBinaryPath: () => getRipgrepBinaryPath(),
+  assertCurrent: assertFileBrowserCurrent,
+  captureWriteAdmission: () => captureFileBrowserWriteAdmission(),
   capabilities: {
     fileRead: true,
     dirExport: true,

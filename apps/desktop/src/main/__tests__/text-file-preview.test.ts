@@ -147,4 +147,62 @@ describe('readTextFilePreview fd & capability guards', () => {
     });
     expect('transferRequired' in hostRes).toBe(false);
   });
+
+  it('refuses a preview when the checked file is replaced by a symlink before open', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeTmpDir();
+    const outsideDir = makeTmpDir();
+    const file = path.join(dir, 'swapped.txt');
+    const outside = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(file, 'safe-content');
+    fs.writeFileSync(outside, 'outside-secret');
+    const originalRealpath = fs.promises.realpath;
+    let swapped = false;
+    fs.promises.realpath = (async (target: fs.PathLike) => {
+      const resolved = await originalRealpath(target);
+      if (!swapped && target === file) {
+        swapped = true;
+        fs.rmSync(file);
+        fs.symlinkSync(outside, file);
+      }
+      return resolved;
+    }) as typeof fs.promises.realpath;
+    try {
+      const res = await readTextFilePreview({ filePath: file });
+      expect(swapped).toBe(true);
+      expect(res.success).toBe(false);
+      expect(res.data).toBeUndefined();
+      expect(res.reason).toBe('read_failed');
+    } finally {
+      fs.promises.realpath = originalRealpath;
+    }
+  });
+
+  it('refuses a preview when the file identity changes before open', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeTmpDir();
+    const file = path.join(dir, 'identity.txt');
+    const replacement = path.join(dir, 'replacement.txt');
+    fs.writeFileSync(file, 'original-content');
+    fs.writeFileSync(replacement, 'replacement-content');
+    const originalRealpath = fs.promises.realpath;
+    let swapped = false;
+    fs.promises.realpath = (async (target: fs.PathLike) => {
+      const resolved = await originalRealpath(target);
+      if (!swapped && target === file) {
+        swapped = true;
+        fs.renameSync(replacement, file);
+      }
+      return resolved;
+    }) as typeof fs.promises.realpath;
+    try {
+      const res = await readTextFilePreview({ filePath: file });
+      expect(swapped).toBe(true);
+      expect(res.success).toBe(false);
+      expect(res.data).toBeUndefined();
+      expect(res.reason).toBe('read_failed');
+    } finally {
+      fs.promises.realpath = originalRealpath;
+    }
+  });
 });

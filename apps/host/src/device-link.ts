@@ -774,38 +774,53 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     }
   }
+  const captureFileOpAccess = (write: boolean): (() => void) => {
+    const source = getDeviceLinkInvokeContext();
+    if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
+      return () => {
+        assertCurrent();
+        if (write) refuseWhileHeld();
+      };
+    }
+    return captureResourceAccess(source.controllerDeviceId, write);
+  };
   registry.register('fs:list-dir', async ([arg]) => {
-    assertCurrent();
+    const checkAccess = captureFileOpAccess(false);
+    checkAccess();
     const obj = requireObject(arg);
     const result = await listDir(requireString(obj.path, 'path'), { canonicalDirectory: obj.canonicalDirectory === true });
-    assertCurrent();
+    checkAccess();
     return result;
   });
   registry.register('fs:stat-path', async ([arg]) => {
-    assertCurrent();
+    const checkAccess = captureFileOpAccess(false);
+    checkAccess();
     const obj = requireObject(arg);
     const result = await statPath(requireString(obj.path, 'path'), obj.canonicalDirectory === true);
-    assertCurrent();
+    checkAccess();
     return result;
   });
   registry.register('fs:mkdir-p', async ([arg]) => {
-    refuseWhileHeld();
-    assertCurrent();
+    const checkAccess = captureFileOpAccess(true);
+    checkAccess();
     const obj = requireObject(arg);
     const result = await mkdirP(requireString(obj.path, 'path'));
-    assertCurrent();
+    checkAccess();
     return result;
   });
   registerHostFileOpChannels(registry, {
     ...deps.fileOps,
     assertCurrent,
-    refuseWhileHeld,
-    captureWriteAdmission: () => captureHostTaskWriteAdmission({
-      readOwnerStamp: getActiveDataOwnerPushStamp,
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-      profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
-      assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
-    }),
+    captureAccess: captureFileOpAccess,
+    captureWriteAdmission: () => {
+      const checkAccess = captureFileOpAccess(true);
+      return captureHostTaskWriteAdmission({
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+        assertWritable: () => { assertCurrent(); refuseWhileHeld(); checkAccess(); },
+      });
+    },
   });
   registry.register(MAKER_INVOKE.SESSION_IN_TURN, ([sessionId]) => {
     assertCurrent();

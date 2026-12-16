@@ -560,4 +560,44 @@ test('Node Host Device Link wires file, path, and file-browser channels with sec
       fs.promises.realpath = originalRealpath;
     }
   });
+
+  await t.test('rechecks controller authorization at file mutation boundary when revoked mid-flight', async () => {
+    const originalRealpath = fs.promises.realpath;
+    let release;
+    let hitResolve;
+    const hit = new Promise((resolve) => {
+      hitResolve = resolve;
+    });
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    let armed = true;
+    fs.promises.realpath = async (...args) => {
+      const result = await originalRealpath.apply(fs.promises, args);
+      if (armed && typeof args[0] === 'string' && path.basename(args[0]) === 'midflight-revoke.txt') {
+        armed = false;
+        hitResolve();
+        await gate;
+      }
+      return result;
+    };
+    const target = path.join(workdir, 'midflight-revoke.txt');
+    fs.writeFileSync(target, 'original');
+    try {
+      const writePromise = invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'writeFile', workdir, relPath: 'midflight-revoke.txt', content: 'revoked-write' },
+      ]);
+      await hit;
+      const controllerId = controller.getSelfDeviceId();
+      assert.ok(controllerId, 'controller device id must be available');
+      await host.revoke(controllerId);
+      release();
+      const res = await writePromise.catch((error) => ({ ok: false, error }));
+      assert.equal(res.ok, false, JSON.stringify(res));
+      assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+    } finally {
+      fs.promises.realpath = originalRealpath;
+      release();
+    }
+  });
 });
