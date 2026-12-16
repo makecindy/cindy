@@ -1,6 +1,7 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
@@ -34,6 +35,7 @@ export type ProviderGroupStayReason =
   | 'no-signal'
   | 'context'
   | 'invalid-request'
+  | 'session-login-mismatch'
   | 'policy'
   | 'tool-loop'
   | 'user'
@@ -136,6 +138,7 @@ const SUBSCRIPTION_ACCOUNT_TRANSIENT_CODES = new Set([
 ]);
 
 const STAY_REASONS: ReadonlyMap<string, ProviderGroupStayReason> = new Map([
+  [CLAUDE_SESSION_LOGIN_MISMATCH_REASON, 'session-login-mismatch'],
   ['context-overflow', 'context'],
   ['codex_history_oversized', 'context'],
   ['output-limit', 'context'],

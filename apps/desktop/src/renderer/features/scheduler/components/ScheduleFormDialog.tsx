@@ -1,5 +1,5 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import type { ModelGroupSelection } from '../../../../shared/modelGroups';
@@ -90,6 +90,7 @@ import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
 import {
   requestPluginEnginesRefresh,
+  revalidateRemotePluginEngines,
   useDevicesPluginEngines,
   usePluginEngines,
   useRemotePluginEngines,
@@ -475,6 +476,15 @@ export function ScheduleFormDialog({
       readRemotePluginCatalogues(activeRemotePluginCatalogueKey);
     }
   }, [open, activeRemotePluginCatalogueKey, readRemotePluginCatalogues]);
+  const shareCheck = useRef<symbol | null>(null);
+  const [checkingShare, setCheckingShare] = useState(false);
+  useLayoutEffect(() => () => {
+    if (shareCheck.current) {
+      shareCheck.current = null;
+      submittingRef.current = false;
+      setCheckingShare(false);
+    }
+  }, [open, initial?.id, activeTargetDeviceId, isTargetHostOffline, form]);
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     const remote = remotePluginEngineChoices(
@@ -1067,7 +1077,7 @@ export function ScheduleFormDialog({
   const submitBusy = submitting || stoppingPromptVoice;
 
   const handleSubmit = async () => {
-    if (submitBusy || submittingRef.current || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)) return;
+    if (submitBusy || submittingRef.current || checkingShare || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)) return;
     submittingRef.current = true;
     let promptOverride: Partial<ScheduleFormState> | undefined;
     let voiceChangedPrompt = false;
@@ -1109,14 +1119,37 @@ export function ScheduleFormDialog({
       toast.warning(t('scheduler.editor.validation.modelUnavailable', { model: effectiveForm.model }));
       return;
     }
-    if (pluginEngineUnavailable) {
-      submittingRef.current = false;
-      toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
-      return;
-    }
     if (isTargetHostOffline) {
       submittingRef.current = false;
       toast.info(t('scheduler.devicePicker.offlineActionHint'));
+      return;
+    }
+    let unavailable = pluginEngineUnavailable;
+    if (isRemoteHost && activeTargetDeviceId && pluginEngineChoice && activeRemotePluginDeviceId
+      && isProviderShareAgentDeviceId(activeRemotePluginDeviceId)) {
+      const key = modelCatalogKey(activeRemotePluginDeviceId, activeTargetDeviceId)!;
+      const check = Symbol();
+      shareCheck.current = check;
+      setCheckingShare(true);
+      const result = await revalidateRemotePluginEngines(key, () => shareCheck.current === check);
+      if (shareCheck.current !== check) return;
+      shareCheck.current = null;
+      setCheckingShare(false);
+      if (result.kind === 'superseded') {
+        submittingRef.current = false;
+        return;
+      }
+      if (result.engines !== null) {
+        const choices = remotePluginEngineChoices(
+          [{ deviceId: activeRemotePluginDeviceId, catalogueKey: key, name: null }],
+          new Map([[key, result.engines]]), deviceDisplayName,
+        );
+        unavailable = !resolveActivePluginEngine(choices, pluginEngineChoice, undefined, providers);
+      }
+    }
+    if (unavailable) {
+      submittingRef.current = false;
+      toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
       return;
     }
     if (isProjectAutomationMode && projectWorkingDir) {
@@ -2597,7 +2630,7 @@ export function ScheduleFormDialog({
               <Button
                 variant="primary"
                 size="lg"
-                loading={submitBusy}
+                loading={submitBusy || checkingShare}
                 type="button"
                 aria-label={
                   isEdit
@@ -2605,7 +2638,7 @@ export function ScheduleFormDialog({
                     : t('scheduler.editor.promptDialog.createAria')
                 }
                 onClick={() => void handleSubmit()}
-                disabled={submitBusy || isTargetHostOffline || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
+                disabled={submitBusy || checkingShare || isTargetHostOffline || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
                 className="min-w-[68px] shrink-0"
               >
                 {submitLabel}

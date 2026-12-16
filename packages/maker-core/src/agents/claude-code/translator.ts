@@ -4,6 +4,7 @@ import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-share
 import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData } from '../../types/events.js';
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -70,6 +71,7 @@ export interface TurnState {
     errorStatus?: number | null;
     usageLimit?: boolean;
     modelAccessDenied?: boolean;
+    sessionLoginMismatch?: boolean;
     safetyRefusal?: boolean;
     refusalCategory?: string;
     retryAttempt?: number;
@@ -1108,6 +1110,7 @@ function handleSystem(
         : `SDK API request failed: ${sdkError} (${statusLabel}${retryLabel})`,
       sdkError,
       ...(hasAssistantEnvelope ? { agentMeta: previous.agentMeta } : {}),
+      ...(hasAssistantEnvelope && previous.sessionLoginMismatch ? { sessionLoginMismatch: true } : {}),
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
@@ -1367,6 +1370,33 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
   ctx.turn.uiEmittedText += text;
 }
 
+const SESSION_LOGIN_REFUSAL = "Nothing was sent: this session can't continue on your current sign-in.";
+const SESSION_LOGIN_GUIDANCE = `${SESSION_LOGIN_REFUSAL} To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session`;
+const SESSION_LOGIN_REFUSALS = new Set([
+  SESSION_LOGIN_REFUSAL,
+  `${SESSION_LOGIN_GUIDANCE}.`,
+  `${SESSION_LOGIN_GUIDANCE}, or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.`,
+]);
+const SESSION_LOGIN_MESSAGE = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
+
+function isSessionLoginMismatch(
+  msg: {
+    error?: string; parent_tool_use_id?: string | null;
+    api_error?: unknown; api_error_params?: unknown; apiError?: unknown; apiErrorParams?: unknown;
+  },
+  text: string,
+): boolean {
+  if (msg.error !== 'invalid_request' || msg.parent_tool_use_id != null) return false;
+  const refusal = (msg.api_error_params as { refusal?: unknown } | null | undefined)?.refusal;
+  if (msg.api_error === 'stored_login_refused' && (refusal === 'session_owner' || refusal === 'session_owner_profile')) return true;
+  const params = msg.apiErrorParams;
+  if (msg.apiError !== undefined || params !== undefined) {
+    return msg.apiError === 'stored_login_refused' && typeof params === 'object' && params !== null
+      && 'refusal' in params && params.refusal === 'session_owner_profile';
+  }
+  return SESSION_LOGIN_REFUSALS.has(text);
+}
+
 function handleAssistant(
   msg: {
     message?: {
@@ -1406,6 +1436,15 @@ function handleAssistant(
       .filter(Boolean)
       .join('\n')
       .trim();
+    if (!messageStopIsRefusal && !ctx.turn.pendingRefusal && isSessionLoginMismatch(msg, errorText)) {
+      ctx.turn.pendingApiError = {
+        message: SESSION_LOGIN_MESSAGE,
+        sdkError: msg.error,
+        agentMeta: assistantMeta,
+        sessionLoginMismatch: true,
+      };
+      return;
+    }
     const errorMessage = errorText || `SDK error: ${msg.error}`;
     const errorSignals = extractNonSecretErrorSignals(errorMessage);
     const safetyRefusal =
@@ -1419,6 +1458,7 @@ function handleAssistant(
     const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
     delete previousApiError.safetyRefusal;
     delete previousApiError.refusalCategory;
+    delete previousApiError.sessionLoginMismatch;
     ctx.turn.pendingApiError = {
       ...previousApiError,
       message: redactSensitiveText(errorMessage),
@@ -1974,6 +2014,7 @@ function handleResult(
   msg: {
     stop_reason?: string;
     is_error?: boolean;
+    errors?: string[];
     duration_ms?: number;
     duration_api_ms?: number;
     num_turns?: number;
@@ -2002,6 +2043,15 @@ function handleResult(
       interruptGeneration: ctx.turn.interruptGeneration,
     });
     return;
+  }
+  const sessionLoginMismatch = msg.is_error === true && ctx.turn.pendingApiError?.sessionLoginMismatch
+    && !isSafetyRefusalStopReason(msg.stop_reason);
+  if (sessionLoginMismatch) {
+    msg = {
+      ...msg,
+      ...(msg.result !== undefined ? { result: SESSION_LOGIN_MESSAGE } : {}),
+      ...(msg.errors !== undefined ? { errors: [SESSION_LOGIN_MESSAGE] } : {}),
+    };
   }
   const finalText = (typeof msg.result === 'string' && msg.result.length > 0)
     ? msg.result
@@ -2394,7 +2444,19 @@ function handleResult(
       source: 'claude-code',
     });
   }
-  if (msg.is_error && !ctx.turn.interruptRequested) {
+  if (sessionLoginMismatch && !ctx.turn.interruptRequested) {
+    queue.push({
+      type: 'error',
+      data: {
+        message: SESSION_LOGIN_MESSAGE,
+        sdkError: 'invalid_request',
+        reason: CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
+        isTerminal: true,
+      },
+      source: 'claude-code',
+      agentMeta: ctx.turn.pendingApiError?.agentMeta,
+    });
+  } else if (msg.is_error && !ctx.turn.interruptRequested) {
     const pendingApiError = ctx.turn.pendingApiError;
     const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
     const resultSignals = extractNonSecretErrorSignals(rawResult);

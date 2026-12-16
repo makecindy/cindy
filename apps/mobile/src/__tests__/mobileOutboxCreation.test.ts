@@ -227,6 +227,21 @@ describe('createMobileOutboxCreationHandlers', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps the queued draft when the task computer no longer confirms its BYOK route', async () => {
+    const selection = {
+      providerId: 'acp-plugin:fixture:droid@byok-fixture', model: 'fixture-model',
+      effort: 'max', permissionMode: 'ask',
+    };
+    const record = makeRecord({
+      draft: makeDraft({ pluginEngine: selection, firstMessage: 'Keep my draft' }),
+    }, { deviceId: 'computer-with-old-catalog' });
+    const harness = makeMockHarness(record);
+
+    await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
+  });
+
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {
     const record = makeRecord({
       originalWorkingDir: '/plain/folder',

@@ -19,7 +19,8 @@ export default {
     await button(await ui.t('orca.teamView.developmentReview')).click();
     await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true }).click();
     const project = button(await ui.t('orca.workerProject.label'));
-    const worktree = button(await ui.t('ccAgent.sidebar.taskInfo.worktree'));
+    const worktree = page.getByRole('checkbox', { name: await ui.t('orca.workerProject.newWorktree'), exact: true });
+    const branchPicker = button(await ui.t('newChat.branchChip.label'));
     await project.getByText(await ui.t('orca.workerProject.current'), { exact: true }).waitFor();
     const sharedProject = await ui.t('orca.workerProject.shared', { project: 'cindy (lead)', branch: 'lead-preview' });
     assert.equal(await page.getByText(sharedProject, { exact: true }).getAttribute('title'), '/projects/cindy/.cindy-worktrees/lead');
@@ -28,8 +29,13 @@ export default {
     await project.click();
     await page.getByRole('button', { name: /design-system/ }).click();
     await project.getByText('design-system', { exact: true }).waitFor();
-    await worktree.click();
-    await page.getByRole('option', { name: await ui.t('orca.workerProject.worktreeFrom', { ref: 'feature-worker' }), exact: true }).click();
+    assert.equal(await branchPicker.count(), 0);
+    await worktree.check();
+    await branchPicker.click();
+    await page.getByRole('option', { name: 'feature-worker', exact: true }).click();
+    const card = page.getByTestId('worker-team-canvas').getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
+    await card.getByText('design-system', { exact: true }).waitFor();
+    await card.getByText('· feature-worker', { exact: true }).waitFor();
     await ui.capture('local-project-worktree');
     await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.reviewer.name'), exact: true }).click();
     await page.getByRole('combobox', { name: await ui.t('orca.createWorker.executionDeviceLabel'), exact: true }).click();

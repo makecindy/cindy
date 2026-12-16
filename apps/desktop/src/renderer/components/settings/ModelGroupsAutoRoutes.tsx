@@ -1,5 +1,5 @@
 import { useRoutingPrivacy } from './routingPrivacy';
-import { remoteSourceQuotaStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -89,7 +89,7 @@ import {
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceQuotaBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -999,6 +999,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
+            wrapHeader={modelGroupUsesAlignment(route.strategy)}
             action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
               sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
             description={route.strategy === 'weighted'
@@ -1031,7 +1032,6 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
-                const remoteQuota = sourceQuotaForDisplay(remoteSourceQuotaStatus(options, source), reason, t);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
                   ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
@@ -1066,7 +1066,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     hint={(() => {
                       const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
-                      if (!quota && !remoteQuota && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      if (!quota && !poolUsesCredits) return sourceRowHint(detail, reason);
                       return <>
                         {sourceRowHint(detail, reason)}
                         {quota && <>
@@ -1075,10 +1075,6 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                             onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
                               ...item, allowCredits: checked ? true : undefined,
                             }))} />
-                        </>}
-                        {remoteQuota && <>
-                          {(detail || reason) && ' · '}
-                          <SourceQuotaBalance {...remoteQuota} usingCredits={remoteQuota.usingCredits && !reason && !source.off} />
                         </>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>;

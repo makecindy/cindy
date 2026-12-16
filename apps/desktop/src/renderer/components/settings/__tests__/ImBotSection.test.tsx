@@ -359,4 +359,45 @@ describe('ImBotSection', () => {
     await act(async () => {});
     expect(screen.queryByTestId('official-feishu')).toBeNull();
   });
+
+  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving Telegram groups and removal', async () => {
+    const remove = vi.fn(async () => ({ connections: [], archivedSessionIds: [] }));
+    const listGroups = vi.fn(async () => ({
+      connectionId: 'tg-1',
+      groups: [{ chatId: '-1001', chatName: 'Release Room', activation: 'mention' }],
+    }));
+    Object.assign(window, {
+      electronAPI: {
+        botImConnection: {
+          list: vi.fn(async () => ({
+            connections: [
+              {
+                id: 'tg-1',
+                botId: 'bot-1',
+                channel: 'telegram',
+                createdAt: 1,
+                botContextId: '111',
+                status: { kind: 'connected', appId: '111' },
+                identity: { username: 'mia_bot', ownerUserId: '42' },
+              },
+            ],
+          })),
+          listGroups,
+          setGroupActivation: vi.fn(async () => ({ connectionId: 'tg-1', groups: [] })),
+          remove,
+          onChanged: () => () => undefined,
+        },
+      },
+    });
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup={null} targetApp="telegram" targetConnectionId="tg-1" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('@mia_bot');
+    expect(await screen.findByText('Release Room')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.channels.removeAria' })).toBeTruthy();
+  });
 });

@@ -2695,6 +2695,9 @@ export function createTurnRunner(
       return null;
     }
     const capability = state.makerSession.capabilities.turnPermissionPolicy;
+    if (capability?.supported?.supported === false) {
+      return `${error.code}:agent:${error.permissionMode}`;
+    }
     const modeConflict = capability?.supported?.supported === true
       || capability?.unsupportedPermissionModes?.includes(error.permissionMode)
       || error.permissionMode === 'bypassPermissions'
@@ -4536,6 +4539,7 @@ export function createTurnRunner(
         const fixAgentKind = state.makerSession.agentKind;
         if (
           policyUnsupported &&
+          unsupportedKind === 'mode' &&
           fixAgentKind !== 'acp' &&
           adapter.ui.cards.permissionModeFix &&
           output.kind === 'rich-card' &&
@@ -5085,6 +5089,7 @@ export function createTurnRunner(
       cause?: ModelGroupSwitchCause;
       fallbackReason?: string;
       allowBotFallback?: boolean;
+      turnPolicyUnsupported?: true;
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
       failingSession?: MakerSession;
@@ -5129,6 +5134,7 @@ export function createTurnRunner(
                 ...(plan.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
                 ...(plan.locationUnavailable ? { locationUnavailable: true } : {}),
                 ...(plan.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+                ...(plan.turnPolicyUnsupported ? { turnPolicyUnsupported: true } : {}),
                 ...(plan.fallbackReason
                   ? { fallbackReason: plan.fallbackReason }
                   : plan.cause && plan.cause !== 'overload'
@@ -5152,7 +5158,9 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause));
+        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
+          plan.turnPolicyUnsupported ? undefined : sourceSwitch, plan.cause,
+        ));
         if (deps.acquirePendingAgentSwitch) {
           const suppression = { expectedSession: state.makerSession };
           expectedSessionCloses.set(rowId, suppression);
@@ -5425,6 +5433,55 @@ export function createTurnRunner(
       log.warn(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(err, item, state);
+      if (turnPolicyFailureReason) {
+        const unsupportedEngine = turnPolicyFailureReason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:');
+        if (
+          unsupportedEngine
+          && Boolean(deps.tryModelGroupOverloadFallback)
+          && isStillCurrent()
+          && !turn.hadOutput
+          && !turn.forceContinuationOnRetry
+          && !state.disposalIntent
+          && turn.overloadRetryCount < CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS
+        ) {
+          turn.overloadRetryPending = true;
+          const canSwitch = await deps.canUseModelGroupOverloadFallback?.(rowId).catch(() => false);
+          if (
+            canSwitch
+            && isStillCurrent()
+            && !turn.hadOutput
+            && !turn.forceContinuationOnRetry
+            && !state.disposalIntent
+          ) {
+            releaseAgentSwitchLock();
+            releaseAgentSwitchLock = (): void => {};
+            releaseTurnInteractionRoute(turn, 'overload_retry');
+            turn.releaseHeadlessSetupTurn?.();
+            turn.releaseHeadlessSetupTurn = null;
+            turn.overloadRetryCount += 1;
+            turn.overloadRetryGeneration += 1;
+            void executeOverloadRetryAsync(state, userId, turn, errData, turn.overloadRetryGeneration, {
+              mode: 'switch-model-group',
+              maxAttempts: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+              accountUnavailable: false,
+              cause: 'unavailable',
+              allowBotFallback: false,
+              turnPolicyUnsupported: true,
+            });
+            return;
+          }
+          if (turn.overloadRetryGeneration === generation) {
+            turn.overloadRetryPending = false;
+          }
+          if (!isStillCurrent() || state.disposalIntent) return;
+        }
+        if (isStillCurrent() && !state.disposalIntent) {
+          turn.overloadRetryPending = false;
+          await handleTurnErrorAsync(state, userId, errData);
+        }
+        return;
+      }
       if (sessionStates.get(rowId) === state && state.queue[0] === turn && !turn.done && !turn.stopRequested) {
         if (isChannelFallbackCandidateError(err)) {
           releaseAgentSwitchLock();

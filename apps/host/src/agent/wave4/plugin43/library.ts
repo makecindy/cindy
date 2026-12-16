@@ -8,12 +8,11 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, activeOwnerSc
 import { validateLibraryCandidateLocation } from '../../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import { statfsFreeBytes } from '../../../../../desktop/src/main/cindy-brain/libraryVault.js';
 import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath } from '../../../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.js';
-import type { LibraryGrantWriter } from '../../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
 import { installedGhostStoragePart, isPluginInstanceKey } from '../../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId } from '../../../../../desktop/src/shared/ghost.js';
 import { assemblePluginInteractions } from '../../../assembly/plugin-interactions-stage5.js';
 import type { HostIpcHandlerContext } from '../../../ipc-bindings/index.js';
-import { createLibraryOperations, type LibraryOperationPorts } from '../../../plugins/presweep/libraryOperations.js';
+import { createLibraryOperations, type LibraryOperationPorts, type LibraryRefreshWriter } from '../../../plugins/presweep/libraryOperations.js';
 import { libraryPaths, physicalId, pinDirectory, requireLibrary, type LegacyOffer } from '../../../plugins/presweep/libraryRecovery.js';
 import type { createHostPluginRuntime } from '../../../plugins/runtime.js';
 import type { SessionRequestPorts, SessionRequestScope } from '../helpAskRuntime.js';
@@ -26,13 +25,13 @@ type Runtime = NonNullable<ReturnType<LibraryOperationPorts['runtime']>> & Pick<
   };
 type Registration = SessionRequestScope['registration'];
 type Check = () => void;
-type Origin = { registration: Registration; id: string; signal: AbortSignal; check: Check };
+type Origin = { registration: Registration; id: string; signal: AbortSignal; check: Check; refreshFrom?: string };
 type Selection = { root: string; legacy?: LegacyOffer };
 export interface PluginLibraryPorts extends SessionRequestPorts {
   plugins(): Runtime | null;
   pick(origin: Origin): Promise<{ registration: Registration; candidate: string; assertCurrent: Check } | null>;
-  confirm(origin: Origin, selection: Selection): Promise<{ registration: Registration; accepted: boolean }>;
-  grant(origin: Origin): LibraryGrantWriter;
+  confirm(origin: Origin, selection: Selection, request: HostIpcHandlerContext): Promise<{ registration: Registration; accepted: boolean }>;
+  grant(origin: Origin): LibraryRefreshWriter;
   reconcile(original: Runtime, id: string, error: unknown): void;
 }
 
@@ -156,7 +155,8 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
     const { origin, request, runtime, lease, owner, paths, ghost, target, verify, write } = capture(ctx, scope, id);
     const { registration } = origin;
     const { manager, builtinChanges } = runtime;
-    const grant = ports.grant(origin);
+    const attach = command === 'ghosts:library-reattach-legacy';
+    const grant = ports.grant(attach ? { ...origin, refreshFrom: paths.defaultRoot(id) } : origin);
     requireLibrary(typeof grant === 'function');
     const choice = choices.get(registration);
     if (command === 'ghosts:library-relocate') {
@@ -188,14 +188,15 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
           },
           async confirm(selection) {
             write();
-            const reply = await ports.confirm(origin, selection);
+            const reply = await ports.confirm(origin, selection, ctx);
             write();
             requireLibrary(reply.registration === registration);
             return reply.accepted === true;
           },
-          async grant(root, check) {
+          async grant(root, check, previous) {
             check();
-            const result = await grant(root, check);
+            if (attach && !resumed) return grant(null, check, previous);
+            const result = await grant(root, check, previous);
             if (result !== 'granted') warn(result);
             return result;
           },
@@ -213,7 +214,12 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
                 try {
                   verify();
                   requireLibrary(!lstatSync(paths.reattachFile, { bigint: true, throwIfNoEntry: false }));
-                  builtinChanges.resume(ghost);
+                  requireLibrary(builtinChanges.resume(ghost));
+                  verify();
+                  const restored = runtime.getGhostReadOnly(id);
+                  requireLibrary(restored?.enabled && restored.manifest.library && restored.dir === ghost.dir &&
+                    installedGhostStoragePart(restored) === id && restored.approval.state === 'approved' &&
+                    restored.approval.revision === target.revision);
                   resumed = true;
                 } catch (error) { warn(error); }
                 finally { release(); }

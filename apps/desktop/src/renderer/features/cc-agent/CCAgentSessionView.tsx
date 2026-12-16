@@ -1,4 +1,4 @@
-import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from './lib/sessionHistoryLocation';
+import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
@@ -104,6 +104,7 @@ import {
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -201,6 +202,7 @@ import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/fe
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -401,16 +403,11 @@ import {
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
-import {
-  hasChatTaskFocusTarget,
-  requestChatTaskFocus,
-  subscribeChatTaskFocus,
-} from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
-import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
   formatWorktreeCreationProgress,
@@ -1175,16 +1172,6 @@ function CCAgentSessionContent({
     const reveal = parseOrcaWorkersRevealState(location.state);
     return reveal?.leadSessionId && reveal.leadSessionId !== sessionId ? null : reveal;
   }, [location.state, sessionId]);
-  const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
-    clientId: string;
-    requestId: number;
-  } | null>(null);
-  const requestFocusMessage = useCallback((clientId: string) => {
-    setFocusedMessageTarget((current) => ({
-      clientId,
-      requestId: (current?.requestId ?? 0) + 1,
-    }));
-  }, []);
   const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
@@ -1196,7 +1183,6 @@ function CCAgentSessionContent({
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
-    setFocusedMessageTarget(null);
   }, [sessionId]);
   const isCompactRail = compact ?? location.pathname.startsWith('/cc-agent/files/');
   const isOrcaMode = orcaMode ?? location.pathname.startsWith('/cc-agent/orca/');
@@ -1549,6 +1535,12 @@ function CCAgentSessionContent({
   const { confirm: confirmSessionAction } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
 
+  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
+  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
+  const isBotSearch = Boolean(botChatIdentity);
+  const { focusedMessageTarget, requestFocusMessage, readingLocation, resumeTimeline, jumpToSearchHit } =
+    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
+
   useEffect(() => {
     if (!sessionId || !searchJump) return;
     if (ownsWindowRoute && !session) return;
@@ -1561,48 +1553,7 @@ function CCAgentSessionContent({
       }
       return;
     }
-    let cancelled = false;
-    const currentState = makerChatStore.getSnapshot(sessionId);
-    if (canFocusWithoutJumpLoad(currentState, searchJump.messageClientId)) {
-      requestFocusMessage(searchJump.messageClientId);
-      clearSearchJumpState();
-      return;
-    }
-    const targetStillInWindow = (): boolean =>
-      makerChatStore
-        .getSnapshot(sessionId)
-        .messages.some((message) => message.clientId === searchJump.messageClientId);
-    const finishWithFallback = (): void => {
-      if (targetStillInWindow()) {
-        requestFocusMessage(searchJump.messageClientId);
-      } else {
-        toast.error(t('ccAgent.search.jumpFailed'));
-      }
-      clearSearchJumpState();
-    };
-    const loadAround =
-      searchJump.messageIdKind === 'clientId'
-        ? makerChatStore.loadAroundMessageClientId
-        : makerChatStore.loadAroundMessage;
-    void loadAround(sessionId, searchJump.messageId, { radius: 60 })
-      .then((message) => {
-        if (cancelled) return;
-        if (message) {
-          requestFocusMessage(message.clientId);
-          clearSearchJumpState();
-          return;
-        }
-        finishWithFallback();
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          log.warn('Failed to load search hit context:', err);
-          finishWithFallback();
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+    return jumpToSearchHit(searchJump, clearSearchJumpState);
   }, [
     clearSearchJumpState,
     isOrcaLeadSessionView,
@@ -1610,98 +1561,12 @@ function CCAgentSessionContent({
     isCompactRail,
     location.key,
     ownsWindowRoute,
-    requestFocusMessage,
+    jumpToSearchHit,
     searchJump,
     session,
     sessionId,
-    t,
     workerRouteChecked,
   ]);
-
-  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
-  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
-  const isBotSearch = Boolean(botChatIdentity);
-  const searchGeneration = useRef(0);
-  const [readingLocation, setReadingLocation] = useState<SessionHistoryLocation | null>(null);
-  const readingRef = useRef<SessionHistoryLocation | null>(null);
-  const changeReadingLocation = useCallback((next: SessionHistoryLocation | null) => {
-    if (readingRef.current !== next) readingRef.current?.section.setActive(false);
-    readingRef.current = next;
-    setReadingLocation(next);
-  }, []);
-  useLayoutEffect(() => {
-    changeReadingLocation(null);
-    return () => {
-      searchGeneration.current++;
-      readingRef.current?.section.setActive(false);
-      readingRef.current = null;
-    };
-  }, [sessionId, session?.clearedAt, searchBoundary, isBotSearch, changeReadingLocation]);
-  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
-    const reading = readingRef.current;
-    if (!reading) return;
-    const generation = ++searchGeneration.current;
-    const current = () => generation === searchGeneration.current && reading === readingRef.current;
-    if (anchor?.createdAt) {
-      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
-      if (!current() || outcome === 'extended') return;
-      if (!outcome) throw new Error('History sections no longer overlap');
-      requestFocusMessage(anchor.clientId);
-    } else {
-      const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
-      if (latest) requestFocusMessage(latest.clientId);
-      else setFocusedMessageTarget(null);
-    }
-    changeReadingLocation(null);
-  }, [changeReadingLocation, requestFocusMessage]);
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId, source) => {
-      if (cancelled || focusSessionId !== sessionId) return;
-      const generation = ++searchGeneration.current;
-      const current = () => !cancelled && generation === searchGeneration.current;
-      if (source === 'history-search') {
-        void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
-          .then(result => {
-            if (!current()) return;
-            if (!result) throw new Error('Search hit unavailable');
-            changeReadingLocation(result.location);
-            requestFocusMessage(clientId);
-          })
-          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
-        return;
-      }
-      changeReadingLocation(null);
-      if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-        requestFocusMessage(clientId);
-        return;
-      }
-      void makerChatStore
-        .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
-        .then((message) => {
-          if (!current()) return;
-          if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-            requestFocusMessage(message?.clientId ?? clientId);
-            return;
-          }
-          toast.error(t('ccAgent.search.jumpFailed'));
-        })
-        .catch((err) => {
-          if (!current()) return;
-          if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-            requestFocusMessage(clientId);
-            return;
-          }
-          log.warn('Failed to load chat task focus context:', err);
-          toast.error(t('ccAgent.search.jumpFailed'));
-        });
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation]);
 
   useEffect(() => {
     if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail) return;
@@ -3132,6 +2997,19 @@ function CCAgentSessionContent({
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
+  const claudeSessionOwnerRecovery = useClaudeSessionOwnerRecovery({
+    session,
+    refused: !readOnly && !hideRuntimeControls && !remoteWritesBlocked && !isStreaming && !agentStatus.isRunning
+      && (error
+        ? isClaudeSessionOwnerRefusedError(error, errorReason)
+        : !!errorTailMsg && isClaudeSessionOwnerRefusedError(errorTailText, errorTailMsg.errorReason)),
+    messages,
+    copySupported: canNavigateSession && !botChatIdentity && !isSharedTaskPeer(remoteDeviceId)
+      && realSessionCaps?.fork?.supported !== false,
+    taskDeviceId: remoteDeviceId ?? null,
+    locationName: modelGroupSwitchLocationName,
+    pick: sessionModelPickRef,
+  });
   const modelGroupsInTask = !hideRuntimeControls && !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
@@ -6653,7 +6531,7 @@ function CCAgentSessionContent({
       && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model
         && (currentRetryRoute.providerId ?? null) === (retained.item.createOpts.providerId ?? null)));
     const mergeCount = mergeableRunLengths.get(message.clientId) ?? 0;
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} viewerAccountId={authUser?.id ?? null} index={visibleIndex} count={visiblePendingQueue.length}
       mergeCount={retained ? 0 : mergeCount} onMerge={all => {
         const ids = visiblePendingQueue.slice(visibleIndex + 1 - (all ? mergeCount : 2), visibleIndex + 1).map(item => item.clientId);
         if (sessionId) void makerChatStore.mergeQueueItems(sessionId, ids)
@@ -6747,7 +6625,8 @@ function CCAgentSessionContent({
                   onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
                   modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                   onChooseComputer={sharedTaskRecovery.askAgain}
-                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : undefined}
+                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : claudeSessionOwnerRecovery.switchBack}
+                  onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6849,7 +6728,8 @@ function CCAgentSessionContent({
                 networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
-                modelGroupSwitch={modelGroupSwitch}
+                modelGroupSwitch={claudeSessionOwnerRecovery.switchBack ?? modelGroupSwitch}
+                onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                 providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}
@@ -6945,6 +6825,7 @@ function CCAgentSessionContent({
       agentKind={session?.agentKind}
       remoteHostId={session?.remoteHostId ?? null}
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
+      viewerAccountId={authUser?.id ?? null}
       catalogDeviceId={controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId}
       errorProviderDirectory={providers}
       sessionSource={session?.source}

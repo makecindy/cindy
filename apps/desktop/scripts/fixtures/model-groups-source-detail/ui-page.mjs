@@ -24,6 +24,7 @@ export default {
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
+    'alignment-activity-window': { about: 'Activity range updates the plan and remembers the entry count when switching routes', data: { mode: 'alignment', alignmentState: 'activity-window' } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
@@ -46,6 +47,58 @@ export default {
       if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
         await page.waitForFunction(() => window.alignmentFixtureReady);
         assert.equal(await entry.count(), 0);
+        return;
+      }
+      if (ui.case === 'alignment-activity-window') {
+        const option = async days => page.getByRole('radio', { name: await ui.t('modelGroups.alignment.activityDays', { count: days }) });
+        const dialog = page.getByRole('dialog');
+        const rangeLabel = await ui.t('modelGroups.alignment.activityWindow');
+        const label = page.getByText(rangeLabel, { exact: true });
+        const weightHint = await ui.t('modelGroups.settings.weightHint');
+        const checkHeader = async () => {
+          await label.waitFor({ state: 'visible' });
+          if (!/1\u2060?–\u2060?1000/.test(weightHint)) return;
+          const section = label.locator('xpath=ancestor::section[1]');
+          const hint = section.locator('p').filter({ hasText: /1\u2060?–\u2060?1000/ });
+          const singleLine = await hint.evaluate(node => {
+            const iterator = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            for (let text = iterator.nextNode(); text; text = iterator.nextNode()) {
+              const found = /1\u2060?–\u2060?1000/.exec(text.textContent ?? '');
+              if (!found) continue;
+              const range = document.createRange();
+              range.setStart(text, found.index);
+              range.setEnd(text, found.index + found[0].length);
+              return new Set(Array.from(range.getClientRects(), rect => rect.y)).size === 1;
+            }
+            return false;
+          });
+          assert.equal(singleLine, true);
+        };
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await (await option(1)).getAttribute('aria-checked'), 'true');
+        assert.equal(await entry.count(), 0);
+        await checkHeader();
+        await ui.capture('balanced');
+        for (const [days, moves] of [[3, 4], [7, 5]]) {
+          await (await option(days)).click();
+          await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: moves })).waitFor();
+          await checkHeader();
+          await entry.click();
+          await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: moves }) }).waitFor();
+          assert.equal(await dialog.getByRole('radio').count(), 0);
+          assert.equal(await dialog.locator('[data-provider-task-planned-target]').count(), moves);
+          const dayLabel = await ui.t('modelGroups.alignment.activityDays', { count: days });
+          await dialog.getByText(rangeLabel + ' · ' + dayLabel, { exact: true }).waitFor();
+          await dialog.getByText(await ui.t('modelGroups.alignment.taskCount', { count: moves + 3 }), { exact: true }).waitFor();
+          await ui.capture(`range-${days}`);
+          await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.cancel') }).click();
+        }
+        await page.evaluate(() => { location.hash = 'alternate'; });
+        await (await option(1)).locator('xpath=self::*[@aria-checked="true"]').waitFor();
+        assert.equal(await entry.count(), 0);
+        await page.evaluate(() => { location.hash = ''; });
+        await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: 5 })).waitFor();
+        assert.equal(await (await option(7)).getAttribute('aria-checked'), 'true');
         return;
       }
       await entry.waitFor();
@@ -269,6 +322,7 @@ export default {
         await pill(row).click();
         for (const title of titles) await dialog.getByText(title, { exact: true }).waitFor();
         assert.equal(await dialog.locator('.provider-task-row').count(), titles.length);
+        await page.locator('[role="tooltip"]').first().waitFor({ state: 'detached' });
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
       }

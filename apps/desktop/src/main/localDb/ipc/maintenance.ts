@@ -28,7 +28,7 @@ import {
   publicDbSlimmingResult,
   readDbSlimmingRequest,
   readDbSlimmingResult,
-  type DbSlimmingResultRecord,
+  type DbSlimmingRequestRecord, type DbSlimmingResultRecord,
   writeDbSlimmingRequest,
 } from '../maintenanceStore';
 
@@ -75,7 +75,9 @@ export interface LocalDbMaintenanceIpcDeps {
   getCurrentDbPath(): string | null;
   getUserDataDir(): string;
   canSchedule(): boolean;
-  selectBackupDirectory(): Promise<string | null>;
+  prepareSchedule?(): Promise<void>;
+  beforeSchedule?(record: DbSlimmingRequestRecord): void;
+  selectBackupDirectory(): Promise<string | { path: string; identity: string } | null>;
   confirmActiveTaskCleanup(input: { backupEnabled: boolean }): Promise<boolean>;
   confirmWithoutBackup(): Promise<boolean>;
   revealFile(filePath: string): Promise<boolean>;
@@ -198,14 +200,18 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
 
     async chooseBackupDirectory(): Promise<DbSlimmingBackupDirectorySelection> {
       const owner = captureReadyOwner();
-      const directory = await deps.selectBackupDirectory();
-      if (!directory) return { selected: false };
+      const selection = await deps.selectBackupDirectory();
+      if (!selection) return { selected: false };
       assertOwnerCurrent(owner);
       const grantId = randomUUID();
       pruneExpiredGrants();
-      const selected = openMaintenanceDirectory(directory);
+      const directory = typeof selection === 'string' ? selection : selection.path;
+      const selected = openMaintenanceDirectory(directory, typeof selection === 'string' ? {} : { expectedIdentity: selection.identity });
       const directoryIdentity = selected.identity;
       selected.close();
+      if (typeof selection !== 'string' && selection.identity !== directoryIdentity) {
+        throwIpcError('PRECONDITION_FAILED', 'database backup directory changed');
+      }
       directoryGrants.set(grantId, {
         ownerId: owner.ownerId,
         scopeKey: owner.scopeKey,
@@ -278,6 +284,11 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
           return { scheduled: false };
         }
 
+        if (deps.prepareSchedule) {
+          assertOwnerCurrent(owner);
+          assertDatabaseCurrent(scan.database);
+          await deps.prepareSchedule();
+        }
         pruneExpiredGrants();
         if (!deps.canSchedule()) {
           throwIpcError(
@@ -302,7 +313,7 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         const userDataDir = deps.getUserDataDir();
         let existingRequest: ReturnType<typeof readDbSlimmingRequest>;
         try {
-          existingRequest = readDbSlimmingRequest(userDataDir);
+          existingRequest = readDbSlimmingRequest(userDataDir, !deps.beforeSchedule);
         } catch {
           throwIpcError(
             'PRECONDITION_FAILED',
@@ -315,9 +326,7 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
             'database maintenance recovery is already pending',
           );
         }
-        clearDbSlimmingResult(userDataDir);
-        resultCache.delete(owner.ownerId);
-        writeDbSlimmingRequest(userDataDir, {
+        const record: DbSlimmingRequestRecord = {
           version: 1,
           id: scan.scanId,
           ownerId: owner.ownerId,
@@ -335,7 +344,12 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
           backupEnabled: input.backupEnabled,
           ...(directoryGrant ? { backupDirectory, backupDirectoryIdentity: directoryGrant.directoryIdentity } : {}),
           phase: 'scheduled',
-        });
+        };
+        const check = deps.beforeSchedule && (() => deps.beforeSchedule!(record));
+        check?.();
+        clearDbSlimmingResult(userDataDir, check);
+        resultCache.delete(owner.ownerId);
+        writeDbSlimmingRequest(userDataDir, record, check);
         scanGrants.delete(scan.scanId);
         if (input.backupDirectoryGrantId) {
           directoryGrants.delete(input.backupDirectoryGrantId);

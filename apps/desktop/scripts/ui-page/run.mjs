@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -295,6 +295,7 @@ export function overviewHtml(rows) {
 }
 
 const KEEP_RUNS = 20;
+const KEEP_PREVIEW_RELOADS = 5;
 const OVERVIEW_ROWS = 6;
 const HIDE_CONTROLS = '[data-ui-page-control]{visibility:hidden!important}';
 
@@ -312,6 +313,24 @@ async function pruneEvidence(outputRoot, current) {
     .sort((a, b) => b.time - a.time)
     .slice(KEEP_RUNS - 1);
   await Promise.all(stale.map((run) => rm(run.dir, { recursive: true, force: true })));
+}
+
+export function createPreviewCapture(page, evidence) {
+  const recent = [];
+  let warned = false;
+  return async (reload) => {
+    const file = path.join(evidence, `reload-${reload}.png`);
+    await writeFile(file, await page.screenshot(), { flag: 'wx' });
+    recent.push(file);
+    if (recent.length <= KEEP_PREVIEW_RELOADS) return;
+    try {
+      await unlink(recent.shift());
+    } catch (error) {
+      if (error.code === 'ENOENT' || warned) return;
+      warned = true;
+      console.warn(`旧预览截图清理失败（${error.code}），本次预览可能保留超过 ${KEEP_PREVIEW_RELOADS} 张重载截图。`);
+    }
+  };
 }
 
 const SCRATCH_PREFIX = 'cindy-ui-check-';
@@ -883,6 +902,7 @@ export async function runPlan(plan, options, externalSignal) {
       console.log(
         `UI_PREVIEW_READY ${evidence}\n关闭窗口或按 Ctrl+C 结束；源文件变化会重新编译并重置场景。`,
       );
+      const captureReload = createPreviewCapture(opened.page, evidence);
       let reloads = 0;
       while (!controller.signal.aborted && !opened.page.isClosed()) {
         await delay(750, undefined, { signal: controller.signal }).catch(() => {});
@@ -916,7 +936,7 @@ export async function runPlan(plan, options, externalSignal) {
           await opened.page.reload();
           await opened.page.waitForFunction(() => window.__uiPage?.ready);
           reloads++;
-          await opened.page.screenshot({ path: path.join(evidence, `reload-${reloads}.png`) });
+          await captureReload(reloads);
           console.log('UI_PREVIEW_RELOADED');
         } catch (error) {
           console.error(`预览更新失败：${error.message}。修正文件后会再次尝试。`);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import syncFs, { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,7 +31,9 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { requiresNativeOwnerEvent } from './native-owner-events.js';
 import { hostAssemblySources } from './wiring/index.js';
+import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../../../desktop/src/shared/companionWallpapers.js';
 
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
@@ -120,6 +122,7 @@ async function fixture(context: TestContext) {
   const control = 'internal:document-lifetime';
   const transport = { remote: false, abort: false, writes: 0 };
   const server = createHostServer({ instanceId: 'media-host', token, events: eventHub,
+    requiresNativeOwnerEvent,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller: string, send: () => boolean) {
       const close = confirmations.connect(caller, send);
@@ -139,16 +142,70 @@ async function fixture(context: TestContext) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
   t.after(() => { confirmations.close(); server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
-  async function open() {
-    const doc = randomUUID();
-    const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': 'media-host', 'x-cindy-model-connection': randomUUID(),
-      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
+  async function observe(options: {
+    owner?: { dataOwnerId: string | null; ownerGeneration: number };
+    native?: boolean;
+    connection?: string;
+  } = {}) {
+    const stamp = options.owner ?? owner;
+    const native = options.native !== false;
+    const headers: Record<string, string> = {
+      authorization: 'Bearer ' + token,
+      ...(native ? { 'x-cindy-host-instance': 'media-host' } : { origin: url }),
+      ...(options.connection ? { 'x-cindy-model-connection': options.connection } : {}),
+      ...(native ? {
+        'x-cindy-host-owner': stamp.dataOwnerId ?? '',
+        'x-cindy-host-owner-generation': String(stamp.ownerGeneration),
+      } : {}),
+    };
+    const events: Array<Record<string, unknown>> = [];
+    const waiters = new Set<() => void>();
     const ready = Promise.withResolvers<void>();
     const stream = startHostEventStream({ confirmations: true,
       open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
-      onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {} });
+      onState(next) { if (next.status === 'connected') ready.resolve(); },
+      onError: ready.reject,
+      onEvent(event) {
+        if (event && typeof event === 'object') {
+          events.push(event as Record<string, unknown>);
+          for (const wake of waiters) wake();
+        }
+      },
+    });
     t.after(() => stream.stop());
     await ready.promise;
+    const pushes = () => events.filter(
+      item => item.type === 'plugin_push' && item.channel === COMPANION_WALLPAPERS_CHANGED_CHANNEL,
+    );
+    const waitPush = (count: number) => new Promise<Array<Record<string, unknown>>>(resolve => {
+      if (pushes().length >= count) { resolve(pushes()); return; }
+      const check = () => {
+        if (pushes().length >= count) {
+          waiters.delete(check);
+          resolve(pushes());
+        }
+      };
+      waiters.add(check);
+    });
+    const waitEvent = (match: (item: Record<string, unknown>) => boolean) => new Promise<Record<string, unknown>>(resolve => {
+      const existing = events.find(match);
+      if (existing) { resolve(existing); return; }
+      const check = () => {
+        const found = events.find(match);
+        if (found) {
+          waiters.delete(check);
+          resolve(found);
+        }
+      };
+      waiters.add(check);
+    });
+    return { events, pushes, waitPush, waitEvent, close: () => stream.stop(), headers };
+  }
+  async function open() {
+    const doc = randomUUID();
+    const connection = randomUUID();
+    const watched = await observe({ connection });
+    const headers = { ...watched.headers };
     const post = async (channel: string, body: object, native = true) => {
       const entry = entries.find(item => item.channel === channel);
       const response = await fetch(url + '/api/ipc/' + encodeURIComponent(channel), {
@@ -167,11 +224,15 @@ async function fixture(context: TestContext) {
       send: (urls: string[], native = true) => post(report, { args: [urls], documentTicket: ticket }, native),
       read: (draftUrls: string[] = []) => post(scan, { args: [{ draftUrls }], documentTicket: ticket }),
       retire: () => post(control, { operation: 'retire', ticket }),
+      close: watched.close,
+      events: watched.events,
+      pushes: watched.pushes,
+      waitPush: watched.waitPush,
     };
   }
   const hold = () => { state.held = true; ++state.generation; };
-  return { image, raw, state, open, hold, profile, release: occupancy.release, switchOwner, transport, owners,
-    settings: path.join(profile, 'companion-wallpapers.json') };
+  return { image, raw, state, open, observe, hold, profile, owner, eventHub, release: occupancy.release,
+    switchOwner, transport, owners, settings: path.join(profile, 'companion-wallpapers.json') };
 }
 
 test('two native connections share protection until the last draft retires and no scan removes bytes', async t => {
@@ -369,3 +430,153 @@ for (const boundary of ['hold', 'navigation', 'owner generation', 'release', 're
     }
   });
 }
+
+test('companion wallpaper mutations broadcast the full map to same-owner windows and isolate other accounts, old generations, web and closed streams', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const b = await f.open();
+  const closed = await f.open();
+  const otherAccount = await f.observe({ owner: { dataOwnerId: 'synthetic-b', ownerGeneration: f.owner.ownerGeneration } });
+  const staleGeneration = await f.observe({ owner: { dataOwnerId: f.owner.dataOwnerId, ownerGeneration: f.owner.ownerGeneration - 1 } });
+  const webClient = await f.observe({ native: false });
+
+  assert.equal((await closed.retire()).status, 200);
+  closed.close();
+
+  const savedA = await a.invoke(patch, 'buddy-a', { wallpaperId: 'cindy-studio' });
+  assert.equal(savedA.status, 200, JSON.stringify(savedA.body));
+  const savedB = await a.invoke(patch, 'buddy-b', { wallpaperId: 'dune-dawn' });
+  assert.equal(savedB.status, 200, JSON.stringify(savedB.body));
+
+  const resetA = await b.invoke('companion-wallpapers:reset', 'buddy-a');
+  assert.equal(resetA.status, 200, JSON.stringify(resetA.body));
+  assert.deepEqual(Object.keys(resetA.body.result), ['buddy-b']);
+
+  const customUrl = hostBlobStore.blobUrl('b'.repeat(64), '.webp', 'client-wallpaper');
+  await fs.writeFile(f.settings, JSON.stringify({
+    entries: {
+      'buddy-a': { wallpaperId: 'custom', customWallpaperUrl: customUrl },
+      'buddy-b': { wallpaperId: 'dune-dawn' },
+      'buddy-c': { wallpaperId: 'cindy-studio' },
+    },
+  }));
+  const removedA = await a.invoke('companion-wallpapers:remove-wallpaper', 'buddy-a');
+  assert.equal(removedA.status, 200, JSON.stringify(removedA.body));
+  assert.deepEqual(Object.keys(removedA.body.result).sort(), ['buddy-b', 'buddy-c']);
+
+  const deletedB = await a.invoke('companion-wallpapers:delete-entry', 'buddy-b');
+  assert.equal(deletedB.status, 200, JSON.stringify(deletedB.body));
+  assert.equal(deletedB.body.result, undefined);
+
+  const deletedC = await b.invoke('companion-wallpapers:delete-entry', 'buddy-c');
+  assert.equal(deletedC.status, 200, JSON.stringify(deletedC.body));
+  assert.equal(deletedC.body.result, undefined);
+  await assert.rejects(fs.stat(f.settings), { code: 'ENOENT' });
+
+  const [pushesA, pushesB] = await Promise.all([a.waitPush(6), b.waitPush(6)]);
+  assert.equal(pushesA.length, 6);
+  assert.equal(pushesB.length, 6);
+  for (const list of [pushesA, pushesB]) {
+    assert.deepEqual(list.map(item => Object.keys(item.payload as Record<string, unknown>).sort()), [
+      ['buddy-a'],
+      ['buddy-a', 'buddy-b'],
+      ['buddy-b'],
+      ['buddy-b', 'buddy-c'],
+      ['buddy-c'],
+      [],
+    ]);
+    assert.equal((list[4].payload as Record<string, { wallpaperId?: string }>)['buddy-c']?.wallpaperId, 'cindy-studio');
+    assert.deepEqual(list[5].payload, {});
+    for (const item of list) assert.deepEqual(item.ownerStamp, f.owner);
+  }
+
+  f.eventHub.publish({ type: 'settings_changed', domain: 'layout', value: { sentinel: true } });
+  await webClient.waitEvent(item => item.type === 'settings_changed' && item.domain === 'layout');
+  assert.equal(closed.pushes().length, 0);
+  assert.equal(otherAccount.pushes().length, 0);
+  assert.equal(staleGeneration.pushes().length, 0);
+  assert.equal(webClient.pushes().length, 0);
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] };
+    assert.ok(trace.first.some(ms => ms > 0));
+    t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
+  }
+});
+
+test('delete-entry delivers the committed map across a post-commit hold and suppresses broadcast when authority is lost before publish', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const b = await f.open();
+  assert.equal((await a.invoke(patch, 'buddy-a', value)).status, 200);
+  assert.equal((await a.invoke(patch, 'buddy-b', { wallpaperId: 'dune-dawn' })).status, 200);
+  await Promise.all([a.waitPush(2), b.waitPush(2)]);
+
+  f.state.beforeSend = async () => f.hold();
+  const deleted = await a.invoke('companion-wallpapers:delete-entry', 'buddy-a');
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.equal(deleted.body.result, undefined);
+  assert.equal(f.state.held, true);
+  const pushesB = await b.waitPush(3);
+  assert.deepEqual(Object.keys(pushesB[2].payload as Record<string, unknown>), ['buddy-b']);
+
+  f.state.beforeSend = async () => {};
+  f.state.held = false;
+  const started = Promise.withResolvers<void>();
+  let pending!: ReturnType<typeof a.invoke>;
+  await withProfileWallpaperLock(f.profile, async () => {
+    f.state.writing = started.resolve;
+    pending = a.invoke('companion-wallpapers:delete-entry', 'buddy-b');
+    await started.promise;
+    f.switchOwner('synthetic-b');
+  });
+  assert.notEqual((await pending).status, 200);
+  assert.equal(b.pushes().length, 3);
+  assert.equal(JSON.parse(await fs.readFile(f.settings, 'utf8')).entries['buddy-b'].wallpaperId, 'dune-dawn');
+});
+
+test('delete-entry broadcasts the committed snapshot even when reopening the file would fail', async t => {
+  const f = await fixture(t);
+  const a = await f.open(), b = await f.open();
+  await fs.writeFile(f.settings, JSON.stringify({ entries: { removed: value, kept: value } }));
+  const { renameSync, openSync } = syncFs;
+  let committed = false, reopens = 0;
+  t.mock.method(syncFs, 'renameSync', (...args: Parameters<typeof renameSync>) => {
+    renameSync(...args);
+    if (args[1] === f.settings) committed = true;
+  });
+  t.mock.method(syncFs, 'openSync', (...args: Parameters<typeof openSync>) => {
+    if (committed && args[0] === f.settings) {
+      reopens++;
+      throw Object.assign(new Error('settings busy after rename'), { code: 'EBUSY' });
+    }
+    return openSync(...args);
+  });
+  const deleted = await a.invoke('companion-wallpapers:delete-entry', 'removed');
+  assert.ok(committed);
+  const { entries } = JSON.parse(await fs.readFile(f.settings, 'utf8'));
+  assert.deepEqual(Object.keys(entries), ['kept']);
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.equal(deleted.body.result, undefined);
+  assert.equal(reopens, 0);
+  for (const page of [a, b]) assert.deepEqual((await page.waitPush(1))[0].payload, entries);
+});
+
+test('delete-entry rejects a failed publication without emitting a deletion to either window', async t => {
+  const f = await fixture(t);
+  const a = await f.open(), b = await f.open();
+  const original = JSON.stringify({ entries: { kept: value, other: value } });
+  await fs.writeFile(f.settings, original);
+  const { renameSync } = syncFs;
+  const fault = t.mock.method(syncFs, 'renameSync', (...args: Parameters<typeof renameSync>) => {
+    if (args[1] === f.settings) throw Object.assign(new Error('publication failed'), { code: 'EIO' });
+    return renameSync(...args);
+  });
+  const denied = await a.invoke('companion-wallpapers:delete-entry', 'kept');
+  fault.mock.restore();
+  assert.notEqual(denied.status, 200);
+  assert.equal(await fs.readFile(f.settings, 'utf8'), original);
+  const next = await b.invoke(patch, 'next', value);
+  assert.equal(next.status, 200);
+  for (const page of [a, b]) assert.deepEqual((await page.waitPush(1))[0].payload, next.body.result);
+});

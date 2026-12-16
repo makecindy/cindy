@@ -24,6 +24,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { modelGroupAlignmentExpired } from './alignmentCore.js';
 
 const log = createLogger('model-group-session-bindings');
 
@@ -54,6 +55,8 @@ export interface ModelGroupPendingAlignment {
   id: string;
   routeId: string;
   targetKey: string;
+  expiresAt?: number;
+  scheduledAt?: number;
 }
 
 const VALID_EFFORT_RE = /^[a-z]{1,32}$/;
@@ -99,7 +102,11 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
   const alignment = next && typeof next.id === 'string' && /^[a-f0-9]{64}$/.test(next.id)
     && typeof next.routeId === 'string' && next.routeId.length > 0 && next.routeId.length <= MODEL_GROUP_LIMITS.id
     && typeof next.targetKey === 'string' && next.targetKey.length > 0 && next.targetKey.length <= PICKED_KEY_MAX
-    ? { id: next.id, routeId: next.routeId, targetKey: next.targetKey } : undefined;
+    ? {
+        id: next.id, routeId: next.routeId, targetKey: next.targetKey,
+        ...(typeof next.expiresAt === 'number' && Number.isFinite(next.expiresAt) ? { expiresAt: next.expiresAt } : {}),
+        ...(typeof next.scheduledAt === 'number' && Number.isFinite(next.scheduledAt) ? { scheduledAt: next.scheduledAt } : {}),
+      } : undefined;
   const alignedAt = typeof raw.alignedAt === 'number' && Number.isFinite(raw.alignedAt) ? raw.alignedAt : undefined;
   const taskEffortLevel = raw.taskEffort === true ? sanitizeTaskEffortLevel(raw.taskEffortLevel) : undefined;
   return selection && pickedKey && at !== null
@@ -629,8 +636,10 @@ export function projectModelGroupSessionBinding(params: {
     };
   }
   if (!matchedCurrent) return null;
+  const now = Date.now();
   const planned = params.includeAlignment !== false && entry.alignment && !current?.agentDeviceId
-    ? modelGroupAlignmentTarget(config, entry.selection, entry.alignment.targetKey, Date.now()) : null;
+    && !modelGroupAlignmentExpired(entry.alignment, now)
+    ? modelGroupAlignmentTarget(config, entry.selection, entry.alignment.targetKey, now) : null;
   return {
     selection: entry.selection,
     routeName: route.parent?.name ?? route.name,

@@ -31,10 +31,9 @@ import {
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
-import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
-import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
+import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
-import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
@@ -387,7 +386,7 @@ export async function evaluateModelGroupBeforeSend(
     const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
     const candidate = route.candidates[index];
     const fact = facts[index];
-    if (candidate && (route.strategy === 'rotate' || route.strategy === 'weighted')
+    if (candidate && !modelGroupAlignmentExpired(alignment, now) && (route.strategy === 'rotate' || route.strategy === 'weighted')
       && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
       && !currentLocation && !sshHostId && !current.readOnlyLocal
       && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
@@ -420,7 +419,7 @@ export async function evaluateModelGroupBeforeSend(
       || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
     return { action: 'keep', reason: 'current-optimal' };
   }
-  if (!nativeAccountMismatch && (disabledInAutoRoute || closedLocalSource)) {
+  if (!nativeAccountMismatch && (disabledInAutoRoute || (closedLocalSource && autoSwitchOn))) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const key = modelGroupCandidateKey(route.candidates[idx]);
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
