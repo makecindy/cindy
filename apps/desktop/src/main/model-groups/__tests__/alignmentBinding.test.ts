@@ -349,6 +349,66 @@ describe('persisted alignment', () => {
     }
   });
 
+  it('does not retarget a matching scheduled override after the send is aborted', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const controller = new AbortController();
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => {
+        controller.abort();
+        return alignmentDecision();
+      }),
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+    }, 'session', { scheduled: true, signal: controller.signal });
+    expect(result).toEqual({ switched: false });
+    expect(retargetScheduledBaseline).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(fromKey);
+  });
+
+  it('completes a matching remote scheduled override without a local account pin', async () => {
+    const remoteTarget = { ...to, agentDeviceId: 'peer-mac' };
+    const remoteTargetKey = modelGroupCandidateKey(remoteTarget);
+    const pending = { id: 'e'.repeat(64), routeId: selection.id, targetKey: remoteTargetKey };
+    expect(bindModelGroupSession('session', selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding('session')!;
+    expect(setModelGroupAlignment([{ sessionId: 'session', from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, agentDeviceId: 'peer-mac',
+        contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-local',
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision(remoteTarget)),
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(retargetScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: 'peer-mac',
+    });
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(remoteTargetKey);
+  });
+
   it('preserves a pending alignment when a scheduled override differs from its target', async () => {
     prepare();
     const rawBaseline = JSON.stringify({

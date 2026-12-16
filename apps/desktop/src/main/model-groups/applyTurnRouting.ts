@@ -281,7 +281,7 @@ export async function runModelGroupBeforeSend(
       return { switched: false };
     }
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
-    const liveAccountId = row.providerId
+    const liveAccountId = !row.agentDeviceId && row.providerId
       ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId) : undefined;
     const baselineAccountId = (binding ? modelGroupCandidateAccountId(binding.pickedKey) : undefined)
       ?? savedScheduledBaseline?.accountId ?? undefined;
@@ -349,6 +349,7 @@ export async function runModelGroupBeforeSend(
         useBindingAccount: true,
       });
       if (validation.action !== 'switch' || validation.cause !== 'alignment') return { switched: false };
+      if (options.signal?.aborted) return { switched: false };
       const release = claimModelGroupAlignment(sessionId, alignment);
       if (!release) return { switched: false };
       try {
