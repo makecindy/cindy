@@ -478,6 +478,7 @@ export function createInputQueue(deps) {
       if (!items.some(legacyControllerInput)) return snapshot;
       const stored = await deps.readSession(id, { allowInactive: true });
       assertCurrent();
+      if (check) check();
       if (!stored?.companionEligible) return snapshot;
       const upgraded = items.map(item => legacyControllerInput(item) ? { ...item, durableDelivery: true } : item);
       return Array.isArray(snapshot) ? upgraded : inheritSnapshotLoadedDbClient({ ...snapshot, items: upgraded }, snapshot);
@@ -2212,11 +2213,15 @@ export function createInputQueue(deps) {
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
+        const assertWriteBoundary = () => {
+          checkWriter?.();
+          coordinator.assertQueueEditHost(expectedHost);
+          assertEditBoundary(id, boundary);
+        };
+        const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, assertWriteBoundary) : undefined;
         return command(id, async (state, admission) => {
           const assertBoundary = () => {
-            checkWriter?.();
-            coordinator.assertQueueEditHost(expectedHost);
-            assertEditBoundary(id, boundary);
+            assertWriteBoundary();
             if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
           };
           const assertEditAdmitted = request
@@ -2289,7 +2294,7 @@ export function createInputQueue(deps) {
               releaseWritePause(id, pausedBeforeWrite, { resume: !stateFor(id).persistenceError });
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
           }
-        });
+        }, checkRestore && { checkRestore });
       },
       acquirePendingEdit(id, clientId, holder, expected) {
         if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
