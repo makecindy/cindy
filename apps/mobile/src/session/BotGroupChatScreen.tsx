@@ -5,7 +5,6 @@ import { canMentionAllInBotGroup, interleaveBotGroupWork } from '@cindy/maker-sh
 import type { BotGroupWorkRow } from './BotGroupWorkArea';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge } from './composerPullThrough';
 import { DockKeyboardBottomSpacer } from './ComposerDockKeyboardFollow';
-import { ChatSnowfall } from './ChatSnow';
 import { LegendList, type LegendListProps, type LegendListRef } from '@legendapp/list/react-native';
 import { mobileHistoryTopOffsetAdjustment } from './messageHistoryAnchor';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
@@ -1981,7 +1980,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     paddingRight: panePersistent ? 0 : insets.right,
   };
   return <RichContentContext.Provider value={richContent}><View style={[styles.flex, screenInsets]} testID="botGroup.screen">
-    <ChatSnowfall />
     {threadRootId ? <Stack.Screen options={{ gestureEnabled: previousIsGroup }} /> : null}
     {nativeHeader || systemBack ? null : <Stack.Screen options={{ headerShown: false }} />}
     {floatingHeader ? <>

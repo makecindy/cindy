@@ -214,7 +214,7 @@ it('preserves quoted log format delimiters before a server in an included file (
 const conditionalRedirect = 'if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }';
 
 it.each([
-  [conditionalRedirect, ''],
+  [conditionalRedirect.replace('return 301', 'return 302'), ''],
   ['if ( $https != "on" ) { return 302 /secure; }', ''],
   ['include snippets/redirect.conf;', 'if ($scheme = http) { return 308 https://$host$request_uri; }'],
   ['if ($http_x_forwarded_proto != https) { include snippets/redirect.conf; }', 'return https://private.example.test;'],
@@ -262,7 +262,7 @@ it('preserves the original website and ACME webroot through certificate rotation
     challengePort: 47822,
     existingCertificate: false,
   });
-  expect(h.files.get(site)).toContain('if ($uri !~ "^/.well-known/acme-challenge/") { return 301 https://$host$request_uri; }');
+  expect(h.files.get(site)).toContain('if ($uri !~ "^/[.]well-known/acme-challenge/") { return 301 https://$host$request_uri; }');
   expect(h.files.get(site)).toContain('location @cindy_relay_existing_acme {  root /var/www/acme; try_files $uri =404;');
   expect(h.files.get(site)).toContain('ssl_certificate /website/cert.pem;');
   material('key-one');
@@ -330,6 +330,18 @@ it('refuses to clear numbered captures used by a conditional redirect', () => {
     if ($http_x_forwarded_proto != https) { return 301 https://$host/$1; }
   }`);
   expect(() => prepare()).toThrow(/conditional redirect/);
+});
+
+it('rejects a conditional redirect when the preserved HTTP-01 fallback uses a numbered capture', () => {
+  const source = originalSite
+    .replace('return 301 https://$host$request_uri;', `if ($host ~ ^([^.]+)) { set $tenant $1; } ${conditionalRedirect}`)
+    .replace('root /var/www/acme;', 'root /var/www/acme/$1;');
+  h.files.set(site, source);
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
 });
 
 it('rejects an existing variable used by the conditional redirect guard', () => {

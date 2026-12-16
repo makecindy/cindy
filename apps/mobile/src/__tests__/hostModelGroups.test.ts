@@ -1,3 +1,4 @@
+import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -1264,7 +1265,7 @@ function existingTaskPicker(scenario: {
     selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], getMobileAuthOwner, isMobileAuthOwnerCurrent,
-    hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
+    hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String, ModelSwitchFailure,
     noteSafetyRefusalModelSwitched: vi.fn(),
     parseHostModelGroupSessionBinding,
     sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(),
@@ -1279,6 +1280,21 @@ function existingTaskPicker(scenario: {
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   return { pick, bind, readBinding, result, deps, model: () => currentModel };
 }
+
+it('keeps a failed route selection and its per-source reasons inside the picker', async () => {
+  const { pick, bind, deps, result, model } = existingTaskPicker({
+    runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+    targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+  });
+  Object.assign(result, { outcome: 'unavailable', skipped: [{ why: 'unavailable', sourceName: 'Studio' }] });
+  const error = await pick('r').catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(ModelSwitchFailure);
+  expect(error.message).toBe('models.modelGroups.picker.switchUnavailable');
+  expect(error.detail).toBe('models.modelGroups.picker.skippedSource');
+  expect(model()).toBe('A');
+  expect(bind).not.toHaveBeenCalled();
+  expect(deps.showTransientNotice).not.toHaveBeenCalled();
+});
 
 it.each(['failed', 'saved', 'changed-device'] as const)('waits for same-ACP binding acknowledgement: %s', async outcome => {
   vi.useFakeTimers();

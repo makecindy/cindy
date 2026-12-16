@@ -39,7 +39,7 @@ const createCallbacks = createGhostProductionCallbacks<{
 });
 
 describe('local installation consent identity', () => {
-  it.each([true, false])('confirms an independent local copy beside an approved organization (allow=%s)', async (allow) => {
+  it.each([[true, false], [true, true], [false, false]])('confirms a local copy (allow=%s, switchOwner=%s)', async (allow, switchOwner) => {
     const manifest: InstalledGhost['manifest'] = {
       schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper',
       version: '1.0.0', kind: 'chip', entry: 'main.js',
@@ -57,14 +57,18 @@ describe('local installation consent identity', () => {
     const notify = vi.fn();
     const installer = createGhostProductionCallbacks<{ installAndDock: typeof installAndDock }>({ variables: ['installAndDock'] })({
       createDesktopGhostPackageInstaller, notifyHostRosterChanged: notify, getActiveAppSession: () => ({ dataOwnerId: owner }),
-      recordGhostAdded() {}, spawnIfResident() {}, bindPluginUsage: async () => {}, log: { warn() {} },
+      notePluginRosterInstallation: vi.fn(), recordGhostAdded() {}, spawnIfResident() {}, bindPluginUsage: async () => {}, log: { warn() {} },
     });
     const manager = {
       list: () => [organization],
       inspect: vi.fn(async () => ({ manifest, packageSha256, trust: { level: 'unverified' } })),
-      install: vi.fn(async () => { owner = 'next'; return { ghost: root }; }),
+      install: vi.fn(async () => { if (switchOwner) owner = 'next'; return { ghost: root }; }),
     };
+    const markInstalled = vi.fn();
+    const broadcast = vi.fn();
     const callbacks = createCallbacks({
+      isSameGhostMutationOwner: () => owner === 'original',
+      broadcastGhostsChanged: broadcast,
       manager, assertTrustedAppRendererEvent: vi.fn(), captureGhostMutationOwner: () => 'owner',
       beginGhostMutation: () => release, rejectReservedGhostId: vi.fn(),
       rejectBrokerWithoutDeclaredRedirectPort: vi.fn(), rejectUnauthorizedTokenBroker: vi.fn(),
@@ -76,7 +80,7 @@ describe('local installation consent identity', () => {
       withGhostInstallLock: async (_id: string, operation: () => unknown) => operation(),
       getLayoutStore: () => ({ getLayout: () => ({}) }), layoutWithGhostPanel: () => null,
       spawnIfResident: vi.fn(), bindPluginUsage: vi.fn(async () => {}),
-      markGhostRecommendationInstalled: vi.fn(), log: { warn: vi.fn() },
+      markGhostRecommendationInstalled: markInstalled, log: { warn: vi.fn() },
     });
     const installing = callbacks.install({ sender: {} }, '/tmp/helper.cindy', { enable: true, expectedPackageSha256: packageSha256 });
     if (allow) {
@@ -88,6 +92,13 @@ describe('local installation consent identity', () => {
       await expect(installing).rejects.toThrow();
       expect(manager.install).not.toHaveBeenCalled();
       expect(notify).not.toHaveBeenCalled();
+    }
+    if (allow && !switchOwner) {
+      expect(markInstalled).toHaveBeenCalledWith(installedGhostStoragePart(root));
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith(manager.list(), false, { projectionOnly: true });
+      expect(markInstalled).toHaveBeenCalledBefore(broadcast);
+    } else {
+      expect(broadcast).not.toHaveBeenCalled();
     }
     expect(prompt).toHaveBeenCalledOnce();
     expect(prompt.mock.calls[0]?.[0]).toMatchObject({ facts: { kind: 'install' } });
