@@ -9,6 +9,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
+import { deferWorkerModelMemory, workerModelMemoryFor, type WorkerModelMemoryEdit } from '@/features/cc-agent/workerModelMemory';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
 import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -540,6 +541,31 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     expect(within(flyout).queryByText('恢复推荐')).toBeNull();
     expect(onThinkingChange).not.toHaveBeenCalled();
     expect(onProviderChange).not.toHaveBeenCalled();
+  });
+
+  it('shows and edits the remote Pi thinking preference in a team draft', async () => {
+    const device = 'team-picker-thinking-device';
+    const key = ['pi', 'mimo-fixture', 'mimo-v2.6-pro'] as const;
+    const original = workerModelMemoryFor(device);
+    original.setThinking!(...key, false);
+    const edits: WorkerModelMemoryEdit[] = [];
+    const memory = deferWorkerModelMemory(device, () => edits, edit => edits.push(edit));
+    renderPanel({ vendorKey: 'pi', unifiedAgents: ['pi'], modelId: 'other-model',
+      currentProviderId: 'mimo-fixture', modelMemory: memory });
+    const flyout = await openRowFlyout('MiMo V2.6 Pro');
+    const toggle = await within(flyout).findByRole<HTMLButtonElement>('switch', { name: 'newChat.modelSelector.thinking' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.disabled).toBe(false);
+    await act(async () => fireEvent.click(toggle));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(memory.getThinking!(...key)).toBe(true);
+    expect(original.getThinking!(...key)).toBe(false);
+    await act(async () => fireEvent.click(toggle));
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await act(async () => fireEvent.click(within(flyout).getByText('恢复推荐')));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(memory.getThinking!(...key)).toBeUndefined();
+    expect(original.getThinking!(...key)).toBe(false);
   });
 
   it.each(['draft', 'session'] as const)('restores live thinking only after an accepted %s write', async kind => {
@@ -5351,6 +5377,30 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     renderPanel({ currentProviderId: 'xd', modelId: 'google/gemini-3-pro' }, { keepInitialRail: true });
     expect(pressed()).toBe('provider:xd');
     expect(pressedSub()).toBe('google');
+  });
+
+  it('filters a custom connection by MiniMax and selects the original mixed-case ID', async () => {
+    const ids = ['minimax-m4', 'MiniMax-M3.1-Flash', 'kimi-k3', 'glm-5.3', 'gemini-4-pro'];
+    const previous = providersRef.providers;
+    onTestFinished(() => { providersRef.providers = previous; });
+    providersRef.providers = [{
+      id: 'gateway', name: 'Gateway', source: 'user', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, routing: { codex: { wireProtocol: 'openai-chat' } },
+      models: { codex: ids.map((id) => ({ id, name: id, contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' })) },
+    }];
+    const change = vi.fn();
+    renderPanel({ currentProviderId: 'gateway', modelId: 'minimax-m4', vendorKey: 'codex', onProviderChange: change }, { keepInitialRail: true });
+    expect(pressedSub()).toBe('minimax');
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(rowFor('minimax-m4')).toBeTruthy();
+    expect(rowFor('MiniMax-M3.1-Flash')).toBeTruthy();
+
+    const tab = (key: string) => document.querySelector<HTMLElement>(`[data-picker-sub-tab="${key}"]`)!;
+    fireEvent.click(tab(':all'));
+    for (const id of ids) expect(rowFor(id)).toBeTruthy();
+    fireEvent.click(tab('minimax'));
+    await act(async () => { fireEvent.click(rowFor('MiniMax-M3.1-Flash')); });
+    expect(change).toHaveBeenCalledWith('gateway', 'MiniMax-M3.1-Flash', 'high', false);
   });
 
   it('远端/分享任务打开时定位到对应远端供应商栏', () => {

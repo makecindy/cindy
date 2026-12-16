@@ -1,6 +1,29 @@
+import fs from 'node:fs';
+import { inArray } from 'drizzle-orm';
+import { botProfiles } from '../../../../desktop/src/main/localDb/schema.js';
+import { getDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import type { createHostPluginRuntime } from '../../plugins/runtime.js';
+import { parseClientEndpointManifest } from '@cindy/maker-shared/client-endpoints';
+import { isModelSelectableForNewRoute } from '@cindy/model-providers';
+import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/sessionImport.js';
+import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
+import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
+import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
+import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
+import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
+import {
+  attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupProjection,
+  groupAssistantId, readChatActors, readChatMe, type ChatRequest,
+} from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
+import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
+import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
+import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
+import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
-import { isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
+import { companionHomes, inactiveCompanionCopyIds, isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
 import { getSessionRowSnapshot } from '../../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionProvider } from '../../../../desktop/src/main/maker-host/session-provider-store.js';
 import type { ImServices } from './im.js';
@@ -27,7 +50,8 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
-import type { BatchOnePorts, BatchTwoPorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
+import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
@@ -625,6 +649,232 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
       const result = await control();
       scope.assertDelivery();
       return result;
+    },
+  };
+}
+
+function sessionImportPin(profile: string, current: () => boolean, write: () => void): BatchThreePorts['imports']['pinImport'] {
+  const profileIdentity = fs.lstatSync(profile, { bigint: true });
+  const importsRoot = ownerScopedUserDataPath('session-imports');
+  function assertProfile() {
+    const stat = fs.lstatSync(profile, { bigint: true });
+    if (!current() || !stat.isDirectory() || !stat.ino || stat.dev !== profileIdentity.dev || stat.ino !== profileIdentity.ino ||
+        importsRoot !== ownerScopedUserDataPath('session-imports')) missing();
+  }
+  return function pinImport(directory) {
+    assertProfile();
+    if (directory !== profile) missing();
+    const root = path.dirname(importsRoot);
+    const lock = path.join(root, 'project-operation-locks');
+    for (const dir of [path.dirname(root), root, lock]) {
+      const base = pinDirectory(profile, path.dirname(dir), { allowChildChanges: true });
+      try {
+        const file = path.join(base.path, path.basename(dir));
+        if (!fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })) {
+          assertProfile();
+          write();
+          try { fs.mkdirSync(file, { mode: 0o700 }); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
+        }
+        if (!fs.lstatSync(file, { bigint: true }).isDirectory()) missing();
+      } finally { base.close(); }
+    }
+    const directories = new Map([[lock, pinDirectory(profile, lock, { allowChildChanges: true })]]);
+    function verify() {
+      assertProfile();
+      for (const [name, pin] of directories) {
+        const current = fs.lstatSync(name, { bigint: true });
+        if (!current.isDirectory() || !current.ino || current.dev !== pin.stat.dev || current.ino !== pin.stat.ino) missing();
+      }
+    }
+    return { identity: profileIdentity.dev + ':' + profileIdentity.ino, assertCurrent: verify, pathFor(file) {
+      verify();
+      if (!path.isAbsolute(file) || path.resolve(file) !== file) missing();
+      const relative = (root: string) => path.relative(root, file).split(path.sep).join('/');
+      const receipt = relative(importsRoot);
+      const codex = relative(path.join(profile, 'codex-home'));
+      const pi = relative(path.join(profile, 'pi-agent-home', 'sessions', 'imported'));
+      const claude = relative(resolveClaudeProjectsRoot());
+      if (receipt !== '' && !/^[\w-]+\.json$/.test(receipt) &&
+          !/^(?:state_\d+\.sqlite|session_index\.jsonl|sessions|(?:archived_sessions|sessions)\/(?:[\w-]+\/)*[\w.-]+\.jsonl)$/.test(codex) &&
+          !/^[0-9a-f-]{36}\.jsonl$/.test(pi) && !/^[^./][^/]*\/[0-9a-f-]{36}(?:\.jsonl|\/.+)$/.test(claude)) missing();
+      let parent = path.dirname(file);
+      while (!fs.lstatSync(parent, { bigint: true, throwIfNoEntry: false })) parent = path.dirname(parent);
+      const pin = directories.get(parent) ?? pinDirectory(path.parse(parent).root, parent, { allowChildChanges: true });
+      directories.set(parent, pin);
+      const anchored = path.join(pin.path, path.relative(parent, file));
+      if (fs.lstatSync(anchored, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) missing();
+      verify();
+      return anchored;
+    }, close() { for (const pin of directories.values()) pin.close(); directories.clear(); } };
+  };
+}
+
+export function batchThreeSources(s: BatchSource, source: {
+  layout: ReturnType<typeof hostRuntimeLayout>;
+  current(): boolean;
+  credentials?: DbMaintenanceSourceDeps['credentials'];
+  recycleMaintenance?: DbMaintenanceSourceDeps['recycleMaintenance'];
+  plugins(): Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
+  market: ReturnType<ReturnType<BatchThreePorts['plugin']>['marketApi']>;
+  refresh(): Promise<boolean>;
+  invalidate(reason: string): Promise<void>;
+  groupEntry: BatchThreePorts['groupEntry'];
+  idleMaintenance: BatchThreePorts['maintenance']['idleMaintenance'];
+  background: BatchThreePorts['maintenance']['hasBackgroundActivity'];
+  getScheduler: BatchThreePorts['project']['getScheduler'];
+  sessionCreated: BatchThreePorts['imports']['sessionCreated'];
+  codexAuthInjection: BatchThreePorts['imports']['codexAuthInjection'];
+}): BatchThreePorts {
+  const realm = () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
+  const endpoints = () => readAuthEndpoints(realm(), source.layout.configDir);
+  const endpoint = () => endpoints().chatApiBaseUrl;
+  const send = createHostGroupChatRequest({ endpoint, serverApi: s.serverApi });
+  const request: BatchThreePorts['reads']['request'] = (route, signal, ...args) =>
+    send(endpoint() ?? missing(), route, signal, ...args);
+  const token = () => source.current() ? s.currentSessionToken : null;
+  const shares = createChatInviteShares({
+    endpoint: () => endpoints().shareBaseUrl ?? missing(), packaged: () => source.layout.packaged, region: hostPackageRegion,
+    account: () => ({ mode: getActiveAppSession().mode, user: s.accountUser, ownerGeneration: getActiveAppSession().generation }),
+    realm, token, refresh: source.refresh, fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+  });
+  const maker = () => s.agentGraph?.maker ?? null;
+  const listProviders = async () => (await s.listProviders({ gateway: s.currentGateway(), ownerId: s.runtime.owner })).providers;
+  const dbMaintenance = createDbMaintenanceSources({
+    current: source.current,
+    realm,
+    taskWriteAdmission: s.taskWriteAdmission,
+    agentGraph: () => s.agentGraph,
+    inputQueue: () => s.inputQueue,
+    background: source.background,
+    companionAssembly: () => s.companionAssembly,
+    credentials: source.credentials,
+    recycleMaintenance: source.recycleMaintenance,
+    publishWorktreeChanged: () => {
+      if (!source.current()) missing();
+      s.eventHub.publish({
+        type: 'plugin_push',
+        channel: 'worktree:changed',
+        payload: { sessionId: '' },
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
+  });
+  const untitledAttachment = () => 'Attachment';
+  return {
+    dbMaintenance, captureMaintenance: s.captureMaintenance,
+    maintenance: {
+      heldReason: s.hostWriteRefusal, queue: {
+        profileHoldGeneration: s.inputQueue.profileHoldGeneration, isTurnRunning: s.inputQueue.isTurnRunning,
+        isTurnRecovering: s.inputQueue.isTurnRecovering,
+      }, agent: maker,
+      hasBackgroundActivity: source.background, idleMaintenance: source.idleMaintenance,
+      tidy: {
+        getMaker: maker, log: s.hostLog, demotedBotIds: () => inactiveCompanionCopyIds(companionHomes.snapshot()),
+        sessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch, ownerStamp: getActiveDataOwnerPushStamp() }),
+        async inspectModel() {
+          const available = (await listProviders()).filter(p => p.connected).flatMap(p =>
+            (['claude-code', 'codex', 'pi'] as const).flatMap(kind => (p.models[kind] ?? [])
+              .filter(model => isModelSelectableForNewRoute(model, { userProvider: p.source === 'user' }))
+              .map(model => ({ route: { harness: kind === 'claude-code' ? 'claude' as const : kind, providerId: p.id, model: model.id, effort: '', fastMode: false } }))));
+          return { current: getSelectedNewMakerRoute(activeOwnerScopeKey()) ?? null, available };
+        },
+      },
+    },
+    imports: {
+      profileDir: s.profileDir, lockRoot: ownerScopedUserDataPath('project-operation-locks'),
+      probeEntry: source.layout.sessionImportProbe, pinImport: sessionImportPin(s.profileDir, source.current, s.taskWriteAdmission.assertWritable),
+      hostWriteRefusal: s.hostWriteRefusal, profileHoldReason: s.inputQueue.profileHoldReason,
+      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders,
+      codexAuthInjection: source.codexAuthInjection, sessionCreated: source.sessionCreated,
+      sendProgress: (payload, ownerStamp) => s.eventHub.publish({ type: 'plugin_push', channel: SESSION_IMPORT_PROGRESS_CHANNEL, payload, ownerStamp }),
+    },
+    project: {
+      logger: s.hostLog, getScheduler: source.getScheduler, supportsDesktopNotification: false,
+      listActiveSessions: () => (maker() ?? missing()).listActiveSessions(),
+      getSessionMeta: id => (maker() ?? missing()).getSessionMeta(id),
+      isSessionInTurn: s.inputQueue.isTurnRunning, hasPendingQueuedWork: s.inputQueue.hasPendingQueuedWork,
+      getClaudeSessionBackgroundActivity: source.background,
+      async validateSchedule(input, config) {
+        const project = await readOwnTeammateProject(input.workingDir);
+        if (!project?.botId || !await readTeammateProjectMode(project.botId)) missing();
+        const inherited = await resolveTeammateScheduleModel(input, {
+          follows: async () => config.followTeammateModel === true, isOwnProject: async () => true,
+          primaryModel: dir => ownTeammateProjectPrimaryModel(dir, config =>
+            (s.companionAssembly?.local() ?? missing()).readEffectiveBotModelChain(config)),
+        });
+        const plan = { ...input, ...inherited };
+        if (plan.agentDeviceId || plan.modelAgentDeviceId || plan.agentKind === 'acp' || plan.modelAgentKind === 'acp' ||
+            ((plan.targetSessionId || plan.persistentSession) && plan.modelAgentKind) || plan.preRunPlugin || plan.primaryHostKey ||
+            plan.prTrigger || plan.webhookTrigger || plan.notify?.feishu || plan.notify?.wecomGroup ||
+            plan.scriptConfig?.capabilities.some(c => ['sessions.dispatch', 'settings.read', 'usage.read'].includes(c))) missing();
+      },
+    },
+    groupEntry: source.groupEntry,
+    reads: { request, shares, log: message => s.hostLog.warn(message), untitledAttachment },
+    async readIdentity(check, signal) {
+      const api: ChatRequest = (route, method, body, actor) => request(route, signal, method, body, actor, check, true, undefined, check);
+      const [me, actors] = await Promise.all([readChatMe(api), readChatActors(api)]);
+      check();
+      const self = chatId.parse(me.actor.id);
+      const directory = new Map(actors.filter(actor => actor && chatId.safeParse(actor.id).success).map(actor => [actor.id, actor]));
+      const botId = (id: string) => {
+        const actor = directory.get(id);
+        return actor?.kind === 'bot' ? actor.externalId || undefined : undefined;
+      };
+      const ids = [...new Set([...directory.keys()].flatMap(id => botId(id) ?? []))];
+      const profiles = new Map((ids.length ? getDbClient().drizzle.select({
+        id: botProfiles.id, avatar: botProfiles.avatar, avatarColor: botProfiles.avatarColor, status: botProfiles.status,
+        displayName: botProfiles.displayName, description: botProfiles.description,
+      }).from(botProfiles).where(inArray(botProfiles.id, ids)).all() : []).map(row => [row.id, row]));
+      const projection = createChatGroupProjection({
+        localBot: id => profiles.get(botId(id) ?? ''),
+        selfId: () => self, selfDeviceId: () => me.deviceId ?? null, assistantActorId: () => groupAssistantId(me),
+        canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
+        actorHome: id => directory.get(id)?.homeDeviceId, attachmentName: block => chatAttachmentName(block, untitledAttachment),
+        attachment: (_room, mediaId, name) => attachmentPlaceholder(mediaId, name),
+      });
+      return { self, projection, capabilities: chatGroupCapabilities(me), localBotId: botId };
+    },
+    plugin: life => ({
+      fetch: (url, init) => hostOutbound.outboundFetch(url, init), putDispatcher: hostOutbound.resolveOutboundDispatcher,
+      ownerDataDir: () => ownerScopedUserDataPath(), tempDir: tmpdir, appVersion: () => source.layout.version,
+      development: () => !source.layout.packaged, pluginEndpoint: () => endpoints().pluginApiBaseUrl ?? missing(),
+      authEndpoint: () => endpoints().authApiBaseUrl, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
+      auth: {
+        state: () => ({ isAuthenticated: s.account.authenticated, user: s.accountUser }), realm, accessToken: token,
+        refresh: source.refresh, invalidateSession: source.invalidate,
+        onChange(listener) {
+          life.throwIfAborted();
+          const off = s.eventHub.subscribe((event: { type: string }) => { if (event.type === 'auth_changed') listener(); });
+          life.addEventListener('abort', () => { off(); }, { once: true });
+        },
+      },
+      session: getActiveAppSession, ownerScopeKey: activeOwnerScopeKey, boundaryPending: isAppSessionBoundaryPending,
+      passive: () => life.aborted || !source.current() || !!s.hostWriteRefusal(),
+      manager() {
+        const { manager } = source.plugins() ?? missing();
+        return { list: () => manager.listReadOnly(), inspect: manager.inspect.bind(manager),
+          approvedInstallEvidence: manager.approvedInstallEvidence.bind(manager),
+          assertContributionReadAvailable: manager.assertContributionReadAvailable.bind(manager) };
+      },
+      tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
+      marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
+      broadcast(channel, payload) {
+        if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
+        return s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }) ? 1 : 0;
+      },
+    }),
+    help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
+    ssh: wireRemoteSsh(s),
+    issues: {
+      plugins: source.plugins, serverApi: s.serverApi,
+      platformBaseUrl() {
+        const file = path.join(source.layout.configDir, realm() === 'cn' ? 'endpoint.json' : 'endpoint.global.json');
+        const manifest = parseClientEndpointManifest(fs.readFileSync(file, 'utf8'));
+        return manifest.ok ? manifest.endpoints.githubApiBaseUrl : missing();
+      },
     },
   };
 }

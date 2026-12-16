@@ -2250,3 +2250,31 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
   expect(sliceRenderedSelection([rendered], prefix.length, rendered.length)).toBe('B😀C');
   expect(sliceRenderedSelection([rendered], 0, rendered.length)).toBe('\u2003◦ B😀C');
 });
+
+describe('streaming past a table', () => {
+  const table = '| A | B |\n|---|---|\n| 1 | 2 |\n';
+  it('reuses a completed table after an unambiguous line and preserves following list ranges', () => {
+    const old = parseMobileMarkdownIncremental(table + 'Notes\n- first');
+    const next = parseMobileMarkdownIncremental(old.source + '\n- second', old);
+    const full = parseMobileMarkdownDocument(next.source);
+    expect(next.blocks[0]).toBe(old.blocks[0]);
+    expect(next.blocks).toEqual(full.blocks);
+    expect(next.ranges).toEqual(full.ranges);
+    expect(next.parsedSourceUtf16Length).toBe(next.source.length - table.length);
+  });
+
+  it.each(['', 'another', 'another | cell', 'another\r'])('lets a partial line %s extend a table', line => {
+    const old = parseMobileMarkdownIncremental(table + line);
+    const text = old.source + ' | more |\n';
+    const next = parseMobileMarkdownIncremental(text, old);
+    expect(next.reusedBlockCount).toBe(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(text).blocks);
+  });
+
+  it('keeps parsing the table while an HTML comment continues beyond it', () => {
+    const old = parseMobileMarkdownIncremental(table + '| x | <!-- open |\ntext\nmore');
+    const next = parseMobileMarkdownIncremental(old.source + ' --> after', old);
+    expect(next.reusedBlockCount).toBe(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
+  });
+});

@@ -1,5 +1,8 @@
 {
+  "auth:account-deletion:clear-receipt": "27a92b809da5e40a",
+  "auth:account-deletion:confirm": "941182b48ad7d638",
   "auth:account-deletion:get-availability": "8dddc3a8c4c8f8f9",
+  "auth:account-deletion:get-status": "a504652ff8b275a8",
   "auth:account-deletion:request-challenge": "b781151ffb3c441c",
   "auth:contact-change:cancel": "58d4bc7939f0018d",
   "auth:contact-change:confirm": "a8a5ceb187a02c39",

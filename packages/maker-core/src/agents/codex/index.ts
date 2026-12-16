@@ -586,6 +586,13 @@ function isLocalForkHostKey(key: string): boolean {
 
 const LOCAL_REVIEW_HOST_PREFIX = 'local-review:';
 const CODEX_APPS_MCP_SERVER_NAME = 'codex_apps';
+const MCP_USER_DENIAL_PLACEHOLDERS = new Set([
+  'User denied',
+  'user_denied',
+  'wechat_user_denied',
+  'wecom_user_denied',
+  'dingtalk_user_denied',
+]);
 
 function localReviewHostKey(sessionId: string): string {
   return `${LOCAL_REVIEW_HOST_PREFIX}${sessionId || randomUUID()}`;
@@ -745,7 +752,7 @@ const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
 const IM_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+  description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -3602,6 +3609,20 @@ assertRouteCurrent();
       const leased = await this.acquireHostOperation(() => this.getUtilityHost());
       releaseHost = leased.release;
       const { host } = leased;
+      const mode = this.hostEffectiveCredentialModes.get(leased.key);
+      const route = resolveAgentCredentialMode({ agentKind: 'codex', providerId: opts?.providerId, model: opts?.model });
+      const guard = (!mode || mode === 'oauth-bearer') && (!route || route === 'oauth-bearer')
+        ? opts?.admitDefaultSubscription : undefined;
+      const signal = guard?.();
+      if (guard && signal) {
+        const admitted = opts?.dispatchAdmitted;
+        const combined = opts?.signal ? AbortSignal.any([opts.signal, signal]) : signal;
+        opts = {
+          ...opts,
+          signal: combined,
+          dispatchAdmitted: () => !combined.aborted && (admitted?.() ?? true) && guard() === signal,
+        };
+      }
       await host.ensureStarted();
 
       if (opts?.beforeDispatch && !(await opts.beforeDispatch())) {
@@ -3638,10 +3659,17 @@ assertRouteCurrent();
       let currentTurnId: string | null = null;
       let resolved = false;
       let responseText: string | undefined;
+      let interrupted = false;
+      const interrupt = () => {
+        if (!currentTurnId || interrupted) return;
+        interrupted = true;
+        void host.request(Method.TurnInterrupt, { threadId, turnId: currentTurnId }).catch(() => undefined);
+      };
 
       subscription = host.subscribeThread(threadId, {
         turnStarted: (params) => {
           currentTurnId = params.turn.id;
+          if (opts?.signal?.aborted) interrupt();
         },
         itemCompleted: (params) => {
           if (resolved) return;
@@ -3693,22 +3721,26 @@ assertRouteCurrent();
         throw new OneShotError('network', 'Codex oneShot dispatch guard rejected before turn/start');
       }
 
-      await host.request(Method.TurnStart, {
+      onAbort = () => {
+        if (resolved) return;
+        resolved = true;
+        resolve({ kind: 'error', message: '__ABORTED__' });
+        interrupt();
+      };
+      if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      opts?.signal?.addEventListener('abort', onAbort, { once: true });
+      const started = await host.request<TurnStartResponse>(Method.TurnStart, {
         threadId,
         input: [{ type: 'text', text: prompt }],
       } as TurnStartParams, ...admission);
+      currentTurnId ??= started?.turn?.id ?? null;
 
       const timeoutP = new Promise<OneShotResult>((res) => {
         timer = setTimeout(() => res({ kind: 'error', message: '__TIMEOUT__' }), timeoutMs);
-        onAbort = () => res({ kind: 'error', message: '__ABORTED__' });
-        opts?.signal?.addEventListener('abort', onAbort, { once: true });
-        if (opts?.signal?.aborted) onAbort();
       });
       const r = await Promise.race([result, timeoutP]);
 
-      if (r.kind === 'error' && currentTurnId) {
-        host.request(Method.TurnInterrupt, { threadId, turnId: currentTurnId }).catch(() => undefined);
-      }
+      if (r.kind === 'error') interrupt();
 
       if (r.kind === 'text') {
         if (!r.text) throw new OneShotError('malformed', 'Empty agentMessage from codex');
@@ -3843,6 +3875,21 @@ assertRouteCurrent();
   ): Promise<AgentSessionHandle> {
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/codex` : 'codex');
+    let subscriptionGuard: (() => AbortSignal | undefined) | undefined;
+    const subscriptionRequestOptions = (admission?: { beforeDispatch(): void }): [] | [{ beforeDispatch(): void }] =>
+      admission ? [{ beforeDispatch: admission.beforeDispatch }] : [];
+    const subscriptionDispatch = () => {
+      const signal = subscriptionGuard?.();
+      if (!signal) return;
+      signal.throwIfAborted();
+      return {
+        signal,
+        beforeDispatch() {
+          signal.throwIfAborted();
+          if (subscriptionGuard?.() !== signal) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription changed');
+        },
+      };
+    };
     const reviewMode = opts.reviewMode === true;
     const hardReadOnly = reviewMode || opts.readOnlyTools === true;
     if (opts.readOnlyTools && (opts.remoteHostId || opts.deviceHosted)) {
@@ -6460,6 +6507,7 @@ assertRouteCurrent();
     let reconnectStallTurnId: string | null = null;
     let reconnectStallTurnGeneration = 0;
     let reconnectStallErrorStatus: number | undefined;
+    let reconnectStallSawServerError = false;
     let reconnectStallAttempt: ReconnectAttempt | null = null;
     let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let reconnectStallCapacityNoticeEmitted = false;
@@ -7688,7 +7736,7 @@ assertRouteCurrent();
             source: 'codex',
           });
           eventQueue.end();
-          throw new Error(message);
+          throw new Error(message, { cause: e });
         }
       }
     } else {
@@ -7705,7 +7753,7 @@ assertRouteCurrent();
           source: 'codex',
         });
         eventQueue.end();
-        throw new Error(message);
+        throw new Error(message, { cause: e });
       }
     }
 
@@ -8563,18 +8611,14 @@ assertRouteCurrent();
                 return;
               }
               if (decision.behavior === 'deny') {
-                reportMcpDenial(isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user', decision.reason);
-              }
-              if (
-                unavailableHandoff
-                && kind !== 'mcpServerElicitation'
-                && decision.behavior === 'deny'
-                && isSystemPermissionDenialReason(decision.reason)
-              ) {
-                autoReviewConfirmUndeliveredNotice.notify();
-              }
-              if (decision.behavior === 'deny') {
-                denialReason = formatPermissionDenial(isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user', decision.reason);
+                const source = isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user';
+                reportMcpDenial(source, decision.reason);
+                if (unavailableHandoff && kind !== 'mcpServerElicitation' && source === 'system') {
+                  autoReviewConfirmUndeliveredNotice.notify();
+                }
+                const placeholder = kind === 'mcpServerElicitation' && source === 'user'
+                  && MCP_USER_DENIAL_PLACEHOLDERS.has(decision.reason?.trim() ?? '');
+                denialReason = formatPermissionDenial(source, placeholder ? undefined : decision.reason);
               }
               finalize(mapPermissionDecisionToApproval(decision));
             })
@@ -8605,7 +8649,8 @@ assertRouteCurrent();
               sendCodexApprovalFeedback(
                 (method, params, options) => {
                   reviewEvent?.(requestThreadId, turnId, 'steer', params.input);
-                  return host.request(method, params, options);
+                  const admission = subscriptionDispatch();
+                  return host.request(method, params, admission ? { ...options, beforeDispatch: admission.beforeDispatch } : options);
                 },
                 feedback,
               ),
@@ -8869,6 +8914,7 @@ assertRouteCurrent();
       reconnectStallTurnId = null;
       reconnectStallTurnGeneration = 0;
       reconnectStallErrorStatus = undefined;
+      reconnectStallSawServerError = false;
       reconnectStallAttempt = null;
       reconnectStallCapacitySignal = null;
       reconnectStallCapacityNoticeEmitted = false;
@@ -9093,6 +9139,7 @@ assertRouteCurrent();
           `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
           `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
           `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
+          (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
           (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
         const emitStalled = (reason: string, message: string): void => {
           if (
@@ -12979,6 +13026,9 @@ assertRouteCurrent();
             };
           } else {
             armReconnectStall(reconnectTurnId);
+            if (params.turnId && reconnectStallTurnId === params.turnId) {
+              reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+            }
           }
         }
         if (isTerminalError && isTransportError && !targetsCurrentTurn) {
@@ -13255,6 +13305,7 @@ assertRouteCurrent();
     };
 
     const handle: AgentSessionHandle = {
+      setSubscriptionTurnGuard(admit) { subscriptionGuard = admit; },
       disabledSkillPaths: disabledSkillSnapshot,
       getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {
@@ -13317,6 +13368,11 @@ assertRouteCurrent();
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
+        const admission = subscriptionDispatch();
+        if (admission) sendOpts = {
+          ...sendOpts,
+          signal: sendOpts?.signal ? AbortSignal.any([sendOpts.signal, admission.signal]) : admission.signal,
+        };
         if (manualCompact) throw new Error('Cannot send while Codex is compacting');
         if (rejectClosedOrCancelledSend(sendOpts, 'before start')) {
           return;
@@ -13661,9 +13717,11 @@ assertRouteCurrent();
             );
             let rpcSettledOk = false;
             try {
+              admission?.beforeDispatch();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
+                ...(admission && { beforeDispatch: admission.beforeDispatch }),
               });
               const cancelledMidFlight =
                 closed || state.isCancelled() || overloadRetry !== state;
@@ -13754,9 +13812,12 @@ assertRouteCurrent();
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
         try {
+          admission?.beforeDispatch();
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(Method.TurnStart),
+            ...(admission && { beforeDispatch: admission.beforeDispatch }),
             ...(review && { existingProcess: originalProcess, beforeDispatch: (process: object) => {
+              admission?.beforeDispatch();
               assertCurrentHost('review turn/start write');
               if (written || mySendGen !== sendGeneration || threadId !== review.threadId ||
                   process !== originalProcess || sendOpts?.signal?.aborted)
@@ -13853,8 +13914,10 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               publishModelRequestRetry();
+              admission?.beforeDispatch();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
+                ...(admission && { beforeDispatch: admission.beforeDispatch }),
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -13943,6 +14006,7 @@ assertRouteCurrent();
       },
 
       async steer(message: UserMessage, sendOpts?: SendOptions) {
+        const admission = subscriptionDispatch();
         if (manualCompact) throw new Error('Cannot steer while Codex is compacting');
         rejectIfCancelled(sendOpts, 'steer');
         assertCurrentHost('turn/steer');
@@ -13975,12 +14039,13 @@ assertRouteCurrent();
         );
         let steerRpc: Promise<unknown>;
         try {
+          admission?.beforeDispatch();
           reviewEvent?.(threadId, steeredTurnId, 'steer', input);
           steerRpc = host.request(Method.TurnSteer, {
             threadId,
             input,
             expectedTurnId: steeredTurnId,
-          });
+          }, ...subscriptionRequestOptions(admission));
         } catch (error) {
           settleCapabilitySteer(false);
           throw error;
@@ -14092,6 +14157,7 @@ assertRouteCurrent();
           : null;
         const reconnectGenerationAtStop = reconnectStallTurnGeneration;
         const reconnectErrorStatusAtStop = reconnectStallErrorStatus;
+        const reconnectSawServerErrorAtStop = reconnectStallSawServerError;
         const reconnectAttemptAtStop = reconnectStallAttempt;
         const reconnectCapacitySignalAtStop = reconnectStallCapacitySignal;
         const reconnectTimeoutBudgetAtStop = reconnectStallTimeoutBudgetMs;
@@ -14123,6 +14189,7 @@ assertRouteCurrent();
             );
             if (reconnectStallTurnId === turnId) {
               reconnectStallErrorStatus = reconnectErrorStatusAtStop;
+              reconnectStallSawServerError = reconnectSawServerErrorAtStop;
               reconnectStallAttempt = reconnectAttemptAtStop;
             }
           }
@@ -14735,6 +14802,7 @@ assertRouteCurrent();
         if (turnStartFailedWithoutTurnId) {
           return Promise.reject(new Error('Codex has an unconfirmed previous turn; resume the task before compacting'));
         }
+        const admission = subscriptionDispatch();
         assertCurrentHost('thread/compact/start');
         resubscribeAfterTransportErrorIfNeeded();
         discardOverloadRetry('manual compact');
@@ -14756,7 +14824,7 @@ assertRouteCurrent();
           data: { status: 'Compacting context…', ...usageTracker.snapshot(), isRunning: true, manualCompact: true },
           source: 'codex',
         });
-        void host.request(Method.ThreadCompactStart, { threadId }).catch((error: unknown) => {
+        void host.request(Method.ThreadCompactStart, { threadId }, ...subscriptionRequestOptions(admission)).catch((error: unknown) => {
           if (manualCompact !== operation) return;
           retireManualCompact(error instanceof Error ? error : new Error(String(error)));
         });

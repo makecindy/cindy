@@ -84,6 +84,10 @@ export default {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
     },
+    'effort-recovery': {
+      about: 'A local buddy cannot start a group topic with the saved reasoning effort',
+      data: { ...base, sidebar: false, topicMode: 'open', effortFailure: true, members: [{ botId: 'b', name: 'Nova', actorKind: 'bot' }] },
+    },
     'model-recovery': {
       about: 'Recovery for a group assistant, a same-name buddy and an unidentified historical notice',
       data: { ...base, sidebar: false, modelFailures: true, members: [
@@ -726,6 +730,18 @@ export default {
       assert.equal(await input.inputValue(), 'Keep this new draft');
       return;
     }
+    if (ui.case === 'effort-recovery') {
+      const trigger = page.getByTestId('bot-group-inline-failure');
+      await page.getByTestId('bot-group-topic-card').waitFor();
+      await trigger.click();
+      const details = page.getByTestId('bot-group-inline-failure-popover');
+      await details.waitFor();
+      await ui.capture('effort-recovery');
+      const [summary, recovery] = (await ui.t('bots.groupChat.notice.effortRecovery.buddy')).replace('{{name}}', 'Nova').split('\n');
+      assert.equal(await trigger.innerText(), summary);
+      assert.ok((await details.innerText()).includes(recovery));
+      return;
+    }
     if (ui.case === 'model-recovery') {
       const recovery = target => ui.t(`bots.groupChat.notice.modelUnavailableRecovery.${target}`);
       const timeline = page.getByTestId('bot-group-timeline');
@@ -1156,19 +1172,21 @@ export default {
       const q2CountLabel = await ui.t('bots.groupChat.server.replyCount', { count: 1 });
       const hitTarget = await page.evaluate((label) => {
         const row = document.querySelector('[data-bot-group-message-id="a1"]');
-        const article = row.querySelector('article').getBoundingClientRect();
         const bubble = row.querySelector('[data-testid="bot-group-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-bubble"] p')?.getBoundingClientRect();
         const count = [...preview.children].find(el => el.textContent === label);
-        const x = Math.round(article.right - 16);
+        const x = Math.round(previewBox.left + previewBox.width / 2);
         const y = Math.round(previewBox.top + previewBox.height / 2);
         const hitEl = document.elementFromPoint(x, y);
         return {
-          leftGap: previewBox.left - bubble.left,
-          rightGap: article.right - previewBox.right,
-          blankSpace: article.right - time.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
+          compactWidth: previewBox.width < bubble.width - 80,
+          hasTime: preview.querySelectorAll('time').length,
           x,
           y,
           hitInside: Boolean(hitEl && preview.contains(hitEl)),
@@ -1181,13 +1199,15 @@ export default {
       await page.mouse.move(hitTarget.x, hitTarget.y);
       await ui.capture('row-hover');
       if (ui.role === 'after') {
-        assert.ok(hitTarget.blankSpace > 120, 'test exercises blank space right of the timestamp');
-        assert.ok(Math.abs(hitTarget.leftGap) <= 1, `thread entry aligns with bubble left (${hitTarget.leftGap}px)`);
-        assert.ok(Math.abs(hitTarget.rightGap) <= 1, `thread entry spans full row to article right (${hitTarget.rightGap}px)`);
-        assert.equal(hitTarget.hitInside, true, 'right-side blank coordinate hits the thread button');
-        assert.equal(hitTarget.hitCursor, 'pointer', 'blank area shows pointer cursor');
-        assert.equal(hitTarget.hasChevron, 0, 'thread entry omits trailing chevron');
-        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting row stays transparent');
+        assert.equal(hitTarget.inBubble, true, 'thread entry attaches inside the message bubble');
+        assert.equal(hitTarget.insideBubble, true, 'compact thread entry stays inside the bubble bounds');
+        assert.ok(hitTarget.avatarAlignDiff !== null && hitTarget.avatarAlignDiff <= 1.5, `avatars align with body left edge (${hitTarget.avatarAlignDiff}px)`);
+        assert.equal(hitTarget.compactWidth, true, 'wide bubble keeps thread entry compact rather than stretching empty space');
+        assert.equal(hitTarget.hasTime, 0, 'in-bubble thread entry omits inline timestamp');
+        assert.equal(hitTarget.hitInside, true, 'coordinate hits the thread button');
+        assert.equal(hitTarget.hitCursor, 'pointer', 'thread entry shows pointer cursor');
+        assert.equal(hitTarget.hasChevron, 1, 'in-bubble thread entry shows trailing chevron');
+        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting entry stays transparent');
         assert.equal(hitTarget.decoBefore, 'none', 'resting label has no underline');
         const readState = (id, label) => page.evaluate(([rowId, text]) => {
           const preview = document.querySelector(`[data-thread-preview="${rowId}"]`);
@@ -1202,13 +1222,10 @@ export default {
         }, [id, label]);
 
         const hovered = await readState('a1', a1CountLabel);
-        assert.equal(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered row stays transparent (no grey fill)');
-        assert.equal(hovered.deco, 'underline', 'hovering blank space underlines reply count');
+        assert.notEqual(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered in-bubble entry shows subtle surface hover');
+        assert.equal(hovered.deco, 'none', 'in-bubble entry does not underline reply count on hover');
 
         await page.mouse.down();
-        const pressed = await readState('a1', a1CountLabel);
-        assert.equal(pressed.bg, 'rgba(0, 0, 0, 0)', 'pressed row stays transparent (no grey fill)');
-        assert.equal(pressed.deco, 'underline', 'pressing blank space underlines reply count');
         await page.mouse.up();
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1216,9 +1233,7 @@ export default {
 
         await page.mouse.move(0, 0);
         const focused = await readState('a1', a1CountLabel);
-        assert.equal(focused.focused, true, 'Escape returns focus to the thread row button');
-        assert.equal(focused.bg, 'rgba(0, 0, 0, 0)', 'focused row stays transparent (no grey fill)');
-        assert.equal(focused.deco, 'underline', 'focused row underlines reply count');
+        assert.equal(focused.focused, true, 'Escape returns focus to the thread entry button');
         assert.notEqual(focused.boxShadow, 'none', 'keyboard focus renders a visible focus ring');
         await page.keyboard.press('Enter');
         await page.locator('aside.thread-panel').waitFor();
@@ -1227,33 +1242,33 @@ export default {
 
         const selfRow = page.locator('[data-bot-group-message-id="q2"]');
         await selfRow.scrollIntoViewIfNeeded();
-        const selfHit = await selfRow.evaluate(row => {
+        const selfHit = await selfRow.evaluate((row) => {
           const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
           const preview = row.querySelector('[data-thread-preview]');
           const previewBox = preview.getBoundingClientRect();
-          const time = preview.querySelector('time').getBoundingClientRect();
-          const x = Math.round(bubble.right - 12);
+          const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+          const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
+          const x = Math.round(previewBox.left + previewBox.width / 2);
           const y = Math.round(previewBox.top + previewBox.height / 2);
           const hitEl = document.elementFromPoint(x, y);
           return {
-            leftGap: previewBox.left - bubble.left,
-            rightGap: bubble.right - previewBox.right,
-            blankSpace: bubble.right - time.right,
+            inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+            insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+            avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
             x,
             y,
             hitInside: Boolean(hitEl && preview.contains(hitEl)),
             hitCursor: hitEl ? getComputedStyle(hitEl).cursor : null,
           };
         });
-        assert.ok(selfHit.blankSpace > 40, 'self bubble has clickable blank space right of timestamp');
-        assert.ok(Math.abs(selfHit.leftGap) <= 1, `self thread entry aligns with bubble left (${selfHit.leftGap}px)`);
-        assert.ok(Math.abs(selfHit.rightGap) <= 1, `self thread entry spans bubble right (${selfHit.rightGap}px)`);
-        assert.equal(selfHit.hitInside, true, 'self blank coordinate hits the thread button');
-        assert.equal(selfHit.hitCursor, 'pointer', 'self blank area shows pointer cursor');
+        assert.equal(selfHit.inBubble, true, 'self bubble attaches thread entry inside the bubble');
+        assert.equal(selfHit.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(selfHit.avatarAlignDiff !== null && selfHit.avatarAlignDiff <= 1.5, `self thread avatars align with body left edge (${selfHit.avatarAlignDiff}px)`);
+        assert.equal(selfHit.hitInside, true, 'self coordinate hits the thread button');
+        assert.equal(selfHit.hitCursor, 'pointer', 'self thread entry shows pointer cursor');
         await page.mouse.move(selfHit.x, selfHit.y);
         const selfHovered = await readState('q2', q2CountLabel);
-        assert.equal(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self row stays transparent');
-        assert.equal(selfHovered.deco, 'underline', 'hovering self blank space underlines reply count');
+        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill');
         await page.mouse.click(selfHit.x, selfHit.y);
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1328,15 +1343,25 @@ export default {
       const shortThread = await page.evaluate(() => {
         const row = document.querySelector('[data-bot-group-message-id="q3"]');
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
-        const preview = row.querySelector('[data-thread-preview]').getBoundingClientRect();
+        const preview = row.querySelector('[data-thread-preview]');
+        const previewBox = preview.getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         const text = document.createRange();
         text.selectNodeContents(row.querySelector('[data-testid="bot-group-self-bubble"] p'));
-        return { offset: preview.left - bubble.left, right: article.right - bubble.right,
-          entryWiderThanText: preview.width > text.getBoundingClientRect().width };
+        const textBox = text.getBoundingClientRect();
+        return {
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars ? avatars.left - textBox.left : null,
+          right: article.right - bubble.right,
+          entryWiderThanText: previewBox.width > textBox.width,
+        };
       });
+      if (ui.role === 'after') {
+        assert.equal(shortThread.insideBubble, true, 'short self thread entry stays inside bubble bounds');
+        assert.ok(shortThread.avatarOffset !== null && Math.abs(shortThread.avatarOffset) <= 1.5, `short self thread avatars align with text left (${shortThread.avatarOffset}px)`);
+      }
       assert.ok(shortThread.entryWiderThanText, 'short root exercises an entry wider than its text');
-      assert.ok(Math.abs(shortThread.offset) <= 1, `short self thread entry aligns with bubble left (${shortThread.offset}px)`);
       assert.ok(Math.abs(shortThread.right) <= 1, `short self bubble stays right-aligned (${shortThread.right}px)`);
       for (const id of ['q4', 'q5']) {
         const shared = page.locator(`[data-bot-group-message-id="${id}"]`);
@@ -1367,18 +1392,23 @@ export default {
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         return {
-          offset: previewBox.left - bubble.left,
-          previewRight: previewBox.right - bubble.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars && body ? avatars.left - body.left : null,
+          compactWidth: previewBox.width < bubble.width - 40,
           right: article.right - bubble.right,
-          room: bubble.right - time.right,
         };
       });
-      assert.ok(thread.room > 10, 'self bubble is wider than its thread label');
-      assert.ok(Math.abs(thread.offset) <= 1, `self thread entry aligns with bubble left (${thread.offset}px)`);
-      if (ui.role === 'after') assert.ok(Math.abs(thread.previewRight) <= 1, `self thread entry spans bubble width (${thread.previewRight}px)`);
+      if (ui.role === 'after') {
+        assert.equal(thread.inBubble, true, 'self bubble uses in-bubble thread entry');
+        assert.equal(thread.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(thread.avatarOffset !== null && Math.abs(thread.avatarOffset) <= 1.5, `self thread avatars align with body left (${thread.avatarOffset}px)`);
+        assert.equal(thread.compactWidth, true, 'self wide bubble keeps thread entry compact');
+      }
       assert.ok(Math.abs(thread.right) <= 1, `self message stays right-aligned (${thread.right}px)`);
       const mention = await page.evaluate(() => {
         const text = [...document.querySelectorAll('[data-bot-group-message-id="q2"] [data-testid="bot-group-self-bubble"] p')]

@@ -92,7 +92,7 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       });
       owner.assertCurrent();
       const { dailyFreshContext: _daily, ...capabilities } = result.capabilities;
-      const sessions = result.sessions.map(({ independentChat: _local, ...session }) => session);
+      const sessions = result.sessions.map(({ independentChat: _local, threadLinkArchived: _archived, ...session }) => session);
       return { ...result, capabilities, sessions };
     };
   }

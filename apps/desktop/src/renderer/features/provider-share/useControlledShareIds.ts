@@ -11,6 +11,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { subscribeProviderShareReceivedRepeat } from './providerShareReceivedRepeat';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const RECEIVED_LIST_RETRY_BASE_MS = 250;
@@ -329,6 +330,13 @@ export function useControlledShareIds(
         }
       }
     };
+  }, [entry, callerId]);
+
+  useEffect(() => {
+    if (!entry) return;
+    return subscribeProviderShareReceivedRepeat(() => {
+      if (entry.callerReceived.get(callerId)?.length) void refreshEntry(entry);
+    });
   }, [entry, callerId]);
 
   useEffect(() => {

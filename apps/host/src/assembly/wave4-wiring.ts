@@ -3,12 +3,13 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getOrCreateHostDeviceId } from '../auth/device-identity.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import type { DeletionRetirement } from '../agent/wave4/runtimeOwners.js';
-import { batchAccount, batchOneSources, batchTwoSources } from './wiring/services.js';
+import { batchAccount, batchOneSources, batchThreeSources, batchTwoSources } from './wiring/services.js';
 
 type AccountServices = Parameters<typeof batchAccount>[0];
 type BatchOneInput = Parameters<typeof batchOneSources>[1];
 type BatchTwoServices = Parameters<typeof batchTwoSources>[0];
 type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
+type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
 type CompanionDeviceLister = { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
@@ -25,6 +26,7 @@ export interface Wave4WiringDeps {
 
 export interface Wave4StartupInput {
   current(): boolean;
+  layout: BatchThreeInput['layout'];
   credentials: Store & BatchTwoInput['credentials'];
   modelAccess: BatchOneInput['modelAccess'];
   config: BatchOneInput['config'] & BatchTwoInput['config'];
@@ -34,9 +36,17 @@ export interface Wave4StartupInput {
   invalidateBot: BatchOneInput['invalidateBot'];
   auxiliary: BatchTwoInput['auxiliary'];
   members: BatchTwoInput['members'];
-  drizzleDir: string;
-  plugins: BatchTwoInput['plugins'];
+  plugins: BatchTwoInput['plugins'] & BatchThreeInput['plugins'];
   deviceLink(): CompanionDeviceLister | null | undefined;
+  market: BatchThreeInput['market'];
+  refresh: BatchThreeInput['refresh'];
+  invalidate: BatchThreeInput['invalidate'];
+  groupEntry: BatchThreeInput['groupEntry'];
+  idleMaintenance: BatchThreeInput['idleMaintenance'];
+  background: BatchThreeInput['background'];
+  getScheduler: BatchThreeInput['getScheduler'];
+  sessionCreated: BatchThreeInput['sessionCreated'];
+  codexAuthInjection: BatchThreeInput['codexAuthInjection'];
 }
 
 export function createWave4Wiring(readServices: () => AccountServices & BatchTwoServices, deps: Wave4WiringDeps) {
@@ -77,13 +87,28 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         config: input.config,
         auxiliary: input.auxiliary,
         members: input.members,
-        appPath: path.dirname(input.drizzleDir),
+        appPath: path.dirname(input.layout.drizzleDir),
         plugins: input.plugins,
         listCompanionDevices: () => {
           const link = input.deviceLink();
           if (!input.current() || !link) throwIpcError('PRECONDITION_FAILED', 'Device link unavailable');
           return link.listCompanionDevices();
         },
+      }),
+      third: batchThreeSources(services, {
+        current: input.current,
+        layout: input.layout,
+        credentials: input.credentials,
+        plugins: input.plugins,
+        market: input.market,
+        refresh: input.refresh,
+        invalidate: input.invalidate,
+        groupEntry: input.groupEntry,
+        idleMaintenance: input.idleMaintenance,
+        background: input.background,
+        getScheduler: input.getScheduler,
+        sessionCreated: input.sessionCreated,
+        codexAuthInjection: input.codexAuthInjection,
       }),
     };
   }

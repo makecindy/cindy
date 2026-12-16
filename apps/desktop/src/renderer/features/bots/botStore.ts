@@ -141,6 +141,7 @@ export interface BotSessionProjection {
   threadRoot?: { rootSessionId: string; rootClientId: string };
   independentChat?: boolean;
   canArchiveChat?: boolean;
+  threadLinkArchived?: boolean;
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;

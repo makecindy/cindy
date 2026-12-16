@@ -1,3 +1,14 @@
 {
-  "replyChannels": ["cindy-media:report-draft-urls", "cindy-media:storage-scan"]
+  "nativeOwnerPush": [
+    "companion-wallpapers:changed"
+  ],
+  "replyChannels": [
+    "appearance-settings:remove-wallpaper",
+    "cindy-media:report-draft-urls",
+    "cindy-media:storage-scan",
+    "companion-wallpapers:delete-entry",
+    "companion-wallpapers:remove-wallpaper",
+    "companion-wallpapers:reset",
+    "companion-wallpapers:set-patch"
+  ]
 }

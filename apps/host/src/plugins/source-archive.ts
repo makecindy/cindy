@@ -5,6 +5,7 @@ import { getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main
 import { getBotAuthorizationService } from '../../../desktop/src/main/maker-ipc/botAuthorizationService.js';
 import { relocatePluginTaskOwnership, clearArchivedPluginPageActivity } from '../../../desktop/src/main/maker-ipc/pluginTaskArchiveCore.js';
 import { relocateGhostUserDataResources } from '../../../desktop/src/main/cindy-brain/ghostUserDataRelocation.js';
+import { relocatePluginImBindings } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.js';
 import { isValidGhostSourceStateArchiveId } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.js';
 import { relocateLibraryMetaOwner } from '../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import { relocateLibraryStagingOwner } from '../../../desktop/src/main/cindy-brain/libraryStaging.js';
@@ -55,6 +56,10 @@ export function configureHostPluginSourceArchive(runtime: Awaited<ReturnType<typ
             const db = getDbClient();
             await relocateGhostUserDataResources(from, to, {
               userDataPath: root, assertCurrent: check,
+              imBindings(a, b) {
+                const restore = isValidGhostSourceStateArchiveId(a);
+                return relocatePluginImBindings(restore ? b : a, restore ? a : b, restore, check);
+              },
               tasks: (a, b) => relocatePluginTaskOwnership(db, a, b),
               secrets: (a, b) => { runtime.secret.migrateGhostSecrets(a, b); },
               libraryBinding: (a, b) => bindingStore.relocateBinding(a, b),

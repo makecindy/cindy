@@ -9,9 +9,11 @@ import test, { type TestContext } from 'node:test';
 import {
   assertWindowsPeBinary,
   isSupportedHostPackageTarget,
+  resolvePnpmInvocation,
   sqliteVecLipoArgs,
   stageWindowsAtomicRenameHelper,
   unpackVerifiedHostPackages,
+  writeHostPackageCiOutputs,
 } from '../scripts/host-package-ci.ts';
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 
@@ -154,4 +156,92 @@ test('Windows atomic rename helper compiles once and reuses cached binary across
   const afterToolchainChange = await runStage('after-rustc', 'arm64');
   assert.equal(afterToolchainChange.cached, false);
   assert.equal(compileCalls, 4);
+});
+
+test('resolvePnpmInvocation wraps JS pnpm entrypoints with node and runs native binaries directly', () => {
+  const args = ['--filter', 'desktop', 'exec', 'vite', 'build'];
+  const node = 'C:\\Program Files\\nodejs\\node.exe';
+
+  for (const scriptPath of [
+    '/opt/pnpm/pnpm.cjs',
+    '/opt/pnpm/pnpm.mjs',
+    '/opt/pnpm/pnpm.js',
+    'C:\\Users\\runner\\pnpm\\PNPM.CJS',
+  ]) {
+    assert.deepEqual(
+      resolvePnpmInvocation(scriptPath, args, node),
+      [node, [scriptPath, ...args]],
+      scriptPath,
+    );
+  }
+
+  for (const nativePath of [
+    'C:\\Users\\dev\\AppData\\Local\\pnpm\\@pnpm\\exe\\pnpm.exe',
+    'C:\\Users\\dev\\AppData\\Roaming\\npm\\pnpm.cmd',
+    '/usr/local/bin/pnpm',
+  ]) {
+    const [cmd, cmdArgs] = resolvePnpmInvocation(nativePath, args, node);
+    assert.equal(cmd, nativePath, nativePath);
+    assert.deepEqual(cmdArgs, args, nativePath);
+    assert.notEqual(cmdArgs, args);
+  }
+});
+
+test('writeHostPackageCiOutputs skips missing CI env vars and appends when configured', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-ci-outputs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const archives = [
+    {
+      region: 'cn' as const,
+      version: '1.2.3',
+      file: 'cindy-host-unversioned-win32-arm64-cn.tar.gz',
+      sha256: 'a'.repeat(64),
+      inventorySha256: 'b'.repeat(64),
+    },
+    {
+      region: 'global' as const,
+      version: '1.2.3',
+      file: 'cindy-host-unversioned-win32-arm64-global.tar.gz',
+      sha256: 'c'.repeat(64),
+      inventorySha256: 'd'.repeat(64),
+    },
+  ];
+
+  await writeHostPackageCiOutputs({
+    label: 'unversioned',
+    target: 'win32-arm64',
+    commit,
+    archives,
+    env: {},
+  });
+  await writeHostPackageCiOutputs({
+    label: 'unversioned',
+    target: 'win32-arm64',
+    commit,
+    archives,
+    env: { GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '' },
+  });
+
+  const outputFile = path.join(root, 'github-output.txt');
+  const summaryFile = path.join(root, 'github-summary.md');
+  await writeFile(outputFile, 'existing=1\n');
+  await writeFile(summaryFile, 'prev\n');
+
+  await writeHostPackageCiOutputs({
+    label: '1.2.3',
+    target: 'win32-arm64',
+    commit,
+    archives,
+    env: { GITHUB_OUTPUT: outputFile, GITHUB_STEP_SUMMARY: summaryFile },
+  });
+
+  assert.equal(
+    await readFile(outputFile, 'utf8'),
+    'existing=1\nartifact=cindy-host-1.2.3-win32-arm64\n',
+  );
+  const summary = await readFile(summaryFile, 'utf8');
+  assert.ok(summary.startsWith('prev\n### Cindy Host 1.2.3 for win32-arm64\n'));
+  assert.match(summary, new RegExp(`Commit \`${commit}\``));
+  assert.match(summary, /cindy-host-unversioned-win32-arm64-cn\.tar\.gz/);
+  assert.match(summary, /cindy-host-unversioned-win32-arm64-global\.tar\.gz/);
 });

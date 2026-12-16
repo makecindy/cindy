@@ -1,4 +1,9 @@
 {
+  "appearance-settings:remove-wallpaper": "dbd762c27a0e7e16",
   "cindy-media:report-draft-urls": "1ea779ef6cd7dbfa",
-  "cindy-media:storage-scan": "dacdaad624b0f46f"
+  "cindy-media:storage-scan": "dacdaad624b0f46f",
+  "companion-wallpapers:delete-entry": "5bd468830afc390b",
+  "companion-wallpapers:remove-wallpaper": "5308d00426e570f2",
+  "companion-wallpapers:reset": "71bd6b027d42d088",
+  "companion-wallpapers:set-patch": "2dce44d0a12eaa60"
 }

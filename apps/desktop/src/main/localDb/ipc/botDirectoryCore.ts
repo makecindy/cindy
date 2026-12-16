@@ -352,6 +352,7 @@ export async function readBotProfileProjection(
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
           ...(link.role === 'thread' && !link.archivedAt && link.routeKey?.startsWith(BUDDY_CHAT_PREFIX) ? { independentChat: true } : {}),
+          ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
             ? (() => {

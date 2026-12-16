@@ -236,12 +236,22 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.equal(JSON.stringify(await f.b.read()), first);
   assert.doesNotMatch(JSON.stringify(await f.a.read(false)), /Claude/);
   assert.equal(f.state.sent, 2);
+  assert.equal(f.service.receivedShares.state(), 'confirmed');
+  assert.ok(f.service.receivedShares.list().length);
   assert.equal(f.upstream.hits, 1);
   await f.a.retire();
   assert.equal(JSON.stringify(await f.b.read()), first);
   await f.b.retire();
   assert.equal(f.service.active(), false);
+  const shares = f.service.receivedShares;
+  assert.equal(shares.state(), 'unavailable');
+  assert.deepEqual(shares.list(), []);
+  assert.deepEqual(shares.list({ retainUnavailable: true }), []);
   f.release();
+  assert.throws(() => shares.list());
+  assert.throws(() => shares.list({ retainUnavailable: true }));
+  assert.throws(() => shares.accessEpoch('a'));
+  assert.throws(() => shares.state());
   assert.throws(f.service.start);
 });
 

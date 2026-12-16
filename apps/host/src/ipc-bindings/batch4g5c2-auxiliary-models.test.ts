@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import type { ProviderView } from '@cindy/model-providers';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import { eq } from 'drizzle-orm';
 
 import '../boot-settings.ts';
@@ -48,7 +49,7 @@ import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { MODEL_GROUP_ALIGNMENT_WINDOW_MS } from '../../../desktop/src/main/model-groups/alignmentCore.ts';
 import { createModelGroupAlignmentRuntime } from '../../../desktop/src/main/model-groups/alignmentSessionCore.ts';
-import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { bindModelGroupSession, readModelGroupRoutedAccount, readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import type { ModelGroupCandidate } from '../../../desktop/src/shared/modelGroups.ts';
 import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
@@ -587,7 +588,7 @@ test('Host alignment excludes manual and pinned tasks, counts deferred route cho
   assert.deepEqual(plan.blocked, ['context']);
 });
 
-test('Host alignment scopes time, archive and execution location before computing distribution', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('Host alignment scopes time, archive and task ownership before computing distribution', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t, { realRoutes: true });
   assert.ok(h.groups);
   const now = Date.now();
@@ -616,7 +617,7 @@ test('Host alignment scopes time, archive and execution location before computin
   }))).run();
   for (const row of fixture) {
     assert.equal(bindModelGroupSession(row.id, row.id === 'alignment-other-route' ? other : selection,
-      modelGroupCandidateKey(row.id === 'alignment-off' ? off : a)), true);
+      modelGroupCandidateKey(row.id === 'alignment-off' ? off : { ...a, agentDeviceId: row.agentDeviceId })), true);
   }
   const runtime = createModelGroupAlignmentRuntime({
     scope: () => 'owner', profileHeld: () => false, refresh: async () => {}, now: () => now,
@@ -626,9 +627,11 @@ test('Host alignment scopes time, archive and execution location before computin
     })),
   });
   const plan = await runtime.plan(selection.id);
-  assert.equal(plan.total, 2);
+  assert.equal(plan.total, 3);
   assert.equal(plan.unassigned, 1);
-  assert.deepEqual(plan.sources.map(source => source.actual), [1, 0]);
+  assert.equal(plan.details.otherComputers, 1);
+  assert.deepEqual(plan.sources.map(source => source.actual), [1, 0, 1]);
+  assert.equal(plan.moves.some(move => move.sessionId === 'alignment-off'), true);
   assert.equal((await runtime.plan(other.id)).total, 1);
 });
 
@@ -668,7 +671,8 @@ test('Host alignment refuses stale decisions and reports blocked targets without
   assert.equal(choices.moves.length, 2);
   const displaced = choices.moves[0].sessionId;
   assert.ok(ids.slice(0, 4).includes(displaced));
-  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b)]);
+  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b), modelGroupCandidateKey(remote), modelGroupCandidateKey(off)]);
+  assert.ok(choices.moves.every(move => move.to !== modelGroupCandidateKey(off)));
 
   assert.equal(bindModelGroupSession(displaced, selection, modelGroupCandidateKey(b)), true);
   await assert.rejects(runtime.apply(selection.id, choices.planId), { code: 'PRECONDITION_FAILED' });
@@ -725,6 +729,48 @@ async function insertAlignmentTasks(prefix: string, count: number, candidate: Mo
   for (const id of ids) assert.equal(bindModelGroupSession(id, selection, modelGroupCandidateKey(picked), alignmentFixtureNow), true);
   return ids;
 }
+
+test('Desktop Host forwarding keeps the selected alignment activity and expiry window', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = 'fixture/first';
+  const [, template] = subscriptionThenManaged(model, 'Fixture model');
+  const providers = ['first', 'second'].map(id => ({
+    ...template, id, name: id, auth: { method: 'none' as const },
+  }));
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  const candidates = providers.map(p => ({ agentKind: 'codex' as const, providerId: p.id, model }));
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Alignment', strategy: 'rotate', candidates }] });
+  const day = MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+  for (const days of [0.5, 2, 5]) {
+    const ids = await insertAlignmentTasks(`window-${days}`, 2, candidates[0], { type: 'route', id: ROUTE_ID });
+    for (const id of ids) {
+      await getDbClient().drizzle.update(sessions).set({ lastActivityAt: alignmentFixtureNow - days * day })
+        .where(eq(sessions.id, id)).run();
+    }
+  }
+  const service = createHostService({ modelGroups: h.groups.handlers, profileHold: h.queue.profileHoldReason });
+  const forward = (action: 'plan' | 'apply', request: object) => {
+    const channel = HOST_CONTRACT_CHANNELS.find(item => item.desktopChannel === `model-groups:alignment-${action}`);
+    assert.ok(channel?.body);
+    const body = channel.body([request]);
+    assert.ok(body && typeof body === 'object');
+    return service(channel.hostPath, body);
+  };
+  const request = { routeId: ROUTE_ID };
+  type Plan = Awaited<ReturnType<typeof h.groups.handlers.alignmentPlan>>;
+  const defaultPlan = (await forward('plan', request)).body as Plan;
+  const three = (await forward('plan', { ...request, activityWindow: '3' })).body as Plan;
+  const seven = (await forward('plan', { ...request, activityWindow: '7' })).body as Plan;
+  assert.deepEqual([defaultPlan.total, three.total, seven.total], [2, 4, 6]);
+  const earliest = Date.now() + 7 * day;
+  assert.deepEqual((await forward('apply', { ...request, planId: seven.planId, activityWindow: '7' })).body,
+    { planId: seven.planId, pending: 3 });
+  const latest = Date.now() + 7 * day;
+  for (const move of seven.moves) {
+    const expiresAt = readModelGroupSessionBinding(move.sessionId)?.alignment?.expiresAt;
+    assert.ok(expiresAt !== undefined && earliest <= expiresAt && expiresAt <= latest);
+  }
+});
 
 test('Host alignment composes an automatic parent across model children and writes only eligible child targets', { timeout: TEST_TIMEOUT_MS }, async t => {
   const model = 'fixture/shared';
@@ -929,7 +975,7 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
   let liveReads = 0;
   const moved = original.moves[1].sessionId;
   const race = alignmentRuntime({ running: () => {
-    if (++liveReads === 2) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
+    if (++liveReads === 1) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
     return new Set();
   } });
   const next = await runtime.plan(ROUTE_ID);
@@ -939,7 +985,7 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
 
   let reads = 0;
   const newest = await runtime.plan(ROUTE_ID);
-  const started = alignmentRuntime({ running: () => new Set(++reads === 2 ? [newest.moves[0].sessionId] : []) });
+  const started = alignmentRuntime({ running: () => new Set(++reads === 1 ? [newest.moves[0].sessionId] : []) });
   await assert.rejects(started.apply(ROUTE_ID, newest.planId), { code: 'PRECONDITION_FAILED' });
   assert.equal(markings(), 0);
 });
@@ -1503,3 +1549,32 @@ for (const endsAfterFirstResponse of [false, true]) {
     assert.equal(checks, 3, 'the check before the undici call, then the dispatcher admission for each dispatch');
   });
 }
+
+test('Host scheduled recovery offers the active scheduled route when a permanent binding matches the current model', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const first = { agentKind: 'codex' as const, providerId: 'openai', model: 'fixture/shared' };
+  const second = { agentKind: 'codex' as const, providerId: 'xd', model: 'fixture/shared' };
+  const providers = subscriptionThenManaged(second.model, 'Fixture shared');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  h.groups.handlers.set({ routes: [
+    { id: 'qa-permanent', name: 'QA permanent', strategy: 'order', candidates: [first] },
+    { id: 'qa-scheduled', name: 'QA scheduled', strategy: 'order', candidates: [second] },
+  ] });
+  const id = 'qa-scheduled-bound-offer';
+  await getDbClient().drizzle.insert(sessions).values({ id, createdAt: Date.now(), updatedAt: Date.now(), ...first }).run();
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'qa-permanent' }, modelGroupCandidateKey(first)), true);
+  const baseline = JSON.stringify({ scopeId: 'qa-schedule', modelGroupId: 'qa-scheduled', agentKind: 'codex',
+    model: first.model, providerId: first.providerId, effort: null, fastMode: false });
+  await getDbClient().drizzle.update(sessions).set({ scheduledModelBaseline: baseline }).where(eq(sessions.id, id)).run();
+  const bindingFile = ownerScopedUserDataPath('model-group-session-bindings.json');
+  const before = fs.readFileSync(bindingFile);
+  const offer = await h.groups.readFallbackCandidate(id, { ...first, effort: null, fastMode: false },
+    [modelGroupCandidateKey(first)], { accountUnavailable: true, hasImages: false }, 1);
+  assert.deepEqual(fs.readFileSync(bindingFile), before, 'offering recovery must not rewrite permanent bindings');
+  assert.ok(offer && 'candidate' in offer && offer.candidate, JSON.stringify(offer));
+  assert.equal(offer.candidate.providerId, 'xd', JSON.stringify(offer));
+  assert.equal(offer.candidate.model, second.model);
+  assert.equal('scheduledModelSwitch' in offer && offer.scheduledModelSwitch, true);
+});

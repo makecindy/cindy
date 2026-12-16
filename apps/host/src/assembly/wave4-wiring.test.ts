@@ -4,12 +4,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createWave4Wiring } from './wave4-wiring.js';
 
 function wiringServices(root: string) {
+  const layout = { configDir: root, drizzleDir: path.join(root, 'resources', 'drizzle'), version: '1.0.0', packaged: false } as never;
   return {
     profileDir: root,
-    layout: { configDir: root, drizzleDir: path.join(root, 'drizzle') },
+    layout,
     runtime: { owner: 'fixture' },
     admission: null,
     taskWriteAdmission: {
@@ -29,12 +31,17 @@ function wiringServices(root: string) {
     telegram: null,
     currentDeviceId: null,
     plugins: null,
+    hostSsh: null,
+    captureWorktreeProtection: () => null,
+    captureMaintenance: () => null,
   } as never;
 }
 
-test('createWave4Wiring opens signed-out credentials on demand and guards companion device lookup', async t => {
+test('createWave4Wiring opens signed-out credentials on demand and wires batches one through three', async t => {
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-wave4-wiring-')));
   t.after(() => rm(root, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: root, ownerId: 'fixture' });
+  const layout = { configDir: root, drizzleDir: path.join(root, 'resources', 'drizzle'), version: '1.0.0', packaged: false } as never;
   const opened: Array<{ userDataDir: string; keyringApplication?: string }> = [];
   let deviceId: string | null = null;
   let current = true;
@@ -60,6 +67,7 @@ test('createWave4Wiring opens signed-out credentials on demand and guards compan
   assert.equal(signedOutAccount.deviceId(), 'explicit-device');
   const sources = wiring.startupSources({
     current: () => current,
+    layout,
     credentials: fakeStore,
     modelAccess: {} as never,
     config: {} as never,
@@ -69,12 +77,21 @@ test('createWave4Wiring opens signed-out credentials on demand and guards compan
     invalidateBot() {},
     auxiliary: {} as never,
     members: {} as never,
-    drizzleDir: path.join(root, 'resources', 'drizzle'),
     plugins: () => null,
     deviceLink: () => link as never,
+    market: {} as never,
+    refresh: async () => false,
+    invalidate: async () => undefined,
+    groupEntry: () => null,
+    idleMaintenance: () => null,
+    background: () => false,
+    getScheduler: () => null,
+    sessionCreated() {},
+    codexAuthInjection: () => null,
   });
   assert.equal(sources.batch.account?.store, fakeStore);
   assert.equal(sources.second.android.getAppPath(), path.join(root, 'resources'));
+  assert.equal(sources.third.groupEntry(), null);
   assert.throws(() => sources.second.setup.listCompanionDevices(), /Device link unavailable/);
   link = { listCompanionDevices: async () => [{ deviceId: 'peer-1' }] };
   assert.deepEqual(await sources.second.setup.listCompanionDevices(), [{ deviceId: 'peer-1' }]);
@@ -85,6 +102,8 @@ test('createWave4Wiring opens signed-out credentials on demand and guards compan
 test('createWave4Wiring hands the deletion port with its own store to both signed-out and startup accounts', async t => {
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-wave4-wiring-deletion-')));
   t.after(() => rm(root, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: root, ownerId: 'fixture' });
+  const layout = { configDir: root, drizzleDir: path.join(root, 'resources', 'drizzle'), version: '1.0.0', packaged: false } as never;
   const signedOutStore = { read: () => null, write() {}, remove() {} } as never;
   const startupStore = { read: () => null, write() {}, remove() {} } as never;
   const deletion = {
@@ -110,9 +129,18 @@ test('createWave4Wiring hands the deletion port with its own store to both signe
     invalidateBot() {},
     auxiliary: {} as never,
     members: {} as never,
-    drizzleDir: path.join(root, 'resources', 'drizzle'),
+    layout,
     plugins: () => null,
     deviceLink: () => null,
+    market: {} as never,
+    refresh: async () => false,
+    invalidate: async () => undefined,
+    groupEntry: () => null,
+    idleMaintenance: () => null,
+    background: () => false,
+    getScheduler: () => null,
+    sessionCreated() {},
+    codexAuthInjection: () => null,
   };
   const wiring = createWave4Wiring(() => wiringServices(root), { ...deps, deletion });
   const signedOutAccount = await wiring.signedOut();

@@ -432,6 +432,7 @@
     "joinedTab": "我加入的",
     "reconnecting": "正在重新连接…",
     "ownedLoadFailed": "暂时无法获取",
+    "statusUnconfirmed": "暂时无法确认共享状态，请重新加载。",
     "loadingOwned": "正在获取…",
     "retryAction": "重新加载",
     "invitationCopyFailed": "未能复制邀请链接，请重试",
@@ -1444,7 +1445,8 @@
     "privacyScreen": "连接时打开隐私屏",
     "privacyScreenHint": "远程控制时遮住这台电脑的屏幕。有人在电脑前点按或按键时，会先询问是否断开连接。",
     "privacyActive": "隐私屏已打开。有人在电脑前点按或按键时，会先询问是否断开连接。",
-    "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
+    "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。",
+    "privacyPermissionRequired": "未能打开隐私屏，电脑屏幕可能仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
     "hostMute": "被控端静音",
     "hostMuteHint": "连接期间将被控电脑静音",
     "hostMuteFailed": "无法修改被控端静音状态",
@@ -2490,6 +2492,22 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "我的消息气泡颜色",
+        "presets": "颜色",
+        "default": "默认",
+        "peach": "初稿",
+        "yellow": "晨光",
+        "sage": "灵感",
+        "blue": "梦境",
+        "lavender": "夜猫",
+        "red": "项圈",
+        "custom": "自定义颜色",
+        "preview": "消息预览",
+        "sampleUser": "帮我整理一下今天的灵感。",
+        "sampleAssistant": "好的，我们一起把想法梳理清楚。",
+        "hint": "深浅模式下自动调整明暗，保证文字清晰。仅保存在此设备。"
+      },
       "chatLayout": {
         "label": "对话布局",
         "standard": "标准",
@@ -9865,7 +9883,6 @@
         "chatAria": "与 {{name}} 对话",
         "manageAction": "管理",
         "manageAria": "管理 {{name}}",
-        "agentInvoked": "Agent 自动调用",
         "oauthAuthorizationExpired": "授权已失效，需重新连接",
         "installAria": "安装 {{name}}"
       },
@@ -12190,6 +12207,7 @@
       "cancellingAction": "正在取消清理…",
       "finalizingAction": "正在完成，请稍候…",
       "cancelHint": "可随时取消；取消后会保留原数据库并继续启动 Cindy。",
+      "recoveryHint": "正在恢复数据库，当前无法取消。",
       "cancellingHint": "正在停止清理，原数据库不会被修改。",
       "finalizingHint": "正在安全替换数据库，请勿关闭 Cindy。"
     },
@@ -14297,6 +14315,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} 未能在等待期限内开始处理，这次请求已结束。\n请这位伙伴的所属成员检查电脑上的 Cindy 是否正常运行、网络是否连接。"
         },
+        "effortRecovery": {
+          "buddy": "{{name}} 的模型不支持所选推理强度。\n在伙伴设置中重新选择模型或推理强度，再 @ 这位伙伴。",
+          "group": "{{name}} 的模型不支持所选推理强度。\n在「本群运行设置」中重新选择模型或推理强度，再 @ 这位伙伴。"
+        },
         "modelUnavailableRecovery": {
           "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
           "buddy": "请在伙伴设置中选择已连接的可用模型后重新发送。",
@@ -14814,6 +14836,13 @@
             "runtimeSectionTitle": "本群运行设置",
             "guestSectionTitle": "群成员提问与权限",
             "scopeCaption": "修改后会在本群下一条回复生效，仅作用于当前这台电脑。",
+            "scopeCaptionRemote": "修改后会在本群下一条回复生效，仅作用于 {{device}}。",
+            "scopeCaptionRemoteUnknown": "修改后会在本群下一条回复生效，仅作用于伙伴所在电脑。",
+            "remoteOfflineNotice": "{{device}} 当前离线，暂无法修改本群运行与细粒度权限设置。",
+            "remoteControlOffNotice": "{{device}} 未开启远程控制，暂无法修改本群运行与细粒度权限设置。",
+            "remoteUnsupportedNotice": "将 {{device}} 上的 Cindy 更新到最新版本后，可在此修改完整的本群运行与权限设置。",
+            "remoteLoadFailedNotice": "暂时无法连接 {{device}} 获取本群运行设置。",
+            "remoteRetry": "重试",
             "statusPaused": "群成员已暂停",
             "statusReadOnly": "只读绑定项目",
             "statusAuto": "最高自动审批",
@@ -15433,7 +15462,7 @@
       },
       "remove": "移除",
       "removeAria": "移除 {{platform}}",
-      "empty": "把你已有的机器人添加到平台，或在下方连接个人微信，{{name}} 就会在那里回复。",
+      "empty": "前往「设置 → IM 机器人」接入平台，并交给 {{name}} 回复。",
       "feishuReply": {
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
@@ -15453,6 +15482,41 @@
         "mode": {
           "mention": "仅 @",
           "always": "全响应"
+        }
+      },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已卸载",
+        "settings": "插件设置",
+        "find": "查找插件",
+        "removeDescription": "这会断开插件与 {{name}} 的连接。已有对话记录会保留。",
+        "platforms": "插件平台",
+        "privateChatConfigured": "已开启私聊授权",
+        "privateChatUnconfigured": "未开启私聊授权",
+        "bind": {
+          "action": "连接",
+          "title": "将{{platform}}连接到 {{name}}？",
+          "description": "连接后，插件可把外部消息转给 {{name}}，并在原对话中回复。",
+          "privateAccess": "可选。只填写你自己的私聊，允许 {{name}} 在这段对话中使用个人记忆和本机功能。其他私聊和群聊仍受限。",
+          "senderLabel": "你的账号 ID",
+          "senderPlaceholder": "在插件设置页查看的个人账号 ID",
+          "routeLabel": "私聊标识",
+          "routePlaceholder": "从插件设置页复制的私聊标识",
+          "pairRequired": "请同时填写或同时清空这两项。",
+          "invalid": "请检查账号 ID 和私聊标识的格式。",
+          "failed": "无法连接{{platform}}。",
+          "unavailable": "此插件已无法连接。",
+          "openSettings": "打开插件设置",
+          "candidatesLabel": "选择要授权的私聊",
+          "noPrivateAccess": "暂不开启私聊授权",
+          "manualToggle": "手动填写",
+          "hideManualToggle": "收起手动填写"
+        },
+        "edit": {
+          "title": "编辑 {{platform}} 连接",
+          "description": "两项都留空即可取消私聊授权。",
+          "action": "保存",
+          "failed": "未能保存 {{platform}} 的设置。"
         }
       },
       "lanes": {
@@ -15613,7 +15677,13 @@
       "handedOver": "{{apps}} 在设置里交给了 {{name}} 回复。",
       "handedOverSeparator": "、",
       "manageInSettings": "去设置里管理",
-      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。"
+      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。",
+      "emptyTitle": "还没有接入消息平台",
+      "manageMoreInSettings": "前往「设置 → IM 机器人」管理或添加",
+      "remoteEmpty": "在 {{device}} 的「设置 → IM 机器人」中接入平台，并交给 {{name}} 回复。",
+      "remoteShared": {
+        "title": "{{device}} 上的其他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -15908,6 +15978,7 @@
         "remoteUnsupported": "「{{device}}」的 Cindy 版本暂不支持跨设备复制配置，请更新后重试。",
         "remoteOffline": "「{{device}}」已离线，请上线后重试。",
         "remoteControlOff": "「{{device}}」未开放远程控制。",
+        "remoteMainTaskUnavailable": "目标伙伴的主任务暂不可用。请在「{{device}}」上打开「{{target}}」后重试。",
         "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
         "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
         "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
@@ -17645,6 +17716,7 @@
       "label": "分支",
       "loading": "加载分支中…",
       "loadFailed": "分支列表加载失败，点此重试",
+      "empty": "暂无可选分支，点此刷新",
       "currentTooltip": "当前分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "搜索分支",
@@ -18778,6 +18850,7 @@
       "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
+      "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
       "requestBudgetExceeded": "本次请求超出可用预算。",
       "upstreamServerError": "模型供应商服务返回异常（server_error），本次回复未完成。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
@@ -18814,6 +18887,7 @@
       "viewBalance": "查看余额",
       "pluginEngineSignIn": "去登录",
       "pluginLoginRequired": "{{pluginName}} 需要登录。请在插件设置中完成登录后重试。",
+      "openNamedPluginSettings": "打开 {{pluginName}} 设置",
       "openPluginSettings": "打开插件设置",
       "viewBalanceTitle": "打开「用量和计费」查看余额并充值",
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
@@ -18873,6 +18947,13 @@
       "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "switchModelAndRetry": "换模型重试",
       "switchModelAndRetryTitle": "选择其他模型并重试本轮",
+      "claudeSessionOwnerSwitchBack": "换回 {{computer}} 继续",
+      "claudeSessionOwnerSwitchBackLocal": "换回这台电脑继续",
+      "claudeSessionOwnerSwitchBackFailed": "没能换回原来的电脑。请确认它在线后重试。",
+      "claudeSessionOwnerContinueInCopy": "用当前账号在副本里继续",
+      "claudeSessionOwnerCopyConfirmTitle": "用当前 Claude 账号在副本里继续？",
+      "claudeSessionOwnerCopyConfirmDescription": "新副本会把这里之前的对话用当前登录的 Claude 账号发送给 Claude。原任务会保留。没送出的消息会放进副本的输入框，由你确认后发送。",
+      "claudeSessionOwnerCopyConfirm": "创建副本",
       "silentStopContinue": "继续",
       "silentStopContinueTitle": "继续当前任务",
       "piTransportClosed": "远端 Pi 连接已中断（SSH 通道关闭）。远端任务仍在运行，重新连接后可以继续。",
@@ -20605,7 +20686,8 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "emptyProjects": "空项目"
       },
       "filterCreatorsNone": "都不显示",
       "filterSelectedCreators": "已选 {{count}} 位",
@@ -24136,8 +24218,8 @@
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
-      "outputLimit": "模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。",
-      "outputLimitReasoning": "思考已消耗本次输出的大部分预算，回复可能不完整。建议降低推理强度，或先压缩对话记录，再继续。",
+      "outputLimit": "模型已达到输出长度上限，回复可能不完整。可以发送“继续”，或让模型分段回答。",
+      "outputLimitReasoning": "模型把大部分输出额度用于思考，回复可能不完整。可以把任务拆成几步，让模型先完成第一步。",
       "outputLimitUsage": "本次模型请求已输出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思考。",
       "outputLimitOutputUsage": "本次模型请求已输出 {{outputTokens}} tokens。",
       "permissionTightenInterruptFailed": "收紧权限时未能停止正在运行的任务，它可能会继续免确认执行直到结束；如有需要请手动停止。",
@@ -24249,7 +24331,9 @@
     "newTaskTeam": {
       "plannerTitle": "新建任务 · 团队编排",
       "lead": "Lead",
-      "writeToLead": "写给 Lead 的话",
+      "writeToLead": "去写第一条消息",
+      "cancelTeam": "取消团队，回到写消息",
+      "reviewChanges": "请确认团队更改后再发送。",
       "createTogether": "发送第一条消息后，会创建任务和团队。",
       "recheckTeam": "任务所在电脑已更换，请检查团队成员的设置。",
       "recheckMember": "请在任务所在电脑上检查这位成员的设置。",
@@ -24312,8 +24396,7 @@
       "notStarted": "未开始：{{reason}}",
       "branchUnavailable": "分支不可用",
       "companionModel": "伙伴自带模型",
-      "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
-      "viewProgress": "查看进度",
+      "viewTeam": "查看团队",
       "retryFailed": "重试创建失败的成员",
       "taskComputer": "任务所在电脑",
       "append": {
@@ -24334,6 +24417,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
+      "unassignedByLead": "未填任务的成员由 Lead 派活",
       "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
@@ -24374,7 +24458,9 @@
           "worktree": "请选择可用的 worktree 分支。"
         },
         "blank": "空白团队",
+        "restoreDraft": "恢复上次草稿",
         "modified": "修改未保存",
+        "adjustedForThisRun": "仅本次调整",
         "restore": "还原为已保存的团队",
         "removeConfirmTitle": "移除常用团队？",
         "removeConfirmBody": "「{{name}}」将从常用团队中移除。已经创建的团队和成员不受影响。",
@@ -24415,12 +24501,13 @@
       "limitsUnavailable": "暂时无法读取团队人数上限。",
       "applyHardLimit": "套用后会超过 {{count}} 人上限。有名额时可逐个添加，也可以先归档现有成员腾出名额。",
       "hardLimit": "已达到 {{count}} 人上限。",
-      "hardLimitWithResolution": "当前已有 {{active}} 人，上限是 {{limit}} 人。可归档成员，或在设置中调高上限。",
-      "reachesHardLimit": "添加后将达到 {{count}} 人上限。",
-      "overHardLimit": "还可添加 {{available}} 人，请减少 {{excess}} 人。可归档成员，或在设置中调高上限。",
+      "hardLimitWithResolution": "已达到 {{limit}} 人上限，当前有 {{active}} 人。可归档成员，或在设置中调高上限。",
+      "reachesHardLimit": "添加后将达到 {{count}} 人上限。如需更多成员，可在设置中调高上限。",
+      "overHardLimit": "添加后将超过 {{limit}} 人上限。还可添加 {{available}} 人，请减少 {{excess}} 人。可归档成员，或在设置中调高上限。",
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "请选择角色",
       "changeRole": "更改 {{name}} 的角色",
       "start_one": "开启协同 · {{count}} 人",
       "start_other": "开启协同 · {{count}} 人",
@@ -24454,15 +24541,18 @@
       "templateLabel": "让 Worker 做什么",
       "templates": {
         "developer": {
-          "name": "开发"
+          "name": "开发",
+          "example": "例如：实现登录功能"
         },
         "reviewer": {
           "name": "审查",
-          "task": "看一下 Lead 的工作，给出一些建议。"
+          "task": "看一下 Lead 的工作，给出一些建议。",
+          "example": "例如：检查这次改动有没有遗漏"
         },
         "tester": {
           "name": "测试",
-          "task": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。"
+          "task": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。",
+          "example": "例如：为新功能补测试"
         }
       },
       "removePreset": "移除 {{role}}",
@@ -24473,6 +24563,7 @@
         "cancel": "取消"
       },
       "addRole": "添加角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行电脑",
       "thisComputer": "本机",
@@ -24525,6 +24616,8 @@
         "error": "出错"
       },
       "worker": "Worker",
+      "reorderWorker": "调整 {{name}} 的顺序",
+      "reorderListHint": "拖动排序。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 运行中",
       "statusAria": "状态 {{status}}",
@@ -24537,6 +24630,7 @@
       "layoutMenuLabel": "Worker 列表显示方式",
       "layoutTabs": "平铺",
       "layoutDropdown": "下拉",
+      "reorderHint": "拖动排序。顺序会记在这台电脑上。",
       "scrollWorkersLeft": "向左查看更多 Worker",
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左侧的 Worker",
@@ -24547,6 +24641,7 @@
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
       "archiveRemoteWorkerConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。{{device}} 上的任务、记录和文件都会保留，标注「协同已结束」，可以在那台电脑上继续查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。worktree 中未提交的改动会先保存为快照，再回收目录。之后可以在 {{device}} 上将它作为普通任务恢复。",
       "editWorkerAria": "编辑 Worker {{name}}"
     },
     "split": {
@@ -24579,7 +24674,7 @@
       "from": "从",
       "fromSuffix": "拉出（可更换）",
       "splitWarning": "会从 {{branch}} 的最新提交拉出新分支。Lead 未提交的改动不会带过去，之后双方改动互不可见，需要再合并。",
-      "dialogue": "当前任务没有绑定项目，不能新建 worktree。Worker 将在 {{directory}} 工作。",
+      "dialogue": "当前任务没有绑定项目，不能新建 worktree。",
       "notGit": "这个目录不是 Git 仓库，不能新建 worktree。Worker 将在 {{directory}} 工作。",
       "emptyRepo": "仓库还没有任何提交，不能新建 worktree。Worker 将在 {{directory}} 工作。",
       "detachedHead": "分离 HEAD · {{sha}}",
@@ -25227,7 +25322,8 @@
     },
     "providers": {
       "alipay": "支付宝",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "微信支付"
     },
     "currentSubscription": {
       "title": "当前订阅",
@@ -26607,6 +26703,14 @@
     "fullscreen": "全屏"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 无效",
+      "missing": "缺少 {{field}}",
+      "limit": "超出 {{field}} 限制",
+      "duplicate": "{{field}} 重复",
+      "more": "另有 {{count}} 行未能解析"
+    },
     "invalidImageReference": "图片引用无效，无法显示。",
     "requestImageAgain": "请助手重新显示",
     "requestImageAgainMessage": "请重新显示这张已有图片（{{name}}，引用：{{source}}）。请核对原工具结果或原文件并使用真实地址，不要重新生成；无法确认是哪张图片时先问我。",
@@ -27505,12 +27609,15 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "按新设置调整任务",
+      "activityWindow": "最近用过的任务",
+      "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 个任务可按新设置调整 · 查看",
       "title_other": "按新设置调整 {{count}} 个任务",
-      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的；正在运行的不动。",
+      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的，正在运行的排最后，当前轮继续跑完。停用来源上的任务不受天数限制。",
       "plannedTarget": "应用后 → {{target}}",
       "pendingEntry_other": "{{count}} 个任务待换 · 查看",
-      "otherComputers_other": "不含其他电脑上的 {{count}} 个任务",
+      "otherComputers_other": "不含在其他电脑上创建的 {{count}} 个任务。",
       "pendingTitle": "待换任务",
       "pendingDescription_other": "还有 {{count}} 个任务待换 · 每个任务下一条消息时才换",
       "error": "未能更新对齐。请核对最新方案后再试。",
@@ -27522,6 +27629,7 @@
       "pendingList": "待换的任务",
       "waiting": "等待下一条消息",
       "taskCount_other": "{{count}} 个",
+      "unchangedSources_other": "其余 {{count}} 个来源不变",
       "unchanged": "不动的 {{count}} 个（{{reasons}}）",
       "older_other": "更早的 {{count}} 个任务这次不调整。",
       "sourceUnknown": "来源已不可用",
@@ -27705,7 +27813,7 @@
       "billingRecovery": "余额不足，测试连接成功后恢复",
       "quotaResetOn": "配额用完，{{time}} 重置",
       "quotaResetTime": "配额用完，{{time}} 重置",
-      "weightHint": "按比例分配时，比例数值越大分到的任务越多，1–1000。",
+      "weightHint": "按比例分配时，比例数值越大分到的任务越多，1⁠–⁠1000。",
       "sources": "可以用的来源",
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
@@ -27721,6 +27829,8 @@
       "allowCredits": "配额用完后用 credits 继续",
       "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
+      "sourceOffAlignmentHint": "关闭后，新任务不再用它。正在用它的任务保持不变，直到应用对齐；来源不可用时仍会自动换走。",
+      "sourceOffAlignmentManualHint": "关闭后，新任务不再用它。只要来源仍可用，正在用它的任务会继续使用，直到你应用对齐。",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {
@@ -27798,9 +27908,12 @@
         "off": "没在用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsAmountDisabled": "{{credits}} credits 未启用",
         "creditsDisabledHint": "智能路由不会用这些 credits，可在路由里勾选开启",
-        "creditsUnlimited": "{{left}}% · credits 不限"
+        "creditsUnlimited": "{{left}}% · credits 不限",
+        "creditsAmountUnlimited": "credits 不限"
       },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
@@ -28331,5 +28444,31 @@
         "countPrefix": "数字前缀重复执行次数"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 独立虚拟屏",
+    "description": "在独立工作画布中运行 Agent 浏览器自动化与桌面操作，不抢占主屏焦点。",
+    "statusRunning": "运行中",
+    "statusIdle": "未开启",
+    "statusUnsupported": "暂不支持",
+    "start": "开启虚拟屏",
+    "stop": "关闭",
+    "routeBrowser": "将 Agent 浏览器移入画布",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 扩展虚拟屏",
+      "linux-hyprland-headless": "Linux Hyprland 无头虚拟屏",
+      "linux-xvfb": "Linux Xvfb 无头虚拟屏",
+      "windows-unsupported": "Windows（暂不支持）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 需要签名虚拟显示驱动，暂不在当前版本支持，将在后续版本单独提供。",
+    "linuxDependencyHint": "请先安装 Xvfb 与 xauth（如 xvfb、xauth 或 xorg-server-xvfb、xorg-xauth），或在 Hyprland 环境下运行，以启用 AI 独立虚拟屏。",
+    "errorGeneric": "无法操作 AI 独立虚拟屏，请检查系统权限或依赖后重试。",
+    "routeBrowserSuccess": "已将 Agent 浏览器移入 AI 独立虚拟屏，未抢占主屏焦点。",
+    "routeBrowserXvfbHint": "当前虚拟屏为无头画布（DISPLAY {{display}}）；启动或重启 Agent 浏览器时，Cindy 会自动配置显示与认证环境。",
+    "routeBrowserMissing": "未找到运行中的 Cindy 托管浏览器，请先启动浏览器自动化。",
+    "permissionRequired": "请在系统设置中授予辅助功能权限，以在不抢占焦点的情况下移动窗口。"
   }
 }

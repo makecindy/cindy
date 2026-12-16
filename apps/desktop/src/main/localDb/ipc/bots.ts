@@ -410,7 +410,7 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       inArray(botSessionLinks.role, ['canonical', 'history', 'thread']),
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
-    ));
+    )).orderBy(desc(sessions.updatedAt));
   owner.assertCurrent();
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {
@@ -1135,16 +1135,18 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const owner = captureBotOperationOwner();
     return listBotFollowScopes({ ...owner, client: getDbClient() });
   });
-  ipcMain.handle('local-db:bots:skills:list', async (event, rawBotId: unknown) => {
+  const listSkills = (forConfigSync: boolean) => async (event: Electron.IpcMainInvokeEvent, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
     const owner = captureBotOperationOwner();
     await getBotRemoteSettingsSource(botId);
     owner.assertCurrent();
-    const skills = await listBotSkillsForBot(botId);
+    const skills = await listBotSkillsForBot(botId, { forConfigSync });
     owner.assertCurrent();
     return skills;
-  });
+  };
+  ipcMain.handle('local-db:bots:skills:list', listSkills(false));
+  ipcMain.handle('local-db:bots:skills:list-for-sync', listSkills(true));
   ipcMain.handle('local-db:bots:memory:review', (event, input) => {
     assertTrustedAppRendererEvent(event);
     const maker = getMakerIfReady();

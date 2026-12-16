@@ -19,8 +19,39 @@ const target = `${platform}-${process.arch}`;
 
 type Region = typeof regions[number];
 type Release = { region: Region; version: string; arch: string; platform: string; environment?: string };
-type Archive = { region: Region; version: string; file: string; sha256: string; inventorySha256: string };
+export type Archive = { region: Region; version: string; file: string; sha256: string; inventorySha256: string };
 type PackageIndex = { commit: string; target: string; label: string; archives: Archive[] };
+
+export function resolvePnpmInvocation(
+  pnpmExecPath: string,
+  args: readonly string[],
+  nodeExecPath = process.execPath,
+): [string, string[]] {
+  if (/\.(?:c|m)?js$/i.test(pnpmExecPath)) {
+    return [nodeExecPath, [pnpmExecPath, ...args]];
+  }
+  return [pnpmExecPath, [...args]];
+}
+
+export async function writeHostPackageCiOutputs(options: {
+  label: string;
+  target: string;
+  commit: string;
+  archives: readonly Archive[];
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = options.env ?? process.env;
+  if (env.GITHUB_OUTPUT) {
+    await appendFile(env.GITHUB_OUTPUT, `artifact=cindy-host-${options.label}-${options.target}\n`);
+  }
+  if (env.GITHUB_STEP_SUMMARY) {
+    await appendFile(env.GITHUB_STEP_SUMMARY, [
+      `### Cindy Host ${options.label} for ${options.target}`, '', `Commit \`${options.commit}\`.`, '',
+      '| Package | Archive SHA-256 | Inventory SHA-256 |', '| --- | --- | --- |',
+      ...options.archives.map(a => `| \`${a.file}\` | ${a.sha256} | ${a.inventorySha256} |`), '',
+    ].join('\n'));
+  }
+}
 
 const readJson = async <T>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
 const run = (cmd: string, args: string[], cwd: string, env = process.env) => {
@@ -204,7 +235,10 @@ async function build(output: string, commit: string) {
       const name = packageName(label, region);
       const dir = path.join(output, name);
       const endpointOptions = { allowEnvOverride: false, authRegion: region };
-      run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG)], repo, {
+      const [pnpmCmd, pnpmArgs] = resolvePnpmInvocation(pnpm, [
+        '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG),
+      ]);
+      run(pnpmCmd, pnpmArgs, repo, {
         ...buildEnv, ...desktopClientBuildEnv(endpointOptions),
       });
       run(process.execPath, ['scripts/build.mjs', '--region', region, '--output', dir], host, buildEnv);
@@ -224,12 +258,7 @@ async function build(output: string, commit: string) {
   const index: PackageIndex = { target, commit, label, archives };
   await writeFile(path.join(output, 'host-package-index.json'), JSON.stringify(index, null, 2) + '\n');
   await writeFile(path.join(output, 'SHA256SUMS'), formatArchiveChecksums(archives));
-  await appendFile(process.env.GITHUB_OUTPUT!, `artifact=cindy-host-${label}-${target}\n`);
-  await appendFile(process.env.GITHUB_STEP_SUMMARY!, [
-    `### Cindy Host ${label} for ${target}`, '', `Commit \`${commit}\`.`, '',
-    '| Package | Archive SHA-256 | Inventory SHA-256 |', '| --- | --- | --- |',
-    ...archives.map(a => `| \`${a.file}\` | ${a.sha256} | ${a.inventorySha256} |`), '',
-  ].join('\n'));
+  await writeHostPackageCiOutputs({ label, target, commit, archives });
 }
 
 function formatArchiveChecksums(archives: Archive[]) {
