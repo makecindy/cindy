@@ -339,6 +339,7 @@ export class AcpAuthRequiredError extends Error {
 }
 
 export class AcpActionRequiredError extends Error {
+  readonly reason = ACP_ACTION_REQUIRED_REASON;
   readonly #actionRequired: AcpCindyActionRequired;
 
   constructor(actionRequired: AcpCindyActionRequired) {

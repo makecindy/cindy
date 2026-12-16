@@ -18,6 +18,7 @@ import {
   SHARED_TURN_STOPPED_BEFORE_DISPATCH,
 } from '../sharedTurnRejection';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot, type NativeHistoryTransferContext } from '../nativeHistoryTransfer';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
@@ -629,6 +630,7 @@ function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
 }
 
 function isPluginAccountFailure(failure: RelayRunFailure): boolean {
+  if (failure.reason === ACP_ACTION_REQUIRED_REASON) return false;
   return isAccountFailure(failure) || failure.message?.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]') === true;
 }
 

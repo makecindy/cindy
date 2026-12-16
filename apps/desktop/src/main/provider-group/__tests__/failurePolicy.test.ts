@@ -1,4 +1,9 @@
-import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import {
+  AcpActionRequiredError,
+  AgentStartupCleanupPendingError,
+  AgentStartupStoppedError,
+  SESSION_CLOSED_MID_TURN_MESSAGE,
+} from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
@@ -265,6 +270,50 @@ describe('providerGroupFailureSignals', () => {
     expect(providerGroupFailureSignals('boom')).toEqual({ message: 'boom' });
     expect(providerGroupFailureSignals({ sdkError: 'rate_limit' })).toEqual({ sdkError: 'rate_limit' });
     expect(providerGroupFailureSignals(null)).toEqual({});
+  });
+
+  it('extracts acp-action-required from bare, wrapped, and cross-module error chains', () => {
+    const actionError = new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: '[SUBSCRIPTION_ACCOUNT_LIMITED] Configure plugin settings',
+    });
+    const crossModule = Object.assign(new Error('HTTP 529 overloaded_error'), { name: 'AcpActionRequiredError' });
+    const stopped = new AgentStartupStoppedError(actionError);
+    const cleanupPending = new AgentStartupCleanupPendingError('cleanup pending', {
+      cause: actionError,
+      whenStopped: Promise.resolve(),
+    });
+    const nested = new Error('[REMOTE_AGENT_OFFLINE] wrapper', { cause: stopped });
+
+    for (const err of [actionError, crossModule, stopped, cleanupPending, nested]) {
+      const signals = providerGroupFailureSignals(err);
+      expect(signals).toEqual({ message: 'acp-action-required', reason: 'acp-action-required' });
+      for (const phase of PHASES) {
+        expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('action-required'));
+      }
+    }
+  });
+});
+
+describe('decideProviderGroupFailure — acp-action-required never switches or cools', () => {
+  it.each([
+    ['subscription limited bracket code', { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] Please verify settings' }],
+    ['subscription login bracket code', { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Reconnect plugin' }],
+    ['subscription unavailable bracket code', { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Open plugin settings' }],
+    ['remote offline bracket code', { reason: 'acp-action-required', message: '[REMOTE_AGENT_OFFLINE] Check plugin' }],
+    ['overload and quota prose with HTTP status', { reason: 'acp-action-required', errorStatus: 529, message: 'HTTP 529 overloaded_error quota exceeded unauthorized' }],
+    ['billing depletion prose', { reason: 'acp-action-required', errorStatus: 429, message: 'credit balance is too low; resets in 5 minutes' }],
+  ] as const)('stays without switching for %s across all phases', (_label, signals) => {
+    for (const phase of PHASES) {
+      const decision = decideProviderGroupFailure(signals, phase);
+      expect(decision).toEqual(stay('action-required'));
+      const described = describeProviderGroupFailure(signals, decision);
+      expect(described).not.toHaveProperty('code');
+      expect(described).toMatchObject({ action: 'stay', why: 'action-required', reason: 'acp-action-required' });
+    }
+    expect(mixedPoolRecoveryDisposition(signals, false, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, false, true)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, true, true)).toBeNull();
   });
 });
 

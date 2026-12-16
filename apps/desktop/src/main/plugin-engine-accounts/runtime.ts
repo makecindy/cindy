@@ -3,7 +3,11 @@ import { PluginEngineAccountModelUnavailableError } from './accountSelectionFail
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
-import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACTION_REQUIRED_REASON,
+  pluginPoolUnavailableMessage,
+  type PluginPoolRejection,
+} from '@cindy/maker-shared/error-redaction';
 import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
@@ -1372,9 +1376,14 @@ export async function acquirePluginEngineAccount(
 
 export function pluginEngineFailureCause(error: unknown): unknown {
   let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+  const visited = new Set<unknown>();
+  for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+    visited.add(current);
     const signals = (current as { signals?: unknown }).signals;
     if (signals && typeof signals === 'object') return { message: current.message, ...(signals as object) };
+    if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+      return { message: current.message, reason: ACP_ACTION_REQUIRED_REASON };
+    }
     if (current.name === 'AcpAuthRequiredError') return { message: current.message, reason: 'acp-auth-required' };
     const cause = (current as { cause?: unknown }).cause;
     if (!(cause instanceof Error)) break;

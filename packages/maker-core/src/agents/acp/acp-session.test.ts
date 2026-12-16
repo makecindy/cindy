@@ -2320,6 +2320,7 @@ describe('AcpSession stop and failure', () => {
     });
     const error = await open(agent, { logger: { ...silentLogger, warn } }).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(AcpActionRequiredError);
+    expect((error as AcpActionRequiredError).reason).toBe('acp-action-required');
     expect((error as AcpActionRequiredError).actionRequired).toEqual({
       kind: 'action-required',
       userMessage: '核 对' + '🧪'.repeat(297),
