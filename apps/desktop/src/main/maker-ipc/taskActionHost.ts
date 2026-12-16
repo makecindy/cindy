@@ -341,8 +341,12 @@ export function createDesktopTaskActionAuthorizer(deps: {
           && permission != null
           && permission.planModeEnabled === false
           && permission.isCurrent?.() === true;
+        const receiptRoute = !!dispatchReceipt &&
+          !caller.botId && caller.source !== 'bot' && caller.source !== 'scheduler' &&
+          caller.source !== 'shared' && caller.role !== 'group' &&
+          isReceiptRouteEligibleArgs(call.args);
         const assertPermissionCurrent = () => {
-          if (runtimePermissionApplies && permission?.isCurrent?.() !== true)
+          if (runtimePermissionApplies && !receiptRoute && permission?.isCurrent?.() !== true)
             throw expired('The task permission changed.');
         };
         const useRuntimePermissions = ownerInput || runtimePermissionApplies;
@@ -373,10 +377,6 @@ export function createDesktopTaskActionAuthorizer(deps: {
           return team ?? null;
         };
         const orcaTeam = useRuntimePermissions ? null : await readOrcaTeam();
-        const receiptRoute = !useRuntimePermissions && !!dispatchReceipt &&
-          !caller.botId && caller.source !== 'bot' && caller.source !== 'scheduler' &&
-          caller.source !== 'shared' && caller.role !== 'group' &&
-          isReceiptRouteEligibleArgs(call.args);
         const rewindSession = selfRewind && input.rewind ? deps.getSession(sessionId) : undefined;
         const rewindPermission = rewindSession?.stablePermissionModeState;
         const rewindPlan = rewindSession?.stablePlanModeState;
@@ -457,7 +457,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
           key: input.key,
           ownerInput,
           delegated: !!orcaTeam || receiptRoute,
-          ...(dispatchReceipt ? { dispatchReceipt } : {}),
+          ...(dispatchReceipt ? { dispatchReceipt: { ...dispatchReceipt, ...(receiptRoute ? { receiptRoute: true as const } : {}) } } : {}),
           ...(!ownerInput && !orcaTeam && !receiptRoute
             ? {
                 deniedReason: describeTaskActionBlock({

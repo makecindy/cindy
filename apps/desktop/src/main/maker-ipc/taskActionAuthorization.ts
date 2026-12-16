@@ -98,6 +98,7 @@ export const ORCA_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
 export interface TaskActionDispatchReceipt {
   targetSessionId: string;
   status?: DispatchReceiptStatus;
+  receiptRoute?: true;
 }
 
 export interface TaskActionScope {
@@ -654,6 +655,10 @@ export function readTaskActionDispatchReceipt(
   if (!receipt || !targetSessionId || !senderSessionId || current.sessionId !== senderSessionId) return undefined;
   if (receipt.targetSessionId !== targetSessionId) return undefined;
   return receipt.status ? { status: receipt.status } : {};
+}
+
+export function isTaskActionAdmittedByReceiptRoute(): boolean {
+  return actionContext.getStore()?.dispatchReceipt?.receiptRoute === true;
 }
 
 export function captureTaskActionDeliveryGuard(): (() => Promise<void>) | undefined {

@@ -27,6 +27,7 @@ import {
   taskActionInputEditGuard,
   hasTaskActionAuthorization,
   readTaskActionDispatchReceipt,
+  isTaskActionAdmittedByReceiptRoute,
   TASK_ACTION_TOOLS,
   ORCA_TASK_ACTION_TOOLS,
   captureTaskActionSyncGuard,
@@ -1158,12 +1159,31 @@ describe('dispatch receipt route', () => {
     expect(effect).not.toHaveBeenCalled();
   });
 
+  it('keeps an eligible reply on the receipt route when a permission snapshot changes after admission', async () => {
+    const h = dispatched();
+    let current = true;
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => current };
+    const receipt = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished', receipt_status: 'done' }));
+    const ordinary = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished', file_paths: ['/tmp/log'] }));
+    if (!receipt.ok || !receipt.run || !ordinary.ok || !ordinary.run) throw new Error('missing admission');
+    current = false;
+    await expect(receipt.run(async () => ({
+      receipt: readTaskActionDispatchReceipt('dispatcher', 'companion'),
+      route: isTaskActionAdmittedByReceiptRoute(),
+    }))).resolves.toEqual({ receipt: { status: 'done' }, route: true });
+    const effect = vi.fn(async () => 'sent');
+    await expect(ordinary.run(effect)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
   it('keeps the receipt tag when ordinary permissions admit the reply', async () => {
     const h = dispatched();
     h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
     expect(await withToolCallAuthority(h.authorize,
       reply({ target_session_id: 'dispatcher', message: 'Failed', receipt_status: 'failed', file_paths: ['/tmp/log'] }),
-      async () => readTaskActionDispatchReceipt('dispatcher', 'companion'))).toEqual({ status: 'failed' });
+      async () => [readTaskActionDispatchReceipt('dispatcher', 'companion'), isTaskActionAdmittedByReceiptRoute()]))
+      .toEqual([{ status: 'failed' }, false]);
   });
 
   it.each([
