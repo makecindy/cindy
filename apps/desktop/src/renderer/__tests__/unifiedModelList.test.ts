@@ -18,7 +18,7 @@ import {
 import { __resetForTest, setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
-import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildProviderSections, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } from '@cindy/model-providers';
 
 function model(id: string, contextWindow = 100_000): CatalogModel {
   return { id, name: id, contextWindow, efforts: [], defaultEffort: null } as CatalogModel;
@@ -64,6 +64,38 @@ afterEach(() => {
 });
 
 describe('buildUnionRows', () => {
+  it('keeps discovered embeddings configurable without offering them to new chats', () => {
+    const ids = ['bge-m3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash'];
+    const discovered = parseModelsListResponse({ data: [
+      ...ids.map(id => ({ id })), { id: 'local-chat', name: 'bge-m3' },
+      { id: 'BAAI/bge-m3', mode: 'chat' }, { id: 'bge-reranker-v2-m3', mode: 'rerank' },
+      { id: 'other/bge-m3', group: 'image' },
+    ] })!;
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const projected = buildUserProvider({ id: 'demo', name: 'Demo', runtimes: {
+      'claude-code': { baseUrl: 'https://demo.example.test/v1', models },
+    } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const [view] = buildRegistry({ version: 'test', providers: [projected] }, { demo: true }, {}, {
+      disabledModels: { 'demo:bge-m3': true },
+    });
+    expect(view.embeddingModels?.map(m => m.id)).toEqual(ids);
+    expect(view.embeddingModels?.[0].disabled).toBe(true);
+    expect(projected.models['claude-code']?.[0].userModelConfig).toEqual(models[0]);
+    const rows = buildUnionRows(view);
+    for (const id of ids) {
+      const row = rows.find(r => r.id === id)!;
+      expect(managementKindsOfRow(row, true)).toEqual(['embedding']);
+      expect(modelVisibilityTargets(view, row, true)).toEqual([]);
+    }
+    expect(isRowDisabled(rows.find(r => r.id === 'bge-m3')!)).toBe(true);
+    expect(managementKindsOfRow(rows.find(r => r.id === 'bge-reranker-v2-m3')!, true)).toEqual(['rerank']);
+    expect(managementKindsOfRow(rows.find(r => r.id === 'other/bge-m3')!, true)).toEqual(['image']);
+    const sections = buildProviderSections({
+      providers: [view], agent: 'claude-code', isVisible: () => true,
+    });
+    expect(sections.flatMap(section => section.models.map(m => m.id))).toEqual(['local-chat', 'BAAI/bge-m3']);
+  });
+
   it('classifies ElevenLabs capability declarations as TTS or other in model management', () => {
     const projected = buildUserProvider({ id: 'elevenlabs-byok', name: 'Speech', runtimes: { codex: {
       baseUrl: 'https://api.elevenlabs.io/v1', models: mergeDiscoveredRuntimeModels([], parseModelsListResponse([

@@ -75,6 +75,25 @@ function views(
 }
 
 describe('checkModelRoute', () => {
+  it('rejects untyped custom embeddings and skips them for automatic fallback', () => {
+    const group = 'custom:demo';
+    const embeddings = ['BAAI/BGE-M3', 'qwen3.7-text-embedding-flash'].map(id => model(id, { group }));
+    const catalog = { version: 'test', providers: [
+      provider('demo', [...embeddings, model('chat-alias', { group })], 'user'),
+    ] };
+    const v = buildRegistry(catalog, { demo: true });
+    for (const { id } of embeddings) {
+      for (const source of ['demo', null]) {
+        expect(checkModelRoute(v, 'claude-code', id, source)).toEqual({
+          kind: 'reject', reason: 'capability-model',
+        });
+      }
+    }
+    expect(pickEnabledFallbackModel(v, 'claude-code')).toEqual({ model: 'chat-alias', providerId: 'demo' });
+    const disabled = buildRegistry(catalog, { demo: true }, {}, { disabledModels: { 'demo:chat-alias': true } });
+    expect(pickEnabledFallbackModel(disabled, 'claude-code')).toBeNull();
+  });
+
   it('无停用条目 / 目录不认识该模型 ⇒ pass(不新增拒绝面)', () => {
     expect(checkModelRoute(views(), 'claude-code', 'claude-opus-5', null)).toEqual({ kind: 'pass' });
     expect(checkModelRoute(views(), 'claude-code', 'unknown-model', null)).toEqual({ kind: 'pass' });
