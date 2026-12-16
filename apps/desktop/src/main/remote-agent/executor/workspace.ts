@@ -1332,7 +1332,7 @@ export class ExecutorWorkspace {
         if (char === undefined || char === '/' || char === '\\') return 'separator';
         const { quote: context } = commandContext(start);
         if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
-          if (currentDialect === 'bash') return bashWordEndsAt(text, index, true, start) ? 'separator' : null;
+          if (depth > 0 && currentDialect === 'bash') return bashWordEndsAt(text, index, true, start) ? 'separator' : null;
           if (currentDialect === 'powershell' && context === 'single' && text[index + 1] === "'") return null;
           return 'separator';
         }
@@ -1341,7 +1341,7 @@ export class ExecutorWorkspace {
         if (currentDialect === 'powershell' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
         if (char === listSeparator && inPathList(start)) return 'separator';
         if (context !== 'none') return null;
-        if (currentDialect === 'bash' && (char === "'" || char === '"')) {
+        if (depth > 0 && currentDialect === 'bash' && (char === "'" || char === '"')) {
           return bashWordEndsAt(text, index, false, start) ? 'separator' : null;
         }
         return /[\s'"*?\[{};|&()<>]/.test(char) ? 'separator' : null;

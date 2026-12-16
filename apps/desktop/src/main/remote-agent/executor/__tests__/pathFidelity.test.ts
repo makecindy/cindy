@@ -418,14 +418,14 @@ describe('remote provider file paths', () => {
         .toBe(`suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s ${SHADOW}"$suffix"`))
         .toBe(`suffix=/sub; printf %s ${agentStyle(workingDir)}"$suffix"`);
-      expect(workspace.mapCommand(`printf %s ${SHADOW}'$suffix'`))
-        .toBe(`printf %s ${localBackup}'$suffix'`);
+      expect(workspace.mapCommand(`bash -c "printf %s ${SHADOW}'\\$suffix'"`))
+        .toBe(`bash -c "printf %s ${localBackup}'\\$suffix'"`);
       expect(workspace.mapCommand(`printf %s "${SHADOW}"\\\n/sub`))
         .toBe(`printf %s "${agentStyle(workingDir)}"\\\n/sub`);
-      expect(workspace.mapCommand(`printf %s "${SHADOW}"\\\n-backup`))
-        .toBe(`printf %s "${localBackup}"\\\n-backup`);
       expect(workspace.mapCommand(`printf %s ${SHADOW}"\\\n/sub"`))
         .toBe(`printf %s ${agentStyle(workingDir)}"\\\n/sub"`);
+      expect(workspace.mapCommand(`bash -c 'printf %s '\\''${SHADOW}'\\'''`))
+        .toBe(`bash -c 'printf %s '\\''${agentStyle(workingDir)}'\\'''`);
       expect(workspace.mapCommand(`bash -c "echo $HOME '${SHADOW}/sub'"`))
         .toBe(`bash -c "echo $HOME '${agentStyle(workingDir)}/sub'"`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
