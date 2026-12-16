@@ -32,6 +32,27 @@ function fakeBackend(kind: BackendKind): BrowserBackend & {
 }
 
 describe('BrowserBackendController', () => {
+  it.each(['cancel', 'switch', 'unconfirmed'])('guards a late temporary open after %s', async scenario => {
+    const sidebar = fakeBackend('rsb-webview');
+    const external = fakeBackend('external');
+    const controller = new BrowserBackendController({
+      initialKind: 'rsb-webview', externalBackend: external, createRsbBackend: () => sidebar, logger: fakeLogger(),
+    });
+    let complete!: (result: BrowserControlResult) => void;
+    sidebar.call.mockReturnValueOnce(new Promise<BrowserControlResult>(resolve => { complete = resolve; }));
+    const opened = controller.call({ action: 'open', temporary: true, __mcpSessionId: 's' });
+    if (scenario === 'switch') await controller.setKind('external');
+    controller.releaseTemporaryTabs('s');
+    complete({ action: 'open', ok: true, data: { tabId: 'new', temporary: scenario !== 'unconfirmed' } });
+    await opened;
+    expect(sidebar.call).toHaveBeenCalledTimes(scenario === 'cancel' ? 2 : 1);
+    if (scenario === 'cancel') expect(sidebar.call).toHaveBeenLastCalledWith({
+      action: 'close', targetId: 'new', __mcpSessionId: 's', temporary: true,
+    });
+    expect(external.call).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
   it('exposes stable scope identities across queued, applied and return transitions', async () => {
     const external = fakeBackend('external');
     let release!: () => void;

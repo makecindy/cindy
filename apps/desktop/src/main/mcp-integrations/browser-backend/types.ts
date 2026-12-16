@@ -19,6 +19,9 @@ export interface BrowserBackend {
   dispose(): Promise<void>;
 }
 
-export type BackendRequest = BrowserControlRequest;
+export type BackendRequest = BrowserControlRequest & {
+  __mcpSessionId?: string;
+  temporary?: boolean;
+};
 export type BackendResult = BrowserControlResult;
 export type BackendRuntimeShape = BrowserControlRuntime;

@@ -372,6 +372,7 @@ function setUserBrowserPageControlProvider(
 
 let currentUserBrowserBackend: UserBrowserBackend | null = null;
 function clearUserBrowserMarksForSession(sessionId: string): void {
+  backendController.releaseTemporaryTabs(sessionId);
   if (backendController.kind !== 'user-browser') return;
   void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
 }

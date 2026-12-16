@@ -841,6 +841,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       pages: z.array(z.string()).min(1).max(READ_MAX_PAGES).optional().describe(
         'action=read: 要读的几个地址(最多 8 个),同时打开,各自读完即关闭',
       ),
+      temporary: z.boolean().optional().describe('仅侧边栏 open：本轮检索、测试或截图用的新页传 true，轮末尝试回收。登录、交付、等待用户操作勿用，转交前先 focus 取消回收。'),
       keep: z.boolean().optional().describe('action=read 带 url/pages 时: true 则读完不关标签页,结果里带 targetId,可继续在上面操作'),
       targetId: z.string().optional().describe('tab 引用;优先使用 tabs/open 返回的 suggestedTargetId/tabId/label'),
       label: z.string().optional().describe('tab label'),
@@ -947,6 +948,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.target === 'user-browser' || args.target === 'external' || args.target === 'rsb-webview') {
           const { target: _browserName, ...rest } = args;
           args = rest as typeof args;
+        }
+        if (args.temporary && (args.action !== 'open' || deps.getBackendKind?.() !== 'rsb-webview' || !deps.getSessionContext?.().sessionId)) {
+          return errorResult(args.action, 'temporary 仅用于有任务归属的侧边栏 open');
         }
         if (args.steps !== undefined && args.action !== 'batch') return errorResult(args.action, 'steps 仅用于 action=batch');
         if (args.commands !== undefined && args.action !== 'cdp') return errorResult(args.action, 'commands 仅用于 action=cdp');
