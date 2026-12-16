@@ -754,6 +754,29 @@ const scheduledInput = (overrides = {}) => ({ sessionId: 'scheduled-task',
   origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' },
   onAccepted() {}, ...overrides });
 
+test('scheduled guidance survives a pre-persistence startup failure and a fresh-message retry', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const create = h.maker.createSession;
+  h.maker.createSession = async () => { throw new Error('binary unavailable'); };
+  let prepared = 0;
+  const request = scheduledInput({ text: 'Continue', onPreparing: async () => {
+    prepared++;
+    return () => 'Completion guidance';
+  } });
+  const result = await h.queue.schedulerQueue().enqueuePrompt(request);
+  await waitFor(() => Boolean(h.queue.projection('scheduled-task').error));
+  assert.equal(h.persisted.length, 0);
+  assert.equal(h.queue.projection('scheduled-task').pendingQueue[0].text, 'Continue');
+  h.maker.createSession = create;
+  await h.queue.retryLastError('scheduled-task');
+  await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sent, ['Continue\n\nCompletion guidance']);
+  assert.equal(prepared, 1);
+  assert.deepEqual(h.persisted.filter(row => row.clientId === result.clientId).map(row => row.content),
+    [request.persistedContent]);
+});
+
 test('scheduler cleanup distinguishes restore-pending from accepted input', async t => {
   t = lifoCleanup(t);
   let available = false;
@@ -11394,6 +11417,7 @@ for (const outcome of ['committed', 'write rejected', 'owner changed']) {
     const error = r.streamed().find(event => event.type === 'error' && event.data?.reason === 'silent-stop-exhausted');
     if (outcome === 'owner changed') {
       assert.equal(error, undefined);
+      assert.equal(r.h.queue.projection('s').error, null);
       assert.equal(db.errorRows('s').length, 1);
       const token = 'fixture-only';
       const instanceId = 'fixture-silent-stop';
@@ -11420,6 +11444,7 @@ for (const outcome of ['committed', 'write rejected', 'owner changed']) {
     }
     assert.ok(error);
     const instance = error.data.errorInstanceId;
+    assert.equal(r.h.queue.projection('s').errorInstanceId, instance);
     if (outcome === 'write rejected') {
       assert.equal(instance, undefined);
       assert.deepEqual(db.errorRows('s'), []);
@@ -11432,11 +11457,31 @@ for (const outcome of ['committed', 'write rejected', 'owner changed']) {
       .map(event => event.projection.hostProjectionVersion?.sequence), []);
     const [row] = db.errorRows('s');
     assert.equal(r.h.queue.readErrorBinding('s', instance), row.client_id);
+    assert.equal(r.h.queue.projection('s').errorPersistId, row.client_id);
     assert.equal(r.h.queue.readErrorBinding('s', error.data.message), undefined);
     bumpOwner();
     assert.equal(r.h.queue.readErrorBinding('s', instance), undefined);
   });
 }
+
+test('silent stop: a rejected continuation remains a failure in the queue and notifies listeners once', async t => {
+  const r = await silentStopHarness(t);
+  r.session.sendHostTurnContinuation = async () => ({ accepted: false, reason: 'session-closed' });
+  const reasons = [];
+  const off = r.h.queue.onSilentStopSettled('s', (_id, reason) => reasons.push(reason));
+  try {
+    await r.turn('');
+    await r.decide();
+    await r.ended();
+    await settleUntil(() => reasons.length === 1, 'settlement delivered');
+    assert.deepEqual(reasons, ['send-failed']);
+    assert.deepEqual(r.rows('error').map(row => row.content.silentStopFailureCause), ['dispatch-not-accepted']);
+    assert.deepEqual(r.streamed().filter(e => e.type === 'error').map(e => e.data.silentStopFailureCause),
+      ['dispatch-not-accepted']);
+    assert.match(r.h.queue.projection('s').error, /continuation dispatch failed/);
+    assert.equal(r.session.sent.length, 1);
+  } finally { off(); }
+});
 
 test('silent stop: a decision that fails before its settle still ends the turn, and the next input runs', async t => {
   const r = await silentStopHarness(t, { failBanner: true, queue: { readOwnerStamp: getActiveDataOwnerPushStamp } });
