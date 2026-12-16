@@ -12,7 +12,9 @@ import {
   SCHEDULE_INDEX_EVENT_COALESCE_MS,
 } from '@/session/scheduleIndex';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { RemoteSession } from '@/session/types';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync('app/devices/[deviceId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effectSource = '';
@@ -34,7 +36,7 @@ visit(source);
 const runSessionSync = new Function('bindings', ts.transpile(`
   const { deviceId, deviceName, getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
     listQueryScopeRef, setLoading, setError, remoteSessionStore, withTransientRemoteRetry, subscribe,
-    getSubscriptionIdentity, invoke, LIST_LIMIT, requestedListFilter, readTeammateTasks,
+    getSubscriptionIdentity, invoke, LIST_LIMIT, requestedListFilter, readHomeSessionList, readTeammateTasks,
     remoteScheduleEventStore, invalidateOfflineScheduleIndexFailureFor, loadSharedSessionScheduleIndex,
     maker, canLoadScheduleIndex, includeScheduleHistory, setLastSyncedAt, setSyncedListQueryScope,
     formatRemoteError } = bindings;
@@ -49,17 +51,41 @@ const runEffect = new Function('bindings', ts.transpile(`
 beforeEach(resetScheduleIndexThrottleForTesting);
 
 it.each([
-  ['active', false, 2],
-  ['all', false, 2],
-  ['archived', false, undefined],
-  ['active', true, 2],
-] as const)('records the %s project list for its subscription (changes during enrichment=%s)', async (status, changes, expected) => {
+  ['active', 'none', 2],
+  ['all', 'none', 2],
+  ['archived', 'none', undefined],
+  ['active', 'enrichment', 2],
+  ['all', 'subscription', 1],
+  ['all', 'archive-error', 1],
+] as const)('records the %s project list for its subscription (interruption=%s)', async (status, interruption, expected) => {
   const deviceId = 'project-host';
   const listQueryScope = {};
   let subscription = 2;
   const completed = vi.fn();
   const reseed = vi.fn();
   const setError = vi.fn();
+  const active = { id: 'older-active', status: 'active', updatedAt: '2026-12-15T00:00:00Z' } as RemoteSession;
+  const archived = Array.from({ length: 200 }, (_, index) => ({
+    id: `archived-${index}`, status: 'archived', updatedAt: '2026-12-16T00:00:00Z',
+  }) as RemoteSession);
+  const archiveError = new Error('archived list unavailable');
+  const invoke = vi.fn(async (_device: string, _channel: string, [, filter]: [number, string]) => {
+    if (filter === 'archived' && interruption === 'archive-error') throw archiveError;
+    if (filter === 'active' && interruption === 'subscription') subscription += 1;
+    return filter === 'active' ? [active] : archived;
+  });
+  const readTeammateTasks = vi.fn(async ({ current, publishInitial, sessions }: {
+    current: () => boolean;
+    publishInitial: (rows: RemoteSession[]) => void;
+    sessions: RemoteSession[];
+  }) => {
+    expect(current()).toBe(true);
+    publishInitial(sessions);
+    expect(remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId)).toBe(expected);
+    if (interruption === 'enrichment') subscription += 1;
+    expect(current()).toBe(interruption !== 'enrichment');
+    return sessions;
+  });
   remoteSessionStore.setDeviceSessions(deviceId, 'Studio', [], { status: 'active', subscription: 1 });
   try {
     await runSessionSync({
@@ -69,17 +95,10 @@ it.each([
       withTransientRemoteRetry: (operation: () => unknown) => operation(),
       subscribe: async () => {},
       getSubscriptionIdentity: () => subscription,
-      invoke: async () => [],
+      invoke, readHomeSessionList,
       LIST_LIMIT: 200,
       requestedListFilter: status,
-      readTeammateTasks: async ({ current, publishInitial }: { current: () => boolean; publishInitial: (rows: []) => void }) => {
-        expect(current()).toBe(true);
-        publishInitial([]);
-        expect(remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId)).toBe(expected);
-        if (changes) subscription += 1;
-        expect(current()).toBe(!changes);
-        return [];
-      },
+      readTeammateTasks,
       remoteScheduleEventStore: { clearDeviceMirrorInvalidation: vi.fn() },
       invalidateOfflineScheduleIndexFailureFor: vi.fn(),
       loadSharedSessionScheduleIndex: async () => new Map(),
@@ -88,10 +107,19 @@ it.each([
       setSyncedListQueryScope: vi.fn(),
       formatRemoteError: (error: unknown) => error,
     });
-    expect(setError.mock.calls).toEqual([[null]]);
+    const returnedError = interruption === 'archive-error';
+    const superseded = interruption === 'subscription';
+    const published = !returnedError && !superseded;
+    expect(setError.mock.calls).toEqual(returnedError ? [[null], [archiveError]] : [[null]]);
+    const expectedFilters = status !== 'all' ? [status] : superseded ? ['active'] : ['active', 'archived'];
+    expect(invoke.mock.calls.map(([, , [limit, filter]]) => [limit, filter]))
+      .toEqual(expectedFilters.map(filter => [200, filter]));
+    expect(readTeammateTasks).toHaveBeenCalledTimes(published ? 1 : 0);
+    expect(remoteSessionStore.getHomeSessions().some(session => session.id === active.id)).toBe(published && status !== 'archived');
+    expect(remoteSessionStore.getHomeSessions().some(session => session.id === archived[0].id)).toBe(published && status !== 'active');
     expect(remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId)).toBe(expected);
-    expect(completed).toHaveBeenCalledTimes(changes ? 0 : 1);
-    expect(reseed).toHaveBeenCalledTimes(changes ? 1 : 0);
+    expect(completed).toHaveBeenCalledTimes(interruption === 'none' ? 1 : 0);
+    expect(reseed).toHaveBeenCalledTimes(superseded || interruption === 'enrichment' ? 1 : 0);
   } finally {
     remoteSessionStore.clear();
   }

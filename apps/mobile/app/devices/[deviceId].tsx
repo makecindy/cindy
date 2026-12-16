@@ -1,6 +1,7 @@
 import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
@@ -345,13 +346,17 @@ function DeviceDetailScreenContent() {
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
         const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
         const isCurrentList = () => isCurrentQuery() && getSubscriptionIdentity?.(deviceId, ['sessions']) === subscription;
+        const sessions = await readHomeSessionList(requestedListFilter, async status => {
+          if (!isCurrentList()) return [];
+          const rows = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
+            LIST_LIMIT,
+            status,
+            { includePinned: true, fresh: true },
+          ]);
+          if (!Array.isArray(rows)) throw new Error('INVALID_HOME_SESSION_LIST');
+          return rows;
+        });
         if (!isCurrentList()) return { list: [], subscription };
-        const sessions = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
-          LIST_LIMIT,
-          requestedListFilter,
-          { includePinned: true, fresh: true },
-        ]);
-        if (!Array.isArray(sessions)) throw new Error('INVALID_HOME_SESSION_LIST');
         const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
           sessions, previous: remoteSessionStore.getHomeSessions(),
           status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,

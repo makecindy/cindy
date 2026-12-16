@@ -66,34 +66,33 @@ function readFilteredBadgeCounts(
 
   const deviceIds = new Set<string>();
   const directoryPeers = new Set<string>();
-  const excludedDevices = new Set<string>();
   if (selectedId !== null) {
     deviceIds.add(selectedId);
   } else {
     for (const device of directory?.devices ?? []) {
-      if (device.isSelf || device.remoteControlEnabled === false) excludedDevices.add(device.deviceId);
-      else {
-        directoryPeers.add(device.deviceId);
-        if (device.online) deviceIds.add(device.deviceId);
-      }
+      if (device.isSelf || device.remoteControlEnabled === false) continue;
+      directoryPeers.add(device.deviceId);
+      if (device.online) deviceIds.add(device.deviceId);
     }
   }
   for (const session of sessions) {
-    if (session.deviceLinkDeviceId && (selectedId === null || session.canonicalDeviceId === selectedId)) {
-      deviceIds.add(session.deviceLinkDeviceId);
-    }
+    const deviceId = session.deviceLinkDeviceId;
+    if (!deviceId) continue;
+    if (selectedId === null
+      ? directoryPeers.has(deviceId) || isSharedTaskPeer(deviceId)
+      : session.canonicalDeviceId === selectedId) deviceIds.add(deviceId);
   }
   if (selectedId === null) {
     for (const snapshot of link.getPresenceSnapshots?.() ?? []) {
-      if (snapshot.remoteControlEnabled === false) excludedDevices.add(snapshot.deviceId);
-      else if (snapshot.online && (snapshot.remoteControlEnabled === true
-        || directoryPeers.has(snapshot.deviceId))) deviceIds.add(snapshot.deviceId);
+      if (!directoryPeers.has(snapshot.deviceId)) continue;
+      if (snapshot.remoteControlEnabled === false) deviceIds.delete(snapshot.deviceId);
+      else if (snapshot.online) deviceIds.add(snapshot.deviceId);
     }
   }
 
   const readyPeers = new Set<string>();
   for (const deviceId of deviceIds) {
-    if (excludedDevices.has(deviceId) || link.getPresenceAvailability(deviceId) === false) continue;
+    if (link.getPresenceAvailability(deviceId) === false) continue;
     const status = connectionStatus(deviceId);
     if (selectedId === null && (status === 'connecting' || status === 'reconnecting')) return undefined;
     if (status !== 'online') continue;

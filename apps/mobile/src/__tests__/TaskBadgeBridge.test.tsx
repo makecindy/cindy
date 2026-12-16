@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { SESSION_ACTIVITY_CHANNEL, sharedTaskHostPeer } from '@cindy/device-link';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { publishHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import { createMobileTeammateKeyResolver } from '@/session/teammateWorkspaceTasks';
@@ -126,7 +126,7 @@ beforeEach(() => {
   h.link.getPresenceSnapshots.mockReturnValue([]);
   h.link.getSubscriptionIdentity.mockImplementation(() => 1);
   remoteSessionStore.clear();
-  remoteSessionStore.setDeviceDirectory([], true);
+  remoteSessionStore.setDeviceDirectory([{ deviceId: 'mac-studio', name: 'Studio', online: true }], true);
   h.fetch.mockResolvedValue(summary());
 });
 
@@ -197,6 +197,10 @@ it('passes complete versions and incomplete watermarks to native Android, includ
 it('follows Mobile Home filters locally, ignores unfiltered server totals, and resumes server sync when cleared', async () => {
   h.fetch.mockResolvedValue(summary('10', 192));
   await saveHomeViewPreferences({ hideAutomations: true });
+  remoteSessionStore.setDeviceDirectory([
+    { deviceId: 'mac-studio', name: 'Mac Studio', online: true },
+    { deviceId: 'company-studio', name: 'Company Mac Studio', online: true },
+  ], true);
   const visibleTask = makeSession('normal-1', { deviceLinkDeviceId: 'mac-studio' });
   const runningTask = makeSession('running-1', { deviceLinkDeviceId: 'mac-studio' });
   const hiddenAuto1 = makeSession('auto-1', { deviceLinkDeviceId: 'company-studio', source: 'scheduler' });
@@ -376,6 +380,48 @@ it('updates over a retained direct link and waits for the list after its subscri
   } finally { await act(async () => root.unmount()); }
 });
 
+it('ignores a removed computer with retained presence or task rows and keeps live shared tasks', async () => {
+  await saveHomeViewPreferences({ hideAutomations: true });
+  const studio = { deviceId: 'mac-studio', name: 'Studio', online: true };
+  const retired = { deviceId: 'retired', name: 'Retired', online: true };
+  const sharedPeer = sharedTaskHostPeer('shared-task', 'shared-host');
+  remoteSessionStore.setDeviceDirectory([studio, retired], true);
+  h.link.getPresenceSnapshots.mockReturnValue([{ ...retired, remoteControlEnabled: true }]);
+
+  const waiting = (deviceId: string, id: string) => {
+    remoteSessionStore.applyRemotePush(deviceId, SESSION_ACTIVITY_CHANNEL, {
+      sessionId: id, phase: 'needs-interaction', attention: true,
+    });
+  };
+  receiveHomeList(studio.deviceId, studio.name, [makeSession('studio-task')]);
+  receiveHomeList(retired.deviceId, retired.name, [makeSession('retired-task', { deviceLinkDeviceId: retired.deviceId })]);
+  remoteSessionStore.setDeviceSessions(sharedPeer, 'Shared', [makeSession('shared-task', { deviceLinkDeviceId: sharedPeer })]);
+  waiting(studio.deviceId, 'studio-task');
+  waiting(retired.deviceId, 'retired-task');
+  waiting(sharedPeer, 'shared-task');
+
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(3);
+
+    await act(async () => {
+      h.link.getSubscriptionIdentity.mockImplementation(deviceId => deviceId === retired.deviceId ? null : 1);
+      remoteSessionStore.setDeviceDirectory([studio], true);
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(2);
+
+    await act(async () => {
+      h.link.getSubscriptionIdentity.mockReturnValue(1);
+      waiting(retired.deviceId, 'retired-task');
+      remoteSessionStore.applyRemotePush(studio.deviceId, SESSION_ACTIVITY_CHANNEL, {
+        sessionId: 'studio-task', phase: 'completed', attention: false,
+      });
+    });
+    await vi.waitFor(() => expect(h.badge).toHaveBeenLastCalledWith(1));
+  } finally { await act(async () => root.unmount()); }
+});
+
 it('counts cross-computer delegated tasks and picks up V2 following when Home publishes teammate attribution', async () => {
   setMobileAuthOwner('owner', 'global');
   const root = createRoot(document.createElement('div'));
@@ -477,6 +523,7 @@ it('ages waiting items out without store events and recomputes after returning t
 
 it('does not fall back to unfiltered server totals when reading Home preferences fails at startup', async () => {
   h.failStorageRead = true;
+  remoteSessionStore.setDeviceDirectory([], true);
   const root = createRoot(document.createElement('div'));
   try {
     await act(async () => root.render(createElement(TaskBadgeBridge)));
