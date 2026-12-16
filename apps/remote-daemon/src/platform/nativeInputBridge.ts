@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DesktopInput } from '@cindy/device-link';
-import { WindowsEditableClick } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
+import { WindowsEditableClick, type WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
@@ -56,6 +56,7 @@ export function resolveNativeInputBinary(
 
 export interface NativeInputBridgeOptions {
   binaryPath?: string;
+  reportEditableFailure?: WindowsEditableFailure;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   serveArgs?: string[];
@@ -73,7 +74,7 @@ export interface NativeInputBridgeOptions {
 }
 
 export class NativeInputBridge {
-  readonly windowsEditable = new WindowsEditableClick(async () => this.getBinaryPath());
+  readonly windowsEditable: WindowsEditableClick;
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly explicitBinaryPath?: string;
@@ -97,6 +98,9 @@ export class NativeInputBridge {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: NativeInputBridgeOptions) {
+    this.windowsEditable = new WindowsEditableClick(
+      async () => this.getBinaryPath(), undefined, undefined, options.reportEditableFailure,
+    );
     this.platform = options.platform ?? process.platform;
     this.env = options.env ?? process.env;
     this.explicitBinaryPath = options.binaryPath;

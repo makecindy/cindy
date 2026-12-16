@@ -10,14 +10,81 @@ function fixture() {
   let time = 0;
   const invoke = vi.fn(async (_binary: string, args: string[]): Promise<string> =>
     args[0] === '--editable-check' ? 'editable-v1' : 'editable');
-  const click = new WindowsEditableClick(async () => 'helper', invoke, () => time);
+  const report = vi.fn();
+  const click = new WindowsEditableClick(async () => 'helper', invoke, () => time, report);
   return {
-    invoke, click,
+    invoke, click, report,
+    advance: (ms: number) => { time += ms; },
     tap: () => click.record('left', events, pixels),
     read: () => click.editableAt('left', 0.4, 0.3),
     expire: () => { time += 2100; },
   };
 }
+
+it('records only bounded diagnostics and throttles each failure independently', async () => {
+  const f = fixture();
+  await f.click.editableAvailable();
+  const fail = async (error: unknown) => {
+    f.tap();
+    f.invoke.mockRejectedValueOnce(error);
+    expect(await f.read()).toBe(false);
+  };
+  const failure = (code: unknown) => Object.assign(new Error('synthetic-private'), { code });
+  await fail(failure('ENOENT'));
+  await fail(failure('ENOENT'));
+  await fail(failure('EACCES'));
+  await fail(failure('EPERM'));
+  await fail(Object.assign(failure('unknown'), { syscall: 'spawn synthetic-private' }));
+  await fail(failure(9));
+  await fail(Object.assign(failure(null), { killed: true }));
+  await fail(failure('synthetic-private'));
+  f.tap();
+  f.invoke.mockResolvedValueOnce('synthetic-private');
+  expect(await f.read()).toBe(false);
+  await fail(failure('ERR_CHILD_PROCESS_STDIO_MAXBUFFER'));
+  f.advance(59_999);
+  await fail(failure(9));
+  expect(f.report).toHaveBeenCalledTimes(7);
+  f.advance(1);
+  await fail(failure(9));
+  expect(f.report.mock.calls).toEqual([
+    ['launch', 'NOT_FOUND'],
+    ['launch', 'ACCESS_DENIED'],
+    ['launch', 'START_FAILED'],
+    ['query', 'UNEXPECTED_EXIT'],
+    ['query', 'TIMEOUT'],
+    ['query', 'NATIVE_FAILURE'],
+    ['reply', 'INVALID_REPLY'],
+    ['query', 'UNEXPECTED_EXIT'],
+  ]);
+  f.report.mockImplementationOnce(() => { throw new Error('logging failed'); });
+  await fail(failure('ENOENT'));
+  f.report.mockRejectedValueOnce(new Error('async logging failed'));
+  await fail('synthetic-private');
+  f.tap();
+  expect(await f.read()).toBe(true);
+});
+
+it('keeps probes, ordinary misses, cancellation and invalidated failures silent', async () => {
+  const f = fixture();
+  f.invoke.mockRejectedValueOnce(new Error('probe'));
+  expect(await f.click.editableAvailable()).toBe(false);
+  await f.click.editableAvailable();
+  f.tap();
+  f.invoke.mockResolvedValueOnce('other');
+  expect(await f.read()).toBe(false);
+  f.tap();
+  f.invoke.mockRejectedValueOnce(Object.assign(new Error(), { name: 'AbortError' }));
+  expect(await f.read()).toBe(false);
+  for (const invalidate of [() => f.click.reset(), f.expire, f.tap]) {
+    f.tap();
+    f.invoke.mockRejectedValueOnce(new Error('late'));
+    const pending = f.read();
+    invalidate();
+    expect(await pending).toBe(false);
+  }
+  expect(f.report).not.toHaveBeenCalled();
+});
 
 it('coalesces checks and fails closed on incompatible, missing and failing helpers', async () => {
   const f = fixture();

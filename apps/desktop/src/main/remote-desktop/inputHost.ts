@@ -330,7 +330,10 @@ export async function requestDesktopInputPermission(
 }
 
 export class DesktopInputHost {
-  readonly windowsEditable = new WindowsEditableClick(() => this.runtime.resolveBinary());
+  readonly windowsEditable = new WindowsEditableClick(
+    () => this.runtime.resolveBinary(), undefined, undefined,
+    (stage, code) => log.warn('Windows editable query failed', { operation: 'editableClick', stage, code }),
+  );
   private linuxX11: LinuxDesktopInput | null = null;
   private windows: WindowsDesktopConnection | null = null;
   private queuedBytes = 0;
