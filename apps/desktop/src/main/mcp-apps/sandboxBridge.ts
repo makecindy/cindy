@@ -38,7 +38,7 @@ const fail=error=>{
  if(stopped)return;
  stopped=true;clearTimeout(initializationTimer);
  const notice={jsonrpc:'2.0',method:'ui/notifications/sandbox-failed'};
- if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED')notice.params={code:error.message};
+ if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED'||error?.message==='MCP_APP_RESOURCE_NAVIGATION_FAILED')notice.params={code:error.message};
  window.parent.postMessage(notice,'*');
 };
 async function invoke(input){
@@ -65,9 +65,9 @@ window.addEventListener('message',event=>{
   }
   return;
  }
- if(stopped||event.source!==frame.contentWindow)return;
+ if(stopped||event.source!==frame.contentWindow||event.origin!==resourceOrigin)return;
  if(message?.type==='cindy:pet-position'||message?.type==='cindy:pet-visibility'){
-  if(event.origin!==resourceOrigin||windowPaused||closingRetained||!initialized)return;
+  if(windowPaused||closingRetained||!initialized)return;
   const {type,left,lift,settled,visible}=message;
   if(type==='cindy:pet-visibility'){
    if(typeof visible==='boolean')window.parent.postMessage({type,visible},'*');
@@ -77,17 +77,17 @@ window.addEventListener('message',event=>{
   return;
  }
  if(message?.type==='cindy:resource-presented'){
-  if(event.origin===resourceOrigin)localNotice('ui/notifications/sandbox-resource-loaded');
+  localNotice('ui/notifications/sandbox-resource-loaded');
   return;
  }
  if(message?.type==='cindy:resource-interaction'){
-  if(!windowPaused&&event.origin===resourceOrigin&&navigator.userActivation.isActive)
+  if(!windowPaused&&navigator.userActivation.isActive)
    localNotice('ui/notifications/sandbox-interaction');
   return;
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
  if(closingRetained){
-  if(teardownId===undefined||!('id' in message)||event.origin!==resourceOrigin)return;
+  if(teardownId===undefined||!('id' in message))return;
   if(typeof message.method==='string'){
    if(finalSaveId!==undefined||!['cindy/view-state/set','ui/set-view-state'].includes(message.method))return;
    finalSaveId=message.id;
@@ -101,12 +101,10 @@ window.addEventListener('message',event=>{
  if(windowPaused){
   if(typeof message.method==='string'&&'id' in message){
    if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('ui/notifications/sandbox-hidden-activity');}
-   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},'*');
+   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
   }
   return;
  }
- if(message.method==='ui/open-link'&&typeof message.params?.url==='string'&&
-    message.params.url.startsWith('cindy://')&&event.origin!==resourceOrigin)return;
  if(message.method==='ui/initialize'&&initialized){
   generation++;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
@@ -172,7 +170,7 @@ async function poll(){
     hiddenContextDelivered=reply.params.cindy.window.visible===false;
     if(!hiddenContextDelivered)windowPaused=false;
    }
-   state(reply,true);frame.contentWindow.postMessage(reply,'*');
+   state(reply,true);frame.contentWindow.postMessage(reply,resourceOrigin);
    if(initialToolId!==undefined&&event.generation===generation&&reply?.method===undefined&&
       reply?.id===initialToolId&&('result' in reply||'error' in reply)){
     initialToolId=undefined;
