@@ -1,7 +1,11 @@
+import './nodeHelperFixtures.js';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildPlatformServiceSpec, WINDOWS_TASK_RETRY_EXIT_CODE } from '../service/platformService.js';
 import {
   installPlatformService,
   migrateWindowsDaemonTask,
@@ -108,13 +112,13 @@ describe('OS service manager & NativeInputBridge', () => {
     });
     expect(winInstall.registered).toBe(true);
     expect(winInstall.installedVersion).toBe('0.1.0');
-    expect(await fs.readFile(path.join(daemonRoot, 'state', 'cindy-remote-launcher.exe'), 'utf8')).toBe('launcher');
+    expect(await fs.readFile(path.join(daemonRoot, 'state', 'cindy-remote-launcher-v2.exe'), 'utf8')).toBe('launcher');
     expect(await fs.readFile(path.join(daemonRoot, 'state', 'supervisor.mjs'), 'utf8')).toBe('// v0.1.0\n');
     expect(calls[0]?.file).toBe('powershell.exe');
     expect(calls[0]?.args).toContain('-File');
   });
 
-  it('only migrates an authorized legacy task from a verified bundle and retries a failed action update', async () => {
+  it('only migrates an authorized legacy task from a verified bundle and preserves registration on command failure', async () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
     const state = path.join(tmpRoot, 'state');
     await fs.mkdir(state);
@@ -130,13 +134,94 @@ describe('OS service manager & NativeInputBridge', () => {
       .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
     expect(await fs.readdir(state)).toEqual([path.basename(unit)]);
     expect(runCommand).not.toHaveBeenCalled();
-    runCommand.mockRejectedValueOnce(new Error('scheduler busy'));
-    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('scheduler busy');
+    const running = path.join(state, 'cindy-remote-launcher.exe');
+    await fs.writeFile(running, 'previous launcher');
+    await expect(migrateWindowsDaemonTask({ ...options, release: { ...release, sha256: 'bad' } }))
+      .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+    runCommand.mockRejectedValueOnce(Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('spawn failed');
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(await fs.readFile(unit, 'utf8')).toBe('old registration');
+    runCommand.mockRejectedValueOnce(Object.assign(new Error('script failed'), { code: 1 }));
+    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('script failed');
+    expect(runCommand).toHaveBeenCalledTimes(2);
     expect(await fs.readFile(unit, 'utf8')).toBe('old registration');
     await migrateWindowsDaemonTask(options);
-    expect(runCommand.mock.calls[1]?.[1].at(-1)).toBe('-MigrateOnly');
-    expect(await fs.readFile(unit, 'utf8')).toContain('cindy-remote-launcher.exe');
-    expect(await fs.readdir(state)).toHaveLength(2);
+    expect(runCommand.mock.calls[2]?.[1].at(-1)).toBe('-MigrateOnly');
+    const script = await fs.readFile(unit, 'utf8');
+    expect(script).toContain('cindy-remote-launcher.exe');
+    expect(script).toMatch(/Get-ScheduledTask .* -ErrorAction Stop/);
+    expect(script).toContain('cindy-remote-launcher-v2.exe');
+    expect(await fs.readFile(running, 'utf8')).toBe('previous launcher');
+    expect(await fs.readFile(path.join(state, 'cindy-remote-launcher-v2.exe'), 'utf8')).toBe('launcher');
+    expect(await fs.readdir(state)).toHaveLength(3);
+  });
+
+  it.each(['recovered', 'revoked', 'unavailable'])('limits Windows launcher migration retries: %s', async (outcome) => {
+    const state = path.join(tmpRoot, 'state');
+    await fs.mkdir(state);
+    await fs.writeFile(path.join(state, 'cindy-remote-launcher-v2.exe'), 'launcher');
+    const unit = path.join(state, 'cindy-remote-daemon-register.ps1');
+    await fs.writeFile(unit, 'old registration');
+    let authorized = true;
+    const busy = Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
+    const runCommand = vi.fn(async (_file: string, _args: string[]) => ({ stdout: '', stderr: '' }))
+      .mockRejectedValueOnce(busy);
+    if (outcome === 'unavailable') runCommand.mockRejectedValueOnce(busy);
+
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const migration = migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir: tmpRoot },
+        authorized: () => authorized, runCommand,
+      }).catch(error => error);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      expect(runCommand).toHaveBeenCalledTimes(1);
+      if (outcome === 'revoked') authorized = false;
+      await vi.runAllTimersAsync();
+      expect(await migration).toBe(outcome === 'unavailable' ? busy : undefined);
+      expect(runCommand).toHaveBeenCalledTimes(authorized ? 2 : 1);
+      for (const [file, args] of runCommand.mock.calls) {
+        expect(file).toBe('powershell.exe');
+        expect(args.at(-1)).toBe('-MigrateOnly');
+      }
+      const registration = await fs.readFile(unit, 'utf8');
+      if (outcome === 'recovered') expect(registration).toContain('cindy-remote-launcher-v2.exe');
+      else expect(registration).toBe('old registration');
+      expect(await fs.readdir(state)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.runIf(process.platform === 'win32').each([
+    ['ResourceBusy', 'SchedulerBusy', WINDOWS_TASK_RETRY_EXIT_CODE],
+    ['PermissionDenied', 'AccessDenied', 1],
+    ['ObjectNotFound', 'OtherObjectMissing', 1],
+    ['ObjectNotFound', 'CmdletizationQuery_NotFound', 0],
+  ] as const)('classifies PowerShell query errors during migration: %s / %s', async (category, errorId, code) => {
+    const spec = buildPlatformServiceSpec({
+      platform: 'win32', homeDir: tmpRoot, daemonRoot: tmpRoot,
+      nodeExecutable: process.execPath, brandSlug: path.basename(tmpRoot),
+    });
+    await fs.mkdir(path.dirname(spec.unitPath));
+    await fs.writeFile(spec.unitPath, spec.content);
+    const result = promisify(execFile)('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
+        function New-ScheduledTaskAction {}
+        function Get-ScheduledTask {
+          [CmdletBinding()]param($TaskName, $TaskPath)
+          Write-Error -Category ${category} -ErrorId ${errorId} -Message 'query failed'
+        }
+        function Set-ScheduledTask { throw 'unexpected update' }
+        function Register-ScheduledTask { throw 'unexpected registration' }
+        function Start-ScheduledTask { throw 'unexpected start' }
+        & $env:TEST_MIGRATION_SCRIPT -MigrateOnly
+        exit $LASTEXITCODE
+      `,
+    ], { windowsHide: true, env: { ...process.env, TEST_MIGRATION_SCRIPT: spec.unitPath } });
+    if (code === 0) await expect(result).resolves.toMatchObject({ stderr: '' });
+    else await expect(result).rejects.toMatchObject({ code });
   });
 
   it('unregisters before the managed Windows process exits but stops the tree on an external uninstall', async () => {
@@ -150,9 +235,8 @@ describe('OS service manager & NativeInputBridge', () => {
   });
 
   it('maps input on a negative-origin display, releases before EOF, and rejects unknown bounds (#15119)', async () => {
-    if (process.platform === 'win32') return;
     const logFile = path.join(tmpRoot, 'received-input.jsonl');
-    const helperBin = path.join(tmpRoot, 'mock-native-input');
+    const helperBin = path.join(tmpRoot, 'mock-native-input.fixture.cjs');
     await fs.writeFile(
       helperBin,
       `#!${process.execPath}
@@ -216,10 +300,9 @@ rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
   });
 
   it('checks darwin post-events permission, awaits ready handshake, and reports inject errors and timeouts', async () => {
-    if (process.platform === 'win32') return;
     const argsLog = path.join(tmpRoot, 'check-args.jsonl');
     const modeFile = path.join(tmpRoot, 'helper-mode.txt');
-    const helperBin = path.join(tmpRoot, 'mock-handshake-input');
+    const helperBin = path.join(tmpRoot, 'mock-handshake-input.fixture.cjs');
     await fs.writeFile(
       helperBin,
       `#!${process.execPath}
@@ -298,9 +381,8 @@ rl.on('line', () => {
   });
 
   it('releases remote-daemon control on inject ack error so the viewer can cleanly reacquire', async () => {
-    if (process.platform === 'win32') return;
     const modeFile = path.join(tmpRoot, 'service-helper-mode.txt');
-    const helperBin = path.join(tmpRoot, 'mock-service-input');
+    const helperBin = path.join(tmpRoot, 'mock-service-input.fixture.cjs');
     await fs.writeFile(
       helperBin,
       `#!${process.execPath}

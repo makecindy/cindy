@@ -730,7 +730,9 @@
         "pendingSync": "Menunggu sinkron",
         "pendingArchiveSync": "Akan diarsipkan saat komputer online",
         "offlineCompleteRejectedDirty": "“{{title}}” kembali ke Menunggu: perubahan belum di-commit di worktree-nya butuh konfirmasi sebelum diarsipkan.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” kembali ke Menunggu: ada aktivitas baru di komputernya saat offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” tetap terbuka karena ada aktivitas baru.",
+        "offlineNewActivityCount": "{{count}} tugas tetap terbuka karena ada aktivitas baru.",
+        "offlineChangesSkipped": "Perubahan pada {{count}} tugas belum tersinkron. Periksa kotak masuk.",
         "offlineCompleteRejectedRunning": "“{{title}}” kembali ke Menunggu: tugas sedang berjalan.",
         "offlineCompleteRejectedAttached": "“{{title}}” kembali ke Menunggu: tugas sedang dilampirkan atau dibagikan dan tidak dapat diarsipkan otomatis.",
         "offlineCompleteRejectedPreflight": "“{{title}}” kembali ke Menunggu: worktree-nya tidak dapat diverifikasi sebelum diarsipkan."

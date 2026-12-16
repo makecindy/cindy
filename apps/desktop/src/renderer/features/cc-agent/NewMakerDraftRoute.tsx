@@ -1,7 +1,14 @@
 import { onDemandWorktreeRequest, remoteWorktreeProjectKey, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
-import { applyAlternateDraftModel, setAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
+import {
+  applyAlternateDraftModel,
+  buildRecoveredRemoteAlternateLogFields,
+  resolveDraftModelRouteProvenanceForSavedDraft,
+  setAlternateDraftModel,
+  shouldReleaseRemoteAlternateForRecoveredDefault,
+  useAlternateDraftModel,
+} from './alternateDraftModel';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { subscribeProjectImportCompletion } from './lib/projectImportStore';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
@@ -595,6 +602,7 @@ function draftEnableOrcaOptions(
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       modelGroup: cfg.modelGroup,
+      ...(cfg.routeTaskEffort !== undefined ? { routeTaskEffort: cfg.routeTaskEffort } : {}),
       effort: cfg.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
       fast: cfg.fast,
       providerId: cfg.providerId ?? undefined,
@@ -816,7 +824,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
-  const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
+  const [
+    alternateModel,
+    setAlternateModel,
+    forgetRemoteAlternateDraftModel,
+    attachAlternateModelGroup,
+    inheritedRemoteAlternate,
+  ] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
   );
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
@@ -1181,6 +1195,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return (['cc', 'codex', 'pi'] as const).filter((vendor) => !availableVendors.has(vendor));
   }, [availableAgentsLoaded, availableVendors]);
   const isDeviceLinkDraft = effectiveDeviceLinkDeviceId != null;
+  const inheritedRemoteAlternateActive =
+    Boolean(localAlternate?.agentDevice) &&
+    inheritedRemoteAlternate &&
+    !isDeviceLinkDraft &&
+    !effectiveRemoteHostId;
+  const {
+    availableVendors: localRecoveryVendors,
+    loaded: localRecoveryAgentsLoaded,
+    loading: localRecoveryAgentsLoading,
+  } = useAvailableAgents(null, inheritedRemoteAlternateActive);
   const taskComputerCapabilities = useAgentCapabilities(
     isDeviceLinkDraft ? capabilityAgentKind : null,
     effectiveDeviceLinkDeviceId,
@@ -3355,6 +3379,118 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       })
     : null;
   const localModelIssueText = localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null;
+
+  const canCheckSavedLocalDefault =
+    inheritedRemoteAlternateActive &&
+    !savedDraft.pluginEngine &&
+    !savedDraft.pluginModel &&
+    !savedDraft.modelGroup;
+  const savedLocalDefaultIssue = canCheckSavedLocalDefault
+    ? savedDraftModelIssue({
+        selectionPending: savedDraftPrefs.modelSelectionPending,
+        agent: dbToMakerAgentKind(normalizeDbAgentKind(savedDraft.vendor)),
+        engineAvailable: localRecoveryVendors.has(normalizeDbAgentKind(savedDraft.vendor)),
+        enginesLoaded: localRecoveryAgentsLoaded,
+        enginesLoading: localRecoveryAgentsLoading,
+        model: savedDraftPrefs.model,
+        providerId: savedDraftPrefs.providerId ?? null,
+        providers: localProviders,
+        providersLoading: localProvidersLoading,
+        providersLoadFailed: localProvidersLoadFailed,
+      })
+    : null;
+  const shouldReleaseRemoteAlternate = shouldReleaseRemoteAlternateForRecoveredDefault({
+    hasRemoteAlternate: Boolean(localAlternate?.agentDevice),
+    inheritedRemoteAlternate,
+    isLocalTaskTarget: !isDeviceLinkDraft && !effectiveRemoteHostId,
+    canCheckSavedLocalDefault,
+    savedDefaultIssue: savedLocalDefaultIssue,
+    localEnginesLoaded: localRecoveryAgentsLoaded,
+    localProvidersLoading,
+    localProvidersLoadFailed,
+  });
+  useEffect(() => {
+    if (!shouldReleaseRemoteAlternate || !localAlternate) return;
+    log.info(
+      '[new-maker] saved local default recovered; releasing temporary remote alternate',
+      buildRecoveredRemoteAlternateLogFields({
+        savedVendor: savedDraft.vendor,
+        savedModel: savedDraftPrefs.model,
+        savedProviderId: savedDraftPrefs.providerId ?? null,
+        releasedAlternate: localAlternate,
+        inheritedRemoteAlternate,
+      }),
+    );
+    setAlternateModel(null, { forgetRemote: true });
+    forgetRemoteAlternateDraftModel();
+    setDlSel(null);
+    dlSeedKeyRef.current = null;
+    dlSeedCapabilitiesRef.current = null;
+    dlRuntimeTouchedRef.current = false;
+    dlExplicitChoiceRef.current = false;
+  }, [
+    shouldReleaseRemoteAlternate,
+    localAlternate,
+    savedDraft.vendor,
+    savedDraftPrefs.model,
+    savedDraftPrefs.providerId,
+    inheritedRemoteAlternate,
+    setAlternateModel,
+    forgetRemoteAlternateDraftModel,
+    setDlSel,
+  ]);
+  const lastLoggedRouteSubstitutionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (shouldReleaseRemoteAlternate) return;
+    if (draftLocalProvidersLoading || (usesDeviceCatalog && deviceProvidersLoading) || !availableAgentsLoaded) return;
+    if (!draftInitialModel || isDeviceLinkDraft) return;
+    const provenance = resolveDraftModelRouteProvenanceForSavedDraft({
+      savedDraft,
+      savedDraftPrefs,
+      localAlternate,
+      effectiveVendor: draft.vendor,
+      effectiveModel: draftInitialModel,
+      effectiveProviderId: chatInitialProviderId,
+      effectiveAgentDeviceId: effectiveAgentDeviceId ?? null,
+      inheritedRemoteAlternate,
+      hasActiveModelGroup: Boolean(effectiveDisplayModelGroup),
+      hasActivePluginModel: Boolean(activePluginModel),
+      hasActivePluginEngine: Boolean(activePluginEngine),
+      hasActiveRestoredWorkdir: Boolean(activeRestoredWorkdir),
+      usedDeviceCatalogCalibration: Boolean(usesDeviceCatalog && remoteCatalogCalibration),
+    });
+    if (!provenance.defaultRouteSubstituted) {
+      lastLoggedRouteSubstitutionRef.current = null;
+      return;
+    }
+    const signature = JSON.stringify(provenance);
+    if (lastLoggedRouteSubstitutionRef.current === signature) return;
+    lastLoggedRouteSubstitutionRef.current = signature;
+    log.info('[new-maker] draft model route substituted', provenance);
+  }, [
+    shouldReleaseRemoteAlternate,
+    draftLocalProvidersLoading,
+    usesDeviceCatalog,
+    deviceProvidersLoading,
+    availableAgentsLoaded,
+    draftInitialModel,
+    isDeviceLinkDraft,
+    savedDraft.vendor,
+    savedDraft.agentDeviceId,
+    savedDraft.remoteModelChoice,
+    savedDraftPrefs.model,
+    savedDraftPrefs.providerId,
+    draft.vendor,
+    chatInitialProviderId,
+    effectiveAgentDeviceId,
+    localAlternate,
+    inheritedRemoteAlternate,
+    effectiveDisplayModelGroup,
+    activePluginModel,
+    activePluginEngine,
+    activeRestoredWorkdir,
+    remoteCatalogCalibration,
+  ]);
 
   const effectiveWtEnabledForDraft =
     !wtExistingWorktree && (wtOneOff !== null || (wtEnabled && !wtUseMainOnce));
@@ -10236,6 +10372,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...(form.botId ? { botId: form.botId } : {}),
                 model: form.model,
                 modelGroup: form.modelGroup,
+                routeTaskEffort: form.routeTaskEffort,
                 effort: form.effort,
                 fast: form.fast,
                 providerId: form.providerId,

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
+import { persistedLocalAcpSessionId } from '../../main/maker-ipc/sessionBindingLifecycle';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { extractIpcError } from '../../shared/ipcError';
@@ -142,7 +143,7 @@ function serverMessage(
   };
 }
 
-let onEvent: ((data: unknown) => void) | undefined;
+let onEvent: ((data: unknown, ownerStamp?: unknown) => void) | undefined;
 let onStatusChanged: ((data: unknown) => void) | undefined;
 let onDeviceLinkStatusChanged: ((data: unknown) => void) | undefined;
 let onPresenceChanged: ((data: unknown) => void) | undefined;
@@ -294,7 +295,7 @@ function installElectronBridge(): void {
           onInputProjection = cb;
           return vi.fn();
         },
-        onEvent: (cb: (data: unknown) => void) => {
+        onEvent: (cb: (data: unknown, ownerStamp?: unknown) => void) => {
           onEvent = cb;
           return vi.fn();
         },
@@ -761,6 +762,49 @@ describe('makerChatStore text delta batching', () => {
     } finally {
       clearSessionStarting(SESSION_ID);
     }
+  });
+
+  const persistedAcpId = (sdkSessionId: string) => persistedLocalAcpSessionId({
+    id: SESSION_ID, agentKind: 'acp', sdkSessionId, agentDeviceId: null, remoteHostId: null,
+  });
+
+  it('logs the bound ACP session on the first error without writing its persisted ID back', async () => {
+    const row = { agentKind: 'acp', sdkSessionId: 'previous' } as unknown as Session;
+    vi.mocked(sessionService.get).mockResolvedValueOnce(row);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).sdkSessionId).toBe('previous');
+
+    onEvent?.(persistedAcpId('acp-current'));
+    onEvent?.({ sessionId: SESSION_ID, event: {
+      type: 'error',
+      data: { message: 'request inline media budget exceeded', reason: 'acp-request-failed', isTerminal: true },
+    } });
+    expect(errorBannerLog).toHaveBeenCalledWith('SDK error surfaced to user', expect.stringContaining('"sdkSessionId":"acp-current"'));
+    expect(sessionService.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the bound ACP session when an older initial read settles later', async () => {
+    const stale = Promise.withResolvers<Session>();
+    vi.mocked(sessionService.get).mockReturnValueOnce(stale.promise);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    onEvent?.(persistedAcpId('acp-current'));
+    stale.resolve({ agentKind: 'acp', sdkSessionId: 'previous' } as unknown as Session);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).sdkSessionId).toBe('acp-current');
+    expect(sessionService.update).not.toHaveBeenCalled();
+  });
+
+  it('ignores a persisted local ACP session for a different owner or a remote task', () => {
+    onEvent?.(persistedAcpId('wrong-owner'), { dataOwnerId: 'owner-b', ownerGeneration: 1 });
+    expect(makerChatStore.getSnapshot(SESSION_ID).sdkSessionId).toBeNull();
+    remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+      { id: SESSION_ID, status: 'active', title: 'Remote task' } as Session,
+    ]);
+    expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+    onEvent?.(persistedAcpId('local-only'));
+    expect(makerChatStore.getSnapshot(SESSION_ID).sdkSessionId).toBeNull();
+    expect(sessionService.update).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('updates the SDK id mirror but persists only in the primary window (sidebar=%s)', async (sidebar) => {
@@ -4349,6 +4393,50 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
       error: 'write failed', queuePaused: true, errorPersistId: null, errorInstanceId: undefined,
     });
+  });
+
+  it('keeps ACP quota attribution only for the matching Host error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = 'Individual quota reached.';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const usageResetAt = 1_900_000_000_000;
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error',
+      data: { isTerminal: true, message, reason: 'acp-usage-limit', providerId, usageResetAt,
+        errorInstanceId: 'first', hostProjectionVersion: version(1) } } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }), errorInstanceId: 'first',
+      errorPersistId: 'row-a', hostProjectionVersion: version(2) });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      errorReason: 'acp-usage-limit', errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs: usageResetAt },
+    });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }), errorInstanceId: 'second',
+      errorReason: 'acp-usage-limit', errorPersistId: 'row-b', hostProjectionVersion: version(3) });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      errorSourceProviderId: undefined, usageLimitRecovery: { resetAtMs: null },
+    });
+  });
+
+  it.each(['structured', 'relative'] as const)('retains the original %s ACP quota hint after a Device Link projection', (reset) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    vi.setSystemTime(Date.UTC(2026, 11, 10, 12));
+    const message = 'Individual quota reached. Try again in 1h';
+    const reason = 'acp-usage-limit';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const errorInstanceId = 'remote-error';
+    const resetAtMs = Date.now() + (reset === 'structured' ? 2 : 1) * 3_600_000;
+    const expected = { errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs } };
+    const send = (channel: string, payload: unknown) => onRemotePush?.({ deviceId: 'device-1', channel, payload });
+    send('maker:event', { sessionId: SESSION_ID, event: { type: 'error', data: {
+      isTerminal: true, message, reason, providerId, errorInstanceId,
+      ...(reset === 'structured' ? { usageResetAt: resetAtMs } : {}),
+    } } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorInstanceId).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
+
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    send('maker:input:projection', { ...projection(SESSION_ID, { error: message, errorReason: reason }), errorInstanceId });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
   });
 
   async function closeSameTextErrorBeforeItPersists(

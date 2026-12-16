@@ -48,6 +48,7 @@ import {
 import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
 import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
+import type { HostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
 import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
 import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
@@ -185,7 +186,7 @@ import { createHostPackageFilePeer } from './plugins/package-file-peer.js';
 import { createTelegramRemoteControl, type TelegramRemoteSource } from '../../desktop/src/main/device-link/telegramRemoteControl.js';
 import { createTeammatesCollection } from '../../desktop/src/main/localDb/ipc/botRemoteManagementCore.js';
 import { createBotRemoteSettingsHost } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
-import { createBotImDiscoveryOps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
+import { createBotGroupSettingsOps, createBotImDiscoveryOps, type BotGroupSettingsOpsDeps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../desktop/src/shared/botRemoteSettings.js';
 import type { BotSettingsOpHandler } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
 import type { createHostDiscord } from './discord.js';
@@ -385,6 +386,7 @@ export interface HostDeviceLinkPorts {
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
+  remoteAgentBuiltinHosting?: HostBuiltinRemoteHosting;
   companionEntry?: RemoteResourceProvider & {
     dispose(): void;
     invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
@@ -400,6 +402,9 @@ export interface HostDeviceLinkPorts {
     active(assertAccess: () => void): CompanionCloudControl | null;
     holdGeneration(): number;
     directory(): Promise<readonly DeviceView[]>;
+  };
+  groupBotSettings?: BotGroupSettingsOpsDeps & {
+    isBotVisible(botId: string): Promise<boolean>;
   };
 }
 
@@ -1123,7 +1128,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     () => current() ? deps.telegram?.source() ?? null : null,
     () => current() ? deps.telegram?.officialStatus?.() : undefined,
   );
-  if (deps.telegram) {
+  if (deps.telegram || deps.groupBotSettings) {
     const im = deps.telegram;
     const requireDiscord = () => {
       const discord = deps.discord?.();
@@ -1140,19 +1145,38 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         assertAccess();
       });
     };
+    const groupOps = deps.groupBotSettings
+      ? createBotGroupSettingsOps(deps.groupBotSettings)
+      : {};
+    const guardedGroupOps: Partial<Record<keyof typeof groupOps, BotSettingsOpHandler>> = {};
+    for (const [op, handler] of Object.entries(groupOps) as Array<[keyof typeof groupOps, BotSettingsOpHandler]>) {
+      const isWrite = op === 'groupSettings.set' || op === 'groupSettings.resumeGuests';
+      guardedGroupOps[op] = async call => {
+        const assertAccess = captureControllerAccess(call.controllerDeviceId, isWrite);
+        assertAccess();
+        return handler({
+          ...call,
+          assertCurrent: () => {
+            call.assertCurrent();
+            assertAccess();
+          },
+        });
+      };
+    }
     const management = createBotRemoteSettingsHost({
       owner: () => owner,
-      readOfficialTelegram: im.officialStatus,
+      readOfficialTelegram: im?.officialStatus,
       isOwnerCurrent: expected => expected === owner && current(),
       controllerAllowed,
-      botVisible: async () => false,
+      botVisible: deps.groupBotSettings ? botId => deps.groupBotSettings!.isBotVisible(botId) : async () => false,
       ops: {
-        ...createBotImDiscoveryOps(() => im.listAdoptable()),
-        ...(deps.discord ? {
+        ...(im ? createBotImDiscoveryOps(() => im.listAdoptable()) : {}),
+        ...(im && deps.discord ? {
           'channels.im.personalDiscord.status': async () => requireDiscord().readStatus(),
           'channels.im.personalDiscord.listChannels': async call => requireDiscord().listChannels(call.args.connectionId),
           'channels.im.personalDiscord.setChannelAccess': editDiscordChannels,
         } : {}),
+        ...guardedGroupOps,
       },
     });
     const collection = createTeammatesCollection({ settings: true });
@@ -2420,11 +2444,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!current() || isProviderSharePeer(controller)) return false;
       return settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(controller);
     };
+    const builtin = deps.remoteAgentBuiltinHosting;
     remoteAgentHost = createRemoteAgentHost({
-      isAgentAvailable: () => false,
-      startHosted: async () => {
-        throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
-      },
+      ...(builtin ? {
+        ...builtin,
+        startHosted: async (input) => {
+          refuseWhileHeld();
+          assertCurrent();
+          return builtin.startHosted(input);
+        },
+        forkHosted: async (kind, options) => {
+          refuseWhileHeld();
+          assertCurrent();
+          return builtin.forkHosted(kind, options);
+        },
+      } : {
+        isAgentAvailable: () => false,
+        startHosted: async () => {
+          throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
+        },
+      }),
       pluginEngines: {
         canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
         supportsHostToolsOnly: providerId => pluginHost.supportsHostToolsOnly(providerId),
@@ -3138,6 +3177,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async revoke(deviceId: string) {
       const confirmation = await revoke(deviceId);
       return { ...this.state(), ...(confirmation && { pending: true }) };
+    },
+    resolveRemoteAgentClaudeSessionId(sdkSessionId: string): string | null {
+      if (closed) return null;
+      return remoteAgentHost?.resolveClaudeSessionId(sdkSessionId) ?? null;
     },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();

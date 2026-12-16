@@ -738,7 +738,9 @@
         "pendingSync": "Sincronização pendente",
         "pendingArchiveSync": "Será arquivada quando o computador ficar online",
         "offlineCompleteRejectedDirty": "“{{title}}” voltou para Pendentes: há alterações não confirmadas no Worktree que exigem confirmação antes de arquivar.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” voltou para Pendentes: houve nova atividade no computador enquanto estava offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” continua aberta porque há novas atividades.",
+        "offlineNewActivityCount": "{{count}} tarefas continuam abertas porque há novas atividades.",
+        "offlineChangesSkipped": "As alterações em {{count}} tarefas não foram sincronizadas. Confira a caixa de entrada.",
         "offlineCompleteRejectedRunning": "“{{title}}” voltou para Pendentes: a tarefa está em execução.",
         "offlineCompleteRejectedAttached": "“{{title}}” voltou para Pendentes: a tarefa está vinculada ou compartilhada e não foi arquivada automaticamente.",
         "offlineCompleteRejectedPreflight": "“{{title}}” voltou para Pendentes: não foi possível verificar o Worktree antes de arquivar."

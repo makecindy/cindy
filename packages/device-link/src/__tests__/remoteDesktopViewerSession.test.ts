@@ -4,9 +4,18 @@ import {
   handoffWindowCapabilities,
   liveScreenCapabilities,
   remoteDesktopFailureKey,
+  remoteDesktopRequiresEncryption,
   type DesktopViewerRequest,
 } from "../remoteDesktopViewerSession";
 import type { RemoteDesktopCapabilities, RemoteDesktopRequest } from "../remoteDesktop";
+
+it("keeps transport refusals separate from version and permission failures", () => {
+  expect(remoteDesktopRequiresEncryption("CHANNEL_NOT_ALLOWED", "Encrypted transport required")).toBe(true);
+  expect(remoteDesktopRequiresEncryption("ACCESS_REVOKED", "Encrypted transport required")).toBe(false);
+  expect(remoteDesktopRequiresEncryption("CHANNEL_NOT_ALLOWED", "unknown channel")).toBe(false);
+  expect(remoteDesktopFailureKey("DESKTOP_ENCRYPTION_REQUIRED")).toBe("encryptionRequired");
+  expect(remoteDesktopFailureKey("CHANNEL_NOT_ALLOWED")).toBe("upgrade");
+});
 
 it.each([handoffWindowCapabilities, liveScreenCapabilities])(
   "keeps regional ICE in the restricted media capability projection %p",
@@ -44,6 +53,17 @@ function fixture() {
     session: new RemoteDesktopViewerSession(request as DesktopViewerRequest),
   };
 }
+it("numbers duplicate monitor labels from older hosts and respects the selected id", async () => {
+  const { request, session } = fixture();
+  const display = { id: "a", name: "DELL", width: 2560, height: 1440 };
+  const displays = [display, { ...display, id: "b" }, { ...display, id: "c", name: "DELL (2)" }];
+  request.mockResolvedValueOnce({ ...caps, displays });
+  const { caps: received } = await session.connect({ isCurrent: () => true, displayId: "b" });
+  expect(received.displays.map(d => d.name)).toEqual(["DELL (1)", "DELL (3)", "DELL (2)"]);
+  expect(displays.map(d => d.name)).toEqual(["DELL", "DELL", "DELL (2)"]);
+  expect(request.mock.calls[1][0]).toMatchObject({ op: "start", displayId: "b" });
+});
+
 it("deduplicates channel and heartbeat hints and verifies display changes on the active lease", async () => {
   const { request, session } = fixture();
   const other = { id: "other", width: 1736, height: 1133 };

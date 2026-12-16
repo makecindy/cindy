@@ -1,3 +1,5 @@
+import { omittedImageName } from './omittedImageName';
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
@@ -26,7 +28,7 @@ import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { createPluginRelayImSource, type ImMessageSource } from '../../shared/imMessageSource';
 import { splitPluginMessage } from '../../shared/pluginMessage';
-import { sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
+import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import { readBotAuthorizationCard } from '../../shared/botAuthorization';
 import { readBotStarterOptions } from '../../shared/botStarterOptions';
 import { applyCindyMakeCardAttention } from './cindyMakeAttention';
@@ -269,6 +271,7 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import {
   extractUsageLimitRecoveryHint,
+  readAcpUsageLimitAttribution,
   type UsageLimitRecoveryHint,
 } from '@/lib/usageLimitRecovery';
 import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
@@ -430,7 +433,7 @@ export function remoteErrorMessageForBanner(error: unknown): string {
 }
 
 function liveErrorBannerText(message: string, reason: string | undefined): string {
-  if (hasProviderErrorDetails(message)) return message;
+  if (reason === ACP_ACTION_REQUIRED_REASON || hasProviderErrorDetails(message)) return message;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(message, reason)) {
     return message;
   }
@@ -527,6 +530,7 @@ export interface ChatMessage {
   automationOrigin?: MessageAutomationOrigin;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
+  sharedAuthorAccountId?: string;
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   sourcePlugin?: MessageSourcePlugin;
@@ -600,6 +604,8 @@ export interface ChatMessage {
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   errorProviderId?: string;
+  errorUsageResetAt?: number;
+  actionRequired?: AcpActionRequiredDetails;
   errorDismissed?: boolean;
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
@@ -2043,6 +2049,7 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
 }
 
 export function invalidateLiveIngressForDataOwnerBoundary(): void {
+  resetIdlePlanDiscovery();
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
@@ -2320,7 +2327,9 @@ export interface SessionChatState {
   error: string | null;
   sharedTaskRecoveryAcknowledged?: string;
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
+  errorSourceProviderId?: string;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -2409,7 +2418,9 @@ export type SessionChatLightState = Pick<
   | 'isStreaming'
   | 'error'
   | 'usageLimitRecovery'
+  | 'errorSourceProviderId'
   | 'errorReason'
+  | 'actionRequired'
   | 'reconnectHandoff'
   | 'toolLoop'
   | 'outputLimit'
@@ -2822,6 +2833,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.error !== next.error ||
     prev.usageLimitRecovery !== next.usageLimitRecovery ||
     prev.errorReason !== next.errorReason ||
+    prev.actionRequired !== next.actionRequired ||
     prev.reconnectHandoff !== next.reconnectHandoff ||
     prev.toolLoop !== next.toolLoop ||
     prev.outputLimit !== next.outputLimit ||
@@ -3291,7 +3303,6 @@ function _purgeSession(
     remoteSession: opts?.remoteSession,
   });
   clearWakeBridgeReconcileTimer(sessionId);
-  cancelIdlePlanDiscovery(sessionId);
   cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
   syncPendingIssueConfirmSession(sessionId, false);
@@ -4409,7 +4420,6 @@ function _softEvictIdleSessions(): void {
 }
 
 function _softEvictSession(sessionId: string): void {
-  cancelIdlePlanDiscovery(sessionId);
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
   setState(sessionId, (s) => ({
@@ -4469,6 +4479,9 @@ function setState(
   }
   if (!next.error && (next.errorInstanceId || next.hostErrorTailRecoveryId)) {
     next = { ...next, errorInstanceId: undefined, hostErrorTailRecoveryId: undefined };
+  }
+  if (!next.error && next.errorSourceProviderId) {
+    next = { ...next, errorSourceProviderId: undefined };
   }
   if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
@@ -4846,7 +4859,8 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
-  if (hostErrorReceiptRequired(projection.sessionId)) {
+  const tracksHostErrorReceipt = hostErrorReceiptRequired(projection.sessionId);
+  if (tracksHostErrorReceipt) {
     const current = sessions.get(projection.sessionId);
     const previous = current?.hostProjectionVersion;
     const next = projection.hostProjectionVersion;
@@ -5081,9 +5095,15 @@ function applyInputProjection(
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
         : null;
+    const sameErrorInstance = tracksHostErrorReceipt && !!projection.error && !!projection.errorInstanceId
+      && projection.errorInstanceId === s.errorInstanceId;
+    const sameAcpQuotaReceipt = sameErrorInstance && s.errorReason === 'acp-usage-limit';
+    const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
+      && projectionErrorReason === s.errorReason
+      && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
     const usageLimitRecovery = !projection.error
       ? null
-      : projection.error === s.error && projectionErrorReason === s.errorReason
+      : sameProjectedError
         ? s.usageLimitRecovery
         : extractUsageLimitRecoveryHint({
             message: projection.error,
@@ -5106,19 +5126,26 @@ function applyInputProjection(
       queueAbortPending: projection.queueAbortPending,
       error: projection.error,
       usageLimitRecovery,
-      errorReason: recoverableError ? s.errorReason : projectionErrorReason,
+      errorSourceProviderId: sameProjectedError ? s.errorSourceProviderId : undefined,
+      errorReason: recoverableError || (sameAcpQuotaReceipt && !projectionErrorReason)
+        ? s.errorReason : projectionErrorReason,
+      actionRequired: !recoverableError && projectionErrorReason === ACP_ACTION_REQUIRED_REASON
+        ? projection.actionRequired
+          ? readAcpActionRequiredDetails(projection.actionRequired)
+          : projection.error === s.error && s.errorReason === ACP_ACTION_REQUIRED_REASON ? s.actionRequired : undefined
+        : undefined,
       reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      ...(hostErrorReceiptRequired(projection.sessionId) ? {
+      ...(tracksHostErrorReceipt ? {
         errorInstanceId: projection.errorInstanceId,
         hostProjectionVersion: projection.hostProjectionVersion,
         hostErrorTailRecoveryId: projection.tailRecovery?.id,
       } : {}),
-      errorPersistId: hostErrorReceiptRequired(projection.sessionId)
+      errorPersistId: tracksHostErrorReceipt
         ? (projection.error && projection.errorInstanceId
           ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
         : !projection.error
@@ -5445,7 +5472,7 @@ function hydratePersistedMessage(
   };
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
-    'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
+    'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -5884,6 +5911,16 @@ export function isOmittedThinkingPlaceholder(text: string, durationMs: number): 
 
 function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean {
   return m.agentKind === 'pi' && text.trim() === '[Reasoning redacted]';
+}
+
+function omittedImageNotice(message: string, messages: readonly ChatMessage[]): string | null {
+  const name = omittedImageName(message);
+  if (name === null) return null;
+  const images = messages.findLast(item => item.role === 'user')?.images;
+  const matches = images?.filter(image => 'url' in image &&
+    image.url.split('/').pop() === name);
+  const original = matches?.length === 1 && matches[0].originalName;
+  return original ? message.replace(/^Image "(?:[^"\\]|\\.)*"/, () => `Image ${JSON.stringify(original)}`) : message;
 }
 
 function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: unknown }): boolean {
@@ -6548,6 +6585,7 @@ export function handleStreamEvent(
         reconnectHandoff,
         toolLoop: toolLoopRaw,
         outputLimit: outputLimitRaw,
+        actionRequired,
       } = event.data as {
         message: string;
         reason?: string;
@@ -6555,6 +6593,7 @@ export function handleStreamEvent(
         reconnectHandoff?: unknown;
         toolLoop?: unknown;
         outputLimit?: unknown;
+        actionRequired?: unknown;
       };
       const toolLoop = parseToolLoopErrorDetails(toolLoopRaw);
       const outputLimit = parseOutputLimitDetails(outputLimitRaw);
@@ -6594,17 +6633,19 @@ export function handleStreamEvent(
             },
           };
         }
+        const omission = event.source === 'claude-code' && errorData?.isTerminal === false
+          ? omittedImageNotice(errMsg, state.messages) : null;
         const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
           usageLimitRecovery: null,
-          errorReason: reason ?? null,
+          errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
+          recoverableError: omission ?? (marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg),
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
@@ -6644,6 +6685,11 @@ export function handleStreamEvent(
             : extractUsageLimitRecoveryHint(event.data),
         errorReason:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (reason ?? null),
+        errorSourceProviderId:
+          !isPlannedUpgradeClose && !suppressAutoResumeBroadcastError
+            ? readAcpUsageLimitAttribution(errorData).providerId : undefined,
+        actionRequired: !isPlannedUpgradeClose && !suppressAutoResumeBroadcastError && reason === ACP_ACTION_REQUIRED_REASON
+          ? readAcpActionRequiredDetails(actionRequired) : undefined,
         reconnectHandoff: suppressAutoResumeBroadcastError ? undefined : parseReconnectHandoff(reason, reconnectHandoff),
         toolLoop:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (toolLoop ?? null),
@@ -7410,6 +7456,7 @@ function handleStatusUpdate(
     error: isTurnStart ? null : state.error,
     usageLimitRecovery: isTurnStart ? null : state.usageLimitRecovery,
     errorReason: isTurnStart ? null : state.errorReason,
+    actionRequired: isTurnStart ? undefined : state.actionRequired,
     reconnectHandoff: isTurnStart ? undefined : state.reconnectHandoff,
     toolLoop: isTurnStart ? null : state.toolLoop,
     outputLimit: isTurnStart ? null : state.outputLimit,
@@ -7433,6 +7480,7 @@ const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
 type MakerEventPayload = {
   sessionId?: string;
+  sdkSessionIdPersisted?: boolean;
   event?: {
     type: string;
     data: unknown;
@@ -7752,7 +7800,8 @@ function logErrorBannerOutcome(
   before: SessionChatState | undefined,
   after: SessionChatState | undefined,
 ): void {
-  const errData = (data as { message?: string; sdkError?: string } | null) ?? {};
+  const errData = (data as { message?: string; sdkError?: string; reason?: string } | null) ?? {};
+  if (errData.reason === ACP_ACTION_REQUIRED_REASON) return;
   const message = redactSensitiveText(errData.message ?? '');
   const sdkError = errData.sdkError ?? null;
   const suppression = errorBannerSuppression(data, before, after);
@@ -8258,12 +8307,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     flushPendingTextDelta(sessionId, deferNotification || isLiveStatusRefreshFrame);
 
     if (event.type === 'session_id') {
+      const persisted = payload.sdkSessionIdPersisted === true;
+      if (persisted && (ingress.remoteDeviceId || isRemoteSessionSticky(sessionId))) return;
       const sdkSessionId = typeof event.data === 'string' ? event.data : undefined;
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
       const current = getOrCreateState(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
-      if (isSidebarWindow()) return;
+      if (persisted || isSidebarWindow()) return;
       if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
       sessionService
         .update(sessionId, { sdkSessionId })
@@ -9931,6 +9982,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 }
 
 function __teardownGlobalListeners(): void {
+  resetIdlePlanDiscovery();
   for (const unsub of ipcUnsubscribers) unsub();
   ipcUnsubscribers.length = 0;
   globalListenersInitialized = false;
@@ -10121,7 +10173,9 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     isStreaming: state.isStreaming,
     error: state.error,
     usageLimitRecovery: state.usageLimitRecovery,
+    errorSourceProviderId: state.errorSourceProviderId,
     errorReason: state.errorReason,
+    actionRequired: state.actionRequired,
     reconnectHandoff: state.reconnectHandoff,
     toolLoop: state.toolLoop,
     outputLimit: state.outputLimit,
@@ -10193,7 +10247,9 @@ function lightStateEqualsExceptAgentStatus(
     a.isStreaming === b.isStreaming &&
     a.error === b.error &&
     a.usageLimitRecovery === b.usageLimitRecovery &&
+    a.errorSourceProviderId === b.errorSourceProviderId &&
     a.errorReason === b.errorReason &&
+    a.actionRequired === b.actionRequired &&
     a.reconnectHandoff === b.reconnectHandoff &&
     a.toolLoop === b.toolLoop &&
     a.outputLimit === b.outputLimit &&
@@ -12118,6 +12174,8 @@ function bumpMessagesEpoch(sessionId: string): void {
 }
 
 function invalidateMessageHistoryWindow(sessionId: string): void {
+  cancelIdlePlanDiscovery(sessionId);
+  _completedIdlePlanLookups.delete(sessionId);
   getRemoteHistoryView(sessionId)?.reset();
   bumpMessagesEpoch(sessionId);
   resetSessionAutomaticHistoryLoadCompletion(sessionId);
@@ -12561,6 +12619,7 @@ function ensureInitialMessages(sessionId: string): void {
   _historyFetchToken.set(sessionId, historyFetchToken);
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
+  const sdkSessionIdAtFetchStart = state.sdkSessionId;
   const planModeRevAtFetchStart = state.planModeRev;
   const contextReadingAtFetchStart = state.contextReadingRevision;
 
@@ -12596,7 +12655,7 @@ function ensureInitialMessages(sessionId: string): void {
         if (s.sessionProviderId !== nextSessionProviderId) {
           updates.sessionProviderId = nextSessionProviderId;
         }
-        if (session.sdkSessionId && s.sdkSessionId !== session.sdkSessionId) {
+        if (session.sdkSessionId && s.sdkSessionId === sdkSessionIdAtFetchStart && s.sdkSessionId !== session.sdkSessionId) {
           updates.sdkSessionId = session.sdkSessionId;
         }
         if (session.fastMode !== undefined && s.fastMode !== session.fastMode) {
@@ -12941,6 +13000,17 @@ function ensureInitialMessages(sessionId: string): void {
 
 const IDLE_PLAN_DISCOVERY_DELAY_MS = 200;
 const _idlePlanDiscoveryHandles = new Map<string, ReturnType<typeof setTimeout>>();
+const _completedIdlePlanLookups = new Map<string, {
+  owner: DataOwnerGeneration;
+  deviceId: string | undefined;
+  latestId: string | undefined;
+}>();
+
+function resetIdlePlanDiscovery(): void {
+  for (const handle of _idlePlanDiscoveryHandles.values()) clearTimeout(handle);
+  _idlePlanDiscoveryHandles.clear();
+  _completedIdlePlanLookups.clear();
+}
 
 function cancelIdlePlanDiscovery(sessionId: string): void {
   const handle = _idlePlanDiscoveryHandles.get(sessionId);
@@ -12949,15 +13019,28 @@ function cancelIdlePlanDiscovery(sessionId: string): void {
   clearTimeout(handle);
 }
 
-function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
+function pendingIdlePlanLookup(sessionId: string) {
   if (!_activeViewSessions.has(sessionId)) return;
   const state = sessions.get(sessionId);
   if (!state?.historyLoaded || state.isLoadingMore || !state.hasMoreMessages) return;
   const planState = getLatestMessageTodoState(state.messages, {
     taskHistoryMayBeIncomplete: state.hasMoreMessages || state.historyWindowIslands.length > 0,
   });
-  if (planState.hasPlanEvent && planState.isResolved) return;
+  if (planState.hasPlanEvent) return planState.isResolved ? undefined : 'resolve';
+  const lastItem = getRemoteHistoryView(sessionId)?.getSnapshot().items.at(-1);
+  const latestId = lastItem?.type === 'work'
+    ? lastItem.summary.lastMessageId
+    : lastItem?.messages.at(-1)?.id ?? state.messages.at(-1)?.clientId;
+  const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const previous = _completedIdlePlanLookups.get(sessionId);
+  if (previous && isDataOwnerGenerationCurrent(previous.owner)
+    && previous.deviceId === deviceId && previous.latestId === latestId) return;
+  return { owner: getDataOwnerGeneration(), deviceId, latestId };
+}
+
+function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
   if (_idlePlanDiscoveryHandles.has(sessionId)) return;
+  if (!pendingIdlePlanLookup(sessionId)) return;
 
   const run = () => {
     _idlePlanDiscoveryHandles.delete(sessionId);
@@ -12967,24 +13050,16 @@ function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
   _idlePlanDiscoveryHandles.set(sessionId, setTimeout(run, IDLE_PLAN_DISCOVERY_DELAY_MS));
 }
 
-function loadOneOlderPageForPlanDiscovery(sessionId: string): Promise<boolean> {
-  if (!_activeViewSessions.has(sessionId)) return Promise.resolve(false);
-  const state = sessions.get(sessionId);
-  if (!state?.historyLoaded || state.isLoadingMore || !state.hasMoreMessages) {
-    return Promise.resolve(false);
+async function loadOneOlderPageForPlanDiscovery(sessionId: string): Promise<void> {
+  const lookup = pendingIdlePlanLookup(sessionId);
+  if (!lookup) return;
+  if (lookup !== 'resolve') {
+    const epoch = _messagesEpoch.get(sessionId);
+    if (!await loadOlderMessages(sessionId, false, 1)) return;
+    if (_messagesEpoch.get(sessionId) !== epoch || !isDataOwnerGenerationCurrent(lookup.owner)) return;
+    _completedIdlePlanLookups.set(sessionId, lookup);
   }
-  const planState = getLatestMessageTodoState(state.messages, {
-    taskHistoryMayBeIncomplete: state.hasMoreMessages || state.historyWindowIslands.length > 0,
-  });
-  if (planState.hasPlanEvent && planState.isResolved) return Promise.resolve(false);
-  if (planState.hasPlanEvent && !planState.isResolved) {
-    return continuePlanResolutionAfterIdleDiscovery(sessionId).then(() => true);
-  }
-  return loadOlderMessages(sessionId, false, 1).then(async (advanced) => {
-    if (!advanced) return false;
-    await continuePlanResolutionAfterIdleDiscovery(sessionId);
-    return advanced;
-  });
+  await continuePlanResolutionAfterIdleDiscovery(sessionId);
 }
 
 const MAX_IDLE_PLAN_RESOLUTION_PAGES = 10;
@@ -19220,8 +19295,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
       const outputLimit = parseOutputLimitDetails(c.outputLimit);
-      const errorProviderId =
-        typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
+      const acpQuota = readAcpUsageLimitAttribution(c);
+      const errorProviderId = reason === 'acp-usage-limit' ? acpQuota.providerId
+        : typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
       return {
         clientId: m.clientId,
         role: m.role,
@@ -19233,6 +19309,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(acpQuota.usageResetAt !== undefined ? { errorUsageResetAt: acpQuota.usageResetAt } : {}),
+        ...(reason === ACP_ACTION_REQUIRED_REASON ? { actionRequired: readAcpActionRequiredDetails(c.actionRequired) } : {}),
         ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),
       };
@@ -19436,6 +19514,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         sharedAuthorName: sharedTaskAuthorName(m.agentMeta),
         ...(dispatchRoute ? { dispatchRoute } : {}),
         sharedAuthorMemberId: sharedTaskAuthorMemberId(m.agentMeta),
+        sharedAuthorAccountId: sharedTaskAuthorAccountId(m.agentMeta),
         clientId: m.clientId,
         role: m.role,
         content: parsed.text,

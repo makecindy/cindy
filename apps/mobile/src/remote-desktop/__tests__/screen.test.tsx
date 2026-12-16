@@ -2259,6 +2259,34 @@ describe("remote desktop controls", () => {
     expect(await offerRoute("3")).not.toBe("direct");
   });
 
+  it.each([
+    ["ios", 2000],
+    ["ios", 20000],
+    ["android", 2000],
+    ["android", 20000],
+  ] as const)("%s reuses a fresh direct video path after %i ms in the background", async (platform, elapsed) => {
+    fixture.platform = platform;
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    await viewerMessage({ type: "streaming", attemptId: "1" });
+    await viewerMessage({ type: "network", transport: "direct", attemptId: "1" });
+    await act(async () => {
+      AppState.currentState = "background";
+      fixture.appState!("background");
+    });
+    fixture.linkReading = { path: "relay", transport: "udp", rttMs: 30 };
+    await act(async () => vi.advanceTimersByTimeAsync(elapsed));
+    await act(async () => {
+      AppState.currentState = "active";
+      fixture.appState!("active");
+    });
+    expect(await offerRoute("2")).toBe(elapsed === 2000 ? "direct" : undefined);
+    await viewerMessage({ type: "fallback", attemptId: "2", reason: "connect-timeout" });
+    expect(await offerRoute("3")).toBe(elapsed === 2000 ? undefined : "all");
+  });
+
   it("counts a direct Device Link connection and ignores a relayed link or an old computer", async () => {
     fixture.trickleIce = fixture.iceTransportPolicy = true;
     fixture.linkReading = { path: "deviceLink", transport: "webrtc", rttMs: 6 };
@@ -5970,6 +5998,15 @@ describe("remote desktop controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(6000));
     expect(badge()).toContain("0 KB/s");
     expect(badge()).not.toContain("remoteDesktop.frameTime");
+  });
+  it("asks for a secure connection rather than an upgrade when the channel requires encryption", async () => {
+    fixture.invoke.mockRejectedValue(
+      Object.assign(new Error("Encrypted transport required"), { code: "CHANNEL_NOT_ALLOWED" }),
+    );
+    await connect();
+    expect(host.textContent).toContain("remoteDesktop.encryptionRequired");
+    expect(host.textContent).not.toContain("remoteDesktop.upgrade");
+    expect(requests().some((r) => r.op === "start")).toBe(false);
   });
   it("shows upgrade for a structured unsupported-channel error without retrying", async () => {
     fixture.invoke.mockRejectedValue(

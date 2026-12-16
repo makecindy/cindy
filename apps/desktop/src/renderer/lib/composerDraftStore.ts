@@ -351,6 +351,7 @@ export function mergeIncomingAttachments(
   targetDeviceId?: string,
   spills?: ReadonlyMap<string, DraftImageGeneration>,
   order?: LocalAttachmentOrder,
+  unconfirmedLocalAttachmentIds?: ReadonlySet<string>,
 ): AttachedFile[] {
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
@@ -416,6 +417,7 @@ export function mergeIncomingAttachments(
   const retained = existing.filter(item => {
     if (hostFiles.has(item.id) || spills?.get(item.id)?.url) return true;
     if (targetDeviceId) return item.remoteTargetDeviceId !== targetDeviceId;
+    if (unconfirmedLocalAttachmentIds?.has(item.id)) return true;
     if (order?.adds.get(item.id)?.pendingInline && !item.url && item.base64 && item.category === 'image') return true;
     return !item.url?.startsWith('cindy-media://blobs/') && (!item.path || item.path.startsWith('clipboard://'));
   });
@@ -508,6 +510,7 @@ const syncBridge = createComposerDraftSyncBridge({
               update.targetDeviceId,
               update.targetDeviceId ? undefined : draftImageGenerations.get(key),
               order,
+              update.unconfirmedLocalAttachmentIds,
             )
           : update.attachments
         : existingAttachments;

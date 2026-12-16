@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
@@ -54,6 +56,13 @@ export function SessionTailBanner({
   );
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
+  const actionRequiredMessage = state.kind === 'error-tail' && state.reason === ACP_ACTION_REQUIRED_REASON && state.rawError
+    ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
+        actionRequired: state.actionRequired,
+        ...(boundByokLoginEngine && (!state.providerId || state.providerId === boundByokLoginEngine.providerId)
+          ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
+      })
+    : null;
   const namedError = state.kind === 'error-tail' && state.rawError && providerName
     ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
         providerId: state.providerId ?? providerId,
@@ -62,13 +71,13 @@ export function SessionTailBanner({
       })
     : null;
   const text =
-    state.kind === 'error-tail' && state.continueKind === 'error'
+    actionRequiredMessage ?? (state.kind === 'error-tail' && state.continueKind === 'error'
       ? state.summaryKey
         ? t(state.summaryKey)
         : namedError?.includes(providerName ?? '\0') ? namedError : state.text
-      : t('session.tail.interrupted');
+      : t('session.tail.interrupted'));
   const errorExplain =
-    state.kind === 'error-tail' && state.rawError && !isInterrupted
+    state.kind === 'error-tail' && state.rawError && !isInterrupted && state.reason !== ACP_ACTION_REQUIRED_REASON
       ? resolveMobileErrorExplain(
           {
             message: state.rawError,

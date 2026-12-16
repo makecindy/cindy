@@ -1,8 +1,8 @@
 {
   "botImConnection:list-adoptable": "e0208a635b74b3b1",
-  "maker:hook-control:cancel-pending-bind": "f0ba68add66620b0",
-  "maker:hook-control:provider-bind-cancel": "f4c67d238b533850",
-  "maker:hook-control:provider-bind-select": "2a3502e71fa96304",
-  "maker:hook-control:provider-bind-start": "0115d1fee8e0e3e7",
+  "maker:hook-control:cancel-pending-bind": "9f191dc6d62dcd4c",
+  "maker:hook-control:provider-bind-cancel": "4a471cffb8a6c851",
+  "maker:hook-control:provider-bind-select": "ed29a462ff0aa8d5",
+  "maker:hook-control:provider-bind-start": "989d2483b6f701b4",
   "maker:hook-control:telegram-groups-list": "28fc039f7ce95dbf"
 }

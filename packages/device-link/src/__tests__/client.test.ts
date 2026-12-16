@@ -11911,6 +11911,45 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 
+  it('retires an in-flight viewer wait without timing out or affecting its replacement', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const closed = new AbortController();
+      const payload = { channel: 'device-link:remote-desktop:v1', args: [{ op: 'frame', lease: 'old' }] };
+      const first = h.client.invoke('dev-b', payload, 59_000, { cancelWait: closed.signal })
+        .catch((error: unknown) => error);
+      await advance(1);
+      const request = ws.sent.find(e => e.kind === 'invoke')!;
+      expect(request.id).toBeTruthy();
+      closed.abort();
+      await advance(1);
+      expect(await first).toMatchObject({ name: 'AbortError' });
+      const next = h.client.invoke('dev-b', { ...payload, args: [{ op: 'frame', lease: 'new' }] }, 59_000);
+      await advance(1);
+      const current = ws.sent.find(e => e.kind === 'invoke' && e.id !== request.id)!;
+      expect(current.id).toBeTruthy();
+      for (const [id, result] of [[request.id, 'late'], [current.id, 'current']]) {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id, payload: { ok: true, result } });
+      }
+      await expect(next).resolves.toEqual({ ok: true, result: 'current' });
+      await advance(60_000);
+      expect(ws.sent.filter(e => e.kind === 'invoke' && e.id === request.id)
+        .slice(1).every(e => parseTransportPayload(e.payload)?.data === JSON.stringify(makeTransportSkipPayload()))).toBe(true);
+    }, { pingIntervalMs: 600_000 });
+  });
+
+  it('does not write a viewer request cancelled during admission', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const closed = new AbortController();
+      const result = h.client.invoke('dev-b', {
+        channel: 'device-link:remote-desktop:v1', args: [{ op: 'heartbeat', lease: 'old' }],
+      }, 59_000, { cancelWait: closed.signal, beforeDispatch: () => closed.abort() });
+      await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+      await advance(2_000);
+      expect(h.current().sent.some(e => e.kind === 'invoke')).toBe(false);
+    }, { pingIntervalMs: 600_000 });
+  });
+
   it('keeps the result of a guarded invoke that was already written when paused', async () => {
     await withFakeTimers(async (h, advance) => {
       const ws = h.current();

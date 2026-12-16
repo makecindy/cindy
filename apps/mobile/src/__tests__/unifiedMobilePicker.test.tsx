@@ -2,6 +2,7 @@
 import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
 import {
   commitAgentCapabilities,
@@ -337,14 +338,16 @@ it('a provider with several accounts shows one mixed balance, its members and th
 it('opens on the current selection source and maker sub-tab, and lets the user switch freely',async()=>{
   const entry=(modelId:string)=>({...test.entries[0],modelId,displayName:modelId,
     capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:modelId}}});
-  test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','unknown-model'].map(entry);
+  test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','minimax-m4','MiniMax-M3.1-Flash','unknown-model'].map(entry);
   const unified={scope:JSON.stringify(['user','device']),agents:['codex'] as const,loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true)};
   await mount(undefined,{activeModelId:'google/gemini-a',selectedProviderId:'account',unified},{keepInitialFilter:true});
   expect(test.view.filter).toBe('account');
-  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google']);
-  expect(test.view.subTabs.tabs.map((tab:any)=>tab.symbol ?? tab.providerMark?.logoKind)).toEqual(['all','anthropic','openai','google']);
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google','minimax']);
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.symbol ?? tab.providerMark?.logoKind)).toEqual(['all','anthropic','openai','google','minimax']);
   expect(test.view.subTabs.active).toBe('google');
   expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['google/gemini-a','google/gemini-b']);
+  await act(async()=>test.view.subTabs.onSelect('minimax'));
+  expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['minimax-m4','MiniMax-M3.1-Flash']);
   await act(async()=>test.view.onFilter('all'));
   expect(test.view.filter).toBe('all');
   expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);
@@ -2531,7 +2534,7 @@ it('reads, saves, and resets non-recommended engine preferences consistently whe
 });
 
 it('loads capabilities when unified.agents expands asynchronously without resetting query or filter', async () => {
-  const loadCapabilities = vi.fn(async (agent: string) => ({ hasFastMode: agent === 'codex' }));
+  const loadCapabilities = vi.fn(async (agent: string, _active: () => boolean) => ({ hasFastMode: agent === 'codex' }));
   const onSelect = vi.fn(async () => true);
   const renderWithAgents = async (agents: string[]) => {
     await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
@@ -2550,10 +2553,14 @@ it('loads capabilities when unified.agents expands asynchronously without resett
   };
   await renderWithAgents(['claude-code']);
   await act(async () => { test.view.onQuery('gpt'); });
-  expect(loadCapabilities).toHaveBeenCalledExactlyOnceWith('claude-code');
+  expect(loadCapabilities).toHaveBeenCalledExactlyOnceWith('claude-code', expect.any(Function));
+  const active = vi.mocked(loadCapabilities).mock.calls[0]![1]!;
+  expect(active()).toBe(true);
   await renderWithAgents(['claude-code', 'codex']);
-  expect(loadCapabilities).toHaveBeenCalledWith('codex');
+  expect(loadCapabilities).toHaveBeenCalledWith('codex', expect.any(Function));
   expect(test.view.query).toBe('gpt');
+  await act(async () => root.render(null));
+  expect(active()).toBe(false);
 });
 
 it('formats ultrafast via i18n in configurationSummary, removes only one favorite by uid, and wraps quickEffort in transact', async () => {
@@ -2734,6 +2741,23 @@ it('updates already-cached primary capabilities when refreshed capabilities arri
 
   await renderSheet({ hasFastMode: true });
   expect(test.view.options.fastCapable).toBe(true);
+});
+
+it('keeps the route failure in the picker and resets the source details on retry', async () => {
+  const onSelect = vi.fn(async () => { throw new ModelSwitchFailure('Still using A', 'Account B offline'); });
+  const { onClose } = await mount(vi.fn(), {
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({}), onSelect: vi.fn(),
+      modelGroups: { rows: [{ id: 'smart', title: 'Smart', subtitle: '2 sources', selected: false }], onSelect },
+    },
+  });
+  await act(async () => test.view.modelGroups.onSelect('smart'));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('Still using A');
+  await act(async () => test.view.errorDisclosure.onPress());
+  expect(test.view.error).toContain('Account B offline');
+  await act(async () => test.view.modelGroups.onSelect('smart'));
+  expect(test.view.error).toBe('Still using A');
 });
 
 it('shows visible failure feedback and keeps the sheet open when selection callbacks resolve to false', async () => {

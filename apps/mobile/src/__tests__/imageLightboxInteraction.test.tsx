@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DeviceLinkError } from '@cindy/device-link';
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,8 @@ import {
   ImageLightbox,
   type ImageLightboxProps,
 } from "@/session/ImageLightbox";
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { startMessageMediaOpen } from '@/session/messageImageOpen';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 type Handler = (...args: any[]) => void;
@@ -1096,6 +1099,92 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
+  it('decodes the tapped image first and measures each displayed layer once without paths', async () => {
+    const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-image://private/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    const calls: string[] = [];
+    const events: unknown[] = [];
+    setMobileDebugSink((_level, _scope, [event, fields]) => {
+      if (event === 'message image open') events.push(fields);
+    });
+    try {
+      runtime.renderPageIndex = 1;
+      await act(async () => { mount({
+        images, initialUrl: images[1].url, imageOpen: startMessageMediaOpen('image'),
+        onResolveRemoteMedia: async media => {
+          if (!media.thumbnail) calls.push(media.url);
+          return { url: media.thumbnail ? 'file:///private/preview.png' : 'file:///private/full.png',
+            ossKey: '', mimeType: 'image/png', size: 100, expiresAt: '2099-01-01', previewable: true };
+        },
+      }); });
+      expect(calls).toEqual([images[1].url]);
+      const preview = runtime.nodes.get('message.imageLightboxPreviewLayer');
+      act(() => { preview.onDisplay(); preview.onDisplay(); });
+      const full = runtime.nodes.get('Image');
+      await act(async () => { full.onLoad({ source: { width: 1600, height: 900 } }); });
+      expect(calls).toEqual([images[1].url, images[0].url, images[2].url]);
+      expect(events).toHaveLength(2);
+      act(() => { full.onDisplay(); full.onDisplay(); });
+      expect(events).toEqual([
+        expect.objectContaining({ stage: 'tap' }),
+        expect.objectContaining({ stage: 'preview', elapsedMs: expect.any(Number) }),
+        expect.objectContaining({ stage: 'full', resolveMs: expect.any(Number), displayMs: expect.any(Number) }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain('private');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it('drops queued originals left behind on a rapid swipe and reopens the selected page', async () => {
+    const images = ['a', 'b', 'c', 'd'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-image://cache/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    const done = Promise.withResolvers<MobileResolvedRemoteMedia>();
+    const queue = createRemoteMediaResolveQueue({ resolve: () => done.promise }, { maxConcurrent: 1 });
+    const block = queue.request({ kind: 'image', url: 'busy' });
+    const props = { images, initialUrl: images[0].url, onResolveRemoteMedia: queue.request };
+    await act(async () => { mount(props); });
+    const swipe = (index: number) => act(() => {
+      runtime.renderPageIndex = index;
+      runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: index * 400 } } });
+    });
+    swipe(1);
+    swipe(2);
+    swipe(3);
+    expect(queue.stats()).toEqual({ inFlight: 1, queued: 2 });
+    await act(async () => root.render(null));
+    expect(queue.stats().queued).toBe(0);
+    await act(async () => { mount({ ...props, initialUrl: images[3].url }); });
+    expect(queue.stats().queued).toBe(1);
+    await act(async () => {
+      done.resolve({ url: 'file:///d.png', ossKey: '', mimeType: 'image/png', size: 1,
+        expiresAt: '2099-01-01', previewable: true });
+      await block;
+    });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///d.png');
+  });
+
+  it('withdraws the gallery request on exit without requiring a session teardown', async () => {
+    const url = 'xdt-image://cache/gallery.png';
+    const image: ImageLightboxProps['images'][number] = { key: url, title: 'gallery', url,
+      payload: { kind: 'media', title: 'gallery', body: '', media: { kind: 'image', url, previewable: false } } };
+    const signals: AbortSignal[] = [];
+    await act(async () => { mount({ images: [image], initialUrl: url, onResolveRemoteMedia: async (_media, options) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<never>(() => {});
+    } }); });
+    expect(signals.map(signal => signal.aborted)).toEqual([false, false]);
+    expect(signals[0]).toBe(signals[1]);
+    await act(async () => root.render(null));
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
   it.each([0, 1])('promotes the last selected image %i ahead of background work without downloading it twice', async (selected) => {
     const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>((key) => ({ key, title: key, url: `xdt-image://cache/${key}.png`,
       payload: { kind: 'media', title: key, body: '', media: { kind: 'image', url: `xdt-image://cache/${key}.png`, previewable: false } },
@@ -2033,7 +2122,10 @@ describe("chrome toggle, loading and video pages", () => {
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(false);
   });
 
-  it("keeps the zoomed preview through original failures and retries until the original paints", async () => {
+  it.each([
+    [Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }), 'message.lightbox.deviceOffline'],
+    [new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'), 'message.lightbox.agentNetUnavailable'],
+  ] as const)('keeps the zoomed preview through %s and retries until the original paints', async (failure, messageKey) => {
     const url = "xdt-image://cache/broken.png";
     const image = {
       key: "broken", title: "Broken", url,
@@ -2060,13 +2152,14 @@ describe("chrome toggle, loading and video pages", () => {
     finishAnimations();
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
 
-    await act(async () => { fail(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' })); });
+    await act(async () => { fail(failure); });
     const preview = () => runtime.nodes.get('message.imageLightboxPreviewLayer');
     expect(isMounted('message.imageLightboxPreviewLayer')).toBe(true);
     expect(preview().source.uri).toBe('file:///thumb.png');
     expect(preview().style[1].current.transform[4].scale).toBe(2.5);
     expect(container.textContent).toContain('message.lightbox.originalUnavailable');
-    expect(container.textContent).toContain('message.lightbox.deviceOffline');
+    expect(container.textContent).toContain(messageKey);
+    expect(container.textContent).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     expect(runtime.nodes.has("message.imageLightboxRetryButton")).toBe(true);
     expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
     expect(isMounted('message.imageLightboxLoadingBar')).toBe(false);
@@ -2084,7 +2177,7 @@ describe("chrome toggle, loading and video pages", () => {
     expect(resolver.mock.calls).toHaveLength(callsWhileLoading);
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(true);
     expect(preview().style[1].current.transform[4].scale).toBe(2.5);
-    expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true });
+    expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true, signal: expect.any(AbortSignal) });
     await act(async () => { fail(new Error('still offline')); });
     expect(preview().source.uri).toBe('file:///thumb.png');
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(false);

@@ -362,6 +362,28 @@ export function recordPendingRemoteDraftClear(
   );
 }
 
+export function preserveRecoveredLocalDraft(
+  deviceId: string,
+  sessionKey: string,
+  text: string,
+  recoveredSendAt: number | undefined,
+  draftEditedAt?: number,
+): void {
+  if (recoveredSendAt === undefined && draftEditedAt === undefined) return;
+  const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
+  if (!cached || cached.attachments.length > 0) return;
+  if (!cached.pendingClear && (!cached.dirtyText || draftEditedAt === undefined)) return;
+  const updatedAt = Math.max(recoveredSendAt ?? 0, draftEditedAt ?? 0);
+  if ((cached.pendingClear?.clearedAt ?? 0) >= updatedAt || cached.updatedAt >= updatedAt ||
+    (draftEditedAt === undefined && (cached.dirtyText || cached.text.trim()))) return;
+  writeSyncedComposerDraft(deviceId, sessionKey, {
+    ...cached,
+    text,
+    dirtyText: true,
+    updatedAt,
+  }, { immediate: true });
+}
+
 export function clearPendingRemoteDraftClear(deviceId: string, sessionKey: string): void {
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
   if (!prev?.pendingClear) return;

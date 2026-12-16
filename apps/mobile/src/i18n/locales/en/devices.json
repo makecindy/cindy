@@ -730,7 +730,9 @@
         "pendingSync": "Pending sync",
         "pendingArchiveSync": "Will archive when computer is online",
         "offlineCompleteRejectedDirty": "“{{title}}” returned to Pending: uncommitted changes in its worktree need confirmation before archiving.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” returned to Pending: new activity arrived on its computer while offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” has new activity and stays open.",
+        "offlineNewActivityCount": "{{count}} sessions have new activity and stay open.",
+        "offlineChangesSkipped": "Changes to {{count}} sessions didn’t sync. Check your inbox.",
         "offlineCompleteRejectedRunning": "“{{title}}” returned to Pending: the session is currently running.",
         "offlineCompleteRejectedAttached": "“{{title}}” returned to Pending: the session is currently attached or shared and could not be archived automatically.",
         "offlineCompleteRejectedPreflight": "“{{title}}” returned to Pending: could not verify its worktree before archiving."

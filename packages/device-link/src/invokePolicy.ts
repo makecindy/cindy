@@ -140,6 +140,11 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
 
 export type InvokePriority = 'interactive' | 'foreground' | 'background';
 
+export function isLatestHistoryRead(payload: InvokePayload): boolean {
+  return payload.channel === 'local-db:messages:view'
+    && (payload.args?.[1] as { before?: unknown } | undefined)?.before == null;
+}
+
 export function resolveInvokePriority(channel: string, backgroundHint?: boolean, args?: readonly unknown[]): InvokePriority {
   if (isInteractiveInvoke(channel, args)) return 'interactive';
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
