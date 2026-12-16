@@ -411,6 +411,11 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
   return base;
 }
 
+export async function prepareCodexAccountReadCatalog(userDataDir: string): Promise<string[]> {
+  const content = JSON.stringify({ models: [nativeCodexFallbackModel('cindy-account-probe', '')] });
+  return buildCodexModelCatalogSpawnArgs(await persistCatalog(userDataDir, content));
+}
+
 export async function prepareCodexGuestModelCatalog(params: {
   binaryPath: string; codexHome: string; outputCodexHome?: string; modelIds: readonly string[]; baseCatalog?: CodexModelCatalog;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {

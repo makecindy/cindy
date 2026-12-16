@@ -323,4 +323,26 @@ describe('AgentIslandLiveActivity', () => {
     expect(fake.calls.at(-1)?.alert).toBeUndefined();
     expect(live.ownsAlerts()).toBe(true);
   });
+
+  it('sanitizes lone surrogates before passing JSON commands to the native addon', async () => {
+    const rawCommands: string[] = [];
+    const addon = {
+      apply(command: string) {
+        rawCommands.push(command);
+        const parsed = JSON.parse(command) as { action: string };
+        if (parsed.action === 'sync') return JSON.stringify({ ok: true, result: 'started' });
+        return JSON.stringify({ ok: true, result: 'ended' });
+      },
+    };
+    const live = controller(addon);
+    live.sync({ ...state(1), title: 'Broken \ud83d live title', detail: 'Broken \ude00 detail' });
+    await vi.advanceTimersByTimeAsync(0);
+    const syncCommand = rawCommands.find((line) => line.includes('"sync"'));
+    expect(syncCommand).toBeDefined();
+    expect(syncCommand).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    expect(JSON.parse(syncCommand!)).toMatchObject({
+      action: 'sync',
+      state: { title: 'Broken \ufffd live title', detail: 'Broken \ufffd detail' },
+    });
+  });
 });

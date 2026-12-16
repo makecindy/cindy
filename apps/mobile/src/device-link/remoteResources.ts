@@ -224,6 +224,9 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const generationPhase = boundedString(generation?.phase, 80);
   const generationStartedAt = normalizeRemoteTimestamp(generation?.startedAt);
   const inboxSnooze = normalizeRemoteInboxSnooze(record.inboxSnooze);
+  const pinned = typeof record.pinned === 'boolean' ? record.pinned : undefined;
+  const pinnedAtRaw = normalizeRemoteTimestamp(record.pinnedAt);
+  const pinnedAt = pinned === true && pinnedAtRaw !== undefined && pinnedAtRaw > 0 ? pinnedAtRaw : undefined;
   return {
     title,
     ...(subtitle ? { subtitle } : {}),
@@ -235,6 +238,8 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
     ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
     ...(inboxSnooze ? { inboxSnooze } : {}),
+    ...(pinned !== undefined ? { pinned } : {}),
+    ...(pinnedAt !== undefined ? { pinnedAt } : {}),
     ...(avatar ? { avatar } : {}),
     ...(status ? { status } : {}),
     ...(Array.isArray(record.badges) ? { badges: record.badges.slice(0, 8).flatMap(value => {

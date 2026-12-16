@@ -34,6 +34,9 @@ import {
   resolveLinuxGnomeCaptureBinary,
   type LinuxNativeDisplay,
 } from './linuxPlatform.js';
+import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
+import { WindowsHostMute } from './windowsMute.js';
+import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -185,6 +188,7 @@ export interface DefaultPlatformAdapterOptions {
   iceServers?: DesktopIceServer[];
   onInput?: (events: DesktopInput[]) => void;
   inputBinaryPath?: string;
+  logsDir?: string;
   mediaBinaryPath?: string;
   macCaptureBinaryPath?: string;
   linuxCaptureBinaryPath?: string;
@@ -264,6 +268,9 @@ export function createDefaultPlatformAdapter(
     platform,
     env,
     binaryPath: options.inputBinaryPath,
+    reportEditableFailure: platform === 'win32' && options.logsDir
+      ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
+      : undefined,
     coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
     ...(platform === 'linux'
       ? {
@@ -289,6 +296,38 @@ export function createDefaultPlatformAdapter(
 
   return {
     platform,
+    ...(platform === 'win32'
+      ? {
+          hostMute: new WindowsHostMute(
+            () => nativeInput.getBinaryPath(),
+            undefined,
+            options.logsDir ? createWindowsMuteLog(options.logsDir) : undefined,
+          ),
+        }
+      : {}),
+    canCapture: async () => {
+      if (platform === 'darwin') {
+        const binary = resolveMacCapture();
+        if (!binary) return false;
+        return execFileAsync(binary, ['--check'], { timeout: 5000 }).then(() => true, () => false);
+      }
+      if (platform === 'win32') {
+        if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+        return (await resolveDisplays()).length > 0;
+      }
+      if (platform === 'linux' && linuxCapture) {
+        const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
+        return displays.some((display) =>
+          Boolean(
+            buildLinuxCaptureSpawnSpec(display, {
+              captureBinaryPath: options.linuxCaptureBinaryPath,
+              gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+            }),
+          ),
+        );
+      }
+      return false;
+    },
     async listDisplays() {
       return (await resolveDisplays()).map(({ id, name, width, height }) => ({
         id,
@@ -341,6 +380,12 @@ export function createDefaultPlatformAdapter(
     async releaseInput() {
       await nativeInput.release();
     },
+    ...(platform === 'win32' && !options.onInput
+      ? {
+          editableAvailable: nativeInput.windowsEditable.editableAvailable,
+          editableAt: nativeInput.windowsEditable.editableAt,
+        }
+      : {}),
     ...(nativeInput.getBinaryPath() && platform !== 'linux'
       ? {
           lockScreen: (isCurrent, signal) => nativeInput.lockScreen(isCurrent, signal),

@@ -49,7 +49,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
   firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
   files: AttachedFile[] | undefined;
   collabOptions?: Record<string, unknown>;
-}): Promise<boolean> {
+}): Promise<boolean | 'retry-persistence'> {
   const { deviceId, sessionId, workingDir, createArgs, firstMessage, files, collabOptions } = input;
   const ownerAtDispatch = getDataOwnerGeneration();
   let deferredUiAssignment: DeferredUiAssignment | undefined;
@@ -92,6 +92,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
     planModeEnabled: createArgs.planMode ?? false,
     sessionProviderId: createArgs.providerId ?? null,
   });
+  let persistenceFailed = false;
   const accepted = await makerChatStore.sendMessage(
     sessionId,
     firstMessage.content,
@@ -125,6 +126,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
         clientId: firstMessage.clientId,
         createdAt: firstMessage.createdAt,
       },
+      onRemoteOutboxPersistenceFailed: () => { persistenceFailed = true; },
       onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
         sessionId,
         firstMessage.content,
@@ -137,6 +139,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
     },
   );
   if (!isDataOwnerGenerationCurrent(ownerAtDispatch)) return accepted;
+  if (persistenceFailed) return 'retry-persistence';
   if (accepted && (deferredUiAssignment || collabOptions)) {
     void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch(() => {
       toast.error(i18n.t('newChat.collaboration.assignmentFailed'));

@@ -120,6 +120,12 @@ function shouldSkip(name: string): boolean {
 
 type ForgeNavIconReport = { changes: string[]; warnings: NavIconWarning[] };
 
+export interface ForgePackOptions extends ForgeOutsideGrantOptions {
+  sessionWorkdir?: string | null;
+  forbiddenRootDirs?: readonly string[];
+  iconPng?: Buffer;
+}
+
 export type ForgePackResult =
   | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer; navIcon?: ForgeNavIconReport }
   | {
@@ -136,6 +142,10 @@ export type ForgePackResult =
       message: string;
       navIcon?: Extract<NavIconResult, { ok: false }> & { file: string };
     };
+
+export type ForgePreparedResult =
+  | (Omit<Extract<ForgePackResult, { ok: true }>, 'cindyPath'> & { sourceDir: string })
+  | Extract<ForgePackResult, { ok: false }>;
 
 export const FORGE_SCAFFOLD_TEMPLATES = [
   'plain',
@@ -737,8 +747,9 @@ export async function scaffoldGhostDir(
     template,
     files: Object.keys(files).sort(),
     nextSteps: [
+      '按 Forge 手册 §0 把已确定的入口、权限和验收条件对应到本次实现；后续修改先从会话和当前源码恢复这些决定。',
+      '骨架未设置列表图标。沿用用户已选的图片、生成方案或默认符号；还没选时先给出具体推荐。用户同意后才生成插件列表图标。',
       '按需要修改 ghost.json、main.js 和 worker 源码。',
-      '图标尚未设置。按插件用途推荐一个图形，沿用用户已选来源。用户同意后才生成插件图标。',
       '只交付 .cindy 时调用 ghost_forge_pack。用户要求安装或更新时调用 ghost_forge_install，它会校验并打包。',
       'Node 模板不允许在安装或首次运行时执行 npm install、npx 或 postinstall。',
     ],
@@ -1316,17 +1327,10 @@ async function buildGhostPackage(
   }
 }
 
-export async function packGhostDir(
+export async function prepareForgePackage(
   dir: string,
-  options?: {
-    sessionWorkdir?: string | null;
-    forbiddenRootDirs?: readonly string[];
-    iconPng?: Buffer;
-    allowOutsideWorkdir?: boolean;
-    authorizedDir?: string;
-    isCurrent?: () => boolean;
-  },
-): Promise<ForgePackResult> {
+  options?: ForgePackOptions,
+): Promise<ForgePreparedResult> {
   const workdir = options?.sessionWorkdir;
   if (!workdir) {
     return {
@@ -1391,8 +1395,15 @@ export async function packGhostDir(
   if (authoringIssue) {
     return { ok: false, errorCode: 'MANIFEST_INVALID', message: authoringIssue };
   }
+  const { manifest, buf, navIcon } = built;
+  return { ok: true, sourceDir: realSourceDir, manifest, buf, ...(navIcon ? { navIcon } : {}) };
+}
+
+export async function packGhostDir(dir: string, options?: ForgePackOptions): Promise<ForgePackResult> {
+  const built = await prepareForgePackage(dir, options);
+  if (!built.ok) return built;
   const cindyPath = path.join(
-    realSourceDir,
+    built.sourceDir,
     `${built.manifest.id}-${built.manifest.version}.cindy`,
   );
   const staleBeforeWrite = staleForgeGrant(options);

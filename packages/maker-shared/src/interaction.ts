@@ -90,7 +90,7 @@ export function matchSpokenAskOptionIndices(value: string, labels: readonly stri
 }
 
 export interface AskQuestionResponder {
-  kind: 'owner' | 'shared_member';
+  kind: 'owner' | 'shared_member' | 'im_guest';
   memberId?: string;
   displayName?: string;
 }
@@ -744,7 +744,7 @@ export function interactionKind(item: PendingInteractionLike): string {
 }
 
 export function interactionDisplayTitle(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics', 'plugin_publish_confirm'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '需要确认执行计划',
@@ -753,6 +753,7 @@ export function interactionDisplayTitle(kind: string, localizer?: PresentationLo
     issue_confirm: '需要确认 Issue 内容',
     plugin_setup: '需要在电脑端配置插件',
     input_handoff: '需要你代为输入',
+    plugin_publish_confirm: '确认发布插件',
     phone_diagnostics: '手机诊断日志',
     fallback: '需要处理远程请求',
   };
@@ -780,7 +781,7 @@ export function interactionDisplayHint(
 }
 
 export function interactionKindLabel(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics', 'plugin_publish_confirm'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '计划',
@@ -789,6 +790,7 @@ export function interactionKindLabel(kind: string, localizer?: PresentationLocal
     issue_confirm: 'Issue',
     plugin_setup: '插件',
     input_handoff: '代输入',
+    plugin_publish_confirm: '发布插件',
     phone_diagnostics: '诊断日志',
     fallback: '请求',
   };
@@ -804,7 +806,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   if (REMOTE_RESOLVABLE_KINDS.has(kind)) return 'resolvable';
   if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
   if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
-  if (kind === 'phone_diagnostics') return 'resolvable';
+  if (kind === 'phone_diagnostics' || kind === 'plugin_publish_confirm') return 'resolvable';
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
   if (kind === 'plugin_setup' && item.request.terminal !== true
     && pluginSetupCancelRevision(item.request) !== null) {
@@ -814,7 +816,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
 }
 
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
-  if (item && ['input_handoff', 'phone_diagnostics', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
+  if (item && ['input_handoff', 'phone_diagnostics', 'plugin_publish_confirm', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 
@@ -1379,7 +1381,7 @@ function isHighRiskShellCommand(command: string): boolean {
 export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {
   if (!isRecord(value)) return undefined;
   const kind = value.kind;
-  if (kind !== 'owner' && kind !== 'shared_member') return undefined;
+  if (kind !== 'owner' && kind !== 'shared_member' && kind !== 'im_guest') return undefined;
   const memberId = readString(value.memberId) ?? undefined;
   const displayName = readString(value.displayName) ?? undefined;
   return {
@@ -1681,7 +1683,7 @@ export function normalizeAndStampAskUserDecision<
   decision: T,
   context?: {
     sharedTaskAuthor?: { memberId?: string; displayName?: string };
-    isSharedTaskActive?: boolean;
+    isVerifiedOwner?: boolean;
   },
 ): T & { dismissed?: boolean; answeredBy?: AskQuestionResponder } {
   if (decision.kind !== 'ask_user_question') return decision;
@@ -1704,7 +1706,7 @@ export function normalizeAndStampAskUserDecision<
         ...(memberId ? { memberId } : {}),
         ...(displayName ? { displayName } : {}),
       };
-    } else if (context?.isSharedTaskActive) {
+    } else if (context?.isVerifiedOwner) {
       answeredBy = { kind: 'owner' };
     }
   }

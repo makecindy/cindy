@@ -27,14 +27,18 @@ import {
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 
-function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string): DesktopIceServer[] {
-  const { iceServers } = selectDesktopAnswerIce(config, region);
+function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
+  const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
     const urls = server.urls.filter((url) => url.startsWith('stun:') ||
       (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
     return urls.length ? [{ ...server, urls }] : [];
   });
-  return compatible.length ? compatible : desktopStunServers();
+  const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
+  if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
+    throw new Error('DESKTOP_RELAY_UNAVAILABLE');
+  }
+  return { iceServers: compatible.length ? compatible : desktopStunServers(), relayOnly };
 }
 
 export interface ResolveVideoSourceContext {
@@ -51,11 +55,18 @@ export interface ExternalVideoSink {
 }
 
 export interface PlatformDesktopAdapter {
+  canCapture?: () => Promise<boolean>;
+  hostMute?: {
+    available(): Promise<boolean>;
+    set(enabled: boolean): Promise<void>;
+  };
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
   readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
+  editableAvailable?(): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -138,6 +149,9 @@ export class RemoteDesktopService {
           onViewHeartbeat: (lease) => {
             this.controller.viewHeartbeat(lease);
           },
+          onConnectionState: (lease, state) => {
+            if (state === 'connected') this.controller.viewHeartbeat(lease);
+          },
           onChannelRequest: (lease, id, request) => {
             void this.handleMediaChannelRequest(lease, id, request);
           },
@@ -171,6 +185,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
@@ -179,6 +194,8 @@ export class RemoteDesktopService {
           idleLock: typeof this.adapter.lockScreen === 'function',
           videoSettings: true,
           trickleIce: true,
+          iceRegion: true,
+          iceTransportPolicy: true,
           backgroundViewing: true,
           cursorOverlay: true,
           channelRequests: true,
@@ -190,6 +207,12 @@ export class RemoteDesktopService {
         if (!this.adapter.readFrame) return null;
         return this.adapter.readFrame(displayId, cursorOverlay);
       },
+      ...(this.adapter.hostMute ? {
+        hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
+        stopHostMute: () => this.adapter.hostMute!.set(false),
+      } : {}),
+      editableAvailable: this.adapter.editableAvailable,
+      editableAt: this.adapter.editableAt,
       startInput: async (displayId) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {
@@ -221,13 +244,15 @@ export class RemoteDesktopService {
           }
         };
         try {
-          const iceServers = this.adapter.loadIceServers
-            ? await this.adapter.loadIceServers()
-            : options.loadDesktopVideoIce && ice
-              ? await options.loadDesktopVideoIce(ice.peerDeviceId)
-                .then((config) => nativeDesktopIceServers(config, ice.region))
-                .catch(() => desktopStunServers())
-              : desktopStunServers();
+          const resolveTransport = async () => {
+            if (ice?.route === 'direct') return { iceServers: desktopStunServers(), relayOnly: false };
+            if (this.adapter.loadIceServers) return { iceServers: await this.adapter.loadIceServers(), relayOnly: ice?.route === 'relay' };
+            const config = options.loadDesktopVideoIce && ice
+              ? await options.loadDesktopVideoIce(ice.peerDeviceId).catch(() => ({ kind: 'stun' as const }))
+              : { kind: 'stun' as const };
+            return nativeDesktopIceServers(config, ice?.region, ice?.route);
+          };
+          const transport = await resolveTransport();
           requireCurrentLease();
           const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
           const recentlyUnlocked =
@@ -253,7 +278,7 @@ export class RemoteDesktopService {
             lease: offer.lease,
             attemptId,
             sdp,
-            iceServers,
+            ...transport,
             settings,
             cursorOverlay: cursorOverlay === true,
             videoSource,
@@ -449,6 +474,11 @@ export class RemoteDesktopService {
     this.mediaOffer = null;
     this.adapter.stopVideoPump?.(offer.lease);
     if (stopNative) void this.media.stop(offer.lease);
+  }
+
+  async permissions() {
+    const [capture, control] = await Promise.all([this.adapter.canCapture?.() ?? true, this.adapter.canControl()]);
+    return { capture, control };
   }
 
   hasActiveSession(): boolean {

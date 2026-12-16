@@ -2812,6 +2812,26 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await handle.close();
   });
 
+  it.each(['read-only', 'request-only', 'review'] as const)('limits Pi startup tools for %s sessions', async mode => {
+    const handle = await new PiAgent(buildDeps()).startSession({
+      ...opts(), readOnlyTools: true,
+      ...(mode === 'review' ? { reviewMode: true, imProjectQuery: { requested: false, invoke: vi.fn() } } : {}),
+      ...(mode === 'request-only' ? { imProjectQuery: { requested: false } } : {}),
+    });
+    try {
+      const requestOnly = mode === 'request-only';
+      expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
+        requestOnly ? 'read,grep,find,ls,cindy_request_worktree' : 'read,grep,find,ls',
+      ]);
+      expect(knobs.spawnedEnvs.at(-1)).toMatchObject({
+        CINDY_PI_IM_PROJECT_QUERY: requestOnly ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: '',
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
     const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
@@ -2824,6 +2844,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     try {
       const env = knobs.spawnedEnvs.at(-1)!;
       expect(env.CINDY_PI_IM_PROJECT_QUERY).toBe('1');
+      expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
+        mode === 'ordinary'
+          ? 'cindy_request_worktree,cindy_project_query'
+          : 'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
+      ]);
       expect(env.CINDY_PI_REVIEW_ONLY).toBe('1');
       const request = (token: string | undefined) => knobs.onEvent?.({
         type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token,

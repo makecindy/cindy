@@ -18,7 +18,7 @@ export function isEmptyAssistantContent(content: string): boolean {
 }
 
 export const LATEST_VISIBLE_PREVIEW_FILTER_SQL = `m.role IN ('user', 'assistant')
-    AND m.rewind_at IS NULL
+    AND +m.rewind_at IS NULL
     AND (m.role != 'assistant' OR m.content NOT IN ${EMPTY_ASSISTANT_CONTENT_SQL})
     AND (m.role != 'user' OR m.agent_meta IS NULL OR CASE WHEN json_valid(m.agent_meta) THEN json_extract(m.agent_meta, '$.autoResume') END IS NOT 1)`;
 

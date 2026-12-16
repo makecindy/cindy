@@ -112,10 +112,13 @@ import { deviceConnectionIsDirect } from "@/device-link/deviceManagementConnecti
 import { BACKGROUND_TRANSITION_TIMEOUT_MS } from "@/device-link/backgroundConnection";
 import { useAuth } from "@/auth/AuthContext";
 import { DEVICE_LINK_API_BASE_URL } from "@/config/env";
+import { getSelfHostedRelayRouteGeneration } from "@/device-link/selfHostedRelayRouting";
 import {
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  desktopStunServers,
   remoteDesktopVideoIcePath,
   resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -558,6 +561,7 @@ export function RemoteDesktopSession({
     useConnectionRoutePreference(deviceId);
   const connectionRouteRef = useRef(connectionRoute);
   connectionRouteRef.current = connectionRoute;
+  const recentDirect = useRef<{ peer: string; until: number } | null>(null);
   const [videoRoute] = useState(() => new RemoteDesktopAutoVideoRoute());
   const [turnAvailable, setTurnAvailable] = useState<boolean | null>(null);
   const audioUnavailable = useRef(false);
@@ -879,8 +883,26 @@ export function RemoteDesktopSession({
   };
   const authRef = useRef(auth);
   authRef.current = auth;
-  const loadIceConfig = (attemptId: string) =>
-    resolveDesktopVideoIceConfig(
+  const turnUnavailableCacheRef = useRef<{ key: string; until: number } | null>(null);
+  const loadIceConfig = (attemptId: string): Promise<DesktopVideoIceConfig> => {
+    const cacheKey = `${DEVICE_LINK_API_BASE_URL}:${getSelfHostedRelayRouteGeneration()}`;
+    const cached = turnUnavailableCacheRef.current;
+    if (cached && cached.key === cacheKey && Date.now() < cached.until) {
+      mobileDebugLog("info", "device-link", "remote desktop ICE config", {
+        revision: RTC_DIAGNOSTIC_REVISION,
+        attempt: attemptId.slice(0, 8),
+        outcome: "empty",
+        elapsedMs: 0,
+        serverCount: desktopStunServers().length,
+        turnUrlCount: 0,
+        turnUdpUrlCount: 0,
+        turnTcpUrlCount: 0,
+        turnTlsUrlCount: 0,
+        status: 404,
+      });
+      return Promise.resolve({ kind: "stun" });
+    }
+    return resolveDesktopVideoIceConfig(
       () =>
         authRef.current.apiFetch(remoteDesktopVideoIcePath(deviceId), {
           baseUrl: DEVICE_LINK_API_BASE_URL,
@@ -888,14 +910,23 @@ export function RemoteDesktopSession({
           cache: "no-store",
         }),
       (result) => {
+        if (result.outcome === "empty" && result.status === 404) {
+          turnUnavailableCacheRef.current = {
+            key: cacheKey,
+            until: Date.now() + 10 * 60_000,
+          };
+        }
         mobileDebugLog("info", "device-link", "remote desktop ICE config", {
           revision: RTC_DIAGNOSTIC_REVISION,
           attempt: attemptId.slice(0, 8),
           ...result,
         });
-        recordTurnConfigDiagnostic(result);
+        if (!(result.outcome === "empty" && result.status === 404)) {
+          recordTurnConfigDiagnostic(result);
+        }
       },
     );
+  };
   const icePrefetch = useRef<{
     at: number;
     owner: string;
@@ -934,7 +965,8 @@ export function RemoteDesktopSession({
                   () =>
                     deviceConnectionIsDirect(
                       linkRef.current.getDeviceConnections([deviceId]).get(deviceId),
-                    ),
+                    ) ||
+                    (recentDirect.current?.peer === deviceId && recentDirect.current.until > Date.now()),
                   caps,
                 ),
                 settings: {
@@ -1415,6 +1447,7 @@ export function RemoteDesktopSession({
         AppState.currentState !== "active"
       )
         return;
+      if (!recovery.current.returned || displayId) recentDirect.current = null;
       stop(!displayId || displayId === recovery.current.displayId);
       if (displayId) {
         recovery.current.resuming = false;
@@ -2489,6 +2522,7 @@ export function RemoteDesktopSession({
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
             reason: remoteDesktopAttemptEndReason(reason),
           });
+        recentDirect.current = null;
         videoRoute.attemptEnded(reason);
         recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
@@ -2543,6 +2577,9 @@ export function RemoteDesktopSession({
           typeof value === "number" && Number.isFinite(value) && value >= 0
             ? value
             : null;
+        recentDirect.current = transport === "direct" && (Platform.OS === "ios" || Platform.OS === "android")
+          ? { peer: deviceId, until: Date.now() + 15_000 }
+          : null;
         setNetwork({
           transport,
           videoQuality: readVideoReceiveQuality(message),
