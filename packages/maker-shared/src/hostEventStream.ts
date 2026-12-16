@@ -119,6 +119,7 @@ export function createHostWallpaperProgressFrame(input: Omit<HostWallpaperProgre
 }
 
 export interface HostWallpaperStream {
+  readonly windowChallenge?: string;
   readonly streamId: string;
   readonly signal: AbortSignal;
   subscribe(documentId: string, downloadId: string, signal: AbortSignal,
@@ -131,7 +132,7 @@ interface WallpaperPort {
   onReady(stream: HostWallpaperStream): void;
 }
 
-function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal) {
+function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, headers: Headers) {
   const connection = port.connection();
   if (!connection?.owner.dataOwnerId || !streamIdPattern.test(connection.id)) return;
   const { id: streamId, owner: { dataOwnerId, ownerGeneration } } = connection;
@@ -145,7 +146,7 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal) {
   const targets = new Map<string, { deliver(progress: HostWallpaperProgressFrame['progress']): void; remove(): void }>();
   signal.addEventListener('abort', () => { for (const target of targets.values()) target.remove(); }, { once: true });
   port.onReady({
-    streamId, signal,
+    streamId, signal, windowChallenge: headers.get('x-cindy-window-challenge') ?? undefined,
     subscribe(documentId, downloadId, documentSignal, receive) {
       const key = documentId + '/' + downloadId;
       if (!current() || documentSignal.aborted || !documentIdPattern.test(documentId)
@@ -266,7 +267,7 @@ export function startHostEventStream(input: {
             ready = true;
             if (input.wallpaperProgress && response.headers.get(wallpaperHeader) === '1') {
               try {
-                progress = bindWallpaperProgress(input.wallpaperProgress, AbortSignal.any([abort.signal, progressLifetime.signal]));
+                progress = bindWallpaperProgress(input.wallpaperProgress, AbortSignal.any([abort.signal, progressLifetime.signal]), response.headers);
               } catch (error) {
                 progressLifetime.abort();
                 input.onError?.(error);

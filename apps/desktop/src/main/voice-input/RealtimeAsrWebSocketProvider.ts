@@ -932,15 +932,23 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
         if (statusCode === 401) onUnauthorized?.();
         if (this.redactUpstreamErrors) {
           const statusSuffix = typeof statusCode === 'number' ? ` (HTTP ${statusCode})` : '';
-          fail(new Error(`${this.errorFallbackMessage}${statusSuffix}`), true);
+          const handshakeError = new Error(`${this.errorFallbackMessage}${statusSuffix}`);
+          if (statusCode === 429 && this.connectionProvider) {
+            Object.assign(handshakeError, { code: 'RATE_LIMITED', statusCode: 429 });
+          }
+          fail(handshakeError, true);
           return;
         }
         const statusMessage = response.statusMessage ? ` ${response.statusMessage}` : '';
         const traceId = describeAsrHandshakeTraceId(response.headers);
         const target = describeAsrWebSocketTarget(this.activeRealtimeUrl);
-        fail(new Error(
+        const handshakeError = new Error(
           `Realtime ASR handshake failed: HTTP ${statusCode}${statusMessage} (${target}${traceId ? `, ${traceId}` : ''})`,
-        ), true);
+        );
+        if (statusCode === 429 && this.connectionProvider) {
+          Object.assign(handshakeError, { code: 'RATE_LIMITED', statusCode: 429 });
+        }
+        fail(handshakeError, true);
       };
       this.startResolve = () => {
         if (settled) return;

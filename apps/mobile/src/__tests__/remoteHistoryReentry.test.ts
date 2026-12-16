@@ -206,6 +206,26 @@ describe('history reentry', () => {
     expect(findRemoteHistoryView('other', 's')).toBe(active.view);
   });
 
+  it('budgets detached views newest first, leaving mounted tasks and recent navigation intact', async () => {
+    const open = async (id: string, chars: number) => {
+      const source = reader();
+      source.readHistoryView.mockResolvedValue(page(id.repeat(chars)));
+      const entry = getRemoteHistoryView('d', id, source);
+      const release = mount(entry, source);
+      await entry.view.refresh();
+      return release;
+    };
+    const keepMounted = await open('a', 17 * 1024 * 1024);
+    (await open('b', 9 * 1024 * 1024))();
+    (await open('c', 9 * 1024 * 1024))();
+    expect(findRemoteHistoryView('d', 'a')?.isActive()).toBe(true);
+    expect(findRemoteHistoryView('d', 'b')).toBeUndefined();
+    expect(findRemoteHistoryView('d', 'c')).toBeDefined();
+    keepMounted();
+    expect(findRemoteHistoryView('d', 'a')).toBeUndefined();
+    expect(findRemoteHistoryView('d', 'c')).toBeDefined();
+  });
+
   it('keeps large histories with the five resident lists and drops them on shared eviction', async () => {
     const source = reader();
     source.readHistoryView.mockResolvedValue(page('x'.repeat(3 * 1024 * 1024)));

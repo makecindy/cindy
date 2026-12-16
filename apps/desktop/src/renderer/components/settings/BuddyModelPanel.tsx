@@ -52,6 +52,9 @@ export function BuddyModelPanel({
     () => following.map((buddy) => ({ value: buddy.id, label: buddy.name })),
     [following],
   );
+  const addHint = defaultChain.length === 0
+    ? t('modelGroups.buddies.chooseDefaultFirst')
+    : own.length === 0 ? t('modelGroups.buddies.allFollow') : undefined;
   const editorProps = {
     ...(deviceId ? { deviceId } : {}),
     ...(hostModelGroups ? { hostModelGroups } : {}),
@@ -100,14 +103,14 @@ export function BuddyModelPanel({
             {following.length > 0 ? (
               <SettingsRow
                 title={t('modelGroups.buddies.addOwn')}
-                hint={own.length === 0 ? t('modelGroups.buddies.allFollow') : undefined}
+                hint={addHint}
                 trailing={
                   <Select
                     data-settings-search-action="Gives a buddy that follows the default its own model"
                     label={t('modelGroups.buddies.addOwn')}
                     value=""
                     options={addOptions}
-                    disabled={disabled}
+                    disabled={disabled || defaultChain.length === 0}
                     width="sm"
                     onValueChange={(id) => { if (defaultChain.length) onSetBuddy(id, defaultChain); }}
                   />

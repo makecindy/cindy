@@ -1105,6 +1105,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     api: agentRequest,
     postMessage: (roomId, body, actorId, guard) =>
       agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, guard),
+    postReaction: (roomId, messageId, body, actorId, guard) =>
+      agentRequest(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId, guard),
     changed: emitChanged,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),
@@ -1169,6 +1171,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return service.sendMessage(input, origin);
   };
   return { ...provider, nativeGroupCommands, refreshExecution, stopExecution, listDesktopGroups, hiddenChatGroups, sendMessage,
+    readProjectDir: (groupId: string) =>
+      execution?.current() ? execution.bindings.local.workspaces().read(groupId, { repair: false })?.projectDir ?? null : null,
     editMessage(input: unknown, assertWritable: () => void, signal: AbortSignal) {
       const current = captureScope();
       const assertCurrent = () => {

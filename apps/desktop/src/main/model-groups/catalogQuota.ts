@@ -1,6 +1,6 @@
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
+import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, type ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
@@ -192,9 +192,15 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       }
       const modelBucket = bucket?.[0] ?? account.modelBucket;
       const legacyAntigravity = shared && s.agent === 'acp' && isAntigravityProviderId(s.provider, sourceName);
+      const acpHasResolvedModelScopes = s.agent === 'acp' && hasResolvedPluginWindowModels(rows);
       for (const w of rows) {
-        if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
-        const scoped = s.agent === 'acp' ? legacyAntigravity && labelHasModelScope(w.label)
+        const unresolvedEmptyAcpScope = s.agent === 'acp'
+          && !acpHasResolvedModelScopes
+          && Array.isArray(w.models)
+          && w.models.length === 0;
+        if (!Number.isFinite(w.usedPercent) || (w.models && !unresolvedEmptyAcpScope && !w.models.includes(s.model))) continue;
+        const scoped = s.agent === 'acp'
+          ? (legacyAntigravity || unresolvedEmptyAcpScope) && labelHasModelScope(w.label)
           : w.kind === 'scoped' && Boolean(w.label || w.claudeScopeId);
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,

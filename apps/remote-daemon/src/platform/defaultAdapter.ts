@@ -289,6 +289,29 @@ export function createDefaultPlatformAdapter(
 
   return {
     platform,
+    canCapture: async () => {
+      if (platform === 'darwin') {
+        const binary = resolveMacCapture();
+        if (!binary) return false;
+        return execFileAsync(binary, ['--check'], { timeout: 5000 }).then(() => true, () => false);
+      }
+      if (platform === 'win32') {
+        if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+        return (await resolveDisplays()).length > 0;
+      }
+      if (platform === 'linux' && linuxCapture) {
+        const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
+        return displays.some((display) =>
+          Boolean(
+            buildLinuxCaptureSpawnSpec(display, {
+              captureBinaryPath: options.linuxCaptureBinaryPath,
+              gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+            }),
+          ),
+        );
+      }
+      return false;
+    },
     async listDisplays() {
       return (await resolveDisplays()).map(({ id, name, width, height }) => ({
         id,

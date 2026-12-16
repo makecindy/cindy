@@ -1,19 +1,21 @@
+import { matchesLocalSessionCheckout, measureSessionWorktree } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
+import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import path from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
 import { inspectRemovalPreview, listBranches, listWorktreeSparseProfiles, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
 import { type gitExec, type GitExecOpts } from '../../../desktop/src/main/worktree/gitExec.js';
 import {
-  estimateDirectoryDiskBytes,
   listWorktreeCleanupCandidates,
-  readWorktreeStorageSummary,
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
 } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
-import { readWorkspaceClutterSummary } from '../../../desktop/src/main/worktree/workspaceClutter.js';
+import type { WorktreeSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
+import { readRegisteredWorkspaceClutter } from '../../../desktop/src/main/worktree/workspaceClutter.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
 import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveMissingOwnedLeaf, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
@@ -33,16 +35,18 @@ interface BrowseScope {
 
 interface BrowseRepositoryScope extends BrowseScope {
   budget: ReadOnlyGitBudget;
-  resolveCheckout(path: string): Promise<WorktreeBrowseRepository | null>;
-  mayReadCheckout(path: string): Promise<boolean>;
-  resolveMissingCheckout(path: string): Promise<string | null>;
+  backgroundGitBudget?: () => ReadOnlyGitBudget;
+  resolveCheckout(path: string, signal?: AbortSignal): Promise<WorktreeBrowseRepository | null>;
+  resolveMissingCheckout(path: string, signal?: AbortSignal): Promise<string | null>;
 }
 
 function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
-  const admit = opts?.assertBeforeSpawn;
-  if (!admit) return budget;
+  if (!opts?.signal && !opts?.assertBeforeSpawn) return budget;
   const inherited = budget.assertBeforeSpawn;
-  return { ...budget, assertBeforeSpawn: inherited ? () => { inherited(); admit(); } : admit };
+  const admit = opts?.assertBeforeSpawn;
+  const signal = opts?.signal && budget.signal ? AbortSignal.any([opts.signal, budget.signal])
+    : opts?.signal ?? budget.signal;
+  return { ...budget, signal, assertBeforeSpawn: admit && inherited ? () => { inherited(); admit(); } : admit ?? inherited };
 }
 
 function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
@@ -87,10 +91,14 @@ export function createWorktreeBrowseReads(profileDir: string) {
     const checkouts = new Map<string, WorktreeBrowseRepository>();
     return {
       gitExec: boundedStatusGit(budget, cwd => checkouts.get(cwd)),
+      backgroundGitExec: input.backgroundGitBudget
+        ? (args, cwd, opts) => boundedStatusGit(input.backgroundGitBudget!(), dir => checkouts.get(dir))(args, cwd, opts)
+        : undefined,
+      probeScope: JSON.stringify([profileDir, input.owner.dataOwnerId, input.owner.ownerGeneration]),
       primaryRepoResolved: true,
       protectUninspectable: true,
-      resolveCheckout: async (candidate) => {
-        const checkout = await input.resolveCheckout(candidate);
+      resolveCheckout: async (candidate, signal) => {
+        const checkout = await input.resolveCheckout(candidate, signal);
         if (!checkout) return null;
         checkouts.set(checkout.physical, checkout);
         return checkout.physical;
@@ -104,7 +112,13 @@ export function createWorktreeBrowseReads(profileDir: string) {
       listKeptRecyclePaths: async () => (await readRecords()).filter(record =>
         record.retryPolicy?.state === 'kept' || record.phase === 'restoring')
         .map(record => record.meta.path),
-      readDefaultRef: (repo) => readOriginDefaultBranch(repo, { ...budget, readOnly: true }),
+      readProbeIndexIdentity: async (cwd) => {
+        const checkout = checkouts.get(cwd);
+        if (!checkout) return null;
+        const index = await lstat(path.join(checkout.gitDir, 'index'), { bigint: true }).catch(() => null);
+        return index ? `${index.mtimeNs}:${index.size}` : null;
+      },
+      readDefaultRef: (repo, signal) => readOriginDefaultBranch(repo, { ...(signal ? input.backgroundGitBudget?.() ?? budget : budget), ...(signal ? { signal } : {}), readOnly: true }),
       hasActiveGitOperation: async (cwd) => {
         const checkout = checkouts.get(cwd);
         return !checkout || (await inspectGitOperationStateInDir(checkout.gitDir)) === 'active';
@@ -112,12 +126,37 @@ export function createWorktreeBrowseReads(profileDir: string) {
     };
   }
 
-  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope) {
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, sizesStale = false, demand?: AbortSignal, skipCautionDetails = false, page?: WorktreeStoragePageRequest) {
     await assertReadOnlyGitReady(repo, input.budget);
-    return listWorktreeCleanupCandidates(repo, scanOptions(input));
+    return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale, demand, skipCautionDetails, page });
   }
 
   return {
+    async currentSize(sessionId: string, input: BrowseScope, signal: AbortSignal, admit: (meta: WorktreeMeta) => Promise<boolean>) {
+      const row = input.scope.sessions.get(sessionId);
+      const readRegistration = () => registry(input).find(entry => entry.sessionId === sessionId);
+      const meta = readRegistration();
+      const checkout = row?.worktreePath;
+      if (!meta || meta.quarantinePath || !checkout || row.status === 'archived' || row.status === 'deleted') return null;
+      if (!matchesLocalSessionCheckout(row, meta)) return null;
+      return measureSessionWorktree(meta, checkout, signal, () => admit(meta), readRegistration);
+    },
+    async registeredClutter(repo: string, input: BrowseScope, registeredProjects: readonly string[]) {
+      const entries = readWorktreesForRead(profileDir);
+      const scoped = projectWorktreeRegistry(entries, input.scope, input.owner);
+      const projects = [...registeredProjects, ...[...input.scope.sessions.values()].map(row => row.projectDir)];
+      if (!projects.some(project => project && path.isAbsolute(project) && path.relative(repo, project) === '')) return null;
+      const physical = await realpath(repo).catch(() => null);
+      if (!physical || path.relative(repo, physical) !== '') return null;
+      const blocked = entries.filter(meta => !ownsWorktreeMeta(meta, input.scope, input.owner))
+        .flatMap(meta => [meta?.path, meta?.quarantinePath])
+        .filter((candidate): candidate is string => typeof candidate === 'string' && path.isAbsolute(candidate));
+      if (blocked.some(directory => isWithinPhysicalRoot(physical, directory))) return null;
+      const refs = [...input.scope.sessions.values()].filter(row =>
+        !row.worktreePath || !blocked.some(directory => isWithinPhysicalRoot(row.worktreePath!, directory)));
+      return readRegisteredWorkspaceClutter(physical, scoped.filter(meta =>
+        !blocked.some(directory => isWithinPhysicalRoot(meta.path, directory))), refs);
+    },
     checkoutAdmission({ scope, owner }: BrowseScope, registrySnapshot?: readonly WorktreeMeta[]) {
       let blockedRoots: Promise<(string | null)[]> | undefined;
       return async (physical: string) => {
@@ -167,34 +206,11 @@ export function createWorktreeBrowseReads(profileDir: string) {
       return preview;
     },
     cleanupCandidates,
-    async storageSummary(repo: string, input: BrowseRepositoryScope, currentPath?: string, inspectCurrent?: boolean) {
-      await assertReadOnlyGitReady(repo, input.budget);
-      return readWorktreeStorageSummary({ baseRepo: repo, currentPath, inspectCurrent }, {
-        ...scanOptions(input),
-        async countListedWorktrees(paths) {
-          const visible = await Promise.all(paths.map(dir =>
-            path.isAbsolute(dir) && input.scope.roots.some(root => isWithinPhysicalRoot(dir, root))
-              && input.mayReadCheckout(dir)));
-          return visible.filter(Boolean).length;
-        },
-      });
-    },
-    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>) {
+    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, demand?: AbortSignal, page?: WorktreeStoragePageRequest) {
       return listWorktreeStorageOverview(undefined, {
         roots: [...repos.keys()],
-        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!),
-      });
-    },
-    async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope) {
-      await assertReadOnlyGitReady(repo, input.budget);
-      const deps = scanOptions(input);
-      return readWorkspaceClutterSummary(repo, {
-        gitExec: deps.gitExec,
-        resolveCheckout: deps.resolveCheckout,
-        listFailedRecyclePaths: deps.listFailedRecyclePaths,
-        estimateDiskBytes: estimateDirectoryDiskBytes,
-        readActiveWorktreePaths: async () => (await deps.readActiveSessionPaths!()).map(entry => entry.path),
-      });
+        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!, includeSizeTimestamp, sizeMode, false, demand, demand !== undefined, page),
+      }, { includeSizeTimestamp, demand });
     },
   };
 }

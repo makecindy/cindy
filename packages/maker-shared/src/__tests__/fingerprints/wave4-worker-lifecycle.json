@@ -1,0 +1,14 @@
+{
+  "git-review:discard-all": "a513b68704200c41",
+  "git-review:discard-file": "98af1d6c311da842",
+  "git-review:discard-hunk": "527fe0e82f8238e2",
+  "git-review:push": "4f670361e708dcbc",
+  "maker:schedule:generate-pre-run-hook": "30ecccc02876992b",
+  "maker:schedule:generate-pre-run-hook:v2": "16c86bb1b89ae0f0",
+  "maker:session:disable-orca": "a1edfc75b21d551f",
+  "maker:set-extra-dirs": "85d21d47a574b47a",
+  "maker:worker:acknowledge-done": "87d6c018bdc2cf1d",
+  "maker:worker:archive": "ce961974964944ac",
+  "maker:worker:dispatch-ui-assignment": "f3f51baedc2cc921",
+  "process-monitor:terminate-agent": "9d027e5d3a0cb4d1"
+}

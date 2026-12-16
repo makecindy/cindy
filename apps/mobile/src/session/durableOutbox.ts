@@ -43,6 +43,7 @@ export interface DurableCreationModelRouteIntent {
   keptModelName: string;
   resolved?: boolean;
   resolvedResult?: HostModelGroupResult;
+  prebound?: boolean;
   applied?: boolean;
 }
 
