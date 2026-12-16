@@ -1550,7 +1550,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已儲存，但 Cindy 重新整理失敗。請重新載入 SSH 設定。",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy 無法安全管理此 SSH 設定。請重新載入，並確認 Cindy 所有權標記存在且主機別名唯一。",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy 無法安全重現此主機的部分 SSH 設定規則。終端 SSH 仍可能成功；請檢查 Match、條件式 Include、IdentityAgent、IdentitiesOnly 與公開金鑰設定。",
-    "SSH_AGENT_UNAVAILABLE": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。",
+    "SSH_AGENT_UNAVAILABLE": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。如使用未加密的 IdentityFile，也可在首次宣告該別名的實際 SSH 設定檔（~/.ssh/config 或 Include 引入的檔案，如 ~/.ssh/cindy.conf）中明確開啟私鑰直連並點擊「重新讀取 ~/.ssh/config」。",
     "SSH_HOST_PREFS_WRITE_FAILED": "主機仍已儲存，但顯示名稱或 Agent Proxy 設定未能儲存。請檢查本機儲存權限後再試。",
     "REMOTE_WORKDIR_INVALID": "遠端專案目錄無效，請重新選擇專案目錄。",
     "REMOTE_WORKDIR_NOT_FOUND": "遠端專案目錄不存在，請重新選擇專案目錄。",
@@ -2208,7 +2208,8 @@
       "agentError": {
         "environmentUnset": "IdentityAgent 引用的環境變數未在 Cindy 中設定。請為 Cindy 設定該變數，或修正 SSH 設定中的 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析後的端點為空。請修正 SSH 設定中的 IdentityAgent",
-        "endpointUnavailable": "IdentityAgent 設定的 SSH 金鑰代理程式端點無法使用。請檢查該端點及其代理程式；預設 ssh-agent 可能使用不同端點"
+        "endpointUnavailable": "IdentityAgent 設定的 SSH 金鑰代理程式端點無法使用。請檢查該端點及其代理程式；預設 ssh-agent 可能使用不同端點",
+        "defaultUnavailable": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。若同意由 Cindy 將未加密私鑰讀入處理程序記憶體用於簽章，可編輯首次宣告該別名的實際 SSH 設定檔（~/.ssh/config 或 Include 引入的檔案，如 ~/.ssh/cindy.conf；不要在 Include 後附加同名主機區塊），在該主機區塊內將已有驗證標記（如 {{agentMarker}}）替換為 {{marker}}，沒有標記時再單獨加入 {{marker}}（保留同一區塊內的 IdentityFile），再點擊「重新讀取 ~/.ssh/config」（直連僅支援未加密私鑰）。"
       },
       "configWarning": "部分 SSH 設定規則 Cindy 無法解析，主機列表或連線資訊可能與終端 SSH 不一致。",
       "configDiagnostic": {
@@ -18901,6 +18902,7 @@
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
       "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
+      "imageOmitted": "圖片「{{name}}」已損毀，已略過。文字已保留，如有需要可改傳其他圖片。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",
@@ -27660,7 +27662,9 @@
       "cancel": "取消",
       "undo": "復原",
       "close": "關閉",
-      "moveList": "要移動的任務",
+      "ratioMoves": "按比例調整 · {{count}}",
+      "disabledMoves": "從停用來源移出 · {{count}}",
+      "rangeSources": "所選天數內的來源分布",
       "pendingList": "待換的任務",
       "waiting": "等待下一則訊息",
       "taskCount_other": "{{count}} 個",

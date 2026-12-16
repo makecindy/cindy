@@ -215,14 +215,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const keyboardInput = find("keyboard-input");
   let keyboardEnabled = false,
+    resumeKeyboard = false,
     composing = false;
   const keyboardSentinel = "\u200b";
   function resetKeyboard() {
     keyboardInput.value = keyboardSentinel;
     keyboardInput.setSelectionRange(1, 1);
   }
-  function showKeyboard(enabled) {
+  function showKeyboard(enabled, recovering = false) {
+    resumeKeyboard =
+      recovering &&
+      config.desktop &&
+      !document.hidden &&
+      document.activeElement === keyboardInput &&
+      document.hasFocus();
     keyboardEnabled = enabled && control;
+    if (config.desktop) keyboardInput.readOnly = !keyboardEnabled;
     if (!keyboardEnabled) {
       composing = false;
       resetKeyboard();
@@ -290,7 +298,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelY = null;
     wheelGrip.style.transform = "translateY(0px)";
   }
-  listen(document, "visibilitychange", () => resetStats());
+  listen(document, "visibilitychange", () => {
+    if (document.hidden) resumeKeyboard = false;
+    resetStats();
+  });
   const post = (message) => postMessage({ ...message, epoch });
   const clamp = (v) => Math.max(0, Math.min(1, v));
   let fillHeight = false;
@@ -412,7 +423,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     status.style.clipPath = `polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,${left}px ${top}px,${right}px ${top}px,${right}px ${bottom}px,${left}px ${bottom}px,${left}px ${top}px)`;
   }
   function paintBackground() {
-    if (nativeVideoActive) {
+    if (nativeVideoActive || (!epoch && !image.src)) {
       if (bg) bg.style.display = "none";
       return;
     }
@@ -576,6 +587,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function clearBackground() {
     stopBackgroundLoop();
+    if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
+    bgDrawFrame = null;
     bgRects = null;
     if (bgCanvas) bgCanvas.width = bgCanvas.width;
   }
@@ -922,13 +935,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteCursor = value;
     render();
   }
-  function resetCursor() {
+  function clearCursor() {
     clearTimeout(touchCursorTimer);
     touchCursorVisible = false;
     touchCursor = null;
     localCursorAwake = false;
     remoteCursor = null;
     cursorImage.removeAttribute("src");
+  }
+  function resetCursor() {
+    clearCursor();
     render();
   }
   function queue(event) {
@@ -1770,12 +1786,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const code = normalizedKey(e.code);
     if (releaseKey(code, control && validKeys.has(code))) e.preventDefault();
   });
-  if (config.desktop)
+  if (config.desktop) {
+    listen(document, "focusin", () => {
+      resumeKeyboard = false;
+    });
     listen(keyboardInput, "blur", () => {
       forgetKeys();
       release();
     });
+  }
   listen(window, "blur", () => {
+    resumeKeyboard = false;
     release();
     settlePan();
   });
@@ -2157,6 +2178,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       });
       pc = rtc;
       dc = rtc.createDataChannel("input-v1");
+      if (typeof config !== "undefined" && config.desktop) {
+        dc.onclose = () => {
+          if (g === generation && pc === rtc)
+            post({ type: "channelClosed", attemptId });
+        };
+      }
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {
@@ -2439,6 +2466,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
+        resumeKeyboard = false;
         release();
         break;
       case "hostPaste":
@@ -2664,6 +2692,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        resumeKeyboard = false;
         image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
@@ -2735,6 +2764,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           );
         break;
       case "frame": {
+        if (!epoch || (message.epoch !== undefined && message.epoch !== epoch)) break;
         if ("cursor" in message) receiveCursor(message.cursor);
         else resetCursor();
         const frameEpoch = epoch;
@@ -2758,16 +2788,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "control": {
         const releaseHost =
           control && message.enabled !== true && message.release === true;
+        const queuedRelease = !config.desktop && pending[0]?.kind === "release";
+        if (releaseHost || queuedRelease) control = false;
         release();
         seq++;
         sending = false;
         inputGateUntil = 0;
         control = message.enabled;
-        if (!control) showKeyboard(false);
+        if (!control) showKeyboard(false, releaseHost);
+        else if (resumeKeyboard)
+          showKeyboard(document.activeElement === document.body);
         pending = [];
-        if (releaseHost) {
+        if (releaseHost && config.desktop) {
+          sending = true;
+          post({ type: "input", sequence: ++seq, events: [{ kind: "release" }], recoveryRelease: true });
+        } else if (releaseHost || queuedRelease) {
           pending = [{ kind: "release" }];
-          pendingSince = performance.now();
+          if (!queuedRelease) pendingSince = performance.now();
           flush();
         }
         updateMouseButtons();
@@ -2876,6 +2913,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         epoch = null;
         hostPaste = null;
+        clearCursor();
         closeRtc(message.preserveFrame === true);
         updateMouseButtons();
         render();
@@ -2900,11 +2938,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     dispose: () => {
       release();
       epoch = null;
+      image.onload = null;
+      clearCursor();
       closeRtc(false);
-      if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
-      bgDrawFrame = null;
-      clearTimeout(bgTrailing);
-      bgTrailing = null;
       for (const cleanup of cleanups) cleanup();
     },
   };
