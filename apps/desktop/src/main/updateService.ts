@@ -2028,7 +2028,7 @@ function agentUpdateUnsupportedReason(): string | null {
 
 function beginBetaRelease(): void {
   if (betaReleaseInProgress || isUpdateApplyCommitted() || inFlightCheck || startupUpdateCheckInProgress
-    || autoRelaunchDecisionDepth > 0 || shouldAbortStagedPatchApply() || isSleepWorkHeld()
+    || autoRelaunchDecisionDepth > 0 || pendingChannelChangeHolds > 0 || isSleepWorkHeld()
     || fs.existsSync(getUpdateLockPath())) throw new Error('update_busy');
   if (agentUpdateUnsupportedReason()
     || (!startedWithBeta && !readObservedEnableBetaFromDisk() && !/-beta(?:\.|$)/i.test(app.getVersion())

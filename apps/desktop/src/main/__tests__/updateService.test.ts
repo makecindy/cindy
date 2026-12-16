@@ -610,9 +610,24 @@ describe('explicit Beta recovery to the official release', () => {
     const service = await freshUpdateService('darwin', 'arm64');
     service.initUpdateService();
     try {
-      readUpdateChannelSettings.mockReturnValue({ enableBeta: false, orgDefaultEnableBeta: false });
-      await ipcHandlers.get('update-channel-settings-set')?.({}, { enableBeta: false });
+      let finishWrite!: () => void;
+      writeEnableBeta.mockImplementationOnce(() => new Promise<undefined>(resolve => {
+        finishWrite = () => {
+          readUpdateChannelSettings.mockReturnValue({ enableBeta: false, orgDefaultEnableBeta: false });
+          resolve(undefined);
+        };
+      }));
+      const switching = ipcHandlers.get('update-channel-settings-set')?.({}, { enableBeta: false });
+      expect(writeEnableBeta).toHaveBeenCalledWith(false);
+      await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
+      expect(download).not.toHaveBeenCalled();
+      finishWrite();
+      await expect(switching).resolves.toMatchObject({ enableBeta: false });
       await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
+      mockUpdaterEvent('spawn');
+      await service.installBetaRelease(version, schema, beforeInstall);
+      expect(beforeInstall).toHaveBeenCalledOnce();
+      expect(spawnProcess).toHaveBeenCalledOnce();
     } finally {
       service.stopUpdateService();
     }
