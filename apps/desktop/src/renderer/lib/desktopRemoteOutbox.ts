@@ -595,6 +595,24 @@ export async function persistRemoteOutboxMessage(input: {
   }
 }
 
+export function markRemoteOutboxAwaitingProof(sessionId: string, clientId: string): void {
+  const key = messageRecordKey(sessionId, clientId);
+  const existing = persistedMessagesByKey.get(key);
+  if (!existing || existing.deliveryMode !== 'queue' || !isRemoteOutboxPersistenceAvailable()) return;
+  const updated: DesktopRemoteOutboxMessageRecord = {
+    ...existing, state: 'confirming', needsDeliveryProof: true, updatedAt: Date.now(),
+  };
+  persistedMessagesByKey.set(key, updated);
+  const owner = getDataOwnerGeneration();
+  const outbox = window.electronAPI!.remoteOutbox!;
+  void outbox.upsert(updated).catch(() => {
+    if (persistedMessagesByKey.get(key) !== updated || !isDataOwnerGenerationCurrent(owner)) return;
+    return outbox.upsert(updated);
+  }).catch(() => {
+    log.warn('remote outbox delivery confirmation status not saved');
+  });
+}
+
 export function updateRemoteOutboxMessageAttachments(
   sessionId: string,
   clientId: string,

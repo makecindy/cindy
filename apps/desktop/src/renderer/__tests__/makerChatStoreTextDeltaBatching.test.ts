@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
 import { persistedLocalAcpSessionId } from '../../main/maker-ipc/sessionBindingLifecycle';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
@@ -6964,6 +6965,39 @@ describe('makerChatStore text delta batching', () => {
     await flushPromises();
     expect(steerCalls).toBe(0);
     expect(queued).toBeUndefined();
+  });
+
+  it('restores an unconfirmed remote enqueue without replaying it before delivery proof', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const enqueue = vi.fn(() => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost'); });
+    let readable = false;
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:enqueue') return enqueue();
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'local-db:messages:around-client-id' && readable) {
+        return [serverMessage({
+          id: 'stored', sessionId: SESSION_ID, clientId: String(args[1]), role: 'user',
+          content: 'check receipt', createdAt: '2026-10-01T00:00:01Z',
+        })];
+      }
+      throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] unavailable');
+    });
+    await makerChatStore.sendMessage(SESSION_ID, 'check receipt', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await flushPromises();
+    const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+    expect(pending()[0]?.remoteDelivery?.state).toBe('unconfirmed');
+    const saved = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.lastCall![0] as DesktopRemoteOutboxMessageRecord;
+    makerChatStore.purgeSession(SESSION_ID);
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(saved);
+    onDeviceLinkStatusChanged?.({ status: 'online' });
+    await flushPromises();
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(pending()[0]).toMatchObject({ clientId: saved.clientId, remoteDelivery: { state: 'unconfirmed' } });
+    readable = true;
+    await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved.clientId);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(pending()).toHaveLength(0);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.filter(row => row.clientId === saved.clientId)).toHaveLength(1);
   });
 
   it('keeps an ambiguous input without repeating the write after reconnect', async () => {

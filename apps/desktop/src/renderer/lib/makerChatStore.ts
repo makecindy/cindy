@@ -235,6 +235,7 @@ import {
   hasPersistedRemoteOutboxMessage,
   hasPersistedRemoteOutboxSession,
   isDesktopRemoteOutboxHydrated,
+  markRemoteOutboxAwaitingProof,
   persistRemoteOutboxMessage,
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
@@ -11803,6 +11804,7 @@ async function dispatchRemoteOptimisticSend(
         return { kind: 'deferred' };
       }
       record.needsDeliveryProof = true;
+      markRemoteOutboxAwaitingProof(sessionId, record.queued.clientId);
       const confirmation = beginRemoteQueueConfirmation(sessionId, record);
       const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation,
         record.retrySafe && record.attempt === 1).catch(() => 'unknown' as const);
@@ -12092,10 +12094,14 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     true,
   );
   remoteRecord.composerResolvedOptimistically = true;
+  if (record.deliveryMode === 'queue' && record.needsDeliveryProof) {
+    remoteRecord.needsDeliveryProof = true;
+    remoteRecord.localDelivery = { state: 'unconfirmed' };
+  }
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  if (record.deliveryMode === 'queue' && (isSendBusyForQueue(current) || waitingForPrevious)) {
+  if (record.deliveryMode === 'queue' && (remoteRecord.localDelivery || isSendBusyForQueue(current) || waitingForPrevious)) {
     const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
