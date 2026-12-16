@@ -2031,7 +2031,6 @@ export interface RemoteDeviceDirectoryEntry {
   name: string;
   online?: boolean;
   isSelf?: boolean;
-  remoteControlEnabled?: boolean;
 }
 
 export interface RemoteDeviceDirectorySnapshot {
@@ -4102,7 +4101,6 @@ export const remoteSessionStore = {
       name: device.name,
       ...(typeof device.online === 'boolean' ? { online: device.online } : {}),
       ...(typeof device.isSelf === 'boolean' ? { isSelf: device.isSelf } : {}),
-      ...(typeof device.remoteControlEnabled === 'boolean' ? { remoteControlEnabled: device.remoteControlEnabled } : {}),
     }));
     if (
       deviceDirectory
@@ -4150,6 +4148,7 @@ export const remoteSessionStore = {
       name: item.name,
       state: item.state,
     }));
+    bumpHomeStatusVersion();
     emit();
   },
 
@@ -7339,7 +7338,6 @@ function deviceDirectoryEntriesEqual(
       || a[i].name !== b[i].name
       || a[i].online !== b[i].online
       || a[i].isSelf !== b[i].isSelf
-      || a[i].remoteControlEnabled !== b[i].remoteControlEnabled
     ) return false;
   }
   return true;

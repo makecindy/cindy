@@ -31,7 +31,6 @@ interface LocalBadgeDeviceLink {
   status: string;
   getConnectionState?: (deviceId: string) => { status: string };
   getPresenceAvailability: (deviceId: string) => boolean | null;
-  getPresenceSnapshots?: () => readonly { deviceId: string; online: boolean; remoteControlEnabled?: boolean }[];
   getSubscriptionIdentity?: (deviceId: string, topics: readonly ['sessions']) => number | null;
 }
 
@@ -54,7 +53,6 @@ function readFilteredBadgeCounts(
   }
   const selectedId = filterScope.selectedDeviceId;
   const directory = remoteSessionStore.getDeviceDirectory();
-  if (selectedId === null && !directory?.complete) return undefined;
 
   const sessions = remoteSessionStore.getHomeSessions();
   const connectionStatus = (deviceId: string) => link.getConnectionState?.(deviceId).status ?? link.status;
@@ -65,29 +63,21 @@ function readFilteredBadgeCounts(
     isReachableOnline(deviceId) && link.getSubscriptionIdentity?.(deviceId, ['sessions']) != null;
 
   const deviceIds = new Set<string>();
-  const directoryPeers = new Set<string>();
   if (selectedId !== null) {
     deviceIds.add(selectedId);
   } else {
-    for (const device of directory?.devices ?? []) {
-      if (device.isSelf || device.remoteControlEnabled === false) continue;
-      directoryPeers.add(device.deviceId);
-      if (device.online) deviceIds.add(device.deviceId);
+    if (!directory?.complete) return undefined;
+    const registeredIds = new Set(directory.devices.map(device => device.deviceId));
+    for (const device of remoteSessionStore.getConversationSearchDeviceModels()) {
+      if (device.canOpen && registeredIds.has(device.deviceId)) deviceIds.add(device.deviceId);
     }
   }
   for (const session of sessions) {
     const deviceId = session.deviceLinkDeviceId;
     if (!deviceId) continue;
     if (selectedId === null
-      ? directoryPeers.has(deviceId) || isSharedTaskPeer(deviceId)
+      ? isSharedTaskPeer(deviceId)
       : session.canonicalDeviceId === selectedId) deviceIds.add(deviceId);
-  }
-  if (selectedId === null) {
-    for (const snapshot of link.getPresenceSnapshots?.() ?? []) {
-      if (!directoryPeers.has(snapshot.deviceId)) continue;
-      if (snapshot.remoteControlEnabled === false) deviceIds.delete(snapshot.deviceId);
-      else if (snapshot.online) deviceIds.add(snapshot.deviceId);
-    }
   }
 
   const readyPeers = new Set<string>();
