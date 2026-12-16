@@ -819,9 +819,7 @@ export function pluginUsageState(
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
   const labelModel = { id: concretePluginQuotaModel(model) };
   const labelPools = !!labelModel.id && isAntigravityProviderId(pluginEngineProviderId(engineKey))
-    && allWindows.some(window => window.models
-      ? window.models.includes(labelModel.id)
-      : labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, labelModel));
+    && allWindows.some(window => labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, labelModel));
   const windows = allWindows.filter(window => window.models
     ? !!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)
     : !labelPools || !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, labelModel));
