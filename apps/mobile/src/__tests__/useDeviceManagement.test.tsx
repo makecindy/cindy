@@ -17,6 +17,7 @@ import {
 import {
   cacheHomeListSnapshot,
   flushHomeListSnapshotPersist,
+  getHomeDeviceDeletions,
   getHomeDeviceDirectoryScopeKey,
   getCachedHomeListSnapshot,
 } from '@/session/mobileHomeListCache';
@@ -379,6 +380,62 @@ it('ignores a deletion receipt after switching directories and keeps the new rou
     setActiveSelfHostedRelay(null);
     expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
       .toEqual([device.deviceId]);
+  } finally {
+    setActiveSelfHostedRelay(null);
+  }
+});
+
+it('keeps a confirmed deletion scoped when a relay still authorizes the same device', async () => {
+  const accountId = 'confirmed-delete-relay-switch-account';
+  setMobileAuthOwner(accountId, 'cn');
+  const accountKey = getMobileAuthOwner().accountKey;
+  setActiveSelfHostedRelay(null);
+  const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+  const relay = {
+    relayId: 'relay-a',
+    name: 'Relay A',
+    baseUrl: 'https://relay-a.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  setActiveSelfHostedRelay(relay);
+  const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+  setActiveSelfHostedRelay(null);
+
+  await cacheHomeListSnapshot(accountId, [
+    cachedDeviceTask(accountId, device.deviceId, 'Official task'),
+    cachedDeviceTask(accountId, 'official-offline', 'Official offline task'),
+  ], officialScope);
+  await cacheHomeListSnapshot(accountId, [
+    cachedDeviceTask(accountId, device.deviceId, 'Relay task'),
+    cachedDeviceTask(accountId, 'relay-offline', 'Relay offline task'),
+  ], relayScope);
+  await saveHomeViewPreferences({
+    selectedDevice: { deviceId: device.deviceId, name: device.name },
+    selectedDeviceOwner: accountKey,
+  });
+  await render();
+  act(() => state.openDelete(device));
+  apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+  let request!: Promise<boolean>;
+  act(() => { request = state.confirmDelete(); });
+  await act(async () => { expect(await request).toBe(true); });
+
+  expect(getHomeDeviceDeletions(officialScope).has(device.deviceId)).toBe(true);
+  expect(getHomeDeviceDeletions(relayScope).has(device.deviceId)).toBe(false);
+  expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
+    .toEqual(['official-offline']);
+
+  const selectedDevice = { deviceId: 'new-choice', name: 'New choice' };
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: accountKey });
+  try {
+    setActiveSelfHostedRelay(relay);
+    await act(async () => { await state.refresh(); });
+    expect(state.devices).toEqual([device]);
+    expect(getHomeDeviceDeletions(relayScope).has(device.deviceId)).toBe(false);
+    expect((await getCachedHomeListSnapshot(accountId, relayScope)).map(({ deviceId }) => deviceId))
+      .toEqual([device.deviceId, 'relay-offline']);
+    expect((await readHomeViewPreferences(accountId, accountKey)).selectedDevice).toEqual(selectedDevice);
   } finally {
     setActiveSelfHostedRelay(null);
   }
