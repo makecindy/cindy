@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, revoked: new Set<string>(),
   snapshot: vi.fn(),
+  app: { state: 'active' as 'active' | 'background', listeners: new Set<(state: 'active' | 'background') => void>() },
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, availabilityVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
   list: {
@@ -18,7 +19,14 @@ const h = vi.hoisted(() => ({
     refresh: vi.fn(),
   },
 }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
+vi.mock('react-native', () => ({ AppState: { get currentState() { return h.app.state; }, addEventListener: () => ({ remove() {} }) } }));
+vi.mock('@/platform/appForegroundState', () => ({
+  getEffectiveAppState: () => h.app.state,
+  subscribeAppForegroundState: (listener: (state: 'active' | 'background') => void) => {
+    h.app.listeners.add(listener);
+    return { remove: () => h.app.listeners.delete(listener) };
+  },
+}));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useFocusEffect: (effect: any) => useEffect(effect, [effect]) }; });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => h.translation }));
@@ -37,6 +45,7 @@ let result: ReturnType<typeof useTeammateRoster>;
 function Probe({ enabled = true }: { enabled?: boolean }) { result = useTeammateRoster(enabled); return null; }
 async function render(enabled = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(Probe, { enabled }))); }
 beforeEach(() => {
+  h.app.state = 'active';
   vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.link.presenceVersion = 1; h.link.availabilityVersion = 1; h.auth.accountGeneration = 1;
   h.list.isOnline.mockReturnValue(true);
   h.list.isHostPending.mockReturnValue(false);
@@ -119,6 +128,31 @@ it('expires reconnect pending after a successful sync and starts a fresh deadlin
   h.list.isOnline.mockReturnValue(false);
   await render();
   expect(result.isHostPending(host)).toBe(true);
+});
+
+it('gives the foreground reconnect a fresh deadline after the relay stops in the background', async () => {
+  vi.useFakeTimers();
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  await render();
+  const setAppState = (state: 'active' | 'background') => act(async () => {
+    h.app.state = state;
+    h.app.listeners.forEach(listener => listener(state));
+  });
+
+  await setAppState('background');
+  h.link.status = 'stopped';
+  h.list.isOnline.mockReturnValue(false);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(2 * REMOTE_RESOURCE_STARTUP_TIMEOUT_MS));
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.link.status = 'connecting';
+  await setAppState('active');
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_STARTUP_TIMEOUT_MS - 1));
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(host)).toBe(false);
 });
 
 it('drops old account discovery replies', async () => {

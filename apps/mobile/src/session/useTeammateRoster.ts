@@ -5,6 +5,7 @@ import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useDeviceLinkAvailabilityState } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { toDeviceListItems } from '@/device-link/devices';
@@ -35,11 +36,19 @@ export function useTeammateRoster(enabled = true) {
   const validatedDiscovery = useRef<string | null>(null);
   const validatedAt = useRef(0);
   const validatedHosts = useRef<{ key: string; at: Map<string, { at: number; epoch: number }> }>({ key: '', at: new Map() });
+  const [foregroundWindow, setForegroundWindow] = useState(() => ({
+    backgrounded: getEffectiveAppState() === 'background', generation: 0,
+  }));
   useEffect(() => {
-    const app = AppState.addEventListener('change', (next) => {
-      if (next !== 'background') return;
-      validatedDiscovery.current = null;
-      validatedHosts.current = { key: '', at: new Map() };
+    const app = subscribeAppForegroundState((next) => {
+      if (next === 'background') {
+        validatedDiscovery.current = null;
+        validatedHosts.current = { key: '', at: new Map() };
+        setForegroundWindow(current => current.backgrounded
+          ? current : { backgrounded: true, generation: current.generation + 1 });
+      } else if (next === 'active') {
+        setForegroundWindow(current => current.backgrounded ? { ...current, backgrounded: false } : current);
+      }
     });
     return () => app.remove();
   }, []);
@@ -196,8 +205,9 @@ export function useTeammateRoster(enabled = true) {
       groupTargets: old.binding === binding && JSON.stringify(old.groupTargets) === JSON.stringify(groupTargets) ? old.groupTargets : groupTargets,
       error: error ?? (failures.length ? formatRemoteError(failures[0]) : null) }));
   }, [baseDiscoveryKey, binding, discoveryKey, discoveryPresenceVersion, getDevicePresenceEpoch, i18n.language, invoke, openLink, readDeviceList, revoked, status, t, user?.id]);
-  const relayWaitKey = status === 'stopped' || status === 'connecting'
-    ? JSON.stringify([binding, connectionEpoch]) : null;
+  const relayWaiting = status === 'stopped' || status === 'connecting';
+  const relayWaitKey = relayWaiting && !foregroundWindow.backgrounded
+    ? JSON.stringify([binding, connectionEpoch, foregroundWindow.generation]) : null;
   const [expiredRelayWait, setExpiredRelayWait] = useState<string | null>(null);
   useEffect(() => {
     if (!relayWaitKey) {
@@ -231,11 +241,11 @@ export function useTeammateRoster(enabled = true) {
     if (revoked.has(host.deviceId)) return false;
     if (ready && list.isOnline(host)) return false;
     if (list.connectionState(host) === false) return false;
-    if (relayWaitKey !== null) return !relayWaitExpired;
+    if (relayWaiting) return !relayWaitExpired;
     if (status !== 'online') return false;
     if (!ready || !discovery.settled || discovery.loading) return true;
     return discovery.targets.some(target => target.deviceId === host.deviceId) && list.isHostPending(host);
-  }, [discovery.loading, discovery.settled, discovery.targets, list, ready, relayWaitExpired, relayWaitKey, revoked, status]);
+  }, [discovery.loading, discovery.settled, discovery.targets, list, ready, relayWaitExpired, relayWaiting, revoked, status]);
   const items = list.items.filter(row => row.item.ref.kind === 'bot' && !revoked.has(row.host.deviceId)
     && (!ready || discovery.targets.some(host => host.deviceId === row.host.deviceId)));
   return { ...list, items,
