@@ -53,7 +53,7 @@ import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } fro
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
-import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
+import { resolveExecutorShell, type LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
 import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
 import {
@@ -378,7 +378,7 @@ function confirmationFor(
 }
 
 function shellName(): string {
-  if (process.platform === 'win32') return 'bash';
+  if (process.platform === 'win32') return resolveExecutorShell().dialect;
   return (process.env.SHELL ?? '/bin/bash').split('/').pop() || 'bash';
 }
 
