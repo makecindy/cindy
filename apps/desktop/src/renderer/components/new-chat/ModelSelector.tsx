@@ -4236,7 +4236,7 @@ export function ModelSelector({
         void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
         if (remoteModelListStatusRef.current === 'ready') {
           void Promise.allSettled([
-            prefetchDeviceProviders(deviceId),
+            prefetchDeviceProviders(deviceId, { revalidate: true }),
             prefetchDeviceCapabilities(deviceId),
           ]);
         }
@@ -6190,6 +6190,10 @@ export function ModelSelector({
               triggerFastOn={triggerFastOn}
               onOpenPopover={() => {
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
+                if (deviceId && !providersOverride && !providersOverrideState && !pluginEngineSessionActive) {
+                  void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
+                  void prefetchDeviceProviders(deviceId, { revalidate: true });
+                }
               }}
             />
             {changeCueOverlay}
