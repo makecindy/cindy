@@ -9332,12 +9332,22 @@ assertRouteCurrent();
     function deferReconnectStallUntilAwake(): boolean {
       if (unsubscribeReconnectAwake) return true;
       if (!reconnectSleepGate?.hold()) return false;
-      unsubscribeReconnectAwake = reconnectSleepGate.subscribeAwake(() => {
-        unsubscribeReconnectAwake?.();
+      const unsubscribe = reconnectSleepGate.subscribeAwake(() => {
+        if (unsubscribeReconnectAwake !== unsubscribe) return;
+        unsubscribe();
         unsubscribeReconnectAwake = undefined;
-        armReconnectStallSlice();
+        if (finishOnNextReconnect) finishDeferredReconnect();
+        else armReconnectStallSlice();
       });
+      unsubscribeReconnectAwake = unsubscribe;
       return true;
+    }
+
+    function finishDeferredReconnect(): void {
+      if (!finishOnNextReconnect || !isReconnectStallCurrent() || deferReconnectStallUntilAwake()) return;
+      const finish = finishOnNextReconnect;
+      finishOnNextReconnect = undefined;
+      finish();
     }
 
     function armReconnectStallSlice(): void {
@@ -13315,9 +13325,7 @@ assertRouteCurrent();
             if (reconnectStallTurnId === reconnectTurnId && isReconnectStallCurrent()) {
               reconnectUploadPending = false;
               if (finishOnNextReconnect) {
-                const finish = finishOnNextReconnect;
-                finishOnNextReconnect = undefined;
-                finish();
+                finishDeferredReconnect();
                 return;
               }
             }
