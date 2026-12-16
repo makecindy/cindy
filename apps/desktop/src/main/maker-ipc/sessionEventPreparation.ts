@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
@@ -177,12 +178,13 @@ export function prepareSessionEvent(
   if (typeof event.turnAttemptToken === 'number') {
     deps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
   }
-  const pluginTargetInputIds = event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => id.startsWith('plugin-target:')) : [];
-  const botTaskResultInputIds = event.type === 'done' && event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => taskResultClientIdForInput(id) !== null) : [];
+  const terminalInputIds = event.turnScope !== 'background'
+    && (event.type === 'done' || (event.type === 'error' && isTerminalTurnErrorEvent(event)))
+    ? deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration)
+    : undefined;
+  const pluginTargetInputIds = terminalInputIds?.filter(id => id.startsWith('plugin-target:')) ?? [];
+  const botTaskResultInputIds = event.type === 'done'
+    ? terminalInputIds?.filter(id => taskResultClientIdForInput(id) !== null) ?? [] : [];
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
@@ -447,8 +449,10 @@ export function prepareSessionEvent(
       });
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
-    isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
-    isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {
+      isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
+      isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    }
     if (isPlannedUpgradeClose) {
       deps.agentInputCoordinatorHolder?.noteSuppressedTerminalError(session.id, {
         generation: event.sessionTurnGeneration,

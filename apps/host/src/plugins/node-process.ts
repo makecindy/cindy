@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import os from 'node:os';
 import type { Duplex } from 'node:stream';
 import {
-  adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment, type PluginNodeProcess,
+  adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment,
+  resolvePluginProcessCwd, type PluginNodeProcess,
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.js';
 import { createPluginControlPipe } from '../../../desktop/src/main/cindy-brain/nodeRuntimePipe.js';
 import {
@@ -28,7 +28,7 @@ export function createNodePluginProcessFactory(workerEntry: string, assertNewWor
       mergeMissingEnv(env, resolveExtraEnv?.(env));
       applyHarnessModelEnv(env, overrideEnv);
       const child = spawn(process.execPath, [entryPath, ...childArgs], {
-        cwd: os.tmpdir(), env,
+        cwd: resolvePluginProcessCwd(), env,
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
       const events = new EventEmitter();
@@ -50,7 +50,7 @@ export function createNodePluginProcessFactory(workerEntry: string, assertNewWor
       return adaptPluginNodeProcess(native, true);
     }
     const child = spawn(process.execPath, [workerEntry, entryPath], {
-      cwd: os.tmpdir(), env: pluginNodeEnvironment(ghostId, process.env, inheritEnv),
+      cwd: resolvePluginProcessCwd(), env: pluginNodeEnvironment(ghostId, process.env, inheritEnv),
       stdio: ['ignore', 'pipe', 'pipe', 'overlapped'], windowsHide: true,
     });
     const control = child.stdio[3] as Duplex;

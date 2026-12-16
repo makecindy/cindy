@@ -7,11 +7,10 @@ export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-share
 export interface NavRailEntry {
   id: string;
   sender: Pick<ChatMessage,
-    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'createdAt'
+    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'sharedAuthorAccountId' | 'createdAt'
   >;
   orcaSource?: 'lead' | 'worker';
   isOwn: boolean;
-  isAutomation?: boolean;
   isAnswer?: boolean;
   responderName?: string;
   preview: string;
@@ -50,10 +49,41 @@ export const NAV_RAIL_MAX_TICKS = 50;
 
 export const NAV_RAIL_MIN_AVAIL_HEIGHT_PX = NAV_RAIL_MIN_ENTRIES * NAV_RAIL_TICK_PITCH_PX;
 
+export function isCollapsedAutomationUserMessage(
+  message: Pick<ChatMessage, 'automationOrigin' | 'hookSource' | 'content'>,
+  orca?: ReturnType<typeof parseOrcaCommunicationContent>,
+): boolean {
+  if (!isRealAutomationOrigin(message.automationOrigin) || message.hookSource) return false;
+  const parsed = orca === undefined ? parseOrcaCommunicationContent(message.content) : orca;
+  return !parsed;
+}
+
+export function collectPrevUserMessageTargets(
+  items: readonly { type: string; message?: ChatMessage }[],
+): { userMessageIds: string[]; previewById: Map<string, string> } {
+  const userMessageIds: string[] = [];
+  const previewById = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'message' || !item.message || item.message.role !== 'user') continue;
+    if (item.message.isSyntheticTrigger || isCollapsedAutomationUserMessage(item.message)) continue;
+    userMessageIds.push(item.message.clientId);
+    previewById.set(item.message.clientId, resolveUserDisplayText(item.message));
+  }
+  return { userMessageIds, previewById };
+}
+
 export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailEntry[] {
   const visibleReplies = new Map<string, string>();
   for (const message of messages) {
-    if (message.role !== 'user' || message.delivery === 'steer' || message.isSyntheticTrigger || message.systemCardType) continue;
+    if (
+      message.role !== 'user' ||
+      message.delivery === 'steer' ||
+      message.isSyntheticTrigger ||
+      message.systemCardType ||
+      isCollapsedAutomationUserMessage(message)
+    ) {
+      continue;
+    }
     const requestId = queuedAsyncQuestionReplyRequestId(message.clientId);
     if (requestId && !visibleReplies.has(requestId)) visibleReplies.set(requestId, message.clientId);
   }
@@ -124,6 +154,10 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
         continue;
       }
       const orca = parseOrcaCommunicationContent(m.content);
+      if (isCollapsedAutomationUserMessage(m, orca)) {
+        closeAnswerTurn();
+        continue;
+      }
       const isOwn = isOwnQuestion(m, orca);
       let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
       const attachmentNames = [
@@ -147,7 +181,6 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
           orcaSource: orca?.orcaSource,
           isOwn,
           ...(requestId && { isAnswer: true }),
-          isAutomation: isRealAutomationOrigin(m.automationOrigin),
         });
         lastOwnsAnswers = true;
       }
@@ -214,11 +247,23 @@ function hasUnclosedLinkBeforeCut(raw: string, cut: number): boolean {
   return linkUrlOpen !== -1 && linkUrlOpen > raw.lastIndexOf(')', lastIndex);
 }
 
+function excerptPrefix(raw: string): string | null {
+  const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
+  if (cut < 0) {
+    const prefix = raw.slice(0, EXCERPT_PREFIX_FAST_THRESHOLD);
+    return prefix.includes('[') || /[<\r\u2028\u2029]/.test(prefix) ? null : prefix;
+  }
+  if (cut < NAV_RAIL_EXCERPT_MAX_CHARS || raw.includes('<!--') || hasUnclosedLinkBeforeCut(raw, cut)) {
+    return null;
+  }
+  return raw.slice(0, cut + 1);
+}
+
 export function normalizeExcerpt(raw: string): string {
-  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD && !raw.includes('<!--')) {
-    const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
-    if (cut >= NAV_RAIL_EXCERPT_MAX_CHARS && !hasUnclosedLinkBeforeCut(raw, cut)) {
-      const normalizedPrefix = normalizeExcerptText(raw.slice(0, cut + 1));
+  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD) {
+    const prefix = excerptPrefix(raw);
+    if (prefix) {
+      const normalizedPrefix = normalizeExcerptText(prefix);
       if (normalizedPrefix.length >= NAV_RAIL_EXCERPT_MAX_CHARS) {
         return normalizedPrefix.slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
       }
@@ -406,7 +451,6 @@ export function planNavRailTickWidth(input: {
   distance: number | null;
   isActive: boolean;
   inView: boolean;
-  isAutomation?: boolean;
 }): string {
   void input;
   return 'w-[26px]';

@@ -15,6 +15,38 @@ export function getLiziMcpSessionContext(): LiziMcpSessionContext | undefined {
   return storage.getStore();
 }
 
+const SCOPED_SESSION_CTX_UNWRAP = Symbol('lizi.scopedSessionContextUnwrap');
+
+export function createScopedSessionContextProxy<T extends object>(
+  scopedStorage: AsyncLocalStorage<T>,
+  fallback: T,
+): T {
+  const current = (): T => scopedStorage.getStore() ?? fallback;
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      if (prop === SCOPED_SESSION_CTX_UNWRAP) return current;
+      const cur = current();
+      const value = Reflect.get(cur, prop, cur);
+      return typeof value === 'function' ? value.bind(cur) : value;
+    },
+    has(_target, prop) {
+      return Reflect.has(current(), prop);
+    },
+    ownKeys() {
+      return Reflect.ownKeys(current());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      const desc = Reflect.getOwnPropertyDescriptor(current(), prop);
+      return desc ? { ...desc, configurable: true } : undefined;
+    },
+  });
+}
+
+function unwrapScopedSessionContext<T extends LiziMcpSessionContext>(ctx: T): T {
+  const getter = (ctx as unknown as Record<symbol, (() => T) | undefined>)[SCOPED_SESSION_CTX_UNWRAP];
+  return typeof getter === 'function' ? getter() : ctx;
+}
+
 function withoutSessionAttribution<T extends LiziMcpSessionContext>(fallback: T): T {
   return {
     ...fallback,
@@ -30,19 +62,20 @@ function withoutSessionAttribution<T extends LiziMcpSessionContext>(fallback: T)
 export function resolveLiziMcpSessionContext<T extends LiziMcpSessionContext>(
   fallback: T,
 ): T {
-  if (fallback.getSessionContext) {
-    return (fallback.getSessionContext() as T | undefined) ?? withoutSessionAttribution(fallback);
+  const concrete = unwrapScopedSessionContext(fallback);
+  if (concrete.getSessionContext) {
+    return (concrete.getSessionContext() as T | undefined) ?? withoutSessionAttribution(concrete);
   }
 
   if (
-    fallback.sessionId ||
-    fallback.hostCaller ||
-    fallback.sessionInstanceId ||
-    fallback.workingDir ||
-    fallback.remoteHostId ||
-    (fallback.vendorOptions && Object.keys(fallback.vendorOptions).length > 0)
+    concrete.sessionId ||
+    concrete.hostCaller ||
+    concrete.sessionInstanceId ||
+    concrete.workingDir ||
+    concrete.remoteHostId ||
+    (concrete.vendorOptions && Object.keys(concrete.vendorOptions).length > 0)
   ) {
-    return fallback;
+    return concrete;
   }
-  return (storage.getStore() as T | undefined) ?? fallback;
+  return (storage.getStore() as T | undefined) ?? concrete;
 }

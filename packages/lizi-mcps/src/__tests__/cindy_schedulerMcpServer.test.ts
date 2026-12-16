@@ -3130,6 +3130,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
   it('forwards expectedRepo from GitHub prTrigger.url when provisioning a dedicated session without workingDir', async () => {
     const provisionDedicatedSession = vi.fn(async () => ({
       sessionId: 'dedicated-pr-602',
+      title: 'PR #602',
       workingDir: '/repos/cindy-official-plugins/.cindy-worktrees/pr-602',
       worktreePath: '/repos/cindy-official-plugins/.cindy-worktrees/pr-602',
       worktreeStatus: 'ready' as const,

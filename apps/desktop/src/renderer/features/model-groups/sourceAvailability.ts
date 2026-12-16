@@ -1,11 +1,28 @@
 import i18next, { type TFunction } from 'i18next';
+import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { modelGroupCandidateBaseKey, modelGroupCandidateKey, modelGroupSourceKey,
   type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupSource, type ModelGroupTraceEntry } from '../../../shared/modelGroups';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
+import type { PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
+import {
+  effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
+  selectPluginWindowsForModel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import {
+  isShortQuotaWindow,
+  quotaWindowGroupKey,
+  selectBestQuotaWindowPool,
+  type QuotaPoolWindow,
+} from '@cindy/maker-shared/quota-pool-math';
+import { accountUsageLimitFromExhaustedResets, accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
-import { creditsBackupOf, type CreditsBackup } from './creditsBackup';
+import { creditsBackupOf, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
+import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
+import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
 type Availability = string | null | undefined;
@@ -25,11 +42,219 @@ export function quotaResetText(resetAt: number, t: TFunction, now = Date.now(), 
   return t('modelGroups.settings.quotaResetOn', { time: new Intl.DateTimeFormat(locale, { ...day, ...clock }).format(resetAt) });
 }
 
+export function isQuotaResetReason(reason: string | false | null | undefined, t: TFunction): reason is string {
+  if (!reason) return false;
+  const placeholder = 'QUOTA_RESET_TIME';
+  return (['modelGroups.settings.quotaResetTime', 'modelGroups.settings.quotaResetOn'] as const).some(key => {
+    const template = t(key, { time: placeholder });
+    const [prefix = '', suffix] = template.split(placeholder);
+    if (suffix === undefined) return reason === template;
+    return !!(prefix || suffix) && reason.startsWith(prefix) && reason.endsWith(suffix)
+      && reason.length > prefix.length + suffix.length;
+  });
+}
+
+export function sourceQuotaForDisplay<T extends { left: number | null; credits: CreditsBackup | null }>(
+  quota: T | null, reason: string | false | null | undefined, t: TFunction,
+): T | null {
+  if (quota?.left !== 0 || !isQuotaResetReason(reason, t)) return quota;
+  return quota.credits ? { ...quota, left: null } : null;
+}
+
+function pluginWindowGroupKey(window: PluginQuotaWindow): string {
+  const modelsKey = window.models?.length
+    ? [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join(',')
+    : '';
+  return modelsKey
+    || (parsePluginQuotaWindowLabel(window.label).groupName?.toLowerCase() ?? '')
+    || quotaWindowGroupKey({ label: window.label });
+}
+
+function exhaustedPoolsState<T extends { remainingPercent: number; resetsAtMs?: number | null }>(
+  windows: readonly T[],
+  isShort: (window: T) => boolean,
+  keyOf: (window: T) => string,
+  nowMs: number,
+): { exhausted: boolean; resetAtMs: number | null } {
+  const selected = selectBestQuotaWindowPool(windows, isShort, keyOf, 'highest');
+  if (!selected || selected.usableNowPercent > 0) return { exhausted: false, resetAtMs: null };
+  let earliest: number | null = null;
+  for (const pool of selected.allPools) {
+    const exhausted = pool.windows.filter((window) => window.remainingPercent <= 0);
+    if (exhausted.length === 0) return { exhausted: false, resetAtMs: null };
+    const reset = accountUsageLimitFromExhaustedResets(
+      exhausted.map((window) => window.resetsAtMs ?? null),
+      nowMs,
+    ).resetAtMs;
+    if (reset !== null && (earliest === null || reset < earliest)) earliest = reset;
+  }
+  return { exhausted: true, resetAtMs: earliest };
+}
+
+function sharePoolGroupKey(window: QuotaPoolWindow): string {
+  if (window.groupKey != null) return window.groupKey;
+  const derived = quotaWindowGroupKey(window);
+  if (derived) return derived;
+  if (window.kind === 'scoped') return window.label?.trim().toLowerCase() ?? '';
+  return '';
+}
+
+export function quotaWindowsExhaustedState(
+  windows: readonly QuotaPoolWindow[],
+  nowMs = Date.now(),
+): { exhausted: boolean; resetAtMs: number | null } {
+  const live = windows.filter((window) => typeof window.remainingPercent === 'number'
+    && Number.isFinite(window.remainingPercent)
+    && (window.resetsAtMs == null || window.resetsAtMs > nowMs));
+  if (live.length === 0) return { exhausted: false, resetAtMs: null };
+  const isShort = (window: QuotaPoolWindow) => isShortQuotaWindow({ kind: window.kind, windowMinutes: window.windowMinutes ?? 0 });
+  if (live.every((window) => window.groupKey === '')) {
+    return exhaustedPoolsState(live, isShort, () => '', nowMs);
+  }
+  const general = live.filter((window) => window.kind !== 'scoped' && !sharePoolGroupKey(window));
+  const effective = general.length > 0 && live.some((window) => window.kind === 'scoped')
+    ? general
+    : live;
+  const singlePool = new Set(effective.map(sharePoolGroupKey).filter(Boolean)).size <= 1;
+  return exhaustedPoolsState(
+    effective,
+    isShort,
+    (window) => (singlePool ? '' : sharePoolGroupKey(window)),
+    nowMs,
+  );
+}
+
+export function quotaWindowsExhaustedResetMs(
+  windows: readonly QuotaPoolWindow[],
+  nowMs = Date.now(),
+): number | null {
+  return quotaWindowsExhaustedState(windows, nowMs).resetAtMs;
+}
+
+export function quotaWindowsExhaustedReason(
+  windows: readonly QuotaPoolWindow[],
+  t: TFunction,
+  nowMs = Date.now(),
+  locale?: string,
+): string | undefined {
+  const resetAtMs = quotaWindowsExhaustedResetMs(windows, nowMs);
+  return resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, nowMs, locale);
+}
+
+export interface AccountQuotaUnavailableOptions {
+  nowMs?: number;
+  locale?: string;
+  models?: readonly PluginQuotaModelRef[];
+  fallbackModels?: readonly PluginQuotaModelRef[];
+  matchOptions?: PluginWindowMatchOptions;
+  allowLocalCredits?: boolean;
+}
+
+export interface SourceAvailabilityContext {
+  models?: readonly PluginQuotaModelRef[];
+  resolveAccount?: (account: SubscriptionAccountView) => SubscriptionAccountView;
+}
+
+export function accountQuotaExhaustedResetMs(
+  account: Pick<SubscriptionAccountView, 'apiKey' | 'paused' | 'status' | 'usage'> | undefined,
+  options: Omit<AccountQuotaUnavailableOptions, 'locale'> = {},
+): number | null {
+  if (!account || account.apiKey) return null;
+  if (options.allowLocalCredits && creditsBackupOf(account) !== null) return null;
+  const now = options.nowMs ?? Date.now();
+  const normalizedModels = options.models?.map(normalizedQuotaModel).filter((model): model is PluginQuotaModelRef => Boolean(model));
+  const models = normalizedModels?.length ? normalizedModels : undefined;
+  const normalizedFallbacks = options.fallbackModels?.map(normalizedQuotaModel).filter((model): model is PluginQuotaModelRef => Boolean(model));
+  if (account.usage?.plugin?.windows?.length) {
+    const reported = account.usage.plugin.windows;
+    const isShort = (window: PluginQuotaWindow) => isShortQuotaWindow({ windowMinutes: effectivePluginWindowMinutes(window) ?? 0 });
+    const toLive = (windows: readonly PluginQuotaWindow[]) => windows
+      .filter((window) => typeof window.remainingPercent === 'number'
+        && Number.isFinite(window.remainingPercent)
+        && (window.resetsAt === undefined || window.resetsAt > now))
+      .map((window) => ({ ...window, resetsAtMs: window.resetsAt ?? null }));
+
+    if (models) {
+      const evaluate = (list: readonly PluginQuotaModelRef[]) => {
+        const perModel = list.map((model) => toLive(selectPluginWindowsForModel(reported, model, now, {
+          strictModelMatch: options.matchOptions?.strictModelMatch ?? true,
+          includeExpired: false,
+          ...(options.matchOptions?.knownMultiPool ? { knownMultiPool: true } : {}),
+        }).windows));
+        const anyMatched = perModel.some((live) => live.length > 0);
+        if (!anyMatched || perModel.some((live) => live.length === 0)) {
+          return { anyMatched, resetAtMs: null as number | null };
+        }
+        let earliest: number | null = null;
+        for (const live of perModel) {
+          const state = exhaustedPoolsState(live, isShort, () => '', now);
+          if (!state.exhausted) return { anyMatched: true, resetAtMs: null as number | null };
+          if (state.resetAtMs !== null && (earliest === null || state.resetAtMs < earliest)) earliest = state.resetAtMs;
+        }
+        return { anyMatched: true, resetAtMs: earliest };
+      };
+      const primary = evaluate(models);
+      if (primary.anyMatched || !normalizedFallbacks?.length) return primary.resetAtMs;
+      return evaluate(normalizedFallbacks).resetAtMs;
+    }
+
+    const accountWide = reported.filter((window) => !Array.isArray(window.models)
+      && (!options.matchOptions?.knownMultiPool || !parsePluginQuotaWindowLabel(window.label).groupName));
+    const live = toLive(accountWide);
+    if (live.length === 0) return null;
+    const singlePool = new Set(live.map(pluginWindowGroupKey).filter(Boolean)).size <= 1;
+    return exhaustedPoolsState(
+      live,
+      isShort,
+      (window) => (singlePool ? '' : pluginWindowGroupKey(window)),
+      now,
+    ).resetAtMs;
+  }
+  if (account.status !== 'limited') return null;
+  if (account.usage?.codex) {
+    const buckets = account.usage.codex.buckets;
+    const ids = models ? models.map((model) => model.id?.replace(/^chatgpt\//, '')) : [undefined];
+    let earliest: number | null = null;
+    for (const modelId of ids) {
+      const bucket = matchCodexBucketForModel(buckets, modelId, now);
+      const windows = [bucket?.primary, bucket?.secondary].flatMap((window) =>
+        window && typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent)
+          ? [{ usedPercent: window.usedPercent, resetsAtSec: window.resetsAt }] : []);
+      const limit = accountUsageLimitFromWindows(windows, now);
+      if (!limit.limited) return null;
+      if (limit.resetAtMs !== null && (earliest === null || limit.resetAtMs < earliest)) earliest = limit.resetAtMs;
+    }
+    return earliest;
+  }
+  if (account.usage?.claude) {
+    const ids = models ? models.map((model) => model.id ?? model.displayName ?? null) : [undefined];
+    let earliest: number | null = null;
+    for (const modelId of ids) {
+      const limit = claudeAccountUsageLimit(account.usage.claude, modelId, now);
+      if (!limit?.limited) return null;
+      if (limit.resetAtMs !== null && (earliest === null || limit.resetAtMs < earliest)) earliest = limit.resetAtMs;
+    }
+    return earliest;
+  }
+  return null;
+}
+
+export function accountQuotaUnavailableReason(
+  account: Pick<SubscriptionAccountView, 'apiKey' | 'paused' | 'status' | 'usage'> | undefined,
+  t: TFunction,
+  options: AccountQuotaUnavailableOptions = {},
+): string | undefined {
+  if (!account || account.apiKey) return undefined;
+  if (account.status === 'signed-out') return t('modelGroups.settings.notConnected');
+  const resetAtMs = accountQuotaExhaustedResetMs(account, options);
+  return resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, options.nowMs, options.locale);
+}
+
 function poolAccountOf(options: readonly SourceOption[], source: ModelGroupSource) {
   const key = modelGroupSourceKey(source);
   const option = options.find(item => item.key === key);
   const parent = source.accountId ? options.find(item => item.key === modelGroupSourceKey({ ...source, accountId: undefined })) : option;
-  const pool = parent?.pool;
+  const pool = parent?.pool ?? parent?.remotePool;
   const account = source.accountId ? pool?.accounts.find(item => item.id === source.accountId)
     : pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
   return { option, parent, pool, account };
@@ -45,27 +270,68 @@ export function sourceUsesPoolCredits(options: readonly SourceOption[], source: 
   return !!accounts && accounts.length > 1 && accounts.some(account => creditsBackupOf(account) !== null);
 }
 
-export function sourceCreditsStatus(
-  options: readonly SourceOption[], source: ModelGroupSource, model?: string,
-): { credits: CreditsBackup; left: number | null; blocked: boolean } | null {
-  if (source.agentDeviceId) return null;
-  const { account } = poolAccountOf(options, source);
+export function codexSourceQuota(
+  account: SubscriptionAccountView | undefined, model?: string | null, now = Date.now(),
+): { credits: CreditsBackup | null; left: number | null; exhausted: boolean } | null {
   const credits = creditsBackupOf(account);
-  if (!credits) return null;
-  const now = Date.now();
-  const bucket = matchCodexBucketForModel(account?.usage?.codex?.buckets, model, now);
+  const bucket = matchCodexBucketForModel(account?.usage?.codex?.buckets, model ?? undefined, now);
   const windows = [bucket?.primary, bucket?.secondary].flatMap(window =>
     window && typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent)
       ? [{ usedPercent: window.usedPercent, resetsAtSec: window.resetsAt }] : []);
   const left = windows.length === 0 ? null : Math.round(Math.min(...windows.map(window =>
     window.resetsAtSec != null && window.resetsAtSec * 1000 <= now
       ? 100 : Math.max(0, Math.min(100, 100 - window.usedPercent)))));
+  if (left === null && !credits) return null;
   const exhausted = accountUsageLimitFromWindows(windows, now).limited
     || (windows.length === 0 && account?.status === 'limited');
-  return { credits, left, blocked: source.allowCredits !== true && exhausted };
+  return { credits, left, exhausted };
 }
 
-export function wholeSourceStatus(options: readonly SourceOption[], source: ModelGroupSource, t: TFunction, localProvidersLoaded: boolean, agent?: ModelGroupCandidate['agentKind']): Availability {
+export function sourceQuotaStatus(
+  options: readonly SourceOption[], source: ModelGroupSource, model?: string,
+): { credits: CreditsBackup | null; left: number | null; blocked: boolean; usingCredits: boolean } | null {
+  const { option, account } = poolAccountOf(options, source);
+  const remote = !!source.agentDeviceId;
+  if (remote && (source.accountId || !option || !isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider))) return null;
+  const quotaAccount = remote
+    ? singleRemoteCreditsAccount(option?.provider, option?.remotePool?.configured ? option.remotePool : undefined)
+    : account;
+  const status = codexSourceQuota(quotaAccount, model);
+  if (!status || (remote && status.left === null)) return null;
+  const credits = remote && (quotaAccount?.status !== 'ready' && quotaAccount?.status !== 'limited') ? null : status.credits;
+  return {
+    credits,
+    left: status.left,
+    blocked: !!credits && source.allowCredits !== true && status.exhausted,
+    usingCredits: !!credits && source.allowCredits === true && status.exhausted,
+  };
+}
+
+function isAntigravityOption(
+  source: Pick<ModelGroupSource, 'providerId'>,
+  option?: SourceOption,
+  parent?: SourceOption,
+): boolean {
+  if (isAntigravityProviderId(source.providerId, option?.label ?? parent?.label)) return true;
+  const engine = option?.pluginEngine ?? parent?.pluginEngine;
+  return engine ? isAntigravityEngine(engine) : false;
+}
+
+function normalizedQuotaModel(model?: PluginQuotaModelRef | null): PluginQuotaModelRef | undefined {
+  if (!model) return undefined;
+  const id = model.id?.trim() ?? '';
+  if (id && id !== 'default') return { ...model, id };
+  return !id && model.displayName?.trim() ? model : undefined;
+}
+
+export function wholeSourceStatus(
+  options: readonly SourceOption[],
+  source: ModelGroupSource,
+  t: TFunction,
+  localProvidersLoaded: boolean,
+  agent?: ModelGroupCandidate['agentKind'],
+  context?: SourceAvailabilityContext,
+): Availability {
   const { option, parent, pool, account } = poolAccountOf(options, source);
   if (option?.retained || parent?.retained) return undefined;
   if (!source.agentDeviceId && (
@@ -88,34 +354,43 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   if (account?.status === 'signed-out' || (option?.provider ?? parent?.provider)?.connected === false) {
     return t('modelGroups.settings.notConnected');
   }
-  if (account?.status === 'limited' && !account.apiKey && !runsOnLocalCredits(options, source)) {
-    const kind = pool?.kind ?? parent?.provider?.subscriptionAccountPool ?? pool?.providerId;
-    if (kind === 'openai' || account.usage?.codex) {
-      const now = Date.now();
-      const bucket = matchCodexBucketForModel(account.usage?.codex?.buckets, undefined, now);
-      const windows = [bucket?.primary, bucket?.secondary].flatMap(window =>
-        window && typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent)
-          ? [{ usedPercent: window.usedPercent, resetsAtSec: window.resetsAt }] : []);
-      const limit = accountUsageLimitFromWindows(windows, now);
-      if (!limit.limited) return undefined;
-      return limit.resetAtMs === null ? undefined : quotaResetText(limit.resetAtMs, t);
-    }
-    if (kind === 'anthropic' || account.usage?.claude) {
-      const reset = claudeAccountUsageLimit(account.usage?.claude ?? null)?.resetAtMs;
-      return reset ? quotaResetText(reset, t) : undefined;
-    }
-    return undefined;
+  const remoteCreditsAllowed = source.agentDeviceId && source.allowCredits
+    && sourceQuotaStatus(options, source, context?.models?.[0]?.id ?? undefined)?.credits;
+  if (account && !account.apiKey && !runsOnLocalCredits(options, source) && !remoteCreditsAllowed) {
+    const knownMultiPool = isAntigravityOption(source, option, parent);
+    const matchOptions: PluginWindowMatchOptions | undefined = knownMultiPool
+      ? { strictModelMatch: true, knownMultiPool: true }
+      : undefined;
+    const exhausted = accountQuotaUnavailableReason(context?.resolveAccount?.(account) ?? account, t, {
+      allowLocalCredits: !source.agentDeviceId,
+      models: context?.models,
+      matchOptions,
+    });
+    if (exhausted) return exhausted;
   }
   return option?.usable ? null : undefined;
 }
 
-export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction, localProvidersLoaded: boolean): Availability {
-  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind);
+export function candidateStatus(
+  route: ModelGroupRoute,
+  candidate: ModelGroupCandidate,
+  options: readonly SourceOption[],
+  traces: RouteTraces,
+  t: TFunction,
+  localProvidersLoaded: boolean,
+  context?: SourceAvailabilityContext,
+): Availability {
+  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind, {
+    ...context,
+    models: [{ id: candidate.model }],
+  });
   if (whole) return whole;
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
     : modelGroupCandidateBaseKey(modelGroupCandidateKey(entry)) === key);
   if (!entries?.length || entries.some(entry => entry.why === 'off')) return undefined;
+  if (candidate.agentDeviceId && candidate.allowCredits
+    && sourceQuotaStatus(options, candidate, candidate.model)?.credits) return undefined;
   const now = Date.now();
   const reasons = entries.map(entry => {
     if (runsOnLocalCredits(options, entry)) return undefined;

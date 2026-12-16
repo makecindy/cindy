@@ -32,6 +32,8 @@ import {
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
 import { useAuth } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -60,6 +62,7 @@ import type {
 import { CreditPoolRowView } from './CreditPoolRowView';
 import { PlanComparison } from './PlanComparison';
 import { AlipayIcon } from './AlipayIcon';
+import { WechatPayIcon } from './WechatPayIcon';
 import { billingApi } from './api';
 import {
   isSupportedBillingProvider,
@@ -319,6 +322,34 @@ export function BillingPage() {
   );
 }
 
+interface BillingSectionSnapshot {
+  catalog?: BillingCatalog | null;
+  hasCatalog?: boolean;
+  currentSubscription?: BillingSubscription | null;
+  hasSubscription?: boolean;
+  creditUsage?: ModelAccessCreditUsage | null;
+  balance?: ModelAccessBalance | null;
+  usageDetailsUnavailable?: boolean;
+  hasBalance?: boolean;
+  firstOrdersPage?: BillingPaymentHistory;
+}
+
+const billingSectionCache = createOwnerScopedLruCache<string, BillingSectionSnapshot>(8);
+
+function billingCacheKey(accountId: string | null): string {
+  return accountId ?? '__anon__';
+}
+
+function patchBillingSectionCache(
+  accountId: string | null,
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+  patch: Partial<BillingSectionSnapshot>,
+): void {
+  const key = billingCacheKey(accountId);
+  const existing = billingSectionCache.get(key, owner) ?? {};
+  billingSectionCache.set(key, { ...existing, ...patch }, owner);
+}
+
 export function BillingSettingsSection({
   accountId,
   accountName = null,
@@ -331,25 +362,38 @@ export function BillingSettingsSection({
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
-  const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
+  const cachedBilling = billingSectionCache.get(billingCacheKey(accountId));
+  const [catalog, setCatalog] = useState<BillingCatalog | null>(() => cachedBilling?.catalog ?? null);
   const [catalogError, setCatalogError] = useState(false);
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
-  const [currentSubscription, setCurrentSubscription] = useState<BillingSubscription | null>(null);
-  const [loadingSubscription, setLoadingSubscription] = useState(true);
+  const [loadingCatalog, setLoadingCatalog] = useState(() => !cachedBilling?.hasCatalog);
+  const [currentSubscription, setCurrentSubscription] = useState<BillingSubscription | null>(
+    () => cachedBilling?.currentSubscription ?? null,
+  );
+  const [loadingSubscription, setLoadingSubscription] = useState(() => !cachedBilling?.hasSubscription);
   const [subscriptionError, setSubscriptionError] = useState(false);
   const [cancelingSubscription, setCancelingSubscription] = useState(false);
   const [resumingSubscription, setResumingSubscription] = useState(false);
   const [openingSubscriptionPortal, setOpeningSubscriptionPortal] = useState(false);
-  const [creditUsage, setCreditUsage] = useState<ModelAccessCreditUsage | null>(null);
-  const [balance, setBalance] = useState<ModelAccessBalance | null>(null);
-  const [usageDetailsUnavailable, setUsageDetailsUnavailable] = useState(false);
-  const [loadingBalance, setLoadingBalance] = useState(true);
+  const [creditUsage, setCreditUsage] = useState<ModelAccessCreditUsage | null>(
+    () => cachedBilling?.creditUsage ?? null,
+  );
+  const [balance, setBalance] = useState<ModelAccessBalance | null>(
+    () => cachedBilling?.balance ?? null,
+  );
+  const [usageDetailsUnavailable, setUsageDetailsUnavailable] = useState(
+    () => cachedBilling?.usageDetailsUnavailable ?? false,
+  );
+  const [loadingBalance, setLoadingBalance] = useState(() => !cachedBilling?.hasBalance);
   const [balanceError, setBalanceError] = useState<BalanceIssue>(null);
   const [orderHistory, setOrderHistory] = useState<BillingPaymentHistory & {
     cursor?: string;
     previousCursors: (string | undefined)[];
-  }>({ records: [], nextCursor: null, previousCursors: [] });
-  const [loadingOrders, setLoadingOrders] = useState(true);
+  }>(() => (
+    cachedBilling?.firstOrdersPage
+      ? { ...cachedBilling.firstOrdersPage, previousCursors: [] }
+      : { records: [], nextCursor: null, previousCursors: [] }
+  ));
+  const [loadingOrders, setLoadingOrders] = useState(() => !cachedBilling?.firstOrdersPage);
   const [ordersError, setOrdersError] = useState(false);
   const ordersRequestRef = useRef<{
     cursor?: string;
@@ -437,36 +481,62 @@ export function BillingSettingsSection({
   }, [searchParams, setSearchParams]);
 
   const loadBalance = useCallback(async () => {
-    setLoadingBalance(true);
+    const owner = getDataOwnerGeneration();
+    if (!billingSectionCache.get(billingCacheKey(accountIdRef.current), owner)?.hasBalance) {
+      setLoadingBalance(true);
+    }
     setBalanceError(null);
     setUsageDetailsUnavailable(false);
     try {
-      setCreditUsage(await billingApi.getCreditUsage());
+      const nextCredit = await billingApi.getCreditUsage();
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      setCreditUsage(nextCredit);
       setBalance(null);
+      patchBillingSectionCache(accountIdRef.current, owner, {
+        creditUsage: nextCredit,
+        balance: null,
+        usageDetailsUnavailable: false,
+        hasBalance: true,
+      });
     } catch {
       try {
-        setBalance(await billingApi.getBalance());
+        const nextBalance = await billingApi.getBalance();
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        setBalance(nextBalance);
         setCreditUsage(null);
         setUsageDetailsUnavailable(true);
+        patchBillingSectionCache(accountIdRef.current, owner, {
+          creditUsage: null,
+          balance: nextBalance,
+          usageDetailsUnavailable: true,
+          hasBalance: true,
+        });
       } catch (error) {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
         setCreditUsage(null);
         setBalance(null);
         setBalanceError(balanceIssue(error));
       }
     } finally {
-      setLoadingBalance(false);
+      if (isDataOwnerGenerationCurrent(owner)) setLoadingBalance(false);
     }
   }, []);
 
   const loadOrders = useCallback(async (cursor?: string, previousCursors: (string | undefined)[] = []) => {
+    const owner = getDataOwnerGeneration();
     const invoiceChanges = new Map<string, BillingTaxInvoice>();
     const request = { cursor, previousCursors, invoiceChanges };
     ordersRequestRef.current = request;
-    setLoadingOrders(true);
+    if (cursor !== undefined || !billingSectionCache.get(billingCacheKey(accountIdRef.current), owner)?.firstOrdersPage) {
+      setLoadingOrders(true);
+    }
     setOrdersError(false);
     try {
       const list = await billingApi.listPaymentHistory(ORDER_HISTORY_LIMIT, cursor);
-      if (ordersRequestRef.current !== request) return;
+      if (ordersRequestRef.current !== request || !isDataOwnerGenerationCurrent(owner)) return;
+      if (cursor === undefined) {
+        patchBillingSectionCache(accountIdRef.current, owner, { firstOrdersPage: list });
+      }
       setOrderHistory((current) => ({
         ...list,
         records: list.records.map((order) => {
@@ -481,11 +551,11 @@ export function BillingSettingsSection({
         previousCursors,
       }));
     } catch {
-      if (ordersRequestRef.current === request) setOrdersError(true);
+      if (ordersRequestRef.current === request && isDataOwnerGenerationCurrent(owner)) setOrdersError(true);
     } finally {
       if (ordersRequestRef.current === request) {
         ordersRequestRef.current = { cursor, previousCursors };
-        setLoadingOrders(false);
+        if (isDataOwnerGenerationCurrent(owner)) setLoadingOrders(false);
       }
     }
   }, []);
@@ -493,17 +563,26 @@ export function BillingSettingsSection({
   useEffect(() => () => { ordersRequestRef.current = { previousCursors: [] }; }, []);
 
   const loadSubscription = useCallback(async (fallback: BillingSubscription | null = null) => {
-    setLoadingSubscription(true);
+    const owner = getDataOwnerGeneration();
+    if (!billingSectionCache.get(billingCacheKey(accountIdRef.current), owner)?.hasSubscription) {
+      setLoadingSubscription(true);
+    }
     setSubscriptionError(false);
     try {
       const subscription = (await billingApi.getCurrentSubscription()).subscription;
-      setCurrentSubscription(
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const next =
         subscription &&
-          BILLING_SUBSCRIPTION_PURCHASE_BLOCKING_STATUSES.includes(subscription.status)
+        BILLING_SUBSCRIPTION_PURCHASE_BLOCKING_STATUSES.includes(subscription.status)
           ? subscription
-          : null,
-      );
+          : null;
+      setCurrentSubscription(next);
+      patchBillingSectionCache(accountIdRef.current, owner, {
+        currentSubscription: next,
+        hasSubscription: true,
+      });
     } catch {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       const completedFallback =
         fallback && BILLING_SUBSCRIPTION_PURCHASE_BLOCKING_STATUSES.includes(fallback.status)
           ? fallback
@@ -511,21 +590,37 @@ export function BillingSettingsSection({
       setCurrentSubscription(completedFallback);
       setSubscriptionError(completedFallback === null);
     } finally {
-      setLoadingSubscription(false);
+      if (isDataOwnerGenerationCurrent(owner)) setLoadingSubscription(false);
     }
   }, []);
 
-  const loadBillingState = useCallback(async () => {
-    setLoadingCatalog(true);
+  const loadBillingState = useCallback(async (options?: { background?: boolean }) => {
+    const owner = getDataOwnerGeneration();
+    if (!options?.background || !billingSectionCache.get(billingCacheKey(accountIdRef.current), owner)?.hasCatalog) {
+      setLoadingCatalog(true);
+    }
     setCatalogError(false);
     await Promise.allSettled([
       billingApi
         .getCatalog()
-        .then(setCatalog, () => {
-          setCatalog(null);
-          setCatalogError(true);
-        })
-        .finally(() => setLoadingCatalog(false)),
+        .then(
+          (nextCatalog) => {
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            setCatalog(nextCatalog);
+            patchBillingSectionCache(accountIdRef.current, owner, {
+              catalog: nextCatalog,
+              hasCatalog: true,
+            });
+          },
+          () => {
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            setCatalog(null);
+            setCatalogError(true);
+          },
+        )
+        .finally(() => {
+          if (isDataOwnerGenerationCurrent(owner)) setLoadingCatalog(false);
+        }),
       loadSubscription(),
       loadBalance(),
       loadOrders(),
@@ -538,7 +633,7 @@ export function BillingSettingsSection({
   }, []);
 
   useEffect(() => {
-    void loadBillingState();
+    void loadBillingState({ background: true });
   }, [loadBillingState]);
 
   useEffect(() => {
@@ -855,9 +950,10 @@ export function BillingSettingsSection({
     currentSubscription !== null &&
     PLAN_CHANGE_ENTRY_STATUSES.includes(currentSubscription.status) &&
     (!currentSubscription.cancelAtPeriodEnd ||
-      (currentProvider === 'alipay' &&
+      ((currentProvider === 'alipay' || currentProvider === 'wechat_pay') &&
         currentSubscription.currentPeriodEndAt !== null &&
-        Date.parse(currentSubscription.currentPeriodEndAt) > Date.now())) &&
+        Date.parse(currentSubscription.currentPeriodEndAt) >
+          Date.now() + (currentProvider === 'wechat_pay' ? 24 * 3_600_000 : 0))) &&
     currentPlan.offer.interval === 'MONTH';
   const currentPlanFacts = useMemo(() => {
     if (!currentSubscription) return null;
@@ -3249,7 +3345,11 @@ function PaymentOptionRow({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
-  const Icon = option.paymentAction === 'QR_CODE' ? CircleDollarSign : CreditCard;
+  const Icon = {
+    alipay: AlipayIcon,
+    stripe: option.paymentAction === 'QR_CODE' ? CircleDollarSign : CreditCard,
+    wechat_pay: WechatPayIcon,
+  }[option.provider];
   return (
     <button
       type="button"
@@ -3265,11 +3365,7 @@ function PaymentOptionRow({
           : 'bg-[var(--surface-elevated)] enabled:hover:bg-[var(--surface-hover-soft)]',
       )}
     >
-      {option.provider === 'alipay' ? (
-        <AlipayIcon className="size-4 shrink-0 text-[var(--text-secondary)]" />
-      ) : (
-        <Icon size={16} className="shrink-0 text-[var(--text-secondary)]" />
-      )}
+      <Icon className="size-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <p className="break-words text-13 font-medium text-[var(--text-primary)]">

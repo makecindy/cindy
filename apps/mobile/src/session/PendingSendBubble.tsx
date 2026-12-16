@@ -41,10 +41,7 @@ import {
 import { shouldShowSourceDevice } from '@cindy/maker-shared/message-source';
 import { sourceDeviceLabel } from '@/session/messageSourceLabels';
 import { useRemoteDeviceIdentity } from '@/session/remoteSessionStore';
-import {
-  getSentAttachmentThumbUri,
-  useSentAttachmentThumbsVersion,
-} from '@/session/sentAttachmentThumbStore';
+import { useSentAttachmentThumbUri } from '@/session/sentAttachmentThumbStore';
 import {
   isPendingSendItemInteractive,
   isPendingSendItemSelected,
@@ -107,7 +104,7 @@ function useThumbCellUri(
 ): string | null {
   const identity = thumb.uri ?? thumb.ossRef ?? thumb.key;
   const previewRef = thumb.previewRef ?? thumb.ossRef;
-  const durableUri = previewRef ? getSentAttachmentThumbUri(previewRef) : null;
+  const durableUri = useSentAttachmentThumbUri(previewRef);
   const localUri = [durableUri, thumb.uri].find((uri) => uri && !failedUris.includes(uri)) ?? null;
   const [remoteState, setRemoteState] = useState<{ uri: string; identity: string } | null>(null);
   const remoteUri = remoteState?.identity === identity && !failedUris.includes(remoteState.uri) ? remoteState.uri : null;
@@ -220,7 +217,6 @@ function AttachmentThumbStrip({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  useSentAttachmentThumbsVersion();
   if (thumbs.length === 0) return null;
   const tileHeight = userImageTileHeight(thumbs.length);
   return (
@@ -382,6 +378,7 @@ export function PendingSendBubble({
   const statusLabel = item.historyConfirmation
     ? `${bubbleLabel} · ${t('message.queue.deliveryUnconfirmed')}`
     : failed ? t('message.queue.sendFailedMessage', { text: bubbleLabel })
+    : item.phase === 'saving' ? `${bubbleLabel} · ${t('message.queue.savingLocally')}`
     : item.waitingFor === 'previous'
       ? `${bubbleLabel} · ${t('message.queue.waitingForPrevious')}`
     : waiting || item.waitingForRemoteAccount
@@ -644,6 +641,8 @@ export function PendingSendBubble({
               ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
               : statusLabel} />
           </CompanionFadeIn>
+        ) : item.phase === 'saving' ? (
+          <Text style={styles.statusText}>{t('message.queue.savingLocally')}</Text>
         ) : pendingText && statusShown ? (
           <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
           <View style={styles.statusActions}>

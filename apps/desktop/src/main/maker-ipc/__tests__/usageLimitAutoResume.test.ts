@@ -108,8 +108,12 @@ function harness(overrides: Partial<UsageLimitAutoResumeDeps> = {}) {
   };
   const raw = new UsageLimitAutoResume(deps);
   const guard = Object.assign(raw, {
-    onTurnError: (sessionId: string, signals: Parameters<UsageLimitAutoResume['onTurnError']>[1]) =>
-      UsageLimitAutoResume.prototype.onTurnError.call(raw, sessionId, signals, nextCandidate()),
+    onTurnError: (
+      sessionId: string,
+      signals: Parameters<UsageLimitAutoResume['onTurnError']>[1],
+      options?: Parameters<UsageLimitAutoResume['onTurnError']>[3],
+    ) =>
+      UsageLimitAutoResume.prototype.onTurnError.call(raw, sessionId, signals, nextCandidate(), options),
   });
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
   const fireLast = async () => {
@@ -224,6 +228,25 @@ describe('UsageLimitAutoResume', () => {
       expect.objectContaining({ providerId: id }),
       expectedFamily,
     );
+  });
+
+  it('prefers an earlier pool reset over a longer single-account reset and falls back if pool read fails', async () => {
+    const reset = remoteResetHarness();
+    reset.route.providerId = 'anthropic';
+    const longReset = NOW + 3 * 24 * 60 * 60 * 1000;
+    const soonReset = NOW + 37 * 60 * 1000;
+    const readPoolReset = vi.fn(async () => soonReset);
+    expect(await resolveSessionUsageReset(
+      reset.route,
+      { ...LIMIT, usageResetAt: longReset },
+      { ...reset.deps, readPoolReset },
+    )).toBe(soonReset);
+    readPoolReset.mockRejectedValueOnce(new Error('offline'));
+    expect(await resolveSessionUsageReset(
+      reset.route,
+      { ...LIMIT, usageResetAt: longReset },
+      { ...reset.deps, readPoolReset },
+    )).toBe(longReset);
   });
 
   it.each(['stop', 'new-input'] as const)('discards remote directory results after %s', async (action) => {
@@ -383,6 +406,14 @@ describe('UsageLimitAutoResume', () => {
     await group.flush();
     expect(group.deps.canSwitchAccount).not.toHaveBeenCalled();
     expect(group.deps.arm).toHaveBeenCalledWith('s1', 1, RESET_AT + USAGE_LIMIT_RESUME_BUFFER_MS);
+  });
+
+  it('uses an earlier groupResetAtMs option instead of waiting for a later bound-account reset', async () => {
+    const soonReset = NOW + 37 * 60 * 1000;
+    const laterReset = NOW + 3 * 24 * 60 * 60 * 1000;
+    const h = harness({ resolveResetAt: vi.fn(async () => laterReset) });
+    await h.guard.onTurnError('s1', LIMIT, { accountSwitchChecked: true, groupResetAtMs: soonReset });
+    expect(h.deps.arm).toHaveBeenCalledWith('s1', 1, soonReset + USAGE_LIMIT_RESUME_BUFFER_MS);
   });
 
   it('does not wait without a usable reset time or for an ineligible session', async () => {

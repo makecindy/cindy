@@ -417,6 +417,7 @@ describe('MCP App persistence and IPC wiring', () => {
         sessionId: 'task', viewId: 'view',
         attachment: expect.objectContaining({ name: 'sample.txt', size: 3, mimeType: 'text/plain' }),
       }));
+      expect(webContents.fromId).toHaveBeenCalledWith(1);
       const stagedPath = send.mock.calls[0]![1].attachment.path as string;
       expect(await fs.readFile(stagedPath)).toEqual(Buffer.from('abc'));
     } finally {
@@ -772,7 +773,9 @@ describe('MCP App persistence and IPC wiring', () => {
     })).toEqual({ viewId: 'local-view', transport: 'sandbox', prefersBorder: true });
     const message = { jsonrpc: '2.0', id: 2, method: 'tools/call' };
     const frame = vi.mocked(mountRemoteAppDocument).mock.calls.at(-1)![2]!;
-    await frame({ op: 'message', viewId: 'forged', message });
+    const assertDisplayCurrent = vi.fn();
+    await frame({ op: 'message', viewId: 'forged', message }, assertDisplayCurrent);
+    expect(assertDisplayCurrent).toHaveBeenCalled();
     expect(state.invoke).toHaveBeenLastCalledWith('other-computer', 'maker:mcp-apps:v1',
       ['task', { op: 'message', viewId: 'remote-view', message }], { preSend: expect.any(Function) });
 

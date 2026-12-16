@@ -737,6 +737,30 @@ describe('task image delivery', () => {
     await expect(readTaskImage(work, [await fs.realpath(work)])).rejects.toThrow();
   });
 
+  it('falls back to percent-decoded task image path on ENOENT while enforcing task root containment', async () => {
+    const spaceDir = path.join(work, 'Application Support');
+    await fs.mkdir(spaceDir, { recursive: true });
+    const actualFile = path.join(spaceDir, 'preview 1.png');
+    await fs.writeFile(actualFile, PNG);
+    const encodedFile = path.join(work, 'Application%20Support', 'preview%201.png');
+    const realRoot = await fs.realpath(work);
+
+    const result = await readTaskImage(encodedFile, [realRoot]);
+    expect(result.mimeType).toBe('image/png');
+    expect(result.buffer).toEqual(PNG);
+
+    const outsideDir = path.join(path.dirname(work), 'Outside Space');
+    await fs.mkdir(outsideDir, { recursive: true });
+    try {
+      const outsideActual = path.join(outsideDir, 'secret.png');
+      await fs.writeFile(outsideActual, PNG);
+      const outsideEncoded = path.join(path.dirname(work), 'Outside%20Space', 'secret.png');
+      await expect(readTaskImage(outsideEncoded, [realRoot])).rejects.toThrow('task-image: outside task');
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     '//attacker/share/a.png',
     '\\\\attacker\\share\\a.png',

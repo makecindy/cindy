@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
 import {
+  beginPiModelRequest,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -2427,6 +2429,42 @@ describe('pi translator', () => {
     expect(usage.turnDurationMs).toEqual(expect.any(Number));
   });
 
+  it('never reuses a payload identity after a retry, an unmetered reply or a new turn', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue } = makeQueue();
+    const reply = (input?: number) => translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], ...(input !== undefined ? { usage: { input, output: 2 } } : {}),
+    } }), queue, ctx);
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1 }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+      beginPiModelRequest(ctx);
+      reply();
+      reply(10);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      beginPiModelRequest(ctx);
+      reply(11);
+      reply(12);
+      expect(ctx.turnUsageSegments.slice(-2).map(row => row[MODEL_REQUEST_USAGE])).toEqual([undefined, undefined]);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'toolResult', content: [] } }), queue, ctx);
+      reply(20);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toEqual(identity);
+      expect(Reflect.has(ctx.usageReceipts.at(-1)!, MODEL_REQUEST_USAGE)).toBe(false);
+      reply(30);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('queues a price tier only for assistant message starts', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue } = makeQueue();
@@ -3064,7 +3102,7 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       const segments = [
         {
-          id: 'r1',
+          id: 'child-a:1',
           model: 'gpt-5.5',
           input: 100,
           output: 10,
@@ -3073,7 +3111,7 @@ describe('pi translator', () => {
           cost: 0.01,
         },
         {
-          id: 'r2',
+          id: 'child-a:2',
           model: 'gpt-5.5',
           input: 200,
           output: 20,
@@ -3110,6 +3148,12 @@ describe('pi translator', () => {
       ).usage;
       expect(usage.segmentsComplete).toBe(true);
       expect(usage.segments).toHaveLength(2);
+      const rows = usage.segments as Record<symbol, unknown>[];
+      expect(rows.map(row => row[MODEL_SUBAGENT_USAGE])).toEqual(Array(2).fill({
+        childId: JSON.stringify(['sa-1', 'child-a']), includedInTurnTotal: true,
+      }));
+      expect(ctx.usageReceipts).toHaveLength(2);
+      expect(ctx.usageReceipts.every(row => !(MODEL_SUBAGENT_USAGE in row))).toBe(true);
     });
 
     it('falls back to token-only accounting when child segments do not cover the cumulative total', () => {

@@ -8,6 +8,7 @@ import {
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_SESSION_PICKER,
   IM_OUTBOUND_TOOL_EDIT_MESSAGE,
   IM_OUTBOUND_TOOL_LIST_TARGETS,
@@ -30,6 +31,7 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
     xEnabled: false,
     feishuEnabled: false,
     discordEnabled: false,
+    wecomEnabled: false,
     urlOverride: 'wss://slack.test',
     workspaces: {},
     bindingsCache: [],
@@ -43,6 +45,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
     feishuDefaultWorkspace: null,
     discordBindingCache: null,
     discordDefaultWorkspace: null,
+    wecomBindingCache: null,
+    wecomDefaultWorkspace: null,
     ...init,
   };
   return {
@@ -55,6 +59,7 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
       feishuBindingCache: state.feishuBindingCache ? { ...state.feishuBindingCache } : null,
       feishuBindingsCache: (state.feishuBindingsCache ?? []).map((e) => ({ ...e })),
       discordBindingCache: state.discordBindingCache ? { ...state.discordBindingCache } : null,
+      wecomBindingCache: state.wecomBindingCache ? { ...state.wecomBindingCache } : null,
     }),
     effectiveUrl: () => state.urlOverride ?? 'wss://slack.test',
     setEnabled: (enabled) => { state = { ...state, enabled }; return state; },
@@ -63,12 +68,14 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'telegram' ? 'telegramEnabled' :
         provider === 'x' ? 'xEnabled' :
         provider === 'feishu' ? 'feishuEnabled' :
-        provider === 'discord' ? 'discordEnabled' : 'enabled';
+        provider === 'discord' ? 'discordEnabled' :
+        provider === 'wecom' ? 'wecomEnabled' : 'enabled';
       state = { ...state, [key]: enabled };
       return state;
     },
     anyProviderEnabled: () =>
-      state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled,
+      state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
+      state.wecomEnabled,
     setWorkspaces: (workspaces) => { state = { ...state, workspaces }; return state; },
     applyProjectWorkspaces: (plan) => { state = { ...state, workspaces: plan.workspaces, retiredWorkspaces: plan.retired }; return state; },
     markProjectCatalogMigrated: () => { state = { ...state, projectCatalogMigrated: true }; return state; },
@@ -78,7 +85,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
       const key =
         provider === 'telegram' ? 'telegramBindingCache' :
         provider === 'x' ? 'xBindingCache' :
-        provider === 'feishu' ? 'feishuBindingCache' : 'discordBindingCache';
+        provider === 'feishu' ? 'feishuBindingCache' :
+        provider === 'wecom' ? 'wecomBindingCache' : 'discordBindingCache';
       state = { ...state, [key]: cache };
       return state;
     },
@@ -97,7 +105,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
       const key =
         provider === 'x' ? 'xDefaultWorkspace' :
         provider === 'feishu' ? 'feishuDefaultWorkspace' :
-        provider === 'discord' ? 'discordDefaultWorkspace' : 'telegramDefaultWorkspace';
+        provider === 'discord' ? 'discordDefaultWorkspace' :
+        provider === 'wecom' ? 'wecomDefaultWorkspace' : 'telegramDefaultWorkspace';
       state = { ...state, [key]: alias };
       return state;
     },
@@ -118,6 +127,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       getXUrl: () => '',
       getFeishuUrl: () => 'wss://feishu.test',
       getDiscordUrl: () => 'wss://discord.test',
+      getWecomUrl: () => 'wss://wecom.test',
       getAuthToken: async () => 'token',
       refreshAuthToken: async () => true,
       deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Mac' }),
@@ -315,5 +325,60 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     expect(!readRes.ok && readRes.error.code).toBe('HOOK_NOT_CONNECTED');
     expect(!writeRes.ok && writeRes.error.code).toBe('DELIVERY_UNKNOWN');
     expect(!pollRes.ok && pollRes.error.code).toBe('DELIVERY_UNKNOWN');
+  });
+
+  it('never claims proactive outbound for the official WeCom lane, even if the server advertises it', async () => {
+    const { manager, byUrl } = setup({ wecomEnabled: true });
+    const wc = byUrl.get('wss://wecom.test')!;
+    expect(wc.opts.buildHello().features).toEqual([
+      HOOK_FEATURE_PROVIDER_BIND,
+      HOOK_FEATURE_PROVIDER_PREFS,
+      HOOK_FEATURE_PROVIDER_WECOM,
+    ]);
+    wc.opts.onWelcome?.({
+      serverName: 'feishu-hook-wecom',
+      features: [
+        HOOK_FEATURE_PROVIDER_BIND,
+        HOOK_FEATURE_PROVIDER_PREFS,
+        HOOK_FEATURE_PROVIDER_WECOM,
+        HOOK_FEATURE_IM_OUTBOUND,
+        HOOK_FEATURE_IM_OUTBOUND_V2,
+      ],
+    });
+    wc.opts.onStatus('connected', null);
+    wc.opts.onMessage(
+      makeProviderBindState({
+        provider: 'wecom',
+        replyTo: null,
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: 'wc-b1',
+        principalId: 'member-1',
+        principalName: 'Member One',
+        scopeId: 'aib-bot-1',
+        scopeName: 'Org Bot',
+        connectUrl: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+      () => true,
+    );
+    expect(manager.getOfficialImAvailability().wecom).toMatchObject({
+      provider: 'wecom',
+      enabled: true,
+      connected: true,
+      bound: true,
+      serverSupportsOutbound: false,
+      serverSupportsOutboundV2: false,
+    });
+    const res = await manager.callOfficialImTool('wecom', IM_OUTBOUND_TOOL_SEND_MESSAGE, {
+      chatId: 'member-1',
+      kind: 'dm',
+      text: 'hi',
+    });
+    expect(!res.ok && res.error.code).toBe('UNSUPPORTED');
+    expect(wc.frames.filter((f) => f.type === 'tool.request')).toHaveLength(0);
   });
 });

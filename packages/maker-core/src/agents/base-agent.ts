@@ -367,12 +367,25 @@ export interface CodexLocalCredentialModeSwitchContext {
 }
 
 export interface RefreshLocalModelsOptions {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+  signal?: AbortSignal;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   providerId?: string;
   credentialMode?: AgentCredentialMode;
   onSupportedModels?: (models: unknown[]) => void;
   throwOnError?: boolean;
   onModelsListed?: (models: readonly CodexModelListItem[]) => void | Promise<void>;
+}
+
+export function assertModelRefreshCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  options?.assertCurrent?.();
+}
+
+export function assertModelRefreshDeliveryCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  (options?.assertDeliveryCurrent ?? options?.assertCurrent)?.();
 }
 
 export interface ClaudeSubagentTaskRegistration {
@@ -851,6 +864,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
   resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
@@ -1025,6 +1039,7 @@ export interface OneShotOptions {
   responseInstructions?: string;
   beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
   dispatchAdmitted?: () => boolean;
+  admitDefaultSubscription?: () => AbortSignal | undefined;
 }
 
 export type OneShotErrorReason = 'timeout' | 'auth' | 'network' | 'malformed';
@@ -1161,6 +1176,7 @@ export class TurnDispatchRejectedError extends Error {
   readonly diagnostic?:
     | 'pi-retry-history-frame-too-large'
     | 'pi-retry-history-unavailable'
+    | 'pi-retry-context-unavailable'
     | 'acp-image-prompt-too-large'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';
@@ -1265,6 +1281,7 @@ export interface StartSessionOptions {
   sessionId?: string;
   sessionInstanceId?: string;
   isNewMakerTask?: () => Promise<boolean>;
+  startupSignal?: AbortSignal;
   workingDir: string;
   workspaceKind?: WorkspaceKind;
   projectDir?: string | null;
@@ -1305,11 +1322,16 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  restoreWorktreeTools?: true;
   imProjectQuery?: {
     requested: boolean;
+    allowGroupHistory?: boolean;
+    imLazyWorktree?: boolean;
     snapshot?: {
       commit: string;
       activated?: boolean;
+      isOwnerTurn?(): boolean;
+      captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
       read(operation: string, args: Record<string, unknown>): Promise<string>;
       document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
       activate(signal: AbortSignal): Promise<void>;
@@ -1366,6 +1388,7 @@ export interface ModelRequestRoute {
 }
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
+  requestIdentity?: import('./shared/tool-lifecycle.js').ModelRequestIdentity;
   request?: Record<string, unknown>;
   retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   failure?: 'request-too-large';
@@ -1528,6 +1551,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   applyHostedRuntimeSelection?(
@@ -1806,7 +1830,7 @@ export abstract class BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query });
+    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query, signal: opts.signal });
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {

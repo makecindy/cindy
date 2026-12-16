@@ -181,6 +181,7 @@ export function createLiziMcpProviders(
             );
           },
           getReplyFileScope: () => opts.feishuBot!.readReplyFileScope?.(resolveLiziMcpSessionContext(ctx)) ?? null,
+          hasScheduledCardDelivery: () => opts.feishuBot!.hasScheduledCardDelivery?.(resolveLiziMcpSessionContext(ctx)) ?? false,
           getLaneScope: () => {
             const current = resolveLiziMcpSessionContext(ctx);
             const scope = opts.feishuBot!.readLaneScope?.(current);
@@ -297,6 +298,8 @@ export function createLiziMcpProviders(
 
   if (opts.xdtHelper && selected(enabled, 'cindy_helper')) {
     const createServer = (ctx: LiziMcpSessionContext) => createXdtHelperMcpServer(opts.xdtHelper!, {
+      sessionInstanceId: ctx.sessionInstanceId,
+      remoteHostId: ctx.remoteHostId,
       agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
       workingDir: ctx.workingDir,
       ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),

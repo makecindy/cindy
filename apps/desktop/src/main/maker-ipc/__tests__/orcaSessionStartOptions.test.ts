@@ -421,6 +421,7 @@ describe('ordinary Orca discovery at session startup', () => {
       let dispatchFailed!: (error: unknown) => void;
       const completion = new Promise<void>((resolve, reject) => { dispatched = resolve; dispatchFailed = reject; });
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         async sendToAgent(id, message, createOpts) {
           try {
             const stored = readRow.get(id) as Pick<SessionRowSnapshot, 'userSendAt' | 'sdkSessionId'>;

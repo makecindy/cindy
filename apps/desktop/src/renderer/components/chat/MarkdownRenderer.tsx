@@ -95,6 +95,7 @@ import {
   isRemoteMediaUrl,
   parseRemoteMediaUrl,
   rewriteToRemoteMediaOrigin,
+  toRemoteMediaManualRetryUrl,
   toRemoteMediaPreviewUrl,
   type RemoteMediaOrigin,
 } from '../../../shared/remoteMediaUrl';
@@ -729,7 +730,11 @@ function LightboxImage({
     await copyImage();
   }
 
-  const inlineSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const previewSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const inlineSrc =
+    isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
+      ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
+      : previewSrc;
 
   return (
     <>

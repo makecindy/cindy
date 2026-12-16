@@ -32,6 +32,7 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/backgroundCacheFlushRegistry.ts",
 	"apps/mobile/src/session/sessionRightStatus.ts",
 	"apps/mobile/src/session/utf8ByteLength.ts",
+	"apps/mobile/src/auth/authOwnerGeneration.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",
 	"apps/mobile/src/utils/gzipBase64*",
@@ -80,6 +81,8 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/newSessionWorktree.ts",
 	"apps/mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts",
 	"apps/mobile/src/session/sessionLinks.ts",
+	"apps/mobile/src/session/botGroupMentions.ts",
+	"apps/mobile/src/session/markdownImageSource.ts",
 	"apps/mobile/src/session/messageMarkdown.ts",
 	"apps/mobile/src/session/markdownRegexSearch.ts",
 	"apps/mobile/src/session/chatPathCandidate.ts",
@@ -104,6 +107,7 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
 	"apps/desktop/src/renderer/assets/splash/**",
+	"apps/desktop/src/renderer/assets/wallpapers/**",
 ]);
 
 export const CROSS_APP_HOST_TO_MOBILE_PATTERNS = Object.freeze([

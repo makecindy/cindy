@@ -13,6 +13,7 @@ import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 
 export interface BotWorkspaceRuntimeDeps {
   ensureWorkspaceDir?: typeof ensureBotWorkspaceDir;
@@ -70,6 +71,15 @@ export async function prepareBotWorkspaceRuntime(
   if (!botId || link[0]?.role === 'collab') return;
 
   const ownerUserDataPath = deps.ownerUserDataPath ?? ownerScopedUserDataPath;
+  const routeKey = link[0]?.routeKey;
+  if (link[0]?.role === 'channel' && isPluginImGuestRouteKey(routeKey)) {
+    opts.workingDir = await ensureBotChatOnlyWorkspaceDir(ownerUserDataPath(), botId, routeKey);
+    opts.workspaceKind = 'dialogue';
+    opts.projectDir = undefined;
+    opts.remoteHostId = undefined;
+    opts.permissionMode = 'ask';
+    return;
+  }
   const groupRouteKey = link[0]?.role === 'group' ? link[0].routeKey : null;
   const [lane] = groupRouteKey ? await db.select({
     workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind, projectDir: sessions.projectDir,

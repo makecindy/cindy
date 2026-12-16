@@ -162,6 +162,7 @@ function createRestartHarness() {
   };
 
   coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => {}),

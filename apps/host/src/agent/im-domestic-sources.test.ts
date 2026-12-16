@@ -33,8 +33,9 @@ function fixture(t: TestContext) {
     beforeStream: () => {}, onEncrypt: () => {}, onChange: () => {}, onBroadcast: () => {},
   };
   class Socket extends EventEmitter {
-    connect() { sockets.push(this); if (state.auto) queueMicrotask(() => this.emit('connected')); }
+    connect() { sockets.push(this); if (state.auto) queueMicrotask(() => { this.emit('connected'); this.emit('authenticated'); }); }
     disconnect() { ++calls.closes; }
+    async disconnectAndWait() { this.disconnect(); }
   }
   const sockets: EventEmitter[] = [];
   let reply: (() => boolean) | undefined;
@@ -87,7 +88,8 @@ function fixture(t: TestContext) {
       config: {}, connected: true, registered: true,
       registerCallbackListener() { return this; },
       async connect() { ++calls.streams; },
-      disconnect() { ++calls.closes; }, socketCallBackResponse() {},
+      disconnect() { ++calls.closes; },
+      async disconnectAndWait() { this.disconnect(); }, socketCallBackResponse() {},
     }),
     socket: () => new Socket() as never,
   };
@@ -181,6 +183,9 @@ for (const mode of ['cancel', 'late-cancel', 'success', 'replaced', 'retired', '
       assert.equal(f.calls.closes, 1);
       assert.ok(!f.states.includes('success'));
     }
+    const draining = f.source.dispose();
+    t.mock.timers.tick(3100);
+    await draining;
   });
 }
 

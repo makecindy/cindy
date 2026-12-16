@@ -24,6 +24,7 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::policy::bundle_policy::RTCBundlePolicy;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -56,6 +57,78 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: u
 async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: &AtomicBool) {
     encoder.lock().await.request_keyframe();
     capture_keyframe.store(true, Ordering::SeqCst);
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct WindowsFrameDelivery {
+    last_sent: Option<u64>,
+    failures: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsFrameDelivery {
+    fn should_skip(&self, hash: u64, force_keyframe: bool) -> bool {
+        !force_keyframe && self.last_sent == Some(hash)
+    }
+
+    fn record(
+        &mut self,
+        hash: u64,
+        outcome: WindowsFrameOutcome,
+        requested: bool,
+        keyframe: &AtomicBool,
+    ) -> Option<&'static str> {
+        let reason = match outcome {
+            WindowsFrameOutcome::Sent => {
+                self.last_sent = Some(hash);
+                self.failures = 0;
+                return None;
+            }
+            WindowsFrameOutcome::Skipped => {
+                if requested {
+                    keyframe.store(true, Ordering::SeqCst);
+                }
+                return None;
+            }
+            WindowsFrameOutcome::EncodeFailed => "windows-encode-failed",
+            WindowsFrameOutcome::WriteFailed => "windows-write-failed",
+        };
+        keyframe.store(true, Ordering::SeqCst);
+        self.failures += 1;
+        (self.failures >= 10).then_some(reason)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+enum WindowsFrameOutcome {
+    Sent,
+    Skipped,
+    EncodeFailed,
+    WriteFailed,
+}
+
+#[cfg(any(target_os = "windows", test))]
+async fn write_windows_frame(
+    track: &TrackLocalStaticSample,
+    encoded: Option<Vec<u8>>,
+    duration: Duration,
+) -> WindowsFrameOutcome {
+    let Some(nal) = encoded else {
+        return WindowsFrameOutcome::EncodeFailed;
+    };
+    if nal.is_empty() {
+        return WindowsFrameOutcome::Skipped;
+    }
+    let sample = Sample {
+        data: Bytes::from(nal),
+        duration,
+        ..Default::default()
+    };
+    match track.write_sample(&sample).await {
+        Ok(()) => WindowsFrameOutcome::Sent,
+        Err(_) => WindowsFrameOutcome::WriteFailed,
+    }
 }
 
 struct ActiveSession {
@@ -172,6 +245,7 @@ impl MediaHost {
         attempt_id: Option<String>,
         sdp: String,
         ice_servers: Vec<IceServerConfig>,
+        relay_only: bool,
         settings: VideoSettings,
         cursor_overlay: bool,
         background: bool,
@@ -215,6 +289,11 @@ impl MediaHost {
 
         let config = RTCConfiguration {
             ice_servers: rtc_ice_servers,
+            ice_transport_policy: if relay_only {
+                RTCIceTransportPolicy::Relay
+            } else {
+                RTCIceTransportPolicy::All
+            },
             bundle_policy: RTCBundlePolicy::MaxBundle,
             ..Default::default()
         };
@@ -856,7 +935,7 @@ impl MediaHost {
                                     return;
                                 }
                             };
-                            let mut last_hash: Option<u64> = None;
+                            let mut delivery = WindowsFrameDelivery::default();
                             let mut consecutive_errors: u32 = 0;
                             while !stopped_ref.load(Ordering::SeqCst) {
                                 let is_bg = bg_ref.load(Ordering::SeqCst);
@@ -880,11 +959,10 @@ impl MediaHost {
                                         let force_kf = kf_ref.swap(false, Ordering::SeqCst);
                                         let (rgb, hash) =
                                             crate::windows_capture::bgra_to_rgb24_and_hash(&frame.bgra);
-                                        if !force_kf && last_hash == Some(hash) {
+                                        if delivery.should_skip(hash, force_kf) {
                                             tokio::time::sleep(frame_dur).await;
                                             continue;
                                         }
-                                        last_hash = Some(hash);
                                         let enc_clone = Arc::clone(&enc_ref);
                                         let w = frame.width as usize;
                                         let h = frame.height as usize;
@@ -898,16 +976,10 @@ impl MediaHost {
                                         .await
                                         .ok()
                                         .and_then(|r| r.ok());
-                                        if let Some(nal) = encoded {
-                                            if !nal.is_empty() {
-                                                let _ = track_ref
-                                                    .write_sample(&Sample {
-                                                        data: Bytes::from(nal),
-                                                        duration: frame_dur,
-                                                        ..Default::default()
-                                                    })
-                                                    .await;
-                                            }
+                                        let outcome = write_windows_frame(&track_ref, encoded, frame_dur).await;
+                                        if let Some(reason) = delivery.record(hash, outcome, force_kf, &kf_ref) {
+                                            fail_session(&failure_tx, &stopped_ref, reason);
+                                            break;
                                         }
                                     }
                                     _ => {
@@ -1172,6 +1244,66 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 
+    #[test]
+    fn windows_static_frame_retries_a_lost_keyframe_until_written() {
+        use WindowsFrameOutcome::*;
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert_eq!(delivery.record(7, Sent, true, &keyframe), None);
+        assert!(delivery.should_skip(7, false));
+        assert!(!delivery.should_skip(7, true));
+        assert_eq!(delivery.record(7, Skipped, true, &keyframe), None);
+        assert!(!delivery.should_skip(7, keyframe.swap(false, Ordering::SeqCst)));
+        assert_eq!(delivery.record(8, WriteFailed, false, &keyframe), None);
+        assert!(keyframe.swap(false, Ordering::SeqCst));
+        assert!(!delivery.should_skip(8, false));
+        keyframe.store(true, Ordering::SeqCst);
+        assert_eq!(delivery.record(8, Skipped, false, &keyframe), None);
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert_eq!(delivery.record(8, Sent, true, &keyframe), None);
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert!(delivery.should_skip(8, false));
+    }
+
+    #[tokio::test]
+    async fn windows_rate_control_skips_retry_changed_static_content_without_forcing_idr() {
+        let track = TrackLocalStaticSample::new(
+            RTCRtpCodecCapability::default(),
+            "video".into(),
+            "test".into(),
+        );
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert_eq!(delivery.record(1, WindowsFrameOutcome::Sent, true, &keyframe), None);
+        for _ in 0..60 {
+            assert!(!delivery.should_skip(2, false));
+            let outcome = write_windows_frame(&track, Some(Vec::new()), Duration::ZERO).await;
+            assert_eq!(delivery.record(2, outcome, false, &keyframe), None);
+            assert!(!keyframe.load(Ordering::SeqCst));
+            assert!(delivery.should_skip(1, false));
+        }
+    }
+
+    #[test]
+    fn windows_delivery_stops_after_ten_failures_without_a_successful_write() {
+        use WindowsFrameOutcome::*;
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        for _ in 0..9 {
+            assert_eq!(delivery.record(1, EncodeFailed, false, &keyframe), None);
+            assert!(keyframe.swap(false, Ordering::SeqCst));
+        }
+        assert_eq!(delivery.record(1, Sent, true, &keyframe), None);
+        for _ in 0..9 {
+            assert_eq!(delivery.record(2, WriteFailed, false, &keyframe), None);
+            assert_eq!(delivery.record(2, Skipped, true, &keyframe), None);
+        }
+        assert_eq!(
+            delivery.record(2, WriteFailed, true, &keyframe),
+            Some("windows-write-failed")
+        );
+    }
+
     #[tokio::test]
     async fn loopback_webrtc_h264_video_and_input_datachannel_end_to_end() {
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
@@ -1277,6 +1409,7 @@ mod tests {
                 None,
                 offer_sdp,
                 vec![],
+                false,
                 VideoSettings {
                     fps: 15,
                     quality: "saver".to_string(),

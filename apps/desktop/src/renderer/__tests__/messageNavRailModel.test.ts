@@ -12,6 +12,7 @@ import {
   NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_MIN_GUTTER_PX,
   NAV_RAIL_TICK_PITCH_PX,
+  collectPrevUserMessageTargets,
   deriveNavRailEntries,
   hasNavRailRoom,
   normalizeExcerpt,
@@ -44,6 +45,18 @@ function ask(clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe('answered question navigation', () => {
+  it('keeps a standalone IM guest card out of personal navigation without hiding legacy answers', () => {
+    const entries = deriveNavRailEntries([
+      ask('guest', { askUserAnsweredBy: { kind: 'im_guest' } }),
+      ask('self', { askUserAnsweredBy: { kind: 'owner' } }),
+      ask('legacy'),
+    ]);
+    expect(entries.map(entry => [entry.id, entry.preview, entry.isOwn])).toEqual([
+      ['guest', 'Blue', false], ['self', 'Blue', true], ['legacy', 'Blue', true],
+    ]);
+    expect(entries.filter(entry => entry.isOwn).map(entry => entry.id)).toEqual(['self', 'legacy']);
+  });
+
   it('shows answers in question order and attaches the assistant excerpt to the synchronous card', () => {
     const entries = deriveNavRailEntries([
       msg({ clientId: 'prompt', role: 'user', content: 'Start' }),
@@ -185,15 +198,24 @@ describe('deriveNavRailEntries', () => {
     expect(deriveNavRailEntries([])).toEqual([]);
   });
 
-  it('保留自动化来源标记,供导航条用短刻度区分', () => {
+  it('排除默认折叠的定时自动化触发，并截断上一轮回答归属；保留 Hook、跨任务、Orca 与手动提问', () => {
     const entries = deriveNavRailEntries([
       msg({ clientId: 'u1', role: 'user', content: '手动提问' }),
+      msg({ clientId: 'a1', role: 'assistant', content: '手动回答' }),
       msg({
         clientId: 'u2',
         role: 'user',
         content: '自动提问',
-        automationOrigin: { kind: 'scheduler', scheduleId: 'schedule-1' },
+        automationOrigin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR 跟进' },
       }),
+      msg({ clientId: 'a2', role: 'assistant', content: '自动巡检结果' }),
+      msg({
+        clientId: 'u2b',
+        role: 'user',
+        content: '脱敏自动提问',
+        automationOrigin: { kind: 'scheduler' },
+      }),
+      msg({ clientId: 'a2b', role: 'assistant', content: '脱敏自动回答' }),
       msg({ clientId: 'u3', role: 'user', content: '普通提问', automationOrigin: undefined }),
       msg({
         clientId: 'u4',
@@ -207,8 +229,32 @@ describe('deriveNavRailEntries', () => {
         content: 'Slack 提问',
         automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack-1', scheduleName: 'Hook · Slack' },
       }),
+      msg({
+        clientId: 'u6',
+        role: 'user',
+        content: '旧版 IM 提问',
+        hookSource: { im: 'slack' },
+        automationOrigin: { kind: 'scheduler' },
+      }),
     ]);
-    expect(entries.map((entry) => entry.isAutomation)).toEqual([false, true, false, false, false]);
+    expect(entries.map((entry) => entry.id)).toEqual(['u1', 'u3', 'u4', 'u5', 'u6']);
+    expect(entries[0].answerExcerpt).toBe('手动回答');
+  });
+
+  it('collectPrevUserMessageTargets 同步排除合成触发与折叠的定时自动化消息', () => {
+    const { userMessageIds, previewById } = collectPrevUserMessageTargets([
+      { type: 'message', message: msg({ clientId: 'u1', role: 'user', content: '手动提问' }) },
+      { type: 'message', message: msg({ clientId: 'syn', role: 'user', content: '合成触发', isSyntheticTrigger: true }) },
+      { type: 'message', message: msg({ clientId: 'auto-1', role: 'user', content: '定时巡检', automationOrigin: { kind: 'scheduler', scheduleId: 's1' } }) },
+      { type: 'message', message: msg({ clientId: 'auto-2', role: 'user', content: '共享脱敏自动化', automationOrigin: { kind: 'scheduler' } }) },
+      { type: 'message', message: msg({ clientId: 'hook', role: 'user', content: 'Slack 提问', automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack-1' } }) },
+      { type: 'message', message: msg({ clientId: 'task', role: 'user', content: '跨任务提问', automationOrigin: { kind: 'session', senderSessionId: 'caller' } }) },
+      { type: 'work_group' },
+    ]);
+    expect(userMessageIds).toEqual(['u1', 'hook', 'task']);
+    expect(previewById.get('u1')).toBe('手动提问');
+    expect(previewById.has('auto-1')).toBe(false);
+    expect(previewById.has('auto-2')).toBe(false);
   });
 
   it('运行中插话(delivery=steer)不算新一轮,不产生刻度', () => {
@@ -868,10 +914,6 @@ describe('planNavRailTickWidth', () => {
     expect(planNavRailTickWidth({ distance: 1, isActive: false, inView: false })).toBe('w-[26px]');
     expect(planNavRailTickWidth({ distance: 2, isActive: false, inView: false })).toBe('w-[26px]');
     expect(planNavRailTickWidth({ distance: null, isActive: true, inView: true })).toBe('w-[26px]');
-  });
-
-  it('自动化刻度保持更短的层级', () => {
-    expect(planNavRailTickWidth({ distance: null, isActive: false, inView: false, isAutomation: true })).toBe('w-[26px]');
   });
 
   it('交互进度按目标及邻居距离衰减', () => {

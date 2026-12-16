@@ -1,4 +1,5 @@
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
+import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { currentCopilotUsage } from '../../shared/copilotUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
@@ -6,7 +7,7 @@ import { isDisplayOnlyQuota } from './snapshot.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
 import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
-import { PROVIDER_ACCOUNT_USAGE_AGENTS, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, PROVIDER_QUOTA_REF, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
@@ -31,6 +32,7 @@ import { providerUsageReaderSource, routingPlanReaders } from '../../shared/prov
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName, pluginEngineContainerName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
@@ -42,6 +44,7 @@ import { menubarRouteInputs, type MenubarRouteInput } from './routing.js';
 import {
   topModels,
   type MenubarBalanceInput,
+  type CodexCreditReading,
   type MenubarCodexBucketInput,
   type MenubarHarness,
   type MenubarPaygInput,
@@ -189,7 +192,8 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders[family](provider, agent))
         .map(async agent => {
           const result = await safe([family, provider.id, agent].join(':'), async () => await read?.(provider.id, agent) ?? null, null);
-          const source = { ...project(provider, result, deps.nowMs), routingAgent: agent };
+          const source = { ...project(provider, result, deps.nowMs), routingAgent: agent,
+            [PROVIDER_QUOTA_REF]: result?.[PROVIDER_QUOTA_REF] };
           const copilot = family === 'copilot' && result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota'
             ? currentCopilotUsage(result.snapshot, deps.nowMs) : null;
           localPlanReadings.push(copilot?.state === 'shared' && copilot.hasQuota === false
@@ -540,13 +544,20 @@ function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarW
     .sort((a, b) => a.windowMinutes - b.windowMinutes);
 }
 
-export function codexSource(
-  provider: ProviderView,
-  payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
+export function codexCreditReading(credits: RateLimitSnapshot['credits']): CodexCreditReading | undefined {
+  if (!credits || typeof credits.unlimited !== 'boolean' || typeof credits.hasCredits !== 'boolean') return undefined;
+  if (credits.unlimited) return { remaining: null, unlimited: true };
+  if (!credits.hasCredits) return { remaining: 0, unlimited: false };
+  const raw: unknown = credits.balance;
+  const balance = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+  return Number.isFinite(balance) ? { remaining: balance, unlimited: false } : undefined;
+}
+
+function codexQuotaProjection(
+  full: CodexAccountUsagePayload | null,
   nowMs: number,
   modelId?: string,
-): MenubarSubscriptionInput {
-  const full = payload as CodexAccountUsagePayload | null;
+) {
   const appBuckets =
     full?.appServerBuckets && Object.keys(full.appServerBuckets).length > 0
       ? full.appServerBuckets
@@ -563,13 +574,18 @@ export function codexSource(
         ...(item === own ? {} : { windows: codexWindows(item, nowMs), updatedAtMs: item.updatedAt ?? null }),
       }]))
     : null;
-  const credits = bucket?.credits ?? full?.credits ?? null;
-  const balance = credits?.balance != null ? Number(credits.balance) : NaN;
-  const creditAmount = !credits || credits.unlimited
-    ? null
-    : !credits.hasCredits
-      ? 0
-      : Number.isFinite(balance) ? balance : null;
+  return { bucket, windows, codexBuckets, credits: codexCreditReading(bucket?.credits ?? full?.credits),
+    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null };
+}
+
+export function codexSource(
+  provider: ProviderView,
+  payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
+  nowMs: number,
+  modelId?: string,
+): MenubarSubscriptionInput {
+  const full = payload as CodexAccountUsagePayload | null;
+  const { bucket, windows, codexBuckets, credits, updatedAtMs } = codexQuotaProjection(full, nowMs, modelId);
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -583,10 +599,10 @@ export function codexSource(
     plan: formatCodexPlanLabel(bucket?.planType ?? full?.planType),
     windows,
     ...(codexBuckets ? { codexBuckets } : {}),
-    credits: creditAmount,
+    credits: credits?.remaining ?? null,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,
-    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null,
+    updatedAtMs,
     accountKeys: identityKeys('codex', provider, ['id', (full as { accountId?: unknown } | null)?.accountId]),
   };
 }
@@ -623,20 +639,26 @@ export function subscriptionAccountUsageWindows(
       .sort((a, b) => a.windowMinutes - b.windowMinutes);
   }
   const snapshot = usage.claude ?? null;
+  const rejected = snapshot?.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
+  return claudeUsageWindows(snapshot, nowMs, rejected);
+}
+
+function claudeUsageWindows(snapshot: ClaudeSubscriptionUsageSnapshot | null, nowMs: number, rejected?: string | null): MenubarWindowInput[] {
   const windows: MenubarWindowInput[] = [];
-  const add = (windowKind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown, label?: string) => {
+  const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown,
+    label?: string, modelId?: string | null) => {
     if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
     const resetsAtMs = liveResetMs(resetsAt as number | null | undefined, nowMs);
     if (resetsAtMs === undefined) return;
-    windows.push({ kind: windowKind, label: label ?? null, usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
+    windows.push({ kind, label: label ?? null, ...(modelId ? { claudeScopeId: modelId } : {}),
+      usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
   };
-  const rejected = snapshot?.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
   const fiveHour = snapshot?.fiveHour;
   const sevenDay = snapshot?.sevenDay;
   if (fiveHour) add('session', FIVE_HOUR_MINUTES, rejected === 'five_hour' ? 100 : fiveHour.utilization, fiveHour.resetsAt);
   if (sevenDay) add('week', WEEK_MINUTES, rejected === 'seven_day' ? 100 : sevenDay.utilization, sevenDay.resetsAt);
   for (const scoped of snapshot?.scoped ?? []) {
-    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName);
+    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName, scoped.modelId);
   }
   return windows;
 }
@@ -653,15 +675,24 @@ export function subscriptionPoolRoutingAccounts(
     .filter((account) => !isUnusedDefaultAccount(account))
     .map((account) => {
       const signedIn = !account.paused && (account.status === 'ready' || account.status === 'limited');
-      const windows = signedIn && !account.apiKey
+      const canRead = signedIn && !account.apiKey;
+      const codex = canRead && kind === 'openai' ? codexQuotaProjection(codexPoolPayload(account.usage?.codex), nowMs) : null;
+      const windows = codex?.windows ?? (canRead
         ? subscriptionAccountUsageWindows(kind, account.usage, nowMs)
-        : [];
+        : []);
       const coolingScopes = signedIn ? normalizeCoolingScopes(account.coolingScopes, nowMs) : undefined;
+      const claude = canRead && kind === 'anthropic' ? account.usage?.claude ?? null : null;
+      const limit = claudeAccountUsageLimit(claude, undefined, nowMs);
+      const updatedAtMs = codex?.updatedAtMs ?? claude?.updatedAt;
       return {
         id: account.id,
         paused: account.paused,
         status: account.status,
         windows,
+        ...(codex?.codexBuckets ? { codexBuckets: codex.codexBuckets } : {}),
+        ...(codex?.credits ? { codexCredits: codex.credits } : {}),
+        ...(updatedAtMs != null ? { updatedAtMs } : {}),
+        ...(limit?.limited ? { limitResetAtMs: limit.resetAtMs } : {}),
         ...(coolingScopes ? { coolingScopes } : {}),
         ...(account.apiKey ? { payAsYouGo: true } : {}),
       };
@@ -723,18 +754,8 @@ export function claudeSource(
   snapshot: ClaudeSubscriptionUsageSnapshot | null,
   nowMs: number,
 ): MenubarSubscriptionInput {
-  const windows: MenubarWindowInput[] = [];
-  const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown, label?: string) => {
-    if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
-    const resetsAtMs = liveResetMs(resetsAt as number | null | undefined, nowMs);
-    if (resetsAtMs === undefined) return;
-    windows.push({ kind, label: label ?? null, usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
-  };
-  add('session', FIVE_HOUR_MINUTES, snapshot?.fiveHour?.utilization, snapshot?.fiveHour?.resetsAt);
-  add('week', WEEK_MINUTES, snapshot?.sevenDay?.utilization, snapshot?.sevenDay?.resetsAt);
-  for (const scoped of snapshot?.scoped ?? []) {
-    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName);
-  }
+  const limit = claudeAccountUsageLimit(snapshot, undefined, nowMs);
+  const windows = claudeUsageWindows(snapshot, nowMs);
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -748,6 +769,7 @@ export function claudeSource(
     plan: formatClaudeSubscriptionPlanLabel(snapshot?.subscriptionType, snapshot?.planTier, snapshot?.planDisplayName),
     capacityPlan: capacityPlanLabel('claude', { plan: snapshot?.subscriptionType, planTier: snapshot?.planTier, planDisplayName: snapshot?.planDisplayName }),
     windows,
+    ...(limit?.limited ? { limitResetAtMs: limit.resetAtMs } : {}),
     credits: null,
     creditsUnlimited: false,
     prepaidUsd: null,
@@ -1428,7 +1450,9 @@ export function pluginEngineUsageWindows(
   usage: GhostHarnessUsage | null | undefined,
   nowMs: number,
 ): MenubarWindowInput[] {
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage?.windows);
   return (usage?.windows ?? [])
+    .filter((row) => !hasResolvedModelScopes || row.models?.length !== 0)
     .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
     .map((row) => {
       const classified = pluginQuotaWindowKind(row);
@@ -1538,19 +1562,25 @@ function commandCodeSource(provider: ProviderView, result: ProviderAccountUsageR
 export function stepFunPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
   const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'stepfun-plan-quota' ? result.snapshot : null;
   const buckets = currentStepFunPlanBuckets(snapshot, nowMs);
+  const occurrences = new Map<string, number>();
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'stepfun-plan',
     logoSvg: familyLogo('stepfun-plan'), brand: provider.name || 'Step Plan', account: null, plan: null,
-    quotaFacts: { balances: buckets.flatMap(bucket => {
-      const remaining = Number(bucket.remaining), total = Number(bucket.total);
-      return Number.isSafeInteger(remaining) && Number.isSafeInteger(total)
-        ? [{ currency: 'credits', remaining, total, resetsAt: bucket.resetsAt ?? bucket.expiresAt }] : [];
-    }) },
-    windows: buckets.map(bucket => ({
-      kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
-      resetsAtMs: bucket.resetsAt, windowMinutes: 0,
-      ...(bucket.resetsAt === null ? { expiresAtMs: bucket.expiresAt } : {}),
-    })),
+    windows: buckets.map((bucket): MenubarWindowInput => {
+      const remaining = Number(bucket.remaining);
+      const total = Number(bucket.total);
+      const allowance = Number.isSafeInteger(remaining) && Number.isSafeInteger(total)
+        ? { unit: 'credits' as const, remaining, total } : undefined;
+      const span = JSON.stringify([bucket.total, bucket.resetsAt, bucket.expiresAt]);
+      const occurrence = occurrences.get(span) ?? 0;
+      occurrences.set(span, occurrence + 1);
+      return {
+        kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
+        resetsAtMs: bucket.resetsAt, expiresAtMs: bucket.expiresAt, windowMinutes: 0,
+        bucketRef: `${span}:${occurrence}`,
+        ...(allowance ? { allowance } : {}),
+      };
+    }),
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
   };
 }

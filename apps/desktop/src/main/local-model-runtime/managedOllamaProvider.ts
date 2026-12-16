@@ -1,3 +1,4 @@
+import type { OllamaThinking } from './ollamaClient.js';
 import { isDeepStrictEqual } from 'node:util';
 import type {
   AgentKind,
@@ -109,11 +110,24 @@ function localModelDisplayName(name: string, savedName?: string, nameExplicit?: 
 export function toPlainRuntimeModel(
   name: string,
   contextLength?: number,
+  thinking?: OllamaThinking,
 ): ProviderRuntimeModelConfig {
+  const levels = thinking?.kind === 'levels' ? thinking : undefined;
   return {
     id: name,
     name: localModelDisplayName(name),
-    reasoning: false,
+    reasoning: !!levels || thinking?.kind === 'toggle',
+    ...(levels && {
+      reasoningEfforts: levels.efforts,
+      ...(levels.defaultEffort && { reasoningDefaultEffort: levels.defaultEffort }),
+    }),
+    ...(thinking?.kind === 'toggle' && {
+      thinkingToggle: true,
+      discoveredMetadata: { supportsReasoning: true, reasoningOffEffort: 'none' as const },
+    }),
+    ...(thinking?.kind === 'unsupported' && {
+      discoveredMetadata: { supportsReasoning: false, efforts: [] },
+    }),
     ...(contextLength && contextLength > 0 ? { contextWindow: contextLength } : {}),
   };
 }
@@ -148,6 +162,7 @@ function toAgentModel(
     ...(named.nameExplicit !== undefined ? { nameExplicit: named.nameExplicit } : {}),
     ...(named.contextWindow ? { contextWindow: named.contextWindow } : {}),
     ...(named.supportsImageInput ? { supportsImageInput: true } : {}),
+    ...(named.discoveredMetadata && { discoveredMetadata: named.discoveredMetadata }),
     ...(named.reasoning
       ? {
           reasoning: true,
