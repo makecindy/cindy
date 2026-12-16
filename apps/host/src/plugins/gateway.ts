@@ -276,6 +276,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) =>
         customStore.updateCustomMcpServer(id, config),
       deleteCustomMcpServer: (id: string) => customStore.deleteCustomMcpServer(id),
+      noteRemovedCustomMcp: (id: string, registryEpoch?: number) => custom.noteCustomMcpRemoval(id, registryEpoch),
+      customMcpRegistryEpoch: () => custom.customMcpRegistryEpoch(),
       refreshCustomMcpProviders: () => custom.refreshCustomMcpProviders(),
       readCustomMcpToken,
     },
