@@ -687,7 +687,10 @@ function renderBlock(block: MobileMarkdownBlock, ctx: RenderContext): string {
         block.header.map((cell) => `<th>${renderInlines(cell, ctx)}</th>`).join(''),
         '</tr></thead>',
         '<tbody>',
-        block.rows.map((row) => `<tr>${row.cells.map((cell) => `<td>${renderInlines(cell, ctx)}</td>`).join('')}</tr>`).join(''),
+        block.rows.map((row) => {
+          const sourceLine = row.srcLine === undefined ? '' : ` data-src-line="${row.srcLine}"`;
+          return `<tr${sourceLine}>${row.cells.map((cell) => `<td>${renderInlines(cell, ctx)}</td>`).join('')}</tr>`;
+        }).join(''),
         '</tbody>',
         '</table>',
       ].join('');

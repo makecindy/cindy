@@ -31,6 +31,26 @@ describe('buildSelectableMarkdownHtml 渲染态行定位', () => {
     expect(html).toContain('classList.remove');
   });
 
+  it('adds an exact rendered row anchor even when the target row contains an escaped pipe', () => {
+    const rows = Array.from({ length: 30 }, (_, i) => i === 27
+      ? '| Item 28\\| escaped | 28 |'
+      : `| Item ${i + 1} | ${i + 1} |`);
+    for (const delimiter of ['| --- | --- |', '|-|-|']) {
+      const doc = ['# Report', '', '| Item | Value |', delimiter, ...rows].join('\n');
+      const html = buildSelectableMarkdownHtml(doc, { targetLine: 32 });
+      expect(html).toContain('<div data-src-line="2"><table>');
+      expect(html).toContain('<tr data-src-line="31"><td>Item 28| escaped</td><td>28</td></tr>');
+      expect(html).toContain('n<=31');
+    }
+  });
+
+  it('does not add row anchors or change ordinary Markdown table markup without a target', () => {
+    const doc = ['| Item | Value |', '| --- | --- |', '| A | 1 |'].join('\n');
+    const html = buildSelectableMarkdownHtml(doc);
+    expect(html).toContain('<tbody><tr><td>A</td><td>1</td></tr></tbody>');
+    expect(html).not.toContain('data-src-line');
+  });
+
   it('不传 targetLine 不注入脚本;非法值(0 / 非整数)同样不注入', () => {
     expect(buildSelectableMarkdownHtml(DOC)).not.toContain('<script>');
     expect(buildSelectableMarkdownHtml(DOC, { targetLine: 0 })).not.toContain('<script>');
