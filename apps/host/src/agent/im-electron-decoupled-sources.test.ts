@@ -74,7 +74,7 @@ function fixture() {
   return { cleanup, root, account, ownerRoot, state, secrets, change };
 }
 
-function domestic(t: TestContext) {
+function domestic(t: TestContext, delivery?: 'split' | 'legacy') {
   const f = fixture();
   const { account, state, secrets } = f;
   const sql = new Database(path.join(f.ownerRoot, 'wechat.sqlite'));
@@ -112,9 +112,13 @@ function domestic(t: TestContext) {
     account, botFor: () => 'personal',
     authority: { owner: () => state.owner, profileHoldGeneration: account.holdGeneration,
       captureLease: (instance, holder) => ({ ...instance, holder, signal: account.signal, assertCurrent() {
+        if (delivery && state.paused) throw Error('paused');
         if (!state.instance) throw Error('instance retired');
         account.assertRetained();
-      } }) },
+      }, ...(delivery === 'split' ? { assertDeliveryCurrent() {
+        if (!state.instance) throw Error('instance retired');
+        account.assertRetained();
+      } } : {}) }) },
     wechat: { host, getDbClient: () => db, createTransport: () => transport, isCompatibilityDisabled: () => false,
       captureAccountGeneration: () => 1, isAccountGenerationCurrent: n => n === 1 && state.owner === account.owner },
     settings: { withLocks: (_, run) => run(), async botActive() { state.at('lookup'); return true; },
@@ -568,3 +572,17 @@ test('Host ESM WeChat media staging decodes SILK voice attachments without __dir
   const { hostRuntimeLayout: packagedLayout } = await import(pathToFileURL(layoutBundle).href);
   assert.equal(packagedLayout().wechatSilkWorker, path.join(releaseRoot, 'bin', 'silk-worker.mjs'));
 });
+
+for (const delivery of ['split', 'legacy'] as const) {
+  test('WeChat uses ' + delivery + ' lease after a committed reset without a follow-up write', async t => {
+    const { invoke, state, ownerRoot } = domestic(t, delivery);
+    writeWechatWorkingDir(ownerRoot, ownerRoot);
+    state.at = point => { if (point === 'published') state.paused = true; };
+    const result = invoke('wechatBot:reset-working-directory', []);
+    if (delivery === 'legacy') await assert.rejects(result, /paused/);
+    else assert.equal((await result as { workingDir: string | null }).workingDir, null);
+    await assert.rejects(invoke('wechatBot:set-companion', ['new']), /paused/);
+    assert.deepEqual(state.events, ['changed']);
+    assert.equal(readWechatChannelSettings(ownerRoot).companionBotId, undefined);
+  });
+}

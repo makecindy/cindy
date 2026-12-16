@@ -1,3 +1,4 @@
+import { createOutboxWatchdog } from '@/session/outboxWatchdog';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -147,6 +148,8 @@ export function useChatOutboxDelivery(accountId: string) {
           delivery.controller.abort();
       };
     }, beginBackgroundWork);
+    const watchDelivery = createOutboxWatchdog(run, 5_000);
+    watchDelivery(previous.size > 0);
     const off = mobileDurableOutbox.subscribe(() => {
       const before = previous;
       previous = snapshot();
@@ -157,6 +160,7 @@ export function useChatOutboxDelivery(accountId: string) {
         if (!foreground && delivery.controller.signal.aborted) delivery = start();
       }
       if (!current()) return;
+      watchDelivery(previous.size > 0);
       if (hasPendingChatWork()) {
         if (foreground || hasActiveBackgroundLease()) ensureBackgroundLease(false);
       } else {
@@ -197,7 +201,6 @@ export function useChatOutboxDelivery(accountId: string) {
       if (current()) void suspendChatOutbox(mobileDurableOutbox, roomId).catch(() => undefined);
     });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => resume(true));
-    const timer = setInterval(run, 5_000);
     const app = AppState.addEventListener('change', state => {
       if (foreground === (state === 'active')) return;
       foreground = state === 'active';
@@ -237,7 +240,7 @@ export function useChatOutboxDelivery(accountId: string) {
       off();
       offInvalidation();
       offBgUploadComplete();
-      clearInterval(timer);
+      watchDelivery(false);
       app.remove();
     };
   }, [accountId, api]);

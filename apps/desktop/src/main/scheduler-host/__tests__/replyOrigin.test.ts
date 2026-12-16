@@ -30,7 +30,7 @@ describe('scheduled reply provenance', () => {
     const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(null);
     try {
       expect(await scheduledReplyRequest({ id: 'old', targetSessionId: 'task' })).toBeUndefined();
-      expect(read).toHaveBeenCalledWith('old', 'task');
+      expect(read).toHaveBeenCalledWith('old', 'task', undefined);
       read.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'));
       await expect(scheduledReplyRequest({ id: 'interrupted', targetSessionId: 'task' }))
         .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
@@ -119,6 +119,31 @@ describe('scheduled reply provenance', () => {
     await (await h.store.prepare('schedule', 'A'))();
     expect(await h.store.read('schedule', 'A')).toBeNull();
   });
+  it('accepts only a committed explicit unbind for a verified standalone run', async () => {
+    const h = fixture();
+    const request = { sessionId: 'old', clientId: 'input' };
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request }, async () => {
+      await (await h.store.prepare('daily', 'old'))();
+    });
+    const read = () => h.store.read('daily', 'fresh', () => true);
+    await expect(read()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    const commit = await h.store.prepare('daily', undefined, true);
+    await expect(read()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await commit();
+    await expect(h.store.read('daily', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(h.store.read('daily', 'fresh', () => false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(read()).resolves.toBeNull();
+    const record = JSON.parse(h.records.get('daily')!);
+    for (const patch of [{ version: 2 }, { state: 'pending' }, { revision: undefined }, { revision: 'bad' },
+      { targetSessionId: undefined }, { targetSessionId: 'other' }, { request: undefined }, { request }]) {
+      h.records.set('daily', JSON.stringify({ ...record, ...patch }));
+      await expect(read()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    }
+    h.records.set('daily', JSON.stringify(record));
+    h.revoke();
+    await expect(read()).rejects.toThrow('owner changed');
+  });
+
   it('persists sources across reconstruction and rejects redirected or revoked storage', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-schedule-origin-'));
     try {

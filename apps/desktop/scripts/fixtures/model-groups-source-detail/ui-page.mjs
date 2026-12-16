@@ -18,14 +18,123 @@ export default {
   cases: {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
+    'source-coverage': { about: 'Task counts for accounts, provider groups, their listed members, plugin engines, and the whole route', data: { mode: 'source-coverage' } },
+    'next-turn-source-changes': { about: 'A disabled share shows only a recorded destination, and tasks follow the effective device on update and reload', data: { mode: 'next-turn-source-changes' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
+    'alignment-activity-window': { about: 'Activity range updates the plan and remembers the entry count when switching routes', data: { mode: 'alignment', alignmentState: 'activity-window' } },
+    'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
+    'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
+    'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
+    'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
+    'alignment-all-closed': { about: 'No move entry when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
+    'alignment-running': { about: 'No move entry when all tasks are running', data: { mode: 'alignment', alignmentState: 'running' } },
+    'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'alignment-note') {
+      await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
+      await ui.capture('switch-note');
+      return;
+    }
+    if (ui.case.startsWith('alignment-')) {
+      const entry = page.locator('[data-model-group-alignment-entry]');
+      const count = ui.case === 'alignment-retiring' ? 2 : 3;
+      if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await entry.count(), 0);
+        return;
+      }
+      if (ui.case === 'alignment-activity-window') {
+        const option = async days => page.getByRole('radio', { name: await ui.t('modelGroups.alignment.activityDays', { count: days }) });
+        const dialog = page.getByRole('dialog');
+        const rangeLabel = await ui.t('modelGroups.alignment.activityWindow');
+        const label = page.getByText(rangeLabel, { exact: true });
+        const weightHint = await ui.t('modelGroups.settings.weightHint');
+        const checkHeader = async () => {
+          await label.waitFor({ state: 'visible' });
+          if (!/1\u2060?–\u2060?1000/.test(weightHint)) return;
+          const section = label.locator('xpath=ancestor::section[1]');
+          const hint = section.locator('p').filter({ hasText: /1\u2060?–\u2060?1000/ });
+          const singleLine = await hint.evaluate(node => {
+            const iterator = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            for (let text = iterator.nextNode(); text; text = iterator.nextNode()) {
+              const found = /1\u2060?–\u2060?1000/.exec(text.textContent ?? '');
+              if (!found) continue;
+              const range = document.createRange();
+              range.setStart(text, found.index);
+              range.setEnd(text, found.index + found[0].length);
+              return new Set(Array.from(range.getClientRects(), rect => rect.y)).size === 1;
+            }
+            return false;
+          });
+          assert.equal(singleLine, true);
+        };
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await (await option(1)).getAttribute('aria-checked'), 'true');
+        assert.equal(await entry.count(), 0);
+        await checkHeader();
+        await ui.capture('balanced');
+        for (const [days, moves] of [[3, 4], [7, 5]]) {
+          await (await option(days)).click();
+          await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: moves })).waitFor();
+          await checkHeader();
+          await entry.click();
+          await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: moves }) }).waitFor();
+          assert.equal(await dialog.getByRole('radio').count(), 0);
+          assert.equal(await dialog.locator('[data-provider-task-planned-target]').count(), moves);
+          const dayLabel = await ui.t('modelGroups.alignment.activityDays', { count: days });
+          await dialog.getByText(rangeLabel + ' · ' + dayLabel, { exact: true }).waitFor();
+          await dialog.getByText(await ui.t('modelGroups.alignment.taskCount', { count: moves + 3 }), { exact: true }).waitFor();
+          await ui.capture(`range-${days}`);
+          await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.cancel') }).click();
+        }
+        await page.evaluate(() => { location.hash = 'alternate'; });
+        await (await option(1)).locator('xpath=self::*[@aria-checked="true"]').waitFor();
+        assert.equal(await entry.count(), 0);
+        await page.evaluate(() => { location.hash = ''; });
+        await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: 5 })).waitFor();
+        assert.equal(await (await option(7)).getAttribute('aria-checked'), 'true');
+        return;
+      }
+      await entry.waitFor();
+      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count }));
+      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      await entry.click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
+      await dialog.getByText(await ui.t('modelGroups.alignment.applyDescription'), { exact: true }).waitFor();
+      const planned = dialog.locator('[data-provider-task-planned-target]');
+      assert.equal(await planned.count(), count);
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
+      assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (ui.case === 'alignment-pending') {
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+        const pending = page.locator('[data-model-group-alignment-entry="pending"]');
+        await pending.waitFor();
+        await ui.capture('pending-entry');
+        await pending.click();
+        await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.pendingTitle') }).waitFor();
+        assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 3);
+        assert.equal(await planned.count(), 0);
+        await ui.capture('pending');
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
+        await page.locator('[data-model-group-alignment-entry="proposed"]').waitFor();
+      } else {
+        assert.equal(await dialog.getByText('检查跨端消息').count(), 0);
+        await dialog.locator('button[aria-expanded=false]').click();
+        await dialog.getByText('检查跨端消息').waitFor();
+        await dialog.locator('button[aria-expanded=true]').click();
+        await ui.capture('confirmation');
+      }
+      return;
+    }
+
     if (ui.case === 'credits-quota-ready') {
       const label = await ui.t('modelGroups.settings.allowCredits');
       const checkbox = page.locator('[data-source-route-member="1"]').getByRole('checkbox', { name: label });
@@ -94,6 +203,32 @@ export default {
       await ui.capture('credits-not-authorized');
       return;
     }
+    if (ui.case === 'next-turn-source-changes') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const dialog = page.getByRole('dialog');
+      await pill(3).click();
+      const pending = dialog.locator('[data-provider-task-next-turn]');
+      assert.equal(await pending.count(), 0);
+      await ui.capture('closed-share-without-target');
+      await page.evaluate(() => window.markSourceTransfer());
+      await pending.waitFor();
+      assert.match(await pending.innerText(), /GPT-6.2-Sol · .+/);
+      assert.equal(await pending.getByRole('button').count(), 0);
+      await ui.capture('recorded-source-target');
+      await page.evaluate(() => window.settleSourceTransfers());
+      await dialog.getByText('检查接口超时', { exact: true }).waitFor();
+      assert.equal(await dialog.getByText('整理发布记录', { exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      await pill(2).click();
+      await dialog.getByText('整理发布记录', { exact: true }).waitFor();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      await page.reload();
+      await pill(2).click();
+      await dialog.getByText('整理发布记录', { exact: true }).waitFor();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      await ui.capture('settled-on-local-source');
+      return;
+    }
     if (ui.case === 'source-task-model-filter') {
       const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
       const dialog = page.getByRole('dialog');
@@ -125,7 +260,7 @@ export default {
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
       assert.equal(await dialog.isVisible(), true);
-      assert.equal(await select.evaluate(node => node === document.activeElement), true);
+      await select.and(page.locator(':focus')).waitFor();
       await openMenu();
       await options.nth(1).click();
       await dialog.getByText(await ui.t('settings.providers.tasksInUse.modelFilterTotal', { shown: '2', total: '4' }), { exact: true }).waitFor();
@@ -147,7 +282,7 @@ export default {
       await options.nth(2).click();
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'hidden' });
-      assert.equal(await pill(2).evaluate(node => node === document.activeElement), true);
+      await page.locator('[data-source-route-member="2"] [data-provider-tasks-pill] button:focus').waitFor();
       await pill(2).click();
       await select.waitFor();
       assert.equal(await select.textContent(), all);
@@ -171,6 +306,44 @@ export default {
       assert.match(await longOption.getAttribute('title'), /Document-Review-And-Audit$/);
       assert.equal(await longOption.locator('.truncate').evaluate(node => node.scrollWidth > node.clientWidth
         && getComputedStyle(node).textOverflow === 'ellipsis'), true);
+      return;
+    }
+    if (ui.case === 'source-coverage') {
+      const pill = row => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const total = page.locator('[data-route-tasks-total] [data-provider-tasks-pill] button');
+      const dialog = page.getByRole('dialog');
+      await total.getByText('7 个任务在用', { exact: true }).waitFor();
+      for (const [row, count] of [[0, 1], [2, 2], [3, 1], [4, 1], [5, 1], [6, 1]]) {
+        assert.equal(await pill(row).innerText(), `${count} 个任务在用`);
+      }
+      assert.equal(await pill(1).count(), 0);
+      await ui.capture('route-source-counts');
+      for (const [row, titles] of [[0, ['检查线上配额']], [2, ['整理构建脚本', '核对接口文档']], [3, ['复核部署差异']], [4, ['验证插件输出']]]) {
+        await pill(row).click();
+        for (const title of titles) await dialog.getByText(title, { exact: true }).waitFor();
+        assert.equal(await dialog.locator('.provider-task-row').count(), titles.length);
+        await page.locator('[role="tooltip"]').first().waitFor({ state: 'detached' });
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+      }
+      await total.click();
+      await dialog.getByRole('heading', { name: '「OpenAI」路由的任务' }).waitFor();
+      assert.equal(await dialog.locator('.provider-task-row').count(), 7);
+      const groups = dialog.locator('[data-route-task-source-group]');
+      assert.equal(await groups.count(), 6);
+      assert.equal(await groups.filter({ has: page.getByRole('heading', { name: '研发电脑组 2' }) }).locator('.provider-task-row').count(), 2);
+      assert.equal(await dialog.getByText('直接使用 OpenAI-Codex').count(), 0);
+      await ui.capture('route-tasks-by-source');
+      const select = dialog.getByRole('combobox', { name: await ui.t('settings.providers.tasksInUse.modelFilter') });
+      await select.click();
+      await page.getByRole('option').filter({ hasText: 'GPT-6.2-Astra' }).click();
+      assert.equal(await dialog.locator('.provider-task-row').count(), 1);
+      assert.equal(await groups.count(), 1);
+      await groups.first().getByRole('heading', { name: '演示插件引擎 1' }).waitFor();
+      await dialog.getByText('1 / 7 个', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement?.matches('[data-route-tasks-total] [data-provider-tasks-pill] button'));
       return;
     }
     if (ui.case === 'source-tasks') {

@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
+import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 import {
@@ -678,6 +679,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
           res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
           res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
+          res.write('data: {"seq":15,"type":"plugin_push","channel":"companion-wallpapers:changed","payload":{"buddy":{"wallpaperId":"cindy-studio"}},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -717,7 +719,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 3 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -734,6 +736,11 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
         channel: 'maker:bot-group:changed',
         payload: { groupId: 'group-fixture', change: 'updated' },
         ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
+      },
+      {
+        channel: 'companion-wallpapers:changed',
+        payload: { buddy: { wallpaperId: 'cindy-studio' } },
+        ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
       },
     ]);
     expect(scheduleEvents).toEqual([{
@@ -1240,4 +1247,69 @@ it('rejects cleanly without unhandled errors when a long-running sync clone requ
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+it('routes negotiated wallpaper progress only to the original stream, document, owner and download', async () => {
+  const owner = { dataOwnerId: 'account', ownerGeneration: 2 };
+  const ownerStamp = { ...owner };
+  const a = '019c1234-5678-7abc-8def-000000000001';
+  const b = '019c1234-5678-7abc-8def-000000000002';
+  const first = new AbortController(), second = new AbortController();
+  const left = vi.fn(), right = vi.fn(), broadcast = vi.fn(), onPluginPush = vi.fn();
+  const ready = Promise.withResolvers<HostWallpaperStream>();
+  let output!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { output = controller; } });
+  let streamId = '';
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    streamId = new Headers(init.headers).get('x-cindy-model-connection')!;
+    return new Response(body, { headers: {
+      'x-cindy-event-protocol': '2', ...hostWallpaperProgressHeaders(new URL(url).searchParams, true),
+    } });
+  });
+  const encode = new TextEncoder();
+  const send = (...frames: object[]) => output.enqueue(encode.encode(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('')));
+  const control = { type: 'host_stream', runtime: 'host', seq: 0, reason: 'initial' };
+  const stop = startHostEventBridge({
+    baseUrl: 'http://127.0.0.1', instanceId: 'host', token: 'fixture', owner: () => owner,
+    broadcast, onPluginPush, onModelConnection: vi.fn(), onWallpaperProgressReady: ready.resolve, onError: ready.reject,
+  });
+  try {
+    send({ ...control, phase: 'start' }, { ...control, phase: 'ready' });
+    const stream = await ready.promise;
+    expect(stream.streamId).toBe(streamId);
+    const remove = stream.subscribe(a, 'job', first.signal, left);
+    stream.subscribe(b, 'job', second.signal, right);
+    expect(() => stream.subscribe(a, 'job', second.signal, right)).toThrow();
+    const progress = { wallpaperId: 'cindy-neon', kind: 'image' as const, loaded: 0, total: 100 };
+    const frame = createHostWallpaperProgressFrame({ documentId: a, streamId, downloadId: 'job', ownerStamp, progress });
+    const barrier = async (seq: number, ...frames: object[]) => {
+      const sent = Promise.withResolvers<void>();
+      broadcast.mockImplementationOnce(() => sent.resolve());
+      send(...frames, { type: 'sentinel', seq });
+      await sent.promise;
+      expect(broadcast.mock.calls).toEqual([[{ type: 'sentinel', seq }]]);
+      broadcast.mockClear();
+    };
+    await barrier(1, { ...frame, streamId: 'ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee' },
+      { ...frame, downloadId: 'other' }, { ...frame, ownerStamp: { ...ownerStamp, ownerGeneration: 3 } }, frame);
+    expect(left.mock.calls).toEqual([[progress]]);
+    expect(right).not.toHaveBeenCalled();
+    first.abort();
+    const unsubscribe = stream.subscribe(b, 'other', second.signal, left);
+    unsubscribe();
+    await barrier(2, frame, { ...frame, documentId: b, downloadId: 'other' }, { ...frame, documentId: b });
+    remove();
+    expect(left).toHaveBeenCalledOnce();
+    expect(right).toHaveBeenCalledOnce();
+    owner.ownerGeneration++;
+    await barrier(3, { ...frame, documentId: b });
+    owner.dataOwnerId = 'other';
+    owner.ownerGeneration--;
+    await barrier(4, { ...frame, documentId: b });
+    expect(right).toHaveBeenCalledOnce();
+    expect(onPluginPush).not.toHaveBeenCalled();
+    stop();
+    expect(stream.signal.aborted).toBe(true);
+    expect(() => stream.subscribe(b, 'another', second.signal, right)).toThrow();
+  } finally { stop(); }
 });

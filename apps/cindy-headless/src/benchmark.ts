@@ -341,14 +341,21 @@ export function createEvaluationReport(manifest: BenchmarkManifest, results: Pai
 }
 
 export function freezeHard30(historical: Array<{ taskId: string; solveRate: number }>, taskCount = 30): { schemaVersion: 1; source: 'independent-historical-data'; taskIds: string[]; taskListDigest: string } {
-  if (historical.length < taskCount) throw new Error(`hard-30 requires at least ${taskCount} independent historical tasks`);
+  if (!Array.isArray(historical) || historical.length < taskCount) throw new Error(`hard-30 requires at least ${taskCount} independent historical tasks`);
+  if (historical.some((item) => typeof item?.taskId !== 'string' || !item.taskId.trim())) throw new Error('hard-30 requires non-empty historical task IDs');
+  if (new Set(historical.map((item) => item.taskId)).size !== historical.length) throw new Error('hard-30 history contains duplicate task IDs');
   const sorted = [...historical].sort((a, b) => a.solveRate - b.solveRate || a.taskId.localeCompare(b.taskId));
   const taskIds = sorted.slice(0, taskCount).map((item) => item.taskId);
   return { schemaVersion: 1, source: 'independent-historical-data', taskIds, taskListDigest: sha256(JSON.stringify(taskIds)) };
 }
 
+export async function readEvaluationJson(file: string): Promise<unknown> {
+  const text = await readFile(file, 'utf8');
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
 export async function writePlan(manifestPath: string, outputPath: string): Promise<void> {
-  const manifest = validateManifest(JSON.parse(await readFile(manifestPath, 'utf8')));
+  const manifest = validateManifest(await readEvaluationJson(manifestPath));
   await writeFile(outputPath, JSON.stringify(expandPlan(manifest), null, 2) + '\n', 'utf8');
 }
 

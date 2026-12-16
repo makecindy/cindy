@@ -1,8 +1,16 @@
+import type { ModelGroupAlignmentActivityWindow } from '../../shared/modelGroups.js';
+
 export const MODEL_GROUP_ALIGNMENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function modelGroupAlignmentExpired(alignment: { expiresAt?: number; scheduledAt?: number }, now: number, lastActiveAt?: number): boolean {
+  const expiresAt = alignment.expiresAt ?? (alignment.scheduledAt ?? lastActiveAt ?? now) + MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+  return expiresAt <= now;
+}
 
 export interface AlignmentSource {
   key: string;
   weight: number;
+  retiring?: true;
 }
 
 export interface AlignmentTask {
@@ -18,7 +26,7 @@ export interface AlignmentTask {
   blocked: readonly { source: string; reason: 'context' | 'unavailable' | 'engine' }[];
 }
 
-type AlignmentBlock = AlignmentTask['blocked'][number]['reason'] | 'running' | 'recently-aligned' | 'pending';
+type AlignmentBlock = AlignmentTask['blocked'][number]['reason'] | 'running' | 'pending';
 
 export interface AlignmentPlan {
   total: number;
@@ -47,8 +55,12 @@ export function modelGroupAlignmentFitsContext(
     && typeof targetWindow === 'number' && Number.isFinite(targetWindow) && targetWindow >= currentWindow;
 }
 
+function alignmentWeights(sources: readonly AlignmentSource[], strategy: 'weighted' | 'rotate') {
+  return sources.map(source => source.retiring || source.weight <= 0 ? 0 : strategy === 'rotate' ? 1 : source.weight);
+}
+
 export function alignmentTargets(sources: readonly AlignmentSource[], total: number, strategy: 'weighted' | 'rotate'): number[] {
-  const weights = sources.map(source => strategy === 'rotate' ? 1 : Math.max(0, source.weight));
+  const weights = alignmentWeights(sources, strategy);
   const denominator = weights.reduce((sum, weight) => sum + weight, 0);
   if (!denominator) return weights.map(() => 0);
   const targets = weights.map(weight => Math.floor(weight * total / denominator));
@@ -94,8 +106,18 @@ function improveFlow(graph: FlowEdge[][], start: number, end: number): boolean {
   return true;
 }
 
-function withinTarget(counts: readonly number[], targets: readonly number[]): boolean {
-  return counts.every((count, index) => Math.abs(count - targets[index]) <= 1);
+function shareBounds(sources: readonly AlignmentSource[], total: number, strategy: string) {
+  if (strategy !== 'weighted' && strategy !== 'rotate') return null;
+  const weights = alignmentWeights(sources, strategy);
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  return totalWeight ? weights.map(weight => {
+    const share = weight * total / totalWeight;
+    return { min: Math.floor(share), max: Math.ceil(share) };
+  }) : null;
+}
+
+function withinShares(counts: readonly number[], bounds: readonly { min: number; max: number }[]): boolean {
+  return bounds.every(({ min, max }, index) => counts[index] >= min && counts[index] <= max);
 }
 
 export function planModelGroupAlignment(
@@ -103,8 +125,9 @@ export function planModelGroupAlignment(
   tasks: readonly AlignmentTask[],
   strategy: string,
   now: number,
+  activityWindow: ModelGroupAlignmentActivityWindow = '1',
 ): AlignmentPlan {
-  const recent = tasks.filter(task => task.activeAt > now - MODEL_GROUP_ALIGNMENT_WINDOW_MS);
+  const recent = tasks.filter(task => task.activeAt > now - Number(activityWindow) * MODEL_GROUP_ALIGNMENT_WINDOW_MS);
   const sourceIndex = new Map(sources.map((source, index) => [source.key, index]));
   const actual = sources.map(() => 0);
   let unassigned = 0;
@@ -114,31 +137,31 @@ export function planModelGroupAlignment(
     else actual[index]++;
   }
   const projected = [...actual];
-  const targets = sources.length && (strategy === 'rotate' || (strategy === 'weighted' && sources.some(source => source.weight > 0)))
-    ? alignmentTargets(sources, recent.length - unassigned, strategy) : null;
-  const aligned = targets ? withinTarget(actual, targets) : null;
+  const assigned = recent.length - unassigned;
+  const bounds = shareBounds(sources, assigned, strategy);
+  const aligned = bounds ? withinShares(actual, bounds) : null;
   const moves: AlignmentPlan['moves'] = [];
   const blocked = new Set<AlignmentBlock>();
 
-  if (targets && !aligned) {
-    const excess = actual.map((count, index) => Math.max(0, count - targets[index] - 1));
-    const shortage = actual.map((count, index) => Math.max(0, targets[index] - count - 1));
+  if (bounds && !aligned) {
     const candidates = recent.filter(task => task.source !== null && sourceIndex.has(task.source));
+    const recentlyAligned = (task: AlignmentTask) => task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS;
     const edgeOptions = candidates.flatMap(task => {
       const from = sourceIndex.get(task.source!)!;
-      if (task.running || task.pending || (task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS)) {
-        blocked.add(task.running ? 'running' : task.pending ? 'pending' : 'recently-aligned');
+      if (task.running || task.pending) {
+        blocked.add(task.running ? 'running' : 'pending');
         return [];
       }
       for (const { source, reason } of task.blocked) {
         const to = sourceIndex.get(source);
-        if (to !== undefined && actual[to] < targets[to]) blocked.add(reason);
+        if (to !== undefined && actual[to] < bounds[to].max) blocked.add(reason);
       }
       return task.targets.flatMap(target => {
         const to = sourceIndex.get(target.source);
-        return to !== undefined && to !== from && (strategy !== 'weighted' || sources[to].weight > 0) ? [{ task, from, to, target }] : [];
+        return to !== undefined && to !== from && bounds[to].max > 0 ? [{ task, from, to, target }] : [];
       });
-    }).sort((a, b) => Number(b.task.cacheExpired) - Number(a.task.cacheExpired)
+    }).sort((a, b) => Number(recentlyAligned(a.task)) - Number(recentlyAligned(b.task))
+      || Number(b.task.cacheExpired) - Number(a.task.cacheExpired)
       || a.task.contextTokens - b.task.contextTokens || Number(b.target.accountOnly) - Number(a.target.accountOnly)
       || a.task.id.localeCompare(b.task.id) || a.to - b.to);
 
@@ -146,22 +169,26 @@ export function planModelGroupAlignment(
     const start = sources.length + candidates.length;
     const end = start + 1;
     const graph: FlowEdge[][] = Array.from({ length: end + 1 }, () => []);
-    const moveCost = recent.length * edgeOptions.length + 1;
-    const gapBenefit = (recent.length + 1) * moveCost;
-    for (let index = 0; index < sources.length; index++) {
-      const spare = Math.max(0, actual[index] - Math.max(0, targets[index] - 1));
-      const room = Math.max(0, targets[index] + 1 - actual[index]);
-      if (excess[index]) addFlowEdge(graph, start, index, excess[index], -gapBenefit);
-      if (spare > excess[index]) addFlowEdge(graph, start, index, spare - excess[index], 0);
-      if (shortage[index]) addFlowEdge(graph, index, end, shortage[index], -gapBenefit);
-      if (room > shortage[index]) addFlowEdge(graph, index, end, room - shortage[index], 0);
+    const recentMovePenalty = recent.length * edgeOptions.length + 1;
+    const moveCost = (recent.length + 1) * recentMovePenalty;
+    const gapBenefit = (recent.length + 1) * (moveCost + recentMovePenalty);
+    for (const [index, { min, max }] of bounds.entries()) {
+      const count = actual[index];
+      const excess = Math.max(0, count - max);
+      const shortage = Math.max(0, min - count);
+      const spare = Math.max(0, count - min) - excess;
+      const room = Math.max(0, max - count) - shortage;
+      if (excess) addFlowEdge(graph, start, index, excess, -gapBenefit);
+      if (spare) addFlowEdge(graph, start, index, spare, 0);
+      if (shortage) addFlowEdge(graph, index, end, shortage, -gapBenefit);
+      if (room) addFlowEdge(graph, index, end, room, 0);
     }
     for (const task of candidates) {
       addFlowEdge(graph, sourceIndex.get(task.source!)!, taskNode.get(task.id)!, 1, 0);
     }
     const choices = edgeOptions.map((option, rank) => ({
       ...option,
-      edge: addFlowEdge(graph, taskNode.get(option.task.id)!, option.to, 1, moveCost + rank),
+      edge: addFlowEdge(graph, taskNode.get(option.task.id)!, option.to, 1, moveCost + Number(recentlyAligned(option.task)) * recentMovePenalty + rank),
     }));
     while (improveFlow(graph, start, end)) {}
     for (const { task, from, to, target, edge } of choices) {
@@ -172,7 +199,9 @@ export function planModelGroupAlignment(
     }
   }
 
-  const infeasible = targets && !withinTarget(projected, targets);
+  const infeasible = bounds && !withinShares(projected, bounds);
+  const targets = bounds ? (infeasible && (strategy === 'weighted' || strategy === 'rotate')
+    ? alignmentTargets(sources, assigned, strategy) : projected) : null;
   if (infeasible && !blocked.size) blocked.add('unavailable');
   return {
     total: recent.length,

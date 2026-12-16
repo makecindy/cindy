@@ -97,6 +97,7 @@ interface DispatchOpts {
 interface SessionTransport {
   transport: StreamableHTTPServerTransport;
   mcpServer: McpServer;
+  close(): Promise<void>;
   ownerSessionId?: string;
   ownerSessionInstanceId?: string;
   lastActivityAt: number;
@@ -259,7 +260,7 @@ async function startCodexHttpBridge(
     if (!entry) return;
     transports.delete(sessionId);
     syncOrphanSweepTimer();
-    void entry.transport.close().catch((e: unknown) => {
+    void entry.close().catch((e: unknown) => {
       log.warn('transport close threw', { message: (e as Error).message });
     });
   };
@@ -660,7 +661,7 @@ async function startCodexHttpBridge(
         if (entry.ownerSessionId !== sessionId) continue;
         transports.delete(mcpSessionId);
         closed++;
-        void entry.transport.close().catch((e: unknown) => {
+        void entry.close().catch((e: unknown) => {
           log.warn('transport close threw', { message: (e as Error).message });
         });
       }
@@ -682,7 +683,7 @@ async function startCodexHttpBridge(
         if (entry.ownerSessionInstanceId !== sessionInstanceId) continue;
         transports.delete(mcpSessionId);
         closed++;
-        void entry.transport.close().catch((e: unknown) => {
+        void entry.close().catch((e: unknown) => {
           log.warn('transport close threw', { message: (e as Error).message });
         });
       }
@@ -715,7 +716,7 @@ async function startCodexHttpBridge(
     for (const transports of transportsByServer.values()) {
       for (const session of transports.values()) {
         try {
-          await session.transport.close();
+          await session.close();
         } catch (e) {
           log.warn('transport close threw', { message: (e as Error).message });
         }
@@ -1117,12 +1118,19 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   }
 
   const mcpServer = createMcpServer();
+  let serverClosed = false;
+  const closeMcpServerOnce = (): Promise<void> => {
+    if (serverClosed) return Promise.resolve();
+    serverClosed = true;
+    return mcpServer.close();
+  };
   const transport = createCatalogTransport(body.params.clientInfo.name, serverName, opts.serverNames, {
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (newId) => {
       transports.set(newId, {
         transport,
         mcpServer,
+        close: closeMcpServerOnce,
         ownerSessionId,
         ownerSessionInstanceId,
         lastActivityAt: Date.now(),
@@ -1139,6 +1147,9 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       opts.onTransportClosed?.();
       log.debug('mcp session closed', { serverName, sessionId: transport.sessionId });
     }
+    void closeMcpServerOnce().catch((e: unknown) => {
+      log.warn('mcp server close threw', { message: (e as Error).message });
+    });
   };
 
   try {
@@ -1148,11 +1159,15 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     if (transport.sessionId && (ownerGone || isInstanceGenerationCurrent?.() === false)) {
       transports.delete(transport.sessionId);
       opts.onTransportClosed?.();
-      void transport.close().catch((e: unknown) => {
+      void closeMcpServerOnce().catch((e: unknown) => {
         log.warn('transport close threw', { message: (e as Error).message });
       });
     }
   } catch (err) {
+    try {
+      await closeMcpServerOnce();
+    } catch {
+    }
     try {
       await transport.close();
     } catch {

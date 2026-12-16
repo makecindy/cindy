@@ -7,7 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 12;
+export const TEAMMATE_TEMPLATE_VERSION = 13;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
@@ -74,14 +74,19 @@ function mergedHeader(next: string, current: string, previousStandard: string | 
   return next.replace(/^(---\n[\s\S]*?)\n---\n/, (_all, head: string) => `${head}\n${added.join('\n')}\n---\n`);
 }
 
+const START_TASK_STEP = '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message.';
+const handoffBody = (standard: string) => body(standard).replace(
+  START_TASK_STEP + ' Keep the engine and model unless the user asked for others.', START_TASK_STEP,
+);
+
 function layeredContent(rawCurrent: string, rawPrevious: string | null, next: string): string {
   const current = lf(rawCurrent);
   const previousStandard = rawPrevious === null ? null : lf(rawPrevious);
   const { standard, own } = standardPart(current);
-  const mine = body(standard);
+  const mine = handoffBody(standard);
   const carried: string[] = [];
   if (previousStandard !== null) {
-    const before = body(standardPart(previousStandard).standard);
+    const before = handoffBody(standardPart(previousStandard).standard);
     if (before !== mine) {
       const lines = createTwoFilesPatch('earlier standard', 'your version', `${before}\n`, `${mine}\n`, '', '', { context: 10_000 }).split('\n');
       const first = lines.findIndex(line => line.startsWith('@@'));
@@ -195,7 +200,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '1. Choose the project. Work on a repository or folder belongs to that project: find it with `list_projects` (in `cindy_helper`) and pass its path as `project_path`. Without it the task stays in this buddy\'s own project, which is right only for work about this buddy or work with no project. If the work belongs to no registered project, ask the user rather than guessing.',
       '2. Reuse before creating. If the work continues an existing task (the same pull request, issue or feature), find it with `list_sessions` and send to it with `target_session_id`.',
-      '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message. Keep the engine and model unless the user asked for others.',
+      START_TASK_STEP,
       '4. Write the brief so the task can work alone: what is wanted, the decisions and constraints the user gave so far, how to tell it is done, and the report-back request below. The task can read this conversation with `get_chat_history` (your session id comes with the message); point to it for background instead of copying everything.',
       '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop: do not do the same work here as well.',
       '',

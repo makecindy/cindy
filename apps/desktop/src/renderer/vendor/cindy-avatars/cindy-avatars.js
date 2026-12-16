@@ -40,6 +40,27 @@ export const TEMPO_SCALE = {
   },
 };
 
+const SONAR_ARC = '<path fill="none" stroke-linecap="round"/>';
+const SONAR_TWO_ARCS = SONAR_ARC.repeat(2);
+const SONAR_THREE_ARCS = SONAR_ARC.repeat(3);
+const effectTemplates = new WeakMap();
+
+function effectNodes(host, template) {
+  if (effectTemplates.get(host) !== template) {
+    host.innerHTML = template;
+    effectTemplates.set(host, template);
+  }
+  return host.children;
+}
+
+function clearEffect(host) {
+  if (!host.firstChild) return;
+  host.replaceChildren();
+  effectTemplates.delete(host);
+}
+
+const LUX_STAR_KEYS = [1, 2, 3, 4, 5].map(i => [`lux-bgs-${i}`, `lux-fgs-${i}`]);
+
 const PARTNERS = [
   {
     id: 'cindy',
@@ -956,11 +977,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(36, 44) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(168, 144) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(36, 44) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(168, 144) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -2056,11 +2079,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(34, 44) scale(${sc1.toFixed(2)})"><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ff6d5d" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(166, 146) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#34c5ff" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ff6d5d" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#34c5ff" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(34, 44) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(166, 146) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -2937,11 +2962,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 4.8));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 4.8));
-          r.fx.innerHTML = `
-            <g transform="translate(30, 38) scale(${sc1.toFixed(2)})"><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe2ab" stroke="#2b4578" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(170, 128) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#2b4578" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe2ab" stroke="#2b4578" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#2b4578" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(30, 38) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(170, 128) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -3428,23 +3455,30 @@ const PARTNERS = [
           const y1 = 27 + Math.sin(t * 4.8) * 3.2;
           const y2 = 21 + Math.sin(t * 4.8 + 1.15) * 3.6;
           const y3 = 27 + Math.sin(t * 4.8 + 2.3) * 3.2;
-          r.fx.innerHTML = `
-            <circle cx="104" cy="${y1.toFixed(1)}" r="4.0" fill="#1dc0ff" stroke="#ffffff" stroke-width="1.3"/>
-            <circle cx="118" cy="${y2.toFixed(1)}" r="5.1" fill="#f32b3c" stroke="#ffffff" stroke-width="1.4"/>
-            <circle cx="132" cy="${y3.toFixed(1)}" r="4.0" fill="#fdde43" stroke="#ffffff" stroke-width="1.3"/>`;
+          const fx = effectNodes(r.fx, `
+            <circle cx="104" r="4.0" fill="#1dc0ff" stroke="#ffffff" stroke-width="1.3"/>
+            <circle cx="118" r="5.1" fill="#f32b3c" stroke="#ffffff" stroke-width="1.4"/>
+            <circle cx="132" r="4.0" fill="#fdde43" stroke="#ffffff" stroke-width="1.3"/>`);
+          fx[0].setAttribute('cy', y1.toFixed(1));
+          fx[1].setAttribute('cy', y2.toFixed(1));
+          fx[2].setAttribute('cy', y3.toFixed(1));
         } else if (st === 'done') {
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(170, 58) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#f32b3c" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(32, 46) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#f32b3c" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(170, 58) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(32, 46) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else if (st === 'oops') {
           const dsy = (t * 20) % 15;
-          r.fx.innerHTML = `<path d="M 174 ${(56 + dsy).toFixed(1)} Q 179 ${(64 + dsy).toFixed(1)}, 174 ${(69 + dsy).toFixed(1)} Q 169 ${(64 + dsy).toFixed(1)}, 174 ${(56 + dsy).toFixed(1)} Z" fill="#1dc0ff" opacity="${(1 - dsy / 15).toFixed(2)}"/>`;
+          const fx = effectNodes(r.fx, `<path fill="#1dc0ff"/>`);
+          fx[0].setAttribute('d', `M 174 ${(56 + dsy).toFixed(1)} Q 179 ${(64 + dsy).toFixed(1)}, 174 ${(69 + dsy).toFixed(1)} Q 169 ${(64 + dsy).toFixed(1)}, 174 ${(56 + dsy).toFixed(1)} Z`);
+          fx[0].setAttribute('opacity', (1 - dsy / 15).toFixed(2));
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -3883,11 +3917,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e85a47" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e85a47" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -4901,11 +4937,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.62 + 0.58 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.62 + 0.58 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(36, 44) scale(${sc1.toFixed(2)})"><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(166, 152) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(36, 44) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(166, 152) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -5270,11 +5308,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e8453a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e8453a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -5652,9 +5692,10 @@ const PARTNERS = [
         }
         if (st === 'done') {
           const sc = 0.65 + 0.55 * Math.abs(Math.sin(t * 4.6));
-          r.fx.innerHTML = `<g transform="translate(32, 38) scale(${sc.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd614f" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `<g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd614f" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(32, 38) scale(${sc.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -6068,11 +6109,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#3d518a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#3d518a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#3d518a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#3d518a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -6453,7 +6496,7 @@ const PARTNERS = [
 
       // Subtle active Sonar pulse arcs radiating ahead of Sonar's visor into upper sky (NO bubbles!)
       const rate = (st === 'coding' || st === 'done') ? 1.35 : (st === 'thinking' ? 1.0 : 0.6);
-      let waveSvg = '';
+      const waves = [];
       const numWaves = (st === 'idle') ? 2 : 3;
       for (let i = 0; i < numWaves; i++) {
         const phase = (t * rate + i / numWaves) % 1;
@@ -6465,7 +6508,7 @@ const PARTNERS = [
         const a1 = Math.PI * 1.04, a2 = Math.PI * 1.58;
         const x1 = cx + Math.cos(a1) * rad, y1 = cy + Math.sin(a1) * rad;
         const x2 = cx + Math.cos(a2) * rad, y2 = cy + Math.sin(a2) * rad;
-        waveSvg += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rad.toFixed(1)} ${rad.toFixed(1)} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-linecap="round" opacity="${op.toFixed(2)}"/>`;
+        waves.push({ d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rad.toFixed(1)} ${rad.toFixed(1)} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`, col, sw, opacity: op.toFixed(2) });
       }
 
       for (const r of inst.rigs) {
@@ -6473,7 +6516,14 @@ const PARTNERS = [
         r.fin.setAttribute('transform', `translate(-4, 10) rotate(${s.finRot.toFixed(2)})`);
         r.tail.setAttribute('transform', `translate(68, -22) rotate(${s.tailRot.toFixed(2)})`);
         r.face.setAttribute('transform', `translate(${s.fxX.toFixed(2)}, ${s.fxY.toFixed(2)})`);
-        r.waves.innerHTML = waveSvg;
+        const arcs = effectNodes(r.waves, numWaves === 2 ? SONAR_TWO_ARCS : SONAR_THREE_ARCS);
+        for (let i = 0; i < numWaves; i++) {
+          const arc = arcs[i];
+          arc.setAttribute('d', waves[i].d);
+          arc.setAttribute('stroke', waves[i].col);
+          arc.setAttribute('stroke-width', waves[i].sw);
+          arc.setAttribute('opacity', waves[i].opacity);
+        }
         r.ledGrid.setAttribute('opacity', ledOp.toFixed(2));
         r.pulseLine.setAttribute('opacity', ledOp.toFixed(2));
         r.eyeOpen.setAttribute('opacity',  (st !== 'done' && st !== 'oops' && !isBlink) ? '1' : '0');
@@ -6883,12 +6933,15 @@ const PARTNERS = [
                   + `M ${(cx + br - arm).toFixed(1)} ${(cy - br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy - br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy - br + arm).toFixed(1)} `
                   + `M ${(cx - br).toFixed(1)} ${(cy + br - arm).toFixed(1)} L ${(cx - br).toFixed(1)} ${(cy + br).toFixed(1)} L ${(cx - br + arm).toFixed(1)} ${(cy + br).toFixed(1)} `
                   + `M ${(cx + br - arm).toFixed(1)} ${(cy + br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy + br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy + br - arm).toFixed(1)}`;
-          r.fx.innerHTML = `<g fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="${op}">
-            <path d="${d}" stroke="#18274c" stroke-width="11.8" opacity="0.82"/>
-            <path d="${d}" stroke="#ffe23b" stroke-width="7.4"/>
-          </g>`;
+          const fx = effectNodes(r.fx, `<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="#18274c" stroke-width="11.8" opacity="0.82"/>
+            <path stroke="#ffe23b" stroke-width="7.4"/>
+          </g>`);
+          fx[0].setAttribute('opacity', op);
+          fx[0].children[0].setAttribute('d', d);
+          fx[0].children[1].setAttribute('d', d);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -7107,36 +7160,48 @@ const PARTNERS = [
 
         if (st === 'thinking') {
           const p = Math.floor(t * 5) % 3;
-          r.scrFx.innerHTML = [-12, 2, 16].map((x, i) =>
-            `<circle cx="${x}" cy="20" r="${i === p ? 4.2 : 2.8}" fill="${i === p ? '#fc5263' : '#7ce4ff'}" opacity="${i === p ? 1 : 0.65}"/>`
-          ).join('');
+          const dots = effectNodes(r.scrFx, '<circle cx="-12" cy="20"/><circle cx="2" cy="20"/><circle cx="16" cy="20"/>');
+          for (let i = 0; i < 3; i++) {
+            dots[i].setAttribute('r', i === p ? '4.2' : '2.8');
+            dots[i].setAttribute('fill', i === p ? '#fc5263' : '#7ce4ff');
+            dots[i].setAttribute('opacity', i === p ? '1' : '0.65');
+          }
           const by = 22 + Math.sin(t * 4.5) * 4;
-          r.fx.innerHTML = `<circle cx="152" cy="${by.toFixed(1)}" r="5" fill="#ffffff" opacity="0.85"/><circle cx="166" cy="${(by - 8).toFixed(1)}" r="3.5" fill="#fc5263"/>`;
+          const fx = effectNodes(r.fx, `<circle cx="152" r="5" fill="#ffffff" opacity="0.85"/><circle cx="166" r="3.5" fill="#fc5263"/>`);
+          fx[0].setAttribute('cy', by.toFixed(1));
+          fx[1].setAttribute('cy', (by - 8).toFixed(1));
         } else if (st === 'coding') {
           const w1 = 22 + Math.sin(t * 12) * 14;
           const w2 = 30 + Math.cos(t * 14) * 16;
           const cur = (Math.floor(t * 8) % 2 === 0) ? 1 : 0.2;
-          r.scrFx.innerHTML = `
-            <rect x="-32" y="14" width="${w1.toFixed(1)}" height="4" rx="2" fill="#62e6fe" opacity="0.9"/>
-            <rect x="-32" y="22" width="${w2.toFixed(1)}" height="4" rx="2" fill="#fc5263" opacity="0.9"/>
-            <rect x="${(-29 + w2).toFixed(1)}" y="21" width="4" height="6" rx="1" fill="#ffffff" opacity="${cur}"/>`;
-          r.fx.innerHTML = '';
+          const scrFx = effectNodes(r.scrFx, `
+            <rect x="-32" y="14" height="4" rx="2" fill="#62e6fe" opacity="0.9"/>
+            <rect x="-32" y="22" height="4" rx="2" fill="#fc5263" opacity="0.9"/>
+            <rect y="21" width="4" height="6" rx="1" fill="#ffffff"/>`);
+          scrFx[0].setAttribute('width', w1.toFixed(1));
+          scrFx[1].setAttribute('width', w2.toFixed(1));
+          scrFx[2].setAttribute('x', (-29 + w2).toFixed(1));
+          scrFx[2].setAttribute('opacity', cur);
+          clearEffect(r.fx);
         } else if (st === 'done') {
-          r.scrFx.innerHTML = `<path d="M -8 18 Q 2 25, 12 18" fill="none" stroke="#7ce4ff" stroke-width="3.2" stroke-linecap="round"/>`;
+          effectNodes(r.scrFx, `<path d="M -8 18 Q 2 25, 12 18" fill="none" stroke="#7ce4ff" stroke-width="3.2" stroke-linecap="round"/>`);
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(158, 36) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#fc5263" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(38, 42) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2e6cf6" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#fc5263" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2e6cf6" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(158, 36) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(38, 42) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else if (st === 'oops') {
-          r.scrFx.innerHTML = `<rect x="-20" y="16" width="44" height="5" rx="2.5" fill="#ff6a76" opacity="0.85"/>`;
+          effectNodes(r.scrFx, `<rect x="-20" y="16" width="44" height="5" rx="2.5" fill="#ff6a76" opacity="0.85"/>`);
           const jy = Math.sin(t * 28) * 2;
-          r.fx.innerHTML = `<text x="150" y="${(42 + jy).toFixed(1)}" fill="#fc5263" font-size="24" font-weight="900" font-family="ui-monospace,monospace">!</text>`;
+          const fx = effectNodes(r.fx, `<text x="150" fill="#fc5263" font-size="24" font-weight="900" font-family="ui-monospace,monospace">!</text>`);
+          fx[0].setAttribute('y', (42 + jy).toFixed(1));
         } else {
-          r.scrFx.innerHTML = '';
-          r.fx.innerHTML = '';
+          clearEffect(r.scrFx);
+          clearEffect(r.fx);
         }
       }
     },
@@ -7433,24 +7498,29 @@ const PARTNERS = [
         if (st === 'coding') {
           const sx1 = Math.sin(t * 26) > 0 ? -34 : 34;
           const col1 = Math.sin(t * 26) > 0 ? '#76c2ff' : '#ff6b7c';
-          r.kbSparks.innerHTML = `<circle cx="${sx1}" cy="-12" r="4.5" fill="${col1}" opacity="0.92"/><circle cx="${sx1 + 8}" cy="-18" r="2.2" fill="#ffffff" opacity="0.88"/>`;
+          const kbSparks = effectNodes(r.kbSparks, `<circle cy="-12" r="4.5" opacity="0.92"/><circle cy="-18" r="2.2" fill="#ffffff" opacity="0.88"/>`);
+          kbSparks[0].setAttribute('cx', sx1);
+          kbSparks[0].setAttribute('fill', col1);
+          kbSparks[1].setAttribute('cx', sx1 + 8);
         } else if (st === 'done') {
-          r.kbSparks.innerHTML = `<circle cx="-20" cy="-11" r="3" fill="#76c2ff"/><circle cx="22" cy="-11" r="3" fill="#ff6b7c"/>`;
+          effectNodes(r.kbSparks, `<circle cx="-20" cy="-11" r="3" fill="#76c2ff"/><circle cx="22" cy="-11" r="3" fill="#ff6b7c"/>`);
         } else if (st === 'oops') {
-          r.kbSparks.innerHTML = `<path d="M -6 -11 L 0 -21 L 6 -11" fill="none" stroke="#ff6b7c" stroke-width="2.6" stroke-linecap="round"/>`;
+          effectNodes(r.kbSparks, `<path d="M -6 -11 L 0 -21 L 6 -11" fill="none" stroke="#ff6b7c" stroke-width="2.6" stroke-linecap="round"/>`);
         } else {
-          r.kbSparks.innerHTML = '';
+          clearEffect(r.kbSparks);
         }
         if (st === 'done') {
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -7851,11 +7921,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -8557,7 +8629,7 @@ const PARTNERS = [
         r.eyeBlink.setAttribute('opacity', (st !== 'done' && st !== 'oops' && blink) ? '1' : '0');
         r.eyeHappy.setAttribute('opacity', st === 'done' ? '1' : '0');
         r.eyeOops.setAttribute('opacity', st === 'oops' ? '1' : '0');
-        r.fx.innerHTML = '';
+        clearEffect(r.fx);
       }
     },
   },
@@ -8785,8 +8857,7 @@ const PARTNERS = [
         glintL: host.querySelector('.lux-glint-l'),
         glintR: host.querySelector('.lux-glint-r'),
         face: host.querySelector('.lux-face'),
-        bgStars: [1, 2, 3, 4, 5].map(i => host.querySelector(`.lux-bgs-${i}`)),
-        fgStars: [1, 2, 3, 4, 5].map(i => host.querySelector(`.lux-fgs-${i}`)),
+        ...Object.fromEntries(LUX_STAR_KEYS.flat().map(key => [key, host.querySelector(`.${key}`)])),
         trails: host.querySelector('.lux-trails'),
         eyesCool: host.querySelector('.lux-eyes-cool'),
         eyesBlink: host.querySelector('.lux-eyes-blink'),
@@ -8892,9 +8963,10 @@ const PARTNERS = [
         const streamLanes = [
           [148, 8, 0.0], [202, 42, 0.2], [204, 132, 0.42], [188, 162, 0.64], [116, 10, 0.82]
         ];
-        for (let i = 0; i < 5; i++) {
-          const el = r.bgStars[i];
-          const fg = r.fgStars ? r.fgStars[i] : null;
+        for (let i = 0; i < LUX_STAR_KEYS.length; i++) {
+          const [backgroundKey, foregroundKey] = LUX_STAR_KEYS[i];
+          const el = r[backgroundKey];
+          const fg = r[foregroundKey];
           if (!el) continue;
           const [bx, by, br] = baseStars[i];
           if (st === 'thinking') {
@@ -8935,7 +9007,7 @@ const PARTNERS = [
             el.setAttribute('transform', `translate(${bx}, ${(by + Math.sin(t * 2.0 + i) * 2.2).toFixed(1)}) rotate(${(br + Math.sin(t * 1.8 + i) * 6).toFixed(1)}) scale(${sc.toFixed(2)})`);
           }
         }
-        r.fx.innerHTML = '';
+        clearEffect(r.fx);
       }
     },
   },
@@ -9253,11 +9325,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 40) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fff4a3" stroke="#d94f30" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 46) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#2e548a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fff4a3" stroke="#d94f30" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#2e548a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 40) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 46) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -9487,20 +9561,27 @@ const PARTNERS = [
 
         if (st === 'thinking') {
           const y1 = 28 + Math.sin(t * 5) * 4, y2 = 22 + Math.sin(t * 5 + 1.2) * 4, y3 = 28 + Math.sin(t * 5 + 2.4) * 4;
-          r.fx.innerHTML = `<circle cx="144" cy="${y1.toFixed(1)}" r="4.5" fill="#62e6fe"/><circle cx="158" cy="${y2.toFixed(1)}" r="5.5" fill="#fa6756"/><circle cx="172" cy="${y3.toFixed(1)}" r="4.5" fill="#fdde43"/>`;
+          const fx = effectNodes(r.fx, `<circle cx="144" r="4.5" fill="#62e6fe"/><circle cx="158" r="5.5" fill="#fa6756"/><circle cx="172" r="4.5" fill="#fdde43"/>`);
+          fx[0].setAttribute('cy', y1.toFixed(1));
+          fx[1].setAttribute('cy', y2.toFixed(1));
+          fx[2].setAttribute('cy', y3.toFixed(1));
         } else if (st === 'done') {
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(154, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fa6756" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(42, 46) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fa6756" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(154, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(42, 46) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else if (st === 'oops') {
           const dy = (t * 22) % 16;
-          r.fx.innerHTML = `<path d="M 152 ${(46 + dy).toFixed(1)} Q 157 ${(54 + dy).toFixed(1)}, 152 ${(60 + dy).toFixed(1)} Q 147 ${(54 + dy).toFixed(1)}, 152 ${(46 + dy).toFixed(1)} Z" fill="#62e6fe" opacity="${(1 - dy / 16).toFixed(2)}"/>`;
+          const fx = effectNodes(r.fx, `<path fill="#62e6fe"/>`);
+          fx[0].setAttribute('d', `M 152 ${(46 + dy).toFixed(1)} Q 157 ${(54 + dy).toFixed(1)}, 152 ${(60 + dy).toFixed(1)} Q 147 ${(54 + dy).toFixed(1)}, 152 ${(46 + dy).toFixed(1)} Z`);
+          fx[0].setAttribute('opacity', (1 - dy / 16).toFixed(2));
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -9898,11 +9979,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.2));
-          r.fx.innerHTML = `
-            <g transform="translate(26, 36) scale(${sc1.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd5a56" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(174, 152) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#35c4fe" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd5a56" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#35c4fe" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(26, 36) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(174, 152) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -10414,11 +10497,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#784f7b" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#784f7b" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#784f7b" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#784f7b" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -10655,11 +10740,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#6e4488" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#6e4488" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#6e4488" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#6e4488" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -11092,11 +11179,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(28, 36) scale(${sc1.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(172, 46) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(28, 36) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(172, 46) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -11691,11 +11780,13 @@ const PARTNERS = [
           const sc2 = 0.72 + 0.62 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 12).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 12).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(154, 34) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#2ee3ff" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(46, 36) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#ffe838" stroke="#5a2638" stroke-width="3.0" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#2ee3ff" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#ffe838" stroke="#5a2638" stroke-width="3.0" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(154, 34) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(46, 36) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -12181,11 +12272,13 @@ const PARTNERS = [
           const sc2 = 0.72 + 0.62 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 12).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 12).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(156, 38) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#ffe838" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(42, 42) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#3ee0ff" stroke="#ffffff" stroke-width="3.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#ffe838" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#3ee0ff" stroke="#ffffff" stroke-width="3.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(156, 38) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(42, 42) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -12510,11 +12603,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(34, 42) scale(${sc1.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe2ab" stroke="#223760" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(166, 152) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#223760" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe2ab" stroke="#223760" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#223760" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(34, 42) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(166, 152) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -12580,32 +12675,156 @@ export function mapAgentEventToAvatarState(event) {
 }
 
 let uidSeq = 1;
+let sharedRafId = null;
+let sharedDue = Infinity;
+let sharedScheduler = null;
+let sharedVisibilityBound = false;
+let sharedFocusBound = false;
+const activeDrivers = new Set();
 
-/**
- * Shared 60fps Avatar Hub: drives all mounted slots (sidebar 44px, header 20px,
- * live chat bubble 28px, historical calm bubbles 28px, system tray 20px) in ONE rAF loop
- * so every slot of the same partner stays phase-locked with zero CPU waste.
- */
+function isDocHidden() {
+  return typeof document !== 'undefined' && Boolean(document.hidden);
+}
+
+function isDocFocused() {
+  if (typeof document === 'undefined' || typeof document.hasFocus !== 'function') return true;
+  return document.hasFocus();
+}
+
+function toIntervalMs(rate) {
+  if (rate === undefined || rate === null) return 0;
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  return 1000 / rate;
+}
+
+function wrapRigElement(el) {
+  if (!el) return el;
+  const attrCache = Object.create(null);
+  return {
+    setAttribute(name, value) {
+      const next = String(value);
+      if (attrCache[name] === next) return;
+      attrCache[name] = next;
+      el.setAttribute(name, next);
+    },
+    get children() {
+      return el.children;
+    },
+    get firstChild() {
+      return el.firstChild;
+    },
+    set innerHTML(value) {
+      el.innerHTML = value;
+    },
+    replaceChildren() {
+      el.replaceChildren();
+    },
+  };
+}
+
+function wrapRig(rig) {
+  const wrapped = {};
+  for (const key of Object.keys(rig)) {
+    wrapped[key] = wrapRigElement(rig[key]);
+  }
+  return wrapped;
+}
+
+function runSharedTick(now) {
+  sharedRafId = null;
+  sharedDue = Infinity;
+  sharedScheduler = null;
+  const snapshot = Array.from(activeDrivers);
+  for (const driver of snapshot) {
+    if (!activeDrivers.has(driver)) continue;
+    driver.step(now);
+  }
+  syncSharedTicker();
+}
+
+function syncSharedTicker() {
+  if (typeof requestAnimationFrame === 'undefined') return;
+  let due = Infinity;
+  let scheduler = null;
+  let wantsVisibility = false;
+  let wantsFocus = false;
+  for (const driver of activeDrivers) {
+    if (driver.needsVisibility()) wantsVisibility = true;
+    if (driver.needsFocus()) wantsFocus = true;
+    const next = driver.nextFrame();
+    if (next < due) {
+      due = next;
+      scheduler = driver.frameScheduler;
+    }
+  }
+  if (typeof document !== 'undefined') {
+    if (wantsVisibility && !sharedVisibilityBound) {
+      document.addEventListener('visibilitychange', syncSharedTicker);
+      sharedVisibilityBound = true;
+    } else if (!wantsVisibility && sharedVisibilityBound) {
+      document.removeEventListener('visibilitychange', syncSharedTicker);
+      sharedVisibilityBound = false;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    if (wantsFocus && !sharedFocusBound) {
+      window.addEventListener('focus', syncSharedTicker);
+      window.addEventListener('blur', syncSharedTicker);
+      sharedFocusBound = true;
+    } else if (!wantsFocus && sharedFocusBound) {
+      window.removeEventListener('focus', syncSharedTicker);
+      window.removeEventListener('blur', syncSharedTicker);
+      sharedFocusBound = false;
+    }
+  }
+  if (due === sharedDue && scheduler === sharedScheduler) return;
+  if (sharedRafId !== null) {
+    if (sharedScheduler) sharedScheduler.cancel(sharedRafId);
+    else if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(sharedRafId);
+    sharedRafId = null;
+  }
+  sharedDue = due;
+  sharedScheduler = scheduler;
+  if (due !== Infinity) {
+    sharedRafId = scheduler ? scheduler.requestAt(runSharedTick, due) : requestAnimationFrame(runSharedTick);
+  }
+}
+
+const initialClocks = Object.fromEntries(PARTNER_IDS.map((id, i) => [id, i * 0.42]));
+
+function pruneSlots(slots) {
+  for (let i = slots.length - 1; i >= 0; i--) {
+    if (!slots[i].host.isConnected) slots.splice(i, 1);
+  }
+}
+
 export function createCindyAvatarHub(options = {}) {
   const {
     parallax = true,
     pauseWhenHidden = true,
+    pauseIdleWhenUnfocused = false,
+    frameScheduler = null,
+    fps = 24,
+    idleFps = 12,
     defaultState = 'idle',
   } = options;
-  let rafId = null;
+  const activeIntervalMs = toIntervalMs(fps);
+  const idleIntervalMs = toIntervalMs(idleFps);
   let destroyed = false;
-  let lastTs = typeof performance !== 'undefined' ? performance.now() : 0;
+  let lastTs = null;
+  let lastRenderTs = null;
+  let forceRender = false;
   let parallaxEnabled = Boolean(parallax);
+  let pointerBound = false;
   let mouseX = 0;
   let mouseY = 0;
 
-  const states = Object.fromEntries(PARTNER_IDS.map(id => [id, defaultState]));
-  const animState = Object.fromEntries(PARTNER_IDS.map(id => [id, PARTNER_MAP[id].initPuppetState()]));
-  const clocks = Object.fromEntries(PARTNER_IDS.map((id, i) => [id, i * 0.42]));
-  const pokes = Object.fromEntries(PARTNER_IDS.map(id => [id, 0]));
+  const states = Object.create(null);
+  const animState = Object.create(null);
+  const clocks = Object.create(null);
+  const pokes = Object.create(null);
   const settleTimers = {};
-  const liveSlots = Object.fromEntries(PARTNER_IDS.map(id => [id, []]));
-  const calmSlots = [];
+  const mounted = new Map();
   const listeners = new Set();
 
   function notify(pid) {
@@ -12621,79 +12840,119 @@ export function createCindyAvatarHub(options = {}) {
     mouseY = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
   }
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
+  function syncPointerListener() {
+    if (typeof window === 'undefined') return;
+    const shouldBind = !destroyed && parallaxEnabled;
+    if (shouldBind && !pointerBound) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      pointerBound = true;
+    } else if (!shouldBind && pointerBound) {
+      window.removeEventListener('pointermove', onPointerMove);
+      pointerBound = false;
+    }
   }
 
-  function ensureRunning() {
-    if (destroyed || rafId !== null || typeof requestAnimationFrame === 'undefined') return;
-    lastTs = performance.now();
-    rafId = requestAnimationFrame(tick);
+  syncPointerListener();
+
+  function hasActiveNonIdleSlot() {
+    for (const [pid, slots] of mounted) {
+      if (slots.live.length && (states[pid] !== 'idle' || pokes[pid] > 0)) return true;
+    }
+    return false;
   }
 
-  function pruneDisconnected() {
-    for (const pid of PARTNER_IDS) {
-      const list = liveSlots[pid];
-      for (let i = list.length - 1; i >= 0; i--) {
-        if (!list[i].host || !list[i].host.isConnected) list.splice(i, 1);
+  const driver = {
+    frameScheduler,
+    needsVisibility() {
+      return !destroyed && pauseWhenHidden && mounted.size > 0;
+    },
+    needsFocus() {
+      return !destroyed && pauseIdleWhenUnfocused && mounted.size > 0;
+    },
+    nextFrame() {
+      if (destroyed || !mounted.size) return Infinity;
+      const active = hasActiveNonIdleSlot();
+      if ((pauseWhenHidden && isDocHidden()) || (pauseIdleWhenUnfocused && !active && !isDocFocused())) {
+        lastTs = null;
+        lastRenderTs = null;
+        return Infinity;
       }
-    }
-    for (let i = calmSlots.length - 1; i >= 0; i--) {
-      if (!calmSlots[i].host || !calmSlots[i].host.isConnected) calmSlots.splice(i, 1);
-    }
-  }
-
-  function tick(now) {
-    rafId = null;
-    if (destroyed) return;
-    if (pauseWhenHidden && typeof document !== 'undefined' && document.hidden) {
+      if (forceRender || lastRenderTs === null) return 0;
+      return lastRenderTs + (active ? activeIntervalMs : idleIntervalMs);
+    },
+    step(now) {
+      if (destroyed) {
+        activeDrivers.delete(driver);
+        return;
+      }
+      for (const [pid, slots] of mounted) {
+        pruneSlots(slots.live);
+        pruneSlots(slots.calm);
+        if (!slots.live.length && !slots.calm.length) mounted.delete(pid);
+      }
+      if (!mounted.size) {
+        activeDrivers.delete(driver);
+        return;
+      }
+      const due = driver.nextFrame();
+      if (now + 0.001 < due) return;
+      const intervalMs = hasActiveNonIdleSlot() ? activeIntervalMs : idleIntervalMs;
+      if (!forceRender && intervalMs > 0 && lastRenderTs === null) {
+        lastTs = now;
+        lastRenderTs = now;
+        return;
+      }
+      forceRender = false;
+      const dt = lastTs === null ? 0.016 : Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      rafId = requestAnimationFrame(tick);
+      lastRenderTs = due > 0 && now - due < intervalMs ? due : now;
+
+      const mx = parallaxEnabled ? mouseX : 0;
+      const my = parallaxEnabled ? mouseY : 0;
+
+      for (const [pid, slots] of mounted) {
+        if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
+        const st = states[pid];
+        clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
+        if (slots.live.length) {
+          PARTNER_MAP[pid].updatePuppet({
+            id: pid,
+            state: st,
+            poke: pokes[pid],
+            mouseX: mx,
+            mouseY: my,
+            rigs: slots.live.map(s => s.rig),
+            anim: animState[pid],
+          }, clocks[pid], dt);
+        }
+        for (const item of slots.calm) {
+          PARTNER_MAP[pid].updatePuppet({
+            id: pid,
+            state: 'idle',
+            poke: 0,
+            mouseX: mx * 0.5,
+            mouseY: my * 0.5,
+            rigs: [item.rig],
+            anim: item.anim,
+          }, clocks[pid], dt);
+        }
+      }
+    },
+  };
+
+  function ensureRunning(immediate = false) {
+    if (destroyed) return;
+    if (immediate) forceRender = true;
+    if (!mounted.size) {
+      activeDrivers.delete(driver);
+      syncSharedTicker();
       return;
     }
-
-    const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
-    lastTs = now;
-    pruneDisconnected();
-
-    const mx = parallaxEnabled ? mouseX : 0;
-    const my = parallaxEnabled ? mouseY : 0;
-
-    let activeCount = calmSlots.length;
-    for (const pid of PARTNER_IDS) {
-      const slots = liveSlots[pid];
-      if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
-      const st = states[pid] || 'idle';
-      clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
-      if (slots.length > 0) {
-        activeCount += slots.length;
-        PARTNER_MAP[pid].updatePuppet({
-          id: pid,
-          state: st,
-          poke: pokes[pid],
-          mouseX: mx,
-          mouseY: my,
-          rigs: slots.map(s => s.rig),
-          anim: animState[pid],
-        }, clocks[pid], dt);
-      }
+    if (!activeDrivers.has(driver)) {
+      lastTs = null;
+      activeDrivers.add(driver);
     }
-
-    for (const item of calmSlots) {
-      PARTNER_MAP[item.pid].updatePuppet({
-        id: item.pid,
-        state: 'idle',
-        poke: 0,
-        mouseX: mx * 0.5,
-        mouseY: my * 0.5,
-        rigs: [item.rig],
-        anim: item.anim,
-      }, clocks[item.pid], dt);
-    }
-
-    if (activeCount > 0) {
-      rafId = requestAnimationFrame(tick);
-    }
+    syncSharedTicker();
   }
 
   function normalizePartnerId(pid) {
@@ -12709,17 +12968,18 @@ export function createCindyAvatarHub(options = {}) {
     }
     states[pid] = valid;
     if (opts.poke !== false && valid !== 'idle') {
-      pokes[pid] = Math.max(pokes[pid], 0.45);
+      pokes[pid] = Math.max(pokes[pid] ?? 0, 0.45);
     }
     if (opts.settleMs && opts.settleMs > 0) {
       settleTimers[pid] = setTimeout(() => {
         delete settleTimers[pid];
         states[pid] = 'idle';
         notify(pid);
+        ensureRunning(true);
       }, opts.settleMs);
     }
     notify(pid);
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function dispatchEvent(partnerId, agentEvent, overrides = {}) {
@@ -12733,13 +12993,13 @@ export function createCindyAvatarHub(options = {}) {
 
   function poke(partnerId, strength = 1.0) {
     const pid = normalizePartnerId(partnerId);
-    pokes[pid] = Math.max(pokes[pid], Math.min(1.0, Math.max(0.1, strength)));
-    ensureRunning();
+    pokes[pid] = Math.max(pokes[pid] ?? 0, Math.min(1.0, Math.max(0.1, strength)));
+    ensureRunning(true);
   }
 
   function pokeAll(strength = 1.0) {
-    for (const pid of PARTNER_IDS) pokes[pid] = Math.max(pokes[pid], strength);
-    ensureRunning();
+    for (const pid of PARTNER_IDS) pokes[pid] = Math.max(pokes[pid] ?? 0, strength);
+    ensureRunning(true);
   }
 
   function mount(hostEl, partnerId, opts = {}) {
@@ -12756,15 +13016,15 @@ export function createCindyAvatarHub(options = {}) {
         clickHandler = null;
       }
       if (!slotRecord) return;
-      if (mode === 'calm') {
-        const idx = calmSlots.indexOf(slotRecord);
-        if (idx !== -1) calmSlots.splice(idx, 1);
-      } else {
-        const list = liveSlots[currentPid];
+      const slots = mounted.get(currentPid);
+      if (slots) {
+        const list = slots[mode];
         const idx = list.indexOf(slotRecord);
         if (idx !== -1) list.splice(idx, 1);
+        if (!slots.live.length && !slots.calm.length) mounted.delete(currentPid);
       }
       slotRecord = null;
+      ensureRunning();
     }
 
     function attach(pid) {
@@ -12784,20 +13044,19 @@ export function createCindyAvatarHub(options = {}) {
         hostEl.style.width = px;
         hostEl.style.height = px;
       }
-      const rig = p.bindRig(hostEl);
-      if (mode === 'calm') {
-        slotRecord = { pid: currentPid, host: hostEl, rig, anim: p.initPuppetState() };
-        calmSlots.push(slotRecord);
-      } else {
-        slotRecord = { pid: currentPid, host: hostEl, rig };
-        liveSlots[currentPid].push(slotRecord);
-      }
+      const rig = wrapRig(p.bindRig(hostEl));
+      states[currentPid] ??= defaultState;
+      clocks[currentPid] ??= initialClocks[currentPid];
+      pokes[currentPid] ??= 0;
+      const anim = mode === 'calm' ? p.initPuppetState() : (animState[currentPid] ??= p.initPuppetState());
+      slotRecord = { host: hostEl, rig, anim };
+      if (!mounted.has(currentPid)) mounted.set(currentPid, { live: [], calm: [] });
+      mounted.get(currentPid)[mode].push(slotRecord);
       if (pokeOnClick) {
         hostEl.style.cursor = 'pointer';
         clickHandler = () => poke(currentPid, 1.0);
         hostEl.addEventListener('click', clickHandler);
       }
-      // Render initial frame immediately so first paint is never blank
       p.updatePuppet({
         id: currentPid,
         state: mode === 'calm' ? 'idle' : (states[currentPid] || 'idle'),
@@ -12805,8 +13064,10 @@ export function createCindyAvatarHub(options = {}) {
         mouseX: 0,
         mouseY: 0,
         rigs: [rig],
-        anim: mode === 'calm' ? slotRecord.anim : animState[currentPid],
+        anim,
       }, clocks[currentPid], 0.016);
+      lastTs = null;
+      lastRenderTs = null;
       ensureRunning();
     }
 
@@ -12836,13 +13097,14 @@ export function createCindyAvatarHub(options = {}) {
   return {
     mount,
     setState,
-    getState: (pid) => states[normalizePartnerId(pid)] || 'idle',
+    getState: (pid) => states[normalizePartnerId(pid)] ?? defaultState,
     dispatchEvent,
     poke,
     pokeAll,
     setParallax(enabled) {
       parallaxEnabled = Boolean(enabled);
       if (!parallaxEnabled) { mouseX = 0; mouseY = 0; }
+      syncPointerListener();
     },
     onStateChange(fn) {
       listeners.add(fn);
@@ -12850,19 +13112,14 @@ export function createCindyAvatarHub(options = {}) {
     },
     destroy() {
       destroyed = true;
-      if (rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
+      activeDrivers.delete(driver);
+      syncSharedTicker();
       for (const k of Object.keys(settleTimers)) {
         clearTimeout(settleTimers[k]);
         delete settleTimers[k];
       }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('pointermove', onPointerMove);
-      }
-      for (const pid of PARTNER_IDS) liveSlots[pid].length = 0;
-      calmSlots.length = 0;
+      syncPointerListener();
+      mounted.clear();
       listeners.clear();
     },
   };

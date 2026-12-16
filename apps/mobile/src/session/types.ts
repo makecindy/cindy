@@ -129,6 +129,7 @@ export interface RemoteSessionModelGroupBinding {
   pendingSwitch?: true;
   taskEffort?: true;
   taskEffortLevel?: string;
+  currentAccountId?: string;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
 }

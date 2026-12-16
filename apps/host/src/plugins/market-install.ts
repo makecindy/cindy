@@ -2,7 +2,8 @@ import { createPluginInstallProgress } from '../../../desktop/src/main/plugin-ma
 import { countRunningPluginEngineTurns } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
+import { lstatSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isValidPluginNamespace, isValidPluginResourceId, type VisiblePluginDetail, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
@@ -32,6 +33,7 @@ import type { MarketSourceManager } from '../../../desktop/src/main/plugin-marke
 import { inspectMarketCommit } from '../../../desktop/src/main/cindy-brain/pluginSourceReplacementCore.js';
 import { withPluginDeliveryInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
+import { recordGhostAdded, recordGhostUpdated } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { obtainGhostInstallConsent, type GhostInstallConsentPrompt } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { authorizeGhostTokenBroker } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
 import { isReservedConnectionPluginSlug } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
@@ -45,6 +47,11 @@ export interface MarketInstallAccess {
   endpoint(): string;
   fetch: typeof fetch;
   urlOptions?: PluginObjectUrlOptions;
+  signal?: AbortSignal;
+  assertWritable?(): void;
+  assertDelivery?(): void;
+  registerReceipt?(verify: () => void): void;
+  assertDeferred?(): void;
   effects?: {
     assertDocumentCurrent(): void;
     progress(event: PluginMarketInstallProgress): void;
@@ -52,18 +59,62 @@ export interface MarketInstallAccess {
   };
 }
 
+function changed(): never { throwIpcError('PRECONDITION_FAILED', 'The selected market installation changed'); }
+
+function stageDirectory() {
+  const root = realpathSync.native(tmpdir());
+  const directory = mkdtempSync(path.join(root, 'cindy-market-install-'));
+  const pin = pinDirectory(root, directory);
+  const readIdentity = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  const same = (a: BigIntStats, b?: BigIntStats) =>
+    b && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev && a.birthtimeNs === b.birthtimeNs;
+  let owned: { file: string; identity: BigIntStats; changedAt: bigint } | undefined;
+  function matches() {
+    if (!owned) return false;
+    const now = readIdentity(owned.file);
+    return now?.isFile() && now.nlink === 1n && same(owned.identity, now) &&
+      now.size === owned.identity.size && now.mtimeNs === owned.identity.mtimeNs && now.ctimeNs === owned.changedAt;
+  }
+  function verify() {
+    if (!same(pin.stat, readIdentity(directory)) || (owned && !matches())) changed();
+  }
+  return {
+    root: pin.path, verify,
+    bind(file: string, identity = readIdentity(file)) {
+      if (owned || path.dirname(file) !== pin.path || !identity?.isFile() || identity.nlink !== 1n) changed();
+      owned = { file, identity, changedAt: readIdentity(file)?.ctimeNs ?? changed() };
+      verify();
+    },
+    close(log: { warn(message: string): void }) {
+      try {
+        try { if (owned && matches()) unlinkSync(owned.file); }
+        finally { pin.close(); }
+        if (same(pin.stat, readIdentity(directory))) rmdirSync(directory);
+      } catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? ''))
+          log.warn('Unable to clean up market installation staging directory');
+      }
+    },
+  };
+}
+
 export async function installReviewedMarketPlugin(runtime: Runtime, owner: ActiveAppSession, check: () => void,
   sources: MarketSourceManager, id: string, selection: unknown, prompt: GhostInstallConsentPrompt, access: MarketInstallAccess, log: { warn(message: string, data?: object): void }) {
   const effects = access.effects;
+  const write = () => { check(); access.assertWritable?.(); };
+  const deliver = access.assertDelivery ?? check;
+  let complete = false;
   const progress = createPluginInstallProgress(id, event => {
     if (!effects) return;
-    check();
+    if (complete) deliver(); else write();
     effects.assertDocumentCurrent();
     effects.progress(event);
   });
   try {
+    write();
     const result = await install(runtime, owner, check, sources, id, selection, prompt, access, log, progress);
-    check();
+    deliver();
+    complete = true;
     progress.settle('completed');
     return result;
   } catch (error) {
@@ -72,14 +123,14 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
   }
 }
 
-async function install(runtime: Runtime, owner: ActiveAppSession, check: () => void,
+async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () => void,
   sources: MarketSourceManager, id: string, selection: unknown, prompt: GhostInstallConsentPrompt, access: MarketInstallAccess, log: { warn(message: string, data?: object): void },
   progress: ReturnType<typeof createPluginInstallProgress>): Promise<PluginMarketInstallResult> {
+  const check = () => { admitted(); access.assertWritable?.(); };
   const options = marketInstallSelection(selection);
   const ledger = new PluginMarketLedger(runtime.root('plugin-market', 'ledger.v1.json'));
   const custom = parseCustomMarketPluginId(id);
   const installedBefore = access.effects && new Set(runtime.manager.listReadOnly().map(installedGhostStoragePart));
-  function changed(): never { throwIpcError('PRECONDITION_FAILED', 'The selected market installation changed'); }
   function rejectReserved(ghostId: string) {
     if (isReservedConnectionPluginSlug(ghostId)) throwIpcError('GHOST_ID_RESERVED', 'Reserved Plugin ID');
   }
@@ -88,10 +139,13 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
     return snapshot.ok ? installedMarketManifestIdentity(snapshot.snapshot) : null;
   }
   async function publish(file: string, inspected: Inspection, replacement: PluginMarketInstallationRecord,
-    checkSource: () => void, originSource?: PluginMarketSourceIdentity, communityMarket = false, reviewed?: VisiblePluginDetail, verifyTarget?: () => void,
+    checkSource: () => void, verifyStage: () => void, originSource?: PluginMarketSourceIdentity, communityMarket = false, reviewed?: VisiblePluginDetail, verifyTarget?: () => void,
     verifyRelease?: (apply: () => Promise<InstalledGhost>) => Promise<InstalledGhost>): Promise<PluginMarketInstallResult> {
     let queuedCheck: (() => void) | undefined;
-    const assertCurrent = () => { check(); checkSource(); queuedCheck?.(); };
+    const assertCurrent = () => {
+      if (queuedCheck) queuedCheck();
+      else { check(); checkSource(); verifyStage(); }
+    };
     assertCurrent();
     rejectReserved(replacement.ghostId);
     const invalid = ghostBrokerRedirectPortInstallError(inspected.canonicalManifest);
@@ -152,6 +206,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
         throwIpcError('PERMISSION_DENIED', 'Plugin is not authorized to use the token broker');
       }
     }
+    assertCurrent();
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', prompt: progress.consentPrompt(prompt),
       ...(existing && originalRoute && !rename && !seed && (custom || prior?.serverRoot === replacement.serverRoot)
         ? { allowDeferAfterEngineTurns: true as const } : {}), origin: custom ? 'custom-market' : 'market',
@@ -221,15 +276,31 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
             ...target, expectedPackageSha256: inspected.packageSha256, enable: true, registrySource: 'market', pluginId: next.pluginId,
             consent: { decision, manifest: inspected.manifest }, beforePackagePlacement: checkRoute, assertMutationCurrent: assertCurrent,
             marketRouteChange: change, manifestSource, trustOverride,
-          }, { reject: throwHostPluginInstallError, committed() {} });
+          }, {
+            reject: throwHostPluginInstallError,
+            committed(ghost, prior) {
+              const instanceKey = installedGhostStoragePart(ghost);
+              try {
+                if (prior) recordGhostUpdated(instanceKey);
+                else recordGhostAdded(instanceKey);
+              } catch {
+              }
+            },
+          });
         } finally { release(); }
       });
     checkRoute();
     const key = existing ? installedGhostStoragePart(existing) : pluginNewInstallRelId(target);
     const busy = () => countRunningPluginEngineTurns(key) > 0;
     if (existing && decision.mode === 'confirmed' && decision.deferAfterEngineTurns && busy()) {
+      let staging = true;
       await runtime.marketInstalls.enqueue(key, file, {
-        check: () => { check(); checkSource(); }, busy,
+        check() {
+          if (staging) { check(); verifyStage(); }
+          else { admitted(); access.assertDeferred?.(); }
+          checkSource();
+        },
+        busy,
         failed: () => progress.reportDeferredFailure(inspected.manifest.name),
         async apply(staged, stillQueued) {
           queuedCheck = stillQueued;
@@ -242,15 +313,27 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
           await verifyRelease(async () => { checkRoute(); return commit(staged); });
         },
       });
+      staging = false;
       check();
       return { ghost: existing, deferred: true };
     }
     runtime.marketInstalls.cancel(key);
     progress.installing();
     const ghost = await commit(file);
-    check();
-    const recorded = ledger.installationForPlugin(target);
-    if (!recorded?.installed || recorded.releaseId !== next.releaseId || recorded.updatedAt !== next.updatedAt) changed();
+    (access.assertDelivery ?? check)();
+    if (ghost.approval.state !== 'approved') changed();
+    const revision = ghost.approval.revision;
+    const expected = marketRouteDigest(next.sourceIdBinding ? { ...next,
+      sourceIdBinding: { ...next.sourceIdBinding, approval: 'approved:' + revision } } : next);
+    function verifyReceipt() {
+      checkSource();
+      const recorded = ledger.installationForPlugin(target);
+      const receipt = runtime.manager.readApprovedInstallReceipt(installedGhostPhysicalRelId(ghost), revision);
+      if (!recorded?.installed || marketRouteDigest(recorded) !== expected ||
+          !receipt || receipt.packageSha256 !== inspected.packageSha256) changed();
+    }
+    verifyReceipt();
+    access.registerReceipt?.(verifyReceipt);
     if (!existing && access.effects && !installedBefore?.has(installedGhostStoragePart(ghost))) {
       try { access.effects.assertDocumentCurrent(); check(); access.effects.markInstalled(installedGhostStoragePart(ghost)); }
       catch { log.warn('Plugin recommendation installation history unavailable'); }
@@ -271,10 +354,11 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
       if (config.source.type === 'git' && (!discovered.sourceId || !discovered.sourceIdentity || !config.lastRevision)) changed();
       const checkSource = () => { if (JSON.stringify(sources.getConfig(custom.marketName)) !== JSON.stringify(config) ||
         sources.sourceKeyId() !== keyId) changed(); };
-      const packed = await packReviewedMarketDirectory({ pluginDir: plugin.dir, expected: options.expectedManifest,
-        expectedGhostId: plugin.ghostId, expectedVersion: plugin.version }, { tempRoot: tmpdir, rejectReserved,
-        inspect: file => runtime.manager.inspect(file), warn: (message, data) => log.warn(message, data) });
+      const stage = stageDirectory();
       try {
+        const packed = await packReviewedMarketDirectory({ pluginDir: plugin.dir, expected: options.expectedManifest,
+          expectedGhostId: plugin.ghostId, expectedVersion: plugin.version }, { tempRoot: () => { check(); return stage.root; }, rejectReserved,
+          inspect: file => { stage.bind(file); return runtime.manager.inspect(file); }, warn: (message, data) => log.warn(message, data) });
         if ('rejection' in packed.inspected) throwHostPluginInstallError(packed.inspected.rejection);
         const evidence = inspectMarketCommit(packed.inspected, plugin);
         return await publish(packed.tempPath, packed.inspected, { ghostId: plugin.ghostId, namespace: null, pluginId: id,
@@ -282,7 +366,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
           source: config.source.type === 'git' ? 'git-market' : 'local-market', sourceKey, sha256: 'custom-unverified',
           version: plugin.version, rawManifestSha256: evidence.rawManifestSha256, manifestDigest: evidence.legacyManifestDigest,
           ...(discovered.sourceId && keyId ? { sourceIdBinding: { sourceKey, sourceId: discovered.sourceId, keyId, rawManifestSha256: evidence.rawManifestSha256 } } : {}),
-        }, checkSource, discovered.sourceIdentity ?? undefined, false, undefined, undefined, apply =>
+        }, checkSource, stage.verify, discovered.sourceIdentity ?? undefined, false, undefined, undefined, apply =>
           sources.withDiscoveredSource(custom.marketName, async current => {
             checkSource();
             if (!current.result.ok || current.sourceId !== discovered.sourceId ||
@@ -290,17 +374,22 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
                   JSON.stringify(item.manifest) === JSON.stringify(plugin.manifest))) changed();
             return apply();
           }, { verifyGitRevision: true }));
-      } finally { await fs.rm(packed.tempPath, { force: true }); }
+      } finally { stage.close(log); }
     }, { verifyGitRevision: true });
   }
 
   if (!isValidPluginResourceId(id)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
   const serverRoot = access.endpoint().replace(/\/+$/, '');
-  const resolved = await access.api.resolve([{ key: 'selected', pluginId: id }]);
+  const endpoint = () => { if (!serverRoot || serverRoot !== access.endpoint().replace(/\/+$/, '')) changed(); };
+  endpoint();
+  const resolved = structuredClone(await access.api.resolve([{ key: 'selected', pluginId: id }]));
+  endpoint();
+  if (resolved.results.length !== 1 || resolved.results[0]?.key !== 'selected') changed();
   check();
   const selected = resolved.results.find(row => row.status === 'available' && row.plugin.id === id);
   if (selected?.status !== 'available' || (owner.mode === 'local' && selected.plugin.scope !== 'public')) changed();
-  const detail = await access.api.detail(id);
+  const detail = structuredClone(await access.api.detail(id));
+  endpoint();
   check();
   assertDetailMatchesSummary(selected.plugin, detail);
   if (detail.currentRelease.id !== options.expectedReleaseId) changed();
@@ -329,29 +418,44 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
   const namespace = resolvedTarget.namespace ?? null;
   const verifyTarget = () => { if (resolveTarget().namespace !== resolvedTarget.namespace) changed(); };
   const checkSource = () => {
-    if (!serverRoot || serverRoot !== access.endpoint().replace(/\/+$/, '')) changed();
+    endpoint();
     if (detail.scope === 'organization' && ((legacyOrg && (owner.mode !== 'cloud' || runtime.marketUser()?.membershipKind !== 'org')) || !isValidPluginNamespace(namespace) ||
         runtime.marketUser()?.orgId !== detail.organizationId || (legacyOrg ? runtime.marketUser()?.orgSlug !== originalSlug : runtime.marketUser()?.orgSlug !== namespace))) changed();
   };
   checkSource();
-  const ticket = await access.api.download(id, options.expectedReleaseId);
+  const ticket = structuredClone(await access.api.download(id, options.expectedReleaseId));
+  checkSource();
   check();
   assertReviewedMarketDownload(ticket, detail);
-  const file = path.join(tmpdir(), 'cindy-market-' + crypto.randomUUID() + '.cindy');
+  const stage = stageDirectory();
+  const file = path.join(stage.root, crypto.randomUUID() + '.cindy');
+  function beforeWrite() {
+    check();
+    checkSource();
+    stage.verify();
+    assertReviewedMarketDownload(ticket, detail);
+  }
   try {
     progress.expect(ticket.sizeBytes);
-    await downloadVerifiedPluginObject(ticket.url, ticket, file, access.urlOptions, progress.callbacks, async (url, init) => ({ response: await access.fetch(url, init) }));
-    check();
+    await downloadVerifiedPluginObject(ticket.url, ticket, file, access.urlOptions, progress.callbacks,
+      async (url, init) => {
+        beforeWrite();
+        const signal = access.signal ? AbortSignal.any([access.signal, ...(init?.signal ? [init.signal] : [])]) : init?.signal;
+        const response = await access.fetch(url, { ...init, signal });
+        try { beforeWrite(); return { response }; }
+        catch (error) { void response.body?.cancel().catch(() => {}); throw error; }
+      }, { assertBeforeWrite: beforeWrite, onPublished: stat => stage.bind(file, stat) });
+    beforeWrite();
     const inspected = await runtime.manager.inspect(file, 'stored-release');
     if ('rejection' in inspected) throwHostPluginInstallError(inspected.rejection);
     const evidence = inspectMarketCommit(inspected, { ghostId: detail.ghostId, version: detail.currentRelease.version });
     if (ticket.sha256 !== inspected.packageSha256) changed();
     return await publish(file, inspected, { ...recordFrom(detail, 'market', { ...evidence, manifest: inspected.canonicalManifest, legacyManifestDigests: [] }),
-      namespace: namespace ?? null, serverRoot }, checkSource, undefined, detail.scope === 'public' && detail.publisherKind === 'personal', resolvedTarget, verifyTarget,
+      namespace: namespace ?? null, serverRoot }, checkSource, stage.verify, undefined, detail.scope === 'public' && detail.publisherKind === 'personal', resolvedTarget, verifyTarget,
       async apply => {
         checkSource();
         assertDetailMatchesSummary(selected.plugin, await access.api.detail(id));
         return apply();
       });
-  } finally { await fs.rm(file, { force: true }); }
+  } finally { stage.close(log); }
 }

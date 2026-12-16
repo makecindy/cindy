@@ -131,6 +131,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: undefined });
   resetCompanionAvatarCacheForTests();
   resetCompanionPortraitIdentityForTests();
@@ -155,6 +156,19 @@ describe('BotAvatar companion motion', () => {
     );
     expect(portrait()?.getAttribute('data-companion-portrait-state')).toBe('coding');
     await act(async () => {});
+  });
+
+  it('isolates eye movement and effect changes from message list observers', async () => {
+    const { container } = renderAvatar({ phase: 'running' });
+    await act(async () => {});
+    const artwork = portrait()?.shadowRoot?.querySelector('svg');
+    if (!artwork) throw new Error('Expected a mounted portrait');
+    const observer = new MutationObserver(() => {});
+    observer.observe(container, { subtree: true, attributes: true, childList: true });
+    artwork.setAttribute('transform', 'translate(2, 1)');
+    artwork.append(document.createElementNS(artwork.namespaceURI, 'path'));
+    expect(observer.takeRecords()).toHaveLength(0);
+    observer.disconnect();
   });
 
   it('keeps every surface static when reduced motion is on', () => {
@@ -219,14 +233,19 @@ describe('BotAvatar companion motion element visibility', () => {
     FakeIntersectionObserver.instances.length = 0;
     renderAvatar({ phase: 'running' });
     await act(async () => {});
+    const observer = FakeIntersectionObserver.instances.at(-1)!;
+    act(() => observer.trigger(false));
+    expect(portraitRuntime.hubs).toHaveLength(0);
+
+    act(() => observer.trigger(true));
+    await act(async () => {});
     expect(lastHub()?.mounted).toBe(1);
     expect(lastHub()?.states).toEqual(['thinking']);
 
-    const observer = FakeIntersectionObserver.instances.at(-1)!;
     act(() => observer.trigger(false));
     expect(lastHub()?.mounted).toBe(0);
     expect(lastHub()?.destroyed).toBe(true);
-    expect(document.querySelector('[data-companion-portrait-art]')).toBeNull();
+    expect(portrait()?.shadowRoot?.querySelector('[data-companion-portrait-art]')).toBeNull();
 
     act(() => observer.trigger(true));
     await act(async () => {});
@@ -264,6 +283,6 @@ describe('BotAvatar companion motion window visibility', () => {
     });
     expect(hub?.mounted).toBe(0);
     expect(hub?.destroyed).toBe(true);
-    expect(document.querySelector('[data-companion-portrait-art]')).toBeNull();
+    expect(portrait()?.shadowRoot?.querySelector('[data-companion-portrait-art]')).toBeNull();
   });
 });

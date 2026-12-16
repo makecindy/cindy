@@ -1198,6 +1198,97 @@ describe('runSessionCreateAndEnqueue', () => {
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE] Worktree directory does not match existing session');
     expect(failedMovedRetry).not.toHaveBeenCalled();
   });
+
+  it('binds a routed ACP model group before creating the session and commits only after create succeeds', async () => {
+    const order: string[] = [];
+    let failCreate = false;
+    const dispatchLocal = vi.fn(async (channel: string, args: unknown[]) => {
+      order.push(channel);
+      if (channel === 'model-groups:resolve') {
+        return {
+          outcome: 'routed',
+          decisionId: 'dec-acp-1',
+          route: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:test:engine',
+            model: 'dsh-v1',
+            accountId: 'acct-b',
+          },
+        };
+      }
+      if (channel === 'maker:create-session') {
+        if (failCreate) throw new Error('start failed');
+        const opts = args[0] as { id: string; workingDir?: string };
+        return {
+          sessionId: opts.id,
+          agentKind: 'acp',
+          workDir: opts.workingDir ?? '/workspace/repo',
+          session: { id: opts.id, status: 'active', agentKind: 'acp' },
+        };
+      }
+      if (channel === 'maker:input:enqueue') {
+        return { sessionId: String(args[0]), pendingQueue: [] };
+      }
+      return undefined;
+    });
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: vi.fn(async () => false),
+    });
+
+    await runSessionCreateAndEnqueue(
+      baseRequest({
+        agentKind: 'acp',
+        model: 'dsh-v1',
+        providerId: 'acp-plugin:test:engine',
+        modelRoute: { routeId: 'daily', isSourceRoute: false },
+      }),
+      ports,
+    );
+
+    expect(order).toEqual([
+      'model-groups:resolve',
+      'model-groups:bind-session',
+      'maker:create-session',
+      'model-groups:commit',
+      'maker:input:enqueue',
+    ]);
+    expect(dispatchLocal).toHaveBeenCalledWith('model-groups:bind-session', [
+      expect.objectContaining({
+        sessionId: 'session-atomic-1',
+        selection: { type: 'route', id: 'daily' },
+        route: expect.objectContaining({
+          agentKind: 'acp',
+          providerId: 'acp-plugin:test:engine',
+          model: 'dsh-v1',
+          accountId: 'acct-b',
+        }),
+      }),
+    ]);
+
+    order.length = 0;
+    failCreate = true;
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          id: 'session-atomic-2',
+          agentKind: 'acp',
+          model: 'dsh-v1',
+          providerId: 'acp-plugin:test:engine',
+          modelRoute: { routeId: 'daily', isSourceRoute: false },
+        }),
+        ports,
+      ),
+    ).rejects.toThrow('start failed');
+    expect(order).toEqual([
+      'model-groups:resolve',
+      'model-groups:bind-session',
+      'maker:create-session',
+    ]);
+  });
 });
 
 describe('createAsyncAutoTitleCommitter', () => {

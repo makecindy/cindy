@@ -112,6 +112,7 @@ export function classifyDeviceSendFailure(error: unknown): BreakerSettleOutcome 
     || error.code === 'REMOTE_DISABLED'
     || error.code === 'VERSION_MISMATCH'
     || error.code === 'ACCESS_REVOKED'
+    || error.code === 'CHANNEL_NOT_ALLOWED'
   ) {
     return 'responded';
   }

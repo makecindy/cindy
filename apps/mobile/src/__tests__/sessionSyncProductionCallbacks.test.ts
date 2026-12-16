@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device-link/remoteSyncTask';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
-import { runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { PendingInteraction } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
@@ -97,13 +99,13 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getSessions: () => reopen ? [session] : [],
     captureActiveSessionSnapshotEpoch: () => 0,
     captureInputProjectionAuthorityEpoch: () => 0,
-    getPendingInteractions: () => [],
+    syncPendingInteractions: remoteSessionStore.syncPendingInteractions.bind(remoteSessionStore),
     isSessionMessageWindowSynced: vi.fn(() => false),
     setMessages: vi.fn((_id, rows) => { state.rows = rows; }),
     setLatestMessageWindow: vi.fn((_id, rows) => { state.rows = rows; }),
     latestMessageWindowNeedsBridge: vi.fn(() => false),
     markSessionMessagesSynced: vi.fn(),
-    setPendingInteractions: vi.fn(), setInputProjectionIfCurrent: vi.fn(),
+    setInputProjectionIfCurrent: vi.fn(),
     setActiveSessionSnapshots: vi.fn(),
     mergeEarlierMessages: vi.fn((_id, rows) => { state.rows = [...rows, ...state.rows]; return true; }),
   };
@@ -111,7 +113,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getSession: vi.fn(async () => session),
     listMessages: vi.fn(async () => page),
     input: { getProjection: vi.fn(async () => ({})) },
-    getPendingInteractions: vi.fn(async () => []),
+    getPendingInteractions: vi.fn(async (): Promise<PendingInteraction[]> => []),
     listActiveSessions: vi.fn(async () => []),
   };
   const leavingMissingSession = { current: false };
@@ -135,7 +137,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     retryRemoteSyncRead: (_run: unknown, read: () => unknown) => read(),
     runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads, syncSessionMessageWindow,
     runSessionProjectionSnapshotSingleFlight: (_scope: unknown, _epoch: unknown, read: () => unknown) => read(),
-    runSessionPendingInteractionsSnapshotSingleFlight: (_scope: unknown, _pending: unknown, read: () => unknown) => read(),
+    runSessionPendingInteractionsSnapshotSingleFlight,
     runSessionMessagesSnapshotSingleFlight: (_scope: unknown, _limit: unknown, _fence: unknown, read: () => unknown) => read(),
     listMessagesWithPayloadRetry: (read: (limit: number) => unknown) => read(20),
     withTransientRemoteRetry: (read: () => unknown) => read(),
@@ -172,6 +174,35 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
 }
 
 describe('production session recovery callbacks', () => {
+  it('keeps a pushed question when detail and recovery share an older empty list', async () => {
+    remoteSessionStore.clear();
+    const f = fixture();
+    const started = deferred<void>();
+    const result = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    const detail = f.sync();
+    await started.promise;
+    const duplicate = vi.fn(async () => []);
+    const recovery = remoteSessionStore.syncPendingInteractions('s1', 'd1', version =>
+      runSessionPendingInteractionsSnapshotSingleFlight(
+        { deviceId: 'd1', sessionId: 's1', connectionEpoch: 1 }, version, duplicate,
+      ), () => true, { finalizeStreaming: true });
+    result.resolve([]);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-request', {
+      sessionId: 's1', request: { kind: 'ask_user_question', requestId: 'q' },
+    });
+    await Promise.all([detail, recovery]);
+    expect(f.state.syncError).toBeNull();
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([{ request: { requestId: 'q' } }]);
+    await f.sync();
+    expect(f.maker.getPendingInteractions).toHaveBeenCalledTimes(2);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
+  });
+
   it.each([null, 'create-failed', 'enqueue-failed'] as const)(
     'loads existing host history after running creation transitions to %s', async status => {
       const f = fixture();

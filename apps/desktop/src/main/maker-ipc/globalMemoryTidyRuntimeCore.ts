@@ -10,6 +10,7 @@ interface TidyRuntimePorts {
   assertWritable?(): void;
   listLocalTeammates: GlobalMemoryTidyCoordinatorDeps['listLocalTeammates'];
   globalSkillsDir: string;
+  scheduled?: GlobalMemoryTidyCoordinatorDeps['scheduled'];
   turn: Omit<TidyTurnResources, 'assertCurrent' | 'assertCleanupCurrent'>;
   log: NonNullable<GlobalMemoryTidyCoordinatorDeps['log']>;
 }
@@ -25,6 +26,7 @@ export function createGlobalMemoryTidyRuntime(ports: TidyRuntimePorts) {
     countHumanMessages: countHumanMessagesSince,
     hasConcurrentActivity: hasConcurrentTeammateActivity,
     globalSkillsDir: ports.globalSkillsDir,
+    scheduled: ports.scheduled,
     log: ports.log,
     executeTidyPrompt(input) {
       const root = ports.readOwnerRoot();

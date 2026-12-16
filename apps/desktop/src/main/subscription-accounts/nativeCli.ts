@@ -1,3 +1,5 @@
+import { getUserDataDir } from '../userDataPath.js';
+import { prepareCodexAccountReadCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -14,6 +16,7 @@ import {
   runClaudeCliLogin,
   runClaudeCliLongLivedToken,
 } from '../maker-host/claude-native-cli.desktop.js';
+import { claudeCliPlanUsageStartedAt } from '../maker-host/claude-native-cli.js';
 import type { ClaudeLongLivedTokenSource } from '@cindy/maker-core/claude-cli-login-status';
 import { parseClaudeOAuthUsageResponse } from '../../shared/claudeSubscriptionUsage.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
@@ -198,13 +201,28 @@ export async function readNativeCodexAccountAndRateLimits(
   };
 }
 
-export async function readNativeAccountUsage(provider: SubscriptionProvider, directory: string) {
+export interface NativeAccountUsageRead {
+  claudeUsage?: ReturnType<typeof parseClaudeOAuthUsageResponse>;
+  probeStartedAt?: number;
+  codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
+  codexCredits?: ReturnType<typeof codexCredits>;
+  codexResetCreditExpiries?: number[];
+  codexPlan?: string;
+}
+
+export async function readNativeAccountUsage(
+  provider: SubscriptionProvider,
+  directory: string,
+): Promise<NativeAccountUsageRead> {
   if (provider === 'anthropic') {
     const usage = await readClaudeCliPlanUsage(
       directory === path.join(homedir(), '.claude') ? undefined : directory,
     );
+    const probeStartedAt = claudeCliPlanUsageStartedAt(usage);
+    const claudeUsage = usage ? parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now()) : null;
     return {
-      claudeUsage: usage ? parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now()) : null,
+      claudeUsage,
+      ...(claudeUsage && probeStartedAt !== undefined ? { probeStartedAt } : {}),
     };
   }
   const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {}) as {
@@ -350,7 +368,26 @@ function isReadOnlyCodexAccountRpc(
   });
 }
 
-function runCodexAccountRpcOnce(
+let accountCatalogUnavailable = false;
+
+async function accountReadCatalogArgs(): Promise<string[]> {
+  try {
+    const args = await prepareCodexAccountReadCatalog(getUserDataDir());
+    if (accountCatalogUnavailable) desktopMakerLogger.info('Codex account read catalog available again');
+    accountCatalogUnavailable = false;
+    return args;
+  } catch {
+    if (!accountCatalogUnavailable) {
+      desktopMakerLogger.warn('Codex account read falling back to the default catalog', {
+        code: 'ACCOUNT_CATALOG_UNAVAILABLE',
+      });
+    }
+    accountCatalogUnavailable = true;
+    return [];
+  }
+}
+
+async function runCodexAccountRpcOnce(
   binary: string,
   directory: string,
   requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
@@ -362,10 +399,14 @@ function runCodexAccountRpcOnce(
   attempt: number,
   willRetryOnClose: boolean,
 ): Promise<unknown[]> {
+  const args = ['app-server'];
+  const accountOnly = requests.length > 0 && requests.every(request => request.method === 'account/rateLimits/read'
+    || (request.method === 'account/read' && (request.params as { refreshToken?: unknown } | null)?.refreshToken === false));
+  if (accountOnly) {
+    args.push('--disable', 'plugins', '--disable', 'remote_plugin');
+    if (attempt === 1) args.push(...await accountReadCatalogArgs());
+  }
   return new Promise((resolve, reject) => {
-    const args = ['app-server'];
-    if (requests.some(request => request.method === 'account/rateLimits/read'))
-      args.push('--disable', 'plugins', '--disable', 'remote_plugin');
     const child = spawn(binary, args, {
       cwd: homedir(),
       env: codexProfileEnv(directory),

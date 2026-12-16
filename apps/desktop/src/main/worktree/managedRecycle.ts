@@ -15,3 +15,12 @@ configureResidualArchiveVerifier(verifyResidualArchive);
 export const { checkpointWorktreeForReuse, requestWorktreeRecycle, recycleManagedWorktree } = createManagedRecycler({
   fs: originalFs.promises, withLegacyWorktreeRuntimeGuard, verifyResidualArchive,
 });
+
+export function createScopedDesktopRecycler(check: () => void) {
+  return createManagedRecycler({
+    fs: originalFs.promises,
+    withLegacyWorktreeRuntimeGuard,
+    verifyResidualArchive,
+    assertWritable: check,
+  });
+}

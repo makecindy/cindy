@@ -1,3 +1,4 @@
+import { createOutboxWatchdog } from './outboxWatchdog';
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -437,7 +438,7 @@ export function MobileOutboxBridge() {
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
         guard();
-        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
+        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language, r.thread);
         guard();
       },
       accepted: async (record) => {
@@ -575,8 +576,10 @@ export function MobileOutboxBridge() {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
+    const hasSessionWork = () => mobileDurableOutbox.getSnapshot().some(record => !record.chat);
+    let sessionWork = hasSessionWork();
     const offSessions = remoteSessionStore.subscribe(() => {
-      if (mobileDurableOutbox.getSnapshot().length === 0 && messageLeases.leases.size === 0) return;
+      if (messageLeases.leases.size === 0 && !hasSessionWork()) return;
       run();
     });
     let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
@@ -596,7 +599,8 @@ export function MobileOutboxBridge() {
       if (recovered) delivery.wake();
       run();
     });
-    const timer = setInterval(run, 2_000);
+    const watchDelivery = createOutboxWatchdog(run, 2_000);
+    watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
       if (!isCurrent()) return;
       const records = mobileDurableOutbox.getSnapshot();
@@ -608,7 +612,16 @@ export function MobileOutboxBridge() {
         AppState.currentState !== "active",
       );
     };
-    const offOutboxContinuation = mobileDurableOutbox.subscribe(syncAttachmentContinuation);
+    const offOutboxContinuation = mobileDurableOutbox.subscribe(() => {
+      if (!isCurrent()) return;
+      const next = hasSessionWork();
+      if (sessionWork !== next) {
+        sessionWork = next;
+        watchDelivery(next);
+        if (next || messageLeases.leases.size > 0) run();
+      }
+      syncAttachmentContinuation();
+    });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
       if (!isCurrent()) return;
       if (AppState.currentState !== "active") {
@@ -643,7 +656,7 @@ export function MobileOutboxBridge() {
       offOutboxContinuation();
       offBgUploadComplete();
       clearOutboxSessionHandoffs();
-      clearInterval(timer);
+      watchDelivery(false);
       appState.remove();
       messageLeases.dispose();
     };
@@ -693,7 +706,7 @@ export function MobileOutboxBridge() {
         runnerRef.current?.wake(deviceId);
       }
     }
-    void runnerRef.current?.run().catch(() => undefined);
+    if (deviceIds.size > 0) void runnerRef.current?.run().catch(() => undefined);
   }, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState]);
   return null;
 }

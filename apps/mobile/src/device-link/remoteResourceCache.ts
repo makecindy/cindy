@@ -610,7 +610,12 @@ export function cachedTaskFollowers(userId: string, deviceId: string, sessionId:
       for (const { rel, target } of row.item.links) {
         if (rel !== 'following' || target.kind !== 'session') continue;
         const key = JSON.stringify([row.host.deviceId, target.sessionId]);
-        byTask.set(key, [...(byTask.get(key) ?? []), row]);
+        let list = byTask.get(key);
+        if (!list) {
+          list = [];
+          byTask.set(key, list);
+        }
+        list.push(row);
       }
     }
     const name = (row: HostedRemoteCollectionItem) => resolveRemoteText(row.item.display.title);

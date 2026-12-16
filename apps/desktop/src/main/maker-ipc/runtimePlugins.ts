@@ -125,6 +125,7 @@ export function createTaskRuntimePlugins(deps: {
           if (input.phase === 'payload') {
             const outcome = await payloadRunner.runPayload({
               sessionId,
+              requestIdentity: input.requestIdentity,
               route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
               request: input.request,
               preRetained: input.retained,

@@ -266,14 +266,18 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
       const info = inspect(temporary);
       return !!info && info.isFile() && identity(info) === original;
     };
+    const assertStage = () => {
+      state.assertTarget();
+      if (!tempMatches() || inspect(temporary)?.nlink !== 1n) unsafe();
+      check();
+    };
     try {
       const data = roles ? { permissionMode: mode, ...withWorkerPermission(roles, mode) } : mode;
       const bytes = Buffer.from(JSON.stringify(data, null, 2) + '\n');
+      assertStage();
       await new Promise<void>((resolve, reject) => nativeFs.writeFile(fd, bytes, error => error ? reject(error) : resolve()));
       for (let attempt = 0; ; attempt++) {
-        state.assertTarget();
-        if (!tempMatches() || inspect(temporary)?.nlink !== 1n) unsafe();
-        check();
+        assertStage();
         if (exclusive) { await nativeFs.promises.link(temporary, file); break; }
         try {
           nativeFs.renameSync(temporary, file);

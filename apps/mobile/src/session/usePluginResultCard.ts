@@ -13,7 +13,8 @@ import type { RemoteResourceBlock } from '@cindy/device-link';
 import { parseMailCard, PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import { PLUGIN_CARD_PENDING_PRIMITIVE } from '@cindy/maker-shared/ghost-card-action';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getRemoteResource, listRemoteCollection } from '@/device-link/remoteResources';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import {
@@ -151,7 +152,8 @@ const spawnReads = new Map<string, { promise: Promise<string[]>; consumers: Set<
 const MAX_SPAWN_CARDS = 5000;
 
 export function usePluginSpawnCards(deviceId: string | undefined, sessionId: string, rootCallId: string, enabled = true) {
-  const { invoke, status, connectionEpoch, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const { invoke, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const { accountGeneration } = useAuth();
   const focused = useIsFocused();
   const owner = useId();
@@ -257,7 +259,8 @@ export function usePluginResultCard(deviceId: string | undefined, sessionId: str
 }
 
 export function useSessionPluginResource(deviceId: string | undefined, sessionId: string, callId: string, collectionId: string, kind: string, followMailReplacement = false) {
-  const { invoke, connectionEpoch, status, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const { invoke, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { connectionEpoch, status } = useDeviceLinkPeerConnection(deviceId);
   const { accountGeneration, user } = useAuth();
   const persistUserId = user?.id ?? '';
   const focused = useIsFocused();

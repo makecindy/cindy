@@ -4,12 +4,12 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { getMemorySettingsStore } from '../../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { createOverrideSettingsFile, portableOverrideSettings, type OverrideSettingsFile } from '../../../../desktop/src/main/maker-host/override-settings-file.js';
-import { createSetupMigrationService, type PersistedSetupMigrationState, type SetupMigrationServiceDeps } from '../../../../desktop/src/main/setup-migration/service.js';
+import { createSetupMigrationService, isSetupMigrationSourceCandidate, type SetupDeviceFact, type PersistedSetupMigrationState, type SetupMigrationServiceDeps } from '../../../../desktop/src/main/setup-migration/service.js';
 import { createSetupMigrationActions, type SetupActionScope } from '../../../../desktop/src/main/setup-migration/setupMigrationActionsCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { createAuxiliaryModelSettingsStore } from '../../../../desktop/src/main/utility-model/auxiliaryModelSettingsStoreCore.js';
 import type { GhostInstallConsentPrompt } from '../../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
-import type { SetupMigrationApplyRequest, SetupMigrationDismissRequest, SetupMigrationFirstRunGuideOptions, SetupMigrationProgress } from '../../../../desktop/src/shared/setupMigration.js';
+import type { SetupMigrationApplyRequest, SetupMigrationDismissRequest, SetupMigrationFirstRunGuideOptions, SetupMigrationProgress, SetupMigrationSource, SetupMigrationState } from '../../../../desktop/src/shared/setupMigration.js';
 import type { DeviceFileAuthority, DeviceFileCaller } from '../../assembly/device-file-actions-stage5.js';
 import { captureDomainAdmission } from '../../assembly/domain-admission.js';
 
@@ -237,10 +237,7 @@ function createSession(ports: DeviceSetupPorts, initial: Authority, senderId: nu
     firstRunGuide: (caller: Caller, options?: SetupMigrationFirstRunGuideOptions) =>
       execute(caller, op => actions.guide(op, options)),
     dismiss(caller: Caller, request: SetupMigrationDismissRequest) {
-      if (!request || (request.kind !== 'pending-offer' && request.kind !== 'checklist' &&
-        !(request.kind === 'checklist-item' && typeof request.id === 'string' && request.id.length <= 600))) {
-        throwIpcError('INVALID_PARAMS', 'Invalid setup dismissal');
-      }
+      validateDismiss(request);
       return execute(caller, op => actions.dismiss(op, structuredClone(request)));
     },
     preview(caller: Caller, id: string) {
@@ -320,5 +317,94 @@ export function createDeviceSetupMigration(ports: DeviceSetupPorts) {
     async dismiss(caller: Caller, request: SetupMigrationDismissRequest) { return session(caller).dismiss(caller, request); },
     async preview(caller: Caller, deviceId: string) { return session(caller).preview(caller, deviceId); },
     async apply(caller: Caller, request: SetupMigrationApplyRequest) { return session(caller).apply(caller, request); },
+  };
+}
+
+function validateDismiss(request: SetupMigrationDismissRequest) {
+  if (!request || (request.kind !== 'pending-offer' && request.kind !== 'checklist' &&
+    !(request.kind === 'checklist-item' && typeof request.id === 'string' && request.id.length <= 600))) {
+    throwIpcError('INVALID_PARAMS', 'Invalid setup dismissal');
+  }
+}
+
+type SetupSummaryPorts = Pick<DeviceSetupPorts, 'current'> &
+  Pick<SetupMigrationServiceDeps, 'checklistItemDone' | 'createChecklistDoneChecker'> & {
+    listCompanionDevices(): Promise<Array<Omit<SetupDeviceFact, 'platform'> & { platform: string | null }>>;
+  };
+
+export function createDeviceSetupSummary(ports: SetupSummaryPorts) {
+  type Request = Caller & { assertCallerAuthorized(): void };
+  function capture(caller: Request) {
+    const { senderId, document, signal } = caller;
+    const initial = ports.current(senderId);
+    if (!document || !initial?.owner || !initial.device || !initial.authorization || !initial.lease ||
+        initial.boundaryPending || initial.document !== document) stale();
+    const { owner, profile, ownerGeneration, device, authorization, profileHoldGeneration, lease } = initial;
+    const strict = captureDomainAdmission(profile, lease);
+    const recipient = () => {
+      signal.throwIfAborted();
+      caller.assertCallerAuthorized();
+      const next = ports.current(senderId);
+      if (caller.signal !== signal || !next || next.boundaryPending || next.owner !== owner || next.ownerGeneration !== ownerGeneration ||
+          next.profile !== profile || next.device !== device || next.authorization !== authorization ||
+          next.lease !== lease || next.document !== document || caller.document !== document || caller.senderId !== senderId) stale();
+      return next;
+    };
+    const write = () => {
+      if (recipient().profileHoldGeneration !== profileHoldGeneration) stale();
+      strict();
+    };
+    const deliver = () => {
+      recipient();
+      if ('assertDeliveryCurrent' in lease && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else strict();
+    };
+    write();
+    caller.registerReplyCheck(() => {
+      try { deliver(); return true; } catch { return false; }
+    });
+    return { write, deliver, root: ownerScopedPath(profile, owner), device };
+  }
+
+  return {
+    async sources(caller: Request): Promise<SetupMigrationSource[]> {
+      const { deliver, device } = capture(caller);
+      const devices = (await ports.listCompanionDevices()).map(item => ({ ...item, platform: item.platform ?? '' }));
+      deliver();
+      return devices.filter(item => item.deviceId !== device && isSetupMigrationSourceCandidate(item))
+        .map(({ deviceId, name, platform, online, lastSeenAt, remoteControlEnabled, controlEnabled }): SetupMigrationSource => {
+          const unavailable = !online ? 'offline' : !remoteControlEnabled ? 'remote-control-off'
+            : !controlEnabled ? 'control-disabled' : undefined;
+          return { deviceId, name, platform, online, lastSeenAt, ...(unavailable && { unavailable }) };
+        }).sort((a, b) => Number(!!a.unavailable) - Number(!!b.unavailable) ||
+          (b.lastSeenAt ?? '').localeCompare(a.lastSeenAt ?? ''));
+    },
+    async dismiss(caller: Request, request: SetupMigrationDismissRequest): Promise<SetupMigrationState> {
+      validateDismiss(request);
+      const { write, deliver, root } = capture(caller);
+      const selection = structuredClone(request);
+      const state = stateStore(root);
+      await state.updateAtomic(({ value }) => {
+        if (selection.kind === 'pending-offer') return { pendingMigrationOffer: false };
+        if (selection.kind === 'checklist') return { lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false };
+        if (!value.lastRun) return null;
+        return { lastRun: { ...value.lastRun, checklist: value.lastRun.checklist.map(item =>
+          item.id === selection.id ? { ...item, done: true } : item) } };
+      }, { assertWritable: write, preserveDefaults: true });
+      deliver();
+      const { lastRun, pendingMigrationOffer } = state.readStrict();
+      if (!lastRun) return { lastRun: null, ...(pendingMigrationOffer && { pendingMigrationOffer: true }) };
+      const { sourceName, finishedAt, checklist } = lastRun;
+      if (checklist.every(item => item.done)) return { lastRun: { sourceName, finishedAt, checklist } };
+      const done = ports.createChecklistDoneChecker?.() ?? ports.checklistItemDone;
+      const evaluated = await Promise.all(checklist.map(async item => {
+        if (item.done) return item;
+        deliver();
+        try { return await done(item) === true ? { ...item, done: true } : item; }
+        catch { return item; }
+      }));
+      deliver();
+      return { lastRun: { sourceName, finishedAt, checklist: evaluated } };
+    },
   };
 }

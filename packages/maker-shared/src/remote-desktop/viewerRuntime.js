@@ -1978,7 +1978,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
     const capturePending = reason === "capture-pending";
-    if (canRetry && epoch && (capturePending || retries < net.retryMs.length)) {
+    const maxRetries =
+      reason === "connect-timeout" && !lastAttemptHadTurn
+        ? Math.min(1, net.retryMs.length)
+        : net.retryMs.length;
+    if (canRetry && epoch && (capturePending || retries < maxRetries)) {
       const delay = capturePending
         ? net.retryMs[net.retryMs.length - 1]
         : net.retryMs[retries++];
@@ -2129,7 +2133,20 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
     return /^fe[89ab][0-9a-f]:/.test(address);
   }
+  let lastAttemptHadTurn = true;
+  function serversIncludeTurn(servers) {
+    if (!Array.isArray(servers)) return false;
+    return servers.some((entry) => {
+      const urls = Array.isArray(entry?.urls)
+        ? entry.urls
+        : typeof entry?.urls === "string"
+          ? [entry.urls]
+          : [];
+      return urls.some((u) => typeof u === "string" && /^turns?:/.test(u));
+    });
+  }
   async function startRtc(g, servers, transportPolicy) {
+    lastAttemptHadTurn = serversIncludeTurn(servers);
     try {
       const rtc = new RTCPeerConnection({
         iceServers: servers,

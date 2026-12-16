@@ -69,6 +69,11 @@ export function buildTelegramAdapter(
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
+  const connectedBotContext = (botId: string) => {
+    const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+    const status = telegramIm.getStatus?.();
+    return botId && companion === botId && status?.kind === 'connected' ? status.appId : null;
+  };
   const ownerGroupTurnPolicies = new WeakSet<object>();
   return {
     channel: 'telegram',
@@ -98,6 +103,13 @@ export function buildTelegramAdapter(
     queuedEmoji: '👀',
     terminalReactionEmoji: (kind) => (kind === 'error' ? '👎' : null),
     projectSwitching: true,
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.telegramDirectReply;
+      const owner = telegramIm.getOwnerUserId();
+      const appId = owner ? connectedBotContext(botId) : null;
+      return appId && direct?.companionId === botId && direct.botContextId === appId &&
+        direct.userId === owner ? direct.userId : undefined;
+    },
     companionLane: (userId) => {
       const lane = decodeTelegramLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };

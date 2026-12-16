@@ -692,7 +692,8 @@ describe('remote task model caching and loading avoidance', () => {
     });
     const nowIso = '2026-12-12T00:00:00.000Z';
 
-    previewRemoteCreation(
+    Object.assign(window.electronAPI!, { remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} } });
+    await previewRemoteCreation(
       {
         deviceId: 'dev-studio',
         deviceName: 'Mac Studio',

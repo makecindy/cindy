@@ -7,10 +7,10 @@ import {
   type RemoteModelFavorite,
   type ModelFavoriteMutation,
 } from "@cindy/device-link";
-import {
-  useDeviceLink,
-  subscribeRemoteFavoritesChanged,
-} from "@/device-link/DeviceLinkContext";
+import { withTransientRemoteRetry } from "@cindy/maker-shared/device-link-contract";
+import { subscribeRemoteFavoritesChanged } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkPeerRecovery } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { startFocusedTopicSubscription } from "@/device-link/focusedTopicSubscription";
 import { useUnresponsiveDevices } from "@/device-link/unresponsiveDevicesStore";
 import { subscribeMobileAuthOwner } from "@/auth/authOwnerGeneration";
@@ -83,11 +83,11 @@ function parseScopeIdentity(scope: string): { accountId: string; deviceId: strin
 
 export function useRemoteMobileFavorites(scope: string, visible: boolean) {
   const { accountId, deviceId } = parseScopeIdentity(scope);
-  const { invoke, connectionEpoch, status, subscribe, unsubscribe, recoveringDeviceIds } =
-    useDeviceLink(deviceId || undefined);
+  const { invoke, openLink, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { connectionEpoch, status, recovering } = useDeviceLinkPeerRecovery(deviceId || undefined);
   const unresponsiveDevices = useUnresponsiveDevices();
   const cacheKey = JSON.stringify([accountId, deviceId]);
-  const unavailable = !!deviceId && (unresponsiveDevices.has(deviceId) || recoveringDeviceIds.has(deviceId));
+  const unavailable = !!deviceId && (unresponsiveDevices.has(deviceId) || recovering);
   const binding = JSON.stringify([scope, connectionEpoch, status, visible]);
   const current = useRef(binding);
   current.current = binding;
@@ -106,7 +106,13 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
     const request = ++seq.current;
     try {
       const items = parseModelFavorites(
-        await invoke(deviceId, MODEL_FAVORITES_GET, []),
+        await withTransientRemoteRetry(async () => {
+          if (openLink) await openLink(deviceId);
+          return invoke(deviceId, MODEL_FAVORITES_GET, []);
+        }, {
+          maxAttempts: 3,
+          shouldRetry: () => valid() && seq.current === request,
+        }),
       );
       if (valid() && seq.current === request) {
         lastFavorites.set(cacheKey, items);

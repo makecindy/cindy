@@ -99,7 +99,7 @@ import { PrMergedAutoSync } from './prMergedAutoSync.js';
 import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
 import { isExistingDirectory } from '../worktree/existingDirectory.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
+import { canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import {
   isSessionInTurn,
   isSessionTurnPendingCompletion,
@@ -201,6 +201,7 @@ const prFollowWatch = new PrFollowWatch({
       : scheduler.hasFreeSlot();
   },
   isSessionBusy: isPrWatchTargetInTurn,
+  canPrecheckBusyPrWatch,
   refreshSiblingOpenPrs: async ({ owner, repo, mergedNumber }) => {
     const service = prStatusService;
     if (!service) return;
@@ -413,13 +414,12 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     readToken: readGithubToken,
     invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
-    fetchGitlab: (token, query) => fetchGitlabMrStatus(token, query, outboundFetch),
+    fetchGitlab: (token, query, _signal, authHeader) => fetchGitlabMrStatus(token, query, outboundFetch, authHeader),
     rejectGitlabToken: (host) => gitlabTokens.rejectToken(host),
     invalidateGitlabTokenFailures: () => gitlabTokens.invalidateNegativeCache(),
     scope: githubReadScope,
     fetchPr: fetchPrRemote,
     fetchPrBatch: fetchPrRemoteBatch,
-    staleTtlMs: 0,
     eventCacheTtlMs: query => query.provider !== 'gitlab' && getScheduleWebhookHost()?.githubEventsHealthy(sessionPrUrl(query))
       ? GITHUB_EVENT_CACHE_TTL_MS : undefined,
     adaptiveCacheTtlMs: (query, scope) => {

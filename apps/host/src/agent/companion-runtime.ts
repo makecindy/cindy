@@ -11,6 +11,7 @@ import {
   companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import { createHostCompanionWork, type CompanionRoom } from './companion-work.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -64,7 +65,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
-type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment'>;
+type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment' | 'profileConfigSnapshot'>;
 
 export interface CompanionReadAdmission {
   signal: AbortSignal;
@@ -952,6 +953,10 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureInvitationHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    historyRuntime: (botId?: string): ReturnType<CompanionCloudHistoryDeps['getRuntime']> => {
+      if (!current() || identityBlocked || !runtime || (botId && runtime.isLocalOnly(botId))) return null;
+      return registryFresh() && registry?.enabled && !cloudSyncUnreadable && !cloudSyncSettling ? runtime : 'unavailable';
+    },
     shadowCheck(): ((botId: string) => boolean) | null {
       const active = runtime;
       return active ? botId => active.isShadowed(botId) : null;
@@ -1089,7 +1094,7 @@ export function startHostCompanionRuntime(ports: {
           const assertCurrent = () => { admission.assertCurrent(); check(); };
           assertCurrent();
           return read({
-            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable,
+            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable, profileConfigSnapshot: unavailable,
             async transcript(botId, before) {
               const room = known.get(botId);
               if (!room) return unavailable();

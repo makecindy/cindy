@@ -1048,6 +1048,7 @@ export function createMakerHookSessionRunner(
       };
       try {
       const startedAt = Date.now();
+      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
       const runtime = readImRuntimePorts();
       const maker = runtime.maker();
       const captured = req.isNew || req.projectAccess || req.companionBotId || ports.assertCurrent ? captureChannelAccount() : undefined;
@@ -1182,7 +1183,12 @@ export function createMakerHookSessionRunner(
       const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
       const access = req.projectAccess;
       const projectQuery = access && !req.worktreeContinuation && !agentDeviceId &&
-        effectiveAgentKind !== 'acp' ? queryTurn(access.root) : null;
+        effectiveAgentKind !== 'acp'
+        ? queryTurn(access.root, {
+            allowGroupHistory: Boolean(req.groupHistoryAccess),
+            imLazyWorktree: true,
+          })
+        : null;
       let workspaceHandoff = req.worktreeContinuation?.handoff;
       if (access) {
         const check = () => {
@@ -1210,10 +1216,39 @@ export function createMakerHookSessionRunner(
             if (history.length) workspaceHandoff = buildHandoffText(history, { fromLabel: 'Cindy', toLabel: 'Cindy' });
           }
           check();
+          releaseCurrentSendLock();
           const prepared = await access.prepare();
           let bound = false;
           try {
             check();
+            try {
+              currentReleaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
+                req.sessionId,
+                req.cancelSignal,
+                undefined,
+                undefined,
+                hookReqHasImages ? { hasImages: true } : undefined,
+              );
+            } catch (lockErr) {
+              if (isSessionRunningError(lockErr)) {
+                await prepared.cleanup().catch(() => undefined);
+                return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+              }
+              throw lockErr;
+            }
+            check();
+            if (!req.isNew && readImRuntimePorts().sessionControl.isSessionInTurn(req.sessionId)) {
+              await prepared.cleanup().catch(() => undefined);
+              return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+            }
+            const liveAfterPrepare = maker.getSession(req.sessionId);
+            if (liveAfterPrepare && Boolean(liveAfterPrepare.imProjectQuery) !== Boolean(projectQuery)) {
+              if (await maker.closeSessionIfCurrent(liveAfterPrepare, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
+                await prepared.cleanup().catch(() => undefined);
+                return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+              }
+              check();
+            }
             if (!req.isNew) {
               await bindHookWorktree(req.sessionId, workingDir, access.root, prepared.path, check);
               bound = true;
@@ -1400,7 +1435,6 @@ export function createMakerHookSessionRunner(
         createOpts.resumeSessionId = meta.sdkSessionId || undefined;
         return { routeChanged: false };
       };
-      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
       let startupFallbackAttempts = 0;
       const startupSourceSwitchState: {
         current: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null;
@@ -2239,6 +2273,7 @@ export function createMakerHookSessionRunner(
         let totalOverloadAttempts = startupFallbackAttempts;
         let hadAnyOutput = false;
         let forceContinuation = false;
+        let firstBeatCatalogRecovery = false;
         while (true) {
           let err: unknown;
           let errData: unknown;
@@ -2302,8 +2337,8 @@ export function createMakerHookSessionRunner(
                 hasOutput: hadAnyOutput,
                 hasRecoverableSessionContext:
                   hadAnyOutput ||
-                  session.resumedFromNativeSession === true ||
-                  Boolean(createOpts.resumeSessionId),
+                  (!firstBeatCatalogRecovery &&
+                    (session.resumedFromNativeSession === true || Boolean(createOpts.resumeSessionId))),
                 providerId: createOpts.providerId ?? sessionProviderId,
                 hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
                 canSwitchAccount: canSwitch,
@@ -2375,6 +2410,7 @@ export function createMakerHookSessionRunner(
             }
           } else {
             sameSourceRetryAttempt = recovery.attempt;
+            if (recovery.firstBeatCatalog === true) firstBeatCatalogRecovery = true;
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxAttempts;
             const delayMs = recovery.delayMs;

@@ -55,7 +55,8 @@ import {
   acpLeadBriefings, appendOrcaDiscoveryPrompt, applyLeadVendorOptions, prepareAcpRoleBriefingForStart,
   preparePersistedOrcaSessionStart, synthesizeOrcaVendorOptionsFromDb,
 } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
-import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { buildLocalProviderRoutingContext, visibleDiscoveryProviders } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import {
   captureOrcaDeliveryBaselines, createOrcaTeamService, evaluateOrcaDeliveryScope, findFocusTargetWorker,
   type OrcaTeamServiceDeps,
@@ -644,7 +645,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     createWorkerWorktree,
     discardWorkerWorktree,
     getAvailableModels: kind => maker().getCapabilities(kind).availableModels,
-    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews()),
+    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews(), undefined,
+      async views => visibleDiscoveryProviders(views, readHostModelVisibility)),
     isSelfDeviceId: id => id === 'local' || id === ports.selfDeviceId(),
     readClaudeApiKey: ports.readClaudeApiKey,
     reserveWorkerCreation: input => store.reserveWorkerCreation(input, controllerAuthority.getStore()),
@@ -805,6 +807,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const createWorker: typeof lifecycle.createWorker = (params, check) =>
     trackCreation(async () => {
+      if (params.worktree !== undefined && params.executionDeviceId !== undefined)
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This Lead host does not support remote Worker worktrees' };
       const checkNew = ports.captureNewWork?.();
       await alignWorkerPermissionMode();
       checkNew?.();
@@ -831,7 +835,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
     releaseEnded: ids => remoteWorkers.releaseEnded(ids),
     async clearLeadOrcaRoleState(id, assertCurrent) {
       await assertCurrent?.();
-      await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: captureAuthority() });
+      const check = captureAuthority();
+      const [row] = await owner!.client.drizzle.select({
+        source: sessions.source, pending: sessions.sideChatClosePending,
+      }).from(sessions).where(eq(sessions.id, id)).limit(1);
+      await assertCurrent?.();
+      check();
+      if (!(row?.source === 'side-chat' && row.pending)) {
+        await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: check });
+      }
       knownNonOrcaSessionIds.delete(id);
       await clearLeadVendorOptions(id);
     },
@@ -974,6 +986,22 @@ export function createHostOrca(ports: HostOrcaPorts) {
     isRemoteWorker: id => remoteWorkers.runtime.isRemote(id),
   };
 
+  type WorkerPreferenceMode = Awaited<ReturnType<typeof permissions.read>>;
+  const workerPreference = {
+    read: () => permissions.read(),
+    async reset(assertWrite: () => void, validate?: (mode: WorkerPreferenceMode) => void) {
+      const check = captureAuthority(assertWrite);
+      const generation = ports.input.profileHoldGeneration();
+      await permissions.reset(check, validate);
+      if (!current()) throwIpcError('PRECONDITION_FAILED', 'Worker preference owner changed');
+      permissionGeneration = -1;
+      if (ports.input.profileHoldGeneration() !== generation) return;
+      try { check(); } catch { return; }
+      permissionMode = DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+      permissionGeneration = generation;
+    },
+  };
+
   function register(registry: IpcHandlerRegistry) {
     registry.handle('maker:worker:project-context', (_e, id, directory) => projectContext(id, directory));
     registry.handle(MAKER_INVOKE.MARK_ORCA_ROLE, (_e, id, role) => markMemberRole(id, role));
@@ -985,8 +1013,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         return describeWorkerPermissionPreference(override);
       }
       const confirmed = readWorkerPermissionResetConfirmation(raw);
-      await permissions.reset(assertCurrent, confirmed ? undefined : override => assertWorkerPermissionReset(false, override));
-      if (current()) permissionMode = DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+      await workerPreference.reset(assertCurrent, confirmed ? undefined : override => assertWorkerPermissionReset(false, override));
       assertCurrent();
       return describeWorkerPermissionPreference(null);
     });
@@ -1115,7 +1142,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     memberPorts: { ...memberPorts, disableOrca: endTeam }, captureMemberRequest,
     publishWorkerChanged,
     projectContext, markMemberRole, updateMember, initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
-    remoteWorkers, seedWorkerPermissionMode,
+    remoteWorkers, seedWorkerPermissionMode, workerPreference, readSettings,
     workerRolesOwnerId: owner?.userId ?? null,
     workerRoles: {
       read: check => permissions.workerRoles.read(captureAuthority(check)),

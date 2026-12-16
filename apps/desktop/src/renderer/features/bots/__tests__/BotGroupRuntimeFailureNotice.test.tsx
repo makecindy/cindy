@@ -35,6 +35,45 @@ describe('group failure notice', () => {
     expect(screen.getByTestId('bot-group-inline-failure-popover').textContent).toContain('回复超时');
   });
 
+  it('uses defined semantic surface and border tokens inside the inline failure details popover', () => {
+    render(<BotGroupInlineFailureNote members={[]} failures={[
+      {
+        executionId: 'e1',
+        epoch: 1,
+        sourceMessageId: 'm1',
+        botId: 'b1',
+        botName: 'Nova',
+        code: 'RUNTIME_ERROR',
+        planId: null,
+        updatedAt: 450,
+        localDiagnostic: {
+          stage: 'runtime',
+          httpStatus: 502,
+          errorCode: 'bad_gateway',
+          summary: 'upstream bad gateway',
+          recordedAt: 1,
+        },
+      },
+      {
+        executionId: 'e2',
+        epoch: 1,
+        sourceMessageId: 'm1',
+        botId: 'b2',
+        botName: 'Aster',
+        code: 'RUNTIME_TIMEOUT',
+        planId: null,
+        updatedAt: 460,
+      },
+    ]} />);
+    fireEvent.click(screen.getByTestId('bot-group-inline-failure'));
+    const popover = screen.getByTestId('bot-group-inline-failure-popover');
+    const diagnostic = screen.getByTestId('bot-group-failure-diagnostic');
+    expect(diagnostic.className).toContain('border-[var(--border-default)]');
+    expect(diagnostic.className).toContain('bg-[var(--surface)]');
+    expect(popover.innerHTML).not.toContain('--border-subtle');
+    expect(popover.innerHTML).not.toContain('--surface-secondary');
+  });
+
   it('explains an unclaimed attempt in an error notice card without claiming offline or suggesting another model', () => {
     render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason="unclaimed_timeout" />);
     const card = screen.getByRole('alert');

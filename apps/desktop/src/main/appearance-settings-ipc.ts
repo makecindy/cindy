@@ -1,4 +1,5 @@
 import { parseCompanionWallpaperPatch, wallpaperRequests } from './companionWallpaperCommandsCore.js';
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { extractIpcError } from '../shared/ipcError.js';
 
@@ -76,11 +77,11 @@ function wallpaperRequest(event: Electron.IpcMainInvokeEvent) {
   if (sender && typeof sender.on === 'function' && !wallpaperDocuments.has(sender)) {
     wallpaperDocuments.set(sender, {});
     const revoke = () => wallpaperDocuments.set(sender, {});
-    sender.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, sameDocument, mainFrame) => {
       if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) revoke();
     });
-    sender.on('render-process-gone', revoke);
-    sender.once('destroyed', revoke);
+    onWebContentsEvent(sender, 'render-process-gone', revoke);
+    onceWebContentsEvent(sender, 'destroyed', revoke);
   }
   const original = wallpaperDocuments.get(sender);
   return () => {

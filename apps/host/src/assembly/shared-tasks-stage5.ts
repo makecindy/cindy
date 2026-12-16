@@ -23,6 +23,7 @@ export interface SharedTaskCaller {
   kind: 'document' | 'paired' | 'guest';
   owner: string;
   assertCurrent: Check;
+  assertDeliveryCurrent?: Check;
 }
 interface ScopedLink {
   open(peer: string, client: AgentNetClient | null, check: Check): Promise<void>;
@@ -108,7 +109,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
   if (!lock.tryAcquire()) throw new Error('WRITER_STILL_RUNNING');
   const token = Symbol();
   binding = token;
-  const operation = new AsyncLocalStorage<Check>();
+  const operation = new AsyncLocalStorage<(published: boolean) => void>();
   const pending = new Set<Promise<unknown>>();
   let connection: SharingConnection | undefined;
   let generation: number | undefined;
@@ -128,7 +129,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
   const verify = (published: boolean) => {
     lifetime(published);
     if (connection && (connection.owner !== r.owner || connection.realm !== realm || connection.generation() !== generation || connection.deviceId() !== r.deviceId || !connection.hasCapability(SHARED_TASK_CAPABILITY))) denied();
-    operation.getStore()?.();
+    operation.getStore()?.(published);
   };
   const check = () => verify(false);
   const track = <T>(work: () => Promise<T>) => {
@@ -303,9 +304,10 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
 
     function invoke<T>(caller: SharedTaskCaller, localOnly: boolean, work: (receipt: { published: boolean }) => Promise<T>) {
       const receipt = { published: false };
-      return track(() => operation.run(() => {
+      return track(() => operation.run(published => {
         if (caller.owner !== r.owner || caller.kind !== 'document' && (localOnly || caller.kind !== 'paired')) denied();
-        caller.assertCurrent();
+        if (published && typeof caller.assertDeliveryCurrent === 'function') caller.assertDeliveryCurrent();
+        else caller.assertCurrent();
       }, async () => { check(); const result = await work(receipt); verify(receipt.published); return result; }));
     }
     let delegationGeneration = 0;

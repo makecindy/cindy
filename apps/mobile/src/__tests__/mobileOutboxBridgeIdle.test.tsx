@@ -151,6 +151,33 @@ afterEach(async () => {
 });
 
 describe('MobileOutboxBridge idle streaming guard', () => {
+  it('parks the watchdog when empty, restarts on enqueue and stops after drain', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.deliveryRun.mockClear();
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const publish = (records: unknown[]) => act(async () => {
+      h.records = records;
+      h.outboxListeners.forEach(listener => listener());
+    });
+    await advance(60_000);
+    expect(h.deliveryRun).not.toHaveBeenCalled();
+    await publish([{ id: 'chat', state: 'queued', chat: { roomId: 'room' }, item: { sessionId: 'room' } }]);
+    await advance(60_000);
+    expect(h.deliveryRun).not.toHaveBeenCalled();
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const row = { id: 'r', deviceId: 'd', state: 'queued', item: { sessionId: 's' } };
+      await publish([row]);
+      expect(h.deliveryRun).toHaveBeenCalledOnce();
+      await publish([row]);
+      await advance(4_000);
+      expect(h.deliveryRun).toHaveBeenCalledTimes(3);
+      await publish([]);
+      h.deliveryRun.mockClear();
+      await advance(60_000);
+      expect(h.deliveryRun).not.toHaveBeenCalled();
+    }
+  });
+
   it('skips delivery.run() during streaming when outbox and leases are empty, and wakes immediately when non-empty', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Host', [
       {

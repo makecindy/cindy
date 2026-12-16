@@ -57,8 +57,12 @@ import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from '@/device-
 import {
   createDeviceLinkStateStore,
   DeviceLinkStateStoreContext,
+  useDeviceLinkHomeState,
+  useDeviceLinkNewSessionState,
   useDeviceLinkOnline,
   useDeviceLinkPeerConnection,
+  useDeviceLinkPeerDetail,
+  useDeviceLinkPresenceBatchEffect,
   useDeviceLinkStatus,
 } from '@/device-link/deviceLinkStateStore';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -68,6 +72,7 @@ import { HighlightedCodeText } from '@/session/HighlightedCodeText';
 import { createHomeSessionPrScheduler } from '@/session/homeSessionPrScheduler';
 import {
   remoteSessionStore,
+  useRemoteDeviceWorkspaceSessions,
   useRemoteSessionDetail,
   useRemoteSessionLinkTarget,
   useRemoteSessionMessages,
@@ -664,5 +669,201 @@ describe('mobile fluidity regressions', () => {
     unsubs[19]();
     expect(stopInterval).toHaveBeenCalledWith(42);
     expect(removeApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates screen-level DeviceLinkStateStore selectors and delivers presence batches without re-rendering Home', async () => {
+    const snapA = {
+      deviceId: 'dev-a',
+      deviceName: 'Mac A',
+      online: true,
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      app: 'desktop',
+      appVersion: '1.0.0',
+      lastSeenAt: 100,
+    };
+    const snapB = {
+      deviceId: 'dev-b',
+      deviceName: 'Mac B',
+      online: true,
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      app: 'desktop',
+      appVersion: '1.0.0',
+      lastSeenAt: 100,
+    };
+    let presenceVersion = 1;
+    let availabilityVersion = 1;
+    let snapshots = [snapA, snapB];
+    let lastSnapshot: typeof snapA | null = null;
+    let lastBatch: readonly (typeof snapA)[] | null = null;
+    let recovering = new Set<string>();
+    const makeSnap = () => ({
+      status: 'online' as const,
+      connectionEpoch: 1,
+      connectionIssue: null,
+      availabilityVersion,
+      presenceVersion,
+      rosterVersion: 1,
+      recoveringDeviceIds: recovering,
+      lastPresenceSnapshot: lastSnapshot,
+      lastPresenceBatch: lastBatch,
+      getConnectionState: () => ({ status: 'online' as const, connectionEpoch: 1, connectionIssue: null }),
+      getPresenceAvailability: () => true,
+      getPresenceSnapshots: () => snapshots,
+      getDevicePresenceEpoch: () => 1,
+      getConnectionEpoch: () => 1,
+    });
+    const store = createDeviceLinkStateStore(makeSnap());
+
+    let peerDetailARenders = 0;
+    let homeRenders = 0;
+    let newSessionRenders = 0;
+    const deliveredBatches: string[] = [];
+
+    function PeerDetailA() {
+      peerDetailARenders += 1;
+      useDeviceLinkPeerDetail('dev-a');
+      return null;
+    }
+    function HomeObserver() {
+      homeRenders += 1;
+      useDeviceLinkHomeState();
+      useDeviceLinkPresenceBatchEffect(true, (snap) => {
+        if (snap) deliveredBatches.push(`${snap.deviceId}:${snap.lastSeenAt}`);
+      });
+      return null;
+    }
+    function NewSessionObserver() {
+      newSessionRenders += 1;
+      useDeviceLinkNewSessionState('dev-a');
+      return null;
+    }
+
+    await act(async () => root.render(
+      createElement(
+        DeviceLinkStateStoreContext.Provider,
+        { value: store },
+        createElement(PeerDetailA),
+        createElement(HomeObserver),
+        createElement(NewSessionObserver),
+      ),
+    ));
+    expect(peerDetailARenders).toBe(1);
+    expect(homeRenders).toBe(1);
+    expect(newSessionRenders).toBe(1);
+
+    await act(async () => {
+      presenceVersion += 1;
+      const heartbeatB = { ...snapB, lastSeenAt: 200 };
+      snapshots = [snapA, heartbeatB];
+      lastSnapshot = heartbeatB;
+      lastBatch = [heartbeatB];
+      store.publish(makeSnap());
+    });
+    expect(peerDetailARenders).toBe(1);
+    expect(homeRenders).toBe(1);
+    expect(newSessionRenders).toBe(1);
+    expect(deliveredBatches).toEqual(['dev-b:200']);
+
+    await act(async () => {
+      presenceVersion += 1;
+      availabilityVersion += 1;
+      const busyB = { ...snapB, busy: true, lastSeenAt: 300 };
+      snapshots = [snapA, busyB];
+      lastSnapshot = busyB;
+      lastBatch = [busyB];
+      recovering = new Set(['dev-b']);
+      store.publish(makeSnap());
+    });
+    expect(peerDetailARenders).toBe(1);
+    expect(homeRenders).toBe(2);
+    expect(newSessionRenders).toBe(2);
+    expect(deliveredBatches).toEqual(['dev-b:200', 'dev-b:300']);
+  });
+
+  it('isolates useRemoteSessionUsage per session and useRemoteDeviceWorkspaceSessions from non-workspace patches', async () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host 1', [
+      {
+        id: 's-1',
+        title: 'Task 1',
+        status: 'active',
+        workspaceKind: 'project',
+        workingDir: '/repo-a',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        totalTokenUsage: 10,
+      },
+      {
+        id: 's-2',
+        title: 'Task 2',
+        status: 'active',
+        workspaceKind: 'project',
+        workingDir: '/repo-b',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        totalTokenUsage: 20,
+      },
+    ] as never);
+    remoteSessionStore.setDeviceSessions('dev-2', 'Host 2', [
+      {
+        id: 's-3',
+        title: 'Task 3',
+        status: 'active',
+        workspaceKind: 'project',
+        workingDir: '/repo-c',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ] as never);
+
+    let usage1Renders = 0;
+    let workspaceDev1Renders = 0;
+    let lastUsage1 = 0;
+    let lastWorkspaceCount = 0;
+
+    function Usage1Observer() {
+      usage1Renders += 1;
+      lastUsage1 = useRemoteSessionUsage('s-1').totalTokenUsage ?? 0;
+      return null;
+    }
+    function WorkspaceDev1Observer() {
+      workspaceDev1Renders += 1;
+      lastWorkspaceCount = useRemoteDeviceWorkspaceSessions('dev-1').length;
+      return null;
+    }
+
+    await act(async () => root.render(
+      createElement('div', null, createElement(Usage1Observer), createElement(WorkspaceDev1Observer)),
+    ));
+    expect(usage1Renders).toBe(1);
+    expect(workspaceDev1Renders).toBe(1);
+    expect(lastUsage1).toBe(10);
+    expect(lastWorkspaceCount).toBe(2);
+
+    await act(async () => {
+      remoteSessionStore.applyRemotePush('dev-1', 'usage:session-tokens-changed', {
+        sessionId: 's-2',
+        totalTokens: 500,
+      });
+      remoteSessionStore.applySessionPatch('dev-1', 's-2', { title: 'Renamed Task 2' });
+      remoteSessionStore.applySessionPatch('dev-2', 's-3', { workingDir: '/repo-d' });
+    });
+    expect(usage1Renders).toBe(1);
+    expect(workspaceDev1Renders).toBe(1);
+
+    await act(async () => {
+      remoteSessionStore.applyRemotePush('dev-1', 'usage:session-tokens-changed', {
+        sessionId: 's-1',
+        totalTokens: 999,
+      });
+    });
+    expect(usage1Renders).toBe(2);
+    expect(lastUsage1).toBe(999);
+    expect(workspaceDev1Renders).toBe(1);
   });
 });
