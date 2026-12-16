@@ -4802,7 +4802,6 @@ describe('findCatastrophicDeleteTarget', () => {
       ['cmd.exe //d //s //c "cd //d C:\\Users && rd //s //q yaobo"', 'C:/Users/yaobo', 'home-dir'],
       ['rd //s //q C:\\Users', 'C:/Users', 'users-root'],
       ['del //s //q C:\\Users\\*.*', 'C:/Users', 'users-root'],
-      ['cd //d C:\\Users && rd //s //q yaobo', 'C:/Users/yaobo', 'home-dir'],
       ['cd %USERPROFILE% && rm -rf *', 'C:/Users/yaobo', 'home-dir'],
       ['cd /c && rm -rf *', 'C:/', 'filesystem-root'],
     ];
@@ -5033,6 +5032,20 @@ describe('findCatastrophicDeleteTarget', () => {
     }
     expect(findCatastrophicDeleteTarget('rm -rf *', qaMacRoots, { ...qaMacOpts, cwd: '/Users/yaobo/qa-20573/parent', cwdUnknown: true })).toBeNull();
     expect(findCatastrophicDeleteTarget('cd "$UNKNOWN_DIR" && rm -rf *', qaMacRoots, qaMacOpts)).toBeNull();
+
+    expect(
+      findCatastrophicDeleteTarget('cd //d C:\\Users && rd //s //q yaobo', qaWinRoots, {
+        ...qaWinOpts,
+        shell: 'cmd',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users/yaobo', reason: 'home-dir' });
+
+    const linuxDoubleSlashOpts = { platform: 'linux' as const, cwd: '/d/foo/project', homeDir: '/home/alice' };
+    expect(findCatastrophicDeleteTarget('cd //d && rm -rf foo', ['/d/foo/project'], linuxDoubleSlashOpts)).not.toBeNull();
+    expect(findCatastrophicDeleteTarget('cd /d && rm -rf foo', ['/d/foo/project'], linuxDoubleSlashOpts)).toMatchObject({
+      resolvedPath: '/d/foo',
+      reason: 'workspace-ancestor',
+    });
   });
 
   it('allows normal workspace, temp and non-recursive delete commands without false positives', () => {

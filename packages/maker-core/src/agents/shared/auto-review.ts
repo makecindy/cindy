@@ -5806,9 +5806,12 @@ function catastrophicDirectoryChangeTarget(
   shellKind: CatastrophicDeleteShell,
 ): { changesDirectory: boolean; target?: string } {
   const bin = executableName(tokens[0] ?? '');
-  if ((bin === 'cd' || bin === 'chdir') && (shellKind === 'cmd' || tokens.slice(1).some((token) => /^\/\/?d$/i.test(token)))) {
-    const args = tokens.slice(1).filter((token) => !/^\/\/?d$/i.test(token));
-    return { changesDirectory: true, target: args[0] };
+  if (bin === 'cd' || bin === 'chdir') {
+    const switchPattern = shellKind === 'cmd' ? /^\/\/?d$/i : /^\/d$/i;
+    if (shellKind === 'cmd' || (tokens.length > 2 && tokens.slice(1).some((token) => switchPattern.test(token)))) {
+      const args = tokens.slice(1).filter((token) => !switchPattern.test(token));
+      return { changesDirectory: true, target: args[0] };
+    }
   }
   return directoryChangeTarget(tokens);
 }

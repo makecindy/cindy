@@ -381,6 +381,20 @@ describe('remote provider file paths', () => {
         .toBe(`echo "see ${localCopy}"`);
       expect(workspace.mapCommand(`bash -c 'echo "see ${SHADOW} copy"'`))
         .toBe(`bash -c 'echo "see ${localCopy}"'`);
+      expect(workspace.mapCommand(`bash -c 'python3 -c "print(\\"${SHADOW} copy\\")"'`))
+        .toBe(`bash -c 'python3 -c "print(\\"${localCopy}\\")"'`);
+      expect(workspace.mapCommand(`bash -c 'python3 -c "print(\\"${PARENT}\\")"'`))
+        .toBe(`bash -c 'python3 -c "print(\\"${localParent}\\")"'`);
+      expect(workspace.mapCommand(`bash -c "python3 -c 'print(\\"${SHADOW} copy\\")'"`))
+        .toBe(`bash -c "python3 -c 'print(\\"${localCopy}\\")'"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
+        .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
+
+      const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
+      const startedAt = performance.now();
+      expect(workspace.mapCommand(manyQuoted))
+        .toBe('echo ' + "'abcdefghij' ".repeat(4000) + agentStyle(workingDir));
+      expect(performance.now() - startedAt).toBeLessThan(250);
 
       const windowsWorkspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: 'C:/Agent/workspace', to: workingDir }] });
       const localWork = agentStyle(workingDir);
