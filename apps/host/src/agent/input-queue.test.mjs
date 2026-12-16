@@ -6546,6 +6546,31 @@ for (const [scenario, rebuild] of [
   });
 }
 
+for (const requestedPlan of [true, false]) {
+  test(`Claude invalid-image retry retains a zero-progress Plan request: ${requestedPlan}`, async t => {
+    t = lifoCleanup(t);
+    let planModeEnabled = requestedPlan;
+    const h = createHarness({
+      hasAssistantProgressAfter: async () => false,
+      readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'fixture-model',
+        workingDir: os.tmpdir(), permissionMode: 'bypassPermissions', planModeEnabled }),
+    });
+    t.after(() => h.queue.dispose());
+    await enqueue(h, 'media-plan', { clientId: 'first', text: 'Plan this request before editing' });
+    const session = h.maker.getSession('media-plan');
+    assert.equal(session.sendOptions[0].planMode, requestedPlan);
+    planModeEnabled = false;
+    session.emit({ type: 'error', data: {
+      message: 'API Error: 400 The image data you provided does not represent a valid image.',
+    }, sessionTurnGeneration: session.generation });
+    await waitFor(() => Boolean(h.queue.projection('media-plan').error));
+    await h.queue.retryLastError('media-plan');
+    await waitFor(() => session.sendOptions.length === 2);
+    assert.equal(session.sendOptions[1].planMode, requestedPlan);
+    assert.equal(session.options.permissionMode, 'bypassPermissions');
+  });
+}
+
 test('pre-send recovery: background preparation does not recover Claude invalid-image history', async t => {
   const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
   await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: {
