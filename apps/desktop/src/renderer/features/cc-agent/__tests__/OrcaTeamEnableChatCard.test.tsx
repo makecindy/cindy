@@ -10,6 +10,7 @@ import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
 import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
@@ -88,6 +89,7 @@ it('updates the same local card in the background and retries only a definite fa
     .mockReturnValueOnce(lost.promise)
     .mockResolvedValueOnce(created(lead, 2, false));
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members, enableFirst, append,
     readActiveTeamState: async () => enableFirst.mock.calls.length ? activeTeam : noTeam,
     readRoster: async () => activeTeam,
@@ -135,15 +137,50 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
+it('replaces an unresolved route with the actual model after the final member is created', async () => {
+  const lead = 'lead-with-route';
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member = {
+    ...members[0],
+    modelLabel: '专家',
+    form: { ...members[0].form, model: 'gpt-5.6-sol', modelGroup: '1dc0967d-1983-4cf4-af5b-580a6795b4bf', routeTaskEffort: 'low' },
+  };
+  const listWorkersByLead = vi.fn(async () => [{
+    id: 'worker-1', sessionId: 'worker-session-1',
+    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: '专家', effort: 'medium' },
+  }]);
+  Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByText('专家')).toBeTruthy();
+  expect(screen.queryByText('GPT-5.6-Sol')).toBeNull();
+
+  await act(async () => {
+    receipt.resolve(created(lead, 1, true));
+    await finishing;
+    await revalidateWorkersProjection(lead);
+  });
+
+  expect(screen.getByText('GPT-6.2 Sol · 中')).toBeTruthy();
+  expect(screen.queryByText('专家')).toBeNull();
+});
+
 it.each([
   { scenario: 'named remote', leadDeviceId: 'studio', computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false }, label: 'Mac Studio' },
   { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
   { scenario: 'remote without a canvas', leadDeviceId: 'studio', computer: undefined, label: '任务所在电脑' },
   { scenario: 'local', leadDeviceId: undefined, computer: undefined, label: '本机' },
+  { scenario: 'named local', leadDeviceId: undefined, computer: { name: 'Local workstation with a long name', platform: 'darwin', isCurrent: true }, label: '本机' },
 ])('shows the default execution computer for $scenario and preserves explicitly named devices', async ({ scenario, leadDeviceId, computer, label }) => {
   const lead = `summary-device-${scenario}`;
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, leadDeviceId, members: members.slice(0, 2), enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId, canvas: computer ? { lead: { name: lead, computer }, devices: [], members: {} } : undefined })!;
@@ -172,6 +209,7 @@ it.each([
       : { status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') } };
   });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 2), expectedTeamId: activeTeam.teamId, append,
     readActiveTeamState: async () => activeTeam, readRoster: async () => activeTeam,
   }, draft, undefined, { viewId, appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
@@ -196,6 +234,7 @@ it.each([false, true])('shows the submitted companion model choice in progress a
     form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
   };
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -236,6 +275,7 @@ it('rebuilds the Lead timeline with the original card after eviction and leaves 
     },
   });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, true),
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -280,6 +320,7 @@ it('distinguishes a queued first task, an unconfirmed delivery, and a member wit
   } as const;
   const enableFirst = vi.fn(async () => queued);
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead,
     members: [members[0], { ...members[1], form: { ...members[1].form, initialTask: 'Review the issue' } }, members[2]],
     enableFirst,
@@ -305,6 +346,7 @@ it.each([
   const dispatch = vi.fn(async () => ({ ok: true, wakeKind }));
   vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), {})!;
@@ -333,6 +375,7 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
   const started = Promise.withResolvers<void>();
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: source, members: members.slice(0, 1),
     enableFirst: () => { started.resolve(); return receipt.promise; },
     append: vi.fn(), readActiveTeamState: async () => noTeam,

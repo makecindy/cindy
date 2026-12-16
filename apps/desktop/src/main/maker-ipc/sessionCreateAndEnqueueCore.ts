@@ -98,10 +98,16 @@ export interface SessionCreateAndEnqueuePorts {
     route: CreateSessionAndEnqueueModelRoute,
     draft: CreateSessionAndEnqueueRequest,
   ): Promise<ResolvedModelRouteResult | null>;
+  bindModelGroupSession?(
+    sessionId: string,
+    route: CreateSessionAndEnqueueModelRoute,
+    resolved: ResolvedModelRouteResult,
+  ): Promise<boolean | void>;
   applyModelGroupBinding?(
     sessionId: string,
     route: CreateSessionAndEnqueueModelRoute,
     resolved: ResolvedModelRouteResult,
+    options?: { skipBind?: boolean },
   ): Promise<void>;
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
@@ -901,7 +907,21 @@ export async function runSessionCreateAndEnqueue(
     }
 
     let createdInThisCall = false;
+    let modelGroupPrebound = false;
     if (!sessionRecord) {
+      if (
+        request.modelRoute
+        && resolvedModelRoute?.outcome === 'routed'
+        && ports.bindModelGroupSession
+      ) {
+        try {
+          const bound = await ports.bindModelGroupSession(sessionId, request.modelRoute, resolvedModelRoute);
+          modelGroupPrebound = bound !== false;
+        } catch {
+          modelGroupPrebound = false;
+        }
+        ports.assertOwnerCurrent();
+      }
       if (canDeferRuntime) {
         const prepared = await ports.prepareDeferredSession!(
           buildCreateSessionPayload(request, {
@@ -936,7 +956,12 @@ export async function runSessionCreateAndEnqueue(
     let modelRouteApplied = false;
     if (request.modelRoute && resolvedModelRoute && ports.applyModelGroupBinding) {
       try {
-        await ports.applyModelGroupBinding(sessionId, request.modelRoute, resolvedModelRoute);
+        await ports.applyModelGroupBinding(
+          sessionId,
+          request.modelRoute,
+          resolvedModelRoute,
+          modelGroupPrebound ? { skipBind: true } : undefined,
+        );
         modelRouteApplied = true;
       } catch {
         modelRouteApplied = false;
@@ -1166,14 +1191,39 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
             : (record.agentDeviceId as string | null | undefined),
       };
     },
-    async applyModelGroupBinding(sessionId, route, resolved) {
+    async bindModelGroupSession(sessionId, route, resolved) {
+      const routeObj = asRecord(resolved.route);
+      if (resolved.outcome !== 'routed' || !routeObj) return false;
+      await deps.dispatchLocal('model-groups:bind-session', [
+        {
+          sessionId,
+          selection: { type: 'route', id: route.routeId },
+          route: {
+            agentKind: routeObj.agentKind,
+            providerId: routeObj.providerId,
+            model: routeObj.model,
+            ...(asNonEmptyString(routeObj.agentDeviceId)
+              ? { agentDeviceId: routeObj.agentDeviceId }
+              : {}),
+            ...(!asNonEmptyString(routeObj.agentDeviceId) && asNonEmptyString(routeObj.accountId)
+              ? { accountId: routeObj.accountId }
+              : {}),
+          },
+          ...(route.taskEffort
+            ? { taskEffort: true, taskEffortLevel: route.taskEffort }
+            : {}),
+        },
+      ]);
+      return true;
+    },
+    async applyModelGroupBinding(sessionId, route, resolved, options) {
       const decisionId = asNonEmptyString(resolved.decisionId);
       const tasks: Promise<unknown>[] = [];
       if (decisionId) {
         tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch(() => undefined));
       }
       const routeObj = asRecord(resolved.route);
-      if (resolved.outcome === 'routed' && routeObj) {
+      if (!options?.skipBind && resolved.outcome === 'routed' && routeObj) {
         tasks.push(
           deps
             .dispatchLocal('model-groups:bind-session', [

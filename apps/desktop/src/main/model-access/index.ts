@@ -399,8 +399,8 @@ let foregroundRefreshListener: (() => void) | null = null;
 let unsubscribeProviderDisable: (() => void) | null = null;
 
 export const BYOK_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
-let lastByokSyncStartedAt = 0;
-type ByokRuntime = ReturnType<typeof createByokRuntime>;
+const BYOK_PICKER_REFRESH_INTERVAL_MS = 60_000;
+let byokRuntime: ReturnType<typeof createByokRuntime> | null = null;
 let byokCodexHostRefreshQueued = false;
 let byokCodexHostRefreshRunning = false;
 
@@ -431,11 +431,9 @@ function scheduleByokCodexHostRefresh(): void {
   })();
 }
 
-function scheduleByokSync(byok: ByokRuntime, force = false): void {
-  const now = Date.now();
-  if (!force && now - lastByokSyncStartedAt < BYOK_FOREGROUND_REFRESH_INTERVAL_MS) return;
-  lastByokSyncStartedAt = now;
-  void byok.sync();
+export function requestByokPickerRefresh(): void {
+  if (isAppSessionBoundaryPending() || authManager.isPassiveSharedUserDataInstance()) return;
+  void byokRuntime?.sync(BYOK_PICKER_REFRESH_INTERVAL_MS).catch(() => undefined);
 }
 
 function getSync(): CredentialsSync {
@@ -574,7 +572,8 @@ export function initModelAccess(): void {
       }
     },
   );
-  onXdCindyAutoModelsChanged = () => scheduleByokSync(byok, true);
+  byokRuntime = byok;
+  onXdCindyAutoModelsChanged = () => { void byok.sync(); };
 
   const noteAuthState = (
     isAuthenticated: boolean,
@@ -602,7 +601,7 @@ export function initModelAccess(): void {
       cacheScope: JSON.stringify([userId, realm, user.orgId]),
       organizationId: user.orgId,
     } : null);
-    scheduleByokSync(byok, true);
+    void byok.sync();
   };
 
   authManager.onAuthStateChange((state) => {
@@ -617,7 +616,7 @@ export function initModelAccess(): void {
     noteAuthState(true, initial.user?.id ?? null, authManager.getActiveAuthRealm());
   }
   foregroundRefreshListener = () => {
-    scheduleByokSync(byok);
+    void byok.sync(BYOK_FOREGROUND_REFRESH_INTERVAL_MS);
     if (!lastAuthUserId || getSync().getStatus().state !== 'ok') return;
     if (Date.now() - lastModelsSyncStartedAt < XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS) return;
     scheduleModelsSync();
@@ -629,7 +628,6 @@ export function initModelAccess(): void {
     retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender)),
     sync: async () => {
       const scope = activeOwnerScopeKey();
-      lastByokSyncStartedAt = Date.now();
       return await byok.sync() && activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending();
     },
   };
@@ -670,7 +668,7 @@ export function cloudModelAccessControl(): NonNullable<typeof cloudControl> | nu
 export function resetModelAccessForTest(): void {
   unsubscribeProviderDisable?.();
   unsubscribeProviderDisable = null;
-  lastByokSyncStartedAt = 0;
+  byokRuntime = null;
   byokCodexHostRefreshQueued = false;
   if (foregroundRefreshListener) {
     app.removeListener('browser-window-focus', foregroundRefreshListener);

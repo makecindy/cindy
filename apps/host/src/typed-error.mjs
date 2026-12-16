@@ -1,4 +1,4 @@
-import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { AdmissionError } from '@cindy/maker-core/handover-error';
 import { isProfileReleaseFailure } from '../../desktop/src/shared/ipc-errors.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 

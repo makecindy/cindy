@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -30,6 +30,102 @@ const bundled = await build({
     }
   }]
 });
+test('Harmony hidden directory retains its rows until return and never retains a switched account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeDirectoryState, homeTaskKey, Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#directory');
+  let directory, latest, visible = true;
+  const app = new Workspace(view => {
+    latest = view;
+    directory = homeDirectoryState(view, directory, visible);
+  });
+  const row = { host: 'mac', id: 'task', title: 'before' };
+  app.show({ account: 'a', devices: [{ id: 'mac' }], homeIndex: [row], liveHosts: ['mac'] });
+  const original = directory;
+  const key = homeTaskKey(row);
+  assert.equal(original.tasks.get(key), row);
+  assert.notEqual(key, homeTaskKey({ ...row, host: 'pc' }));
+  app.show({ cloudMessages: [{ id: 'm1' }], liveHosts: ['mac'] });
+  assert.equal(directory, original);
+  assert.equal('cloudMessages' in directory, false);
+  visible = false;
+  app.show({ cloudCompanion: { key: 'group', group: true }, homeIndex: [{ ...row, title: 'intermediate' }] });
+  app.show({ homeIndex: [{ ...row, title: 'latest' }], companions: [{ key: 'group', preview: 'new' }], liveHosts: [] });
+  assert.equal(directory, original);
+  assert.equal(directory.homeIndex[0].title, 'before');
+  assert.equal(latest.homeIndex[0].title, 'latest');
+  directory = homeDirectoryState(latest, directory, true);
+  assert.equal(directory.homeIndex[0].title, 'latest');
+  assert.equal(directory.tasks.get(key).title, 'latest');
+  assert.equal(original.tasks.get(key).title, 'before');
+  const unlinked = homeDirectoryState({ ...latest, linked: false, relay: 'offline' }, directory);
+  assert.equal(unlinked.tasks, directory.tasks);
+  assert.equal(unlinked.relay, 'offline');
+  assert.equal(directory.companions[0].preview, 'new');
+  assert.deepEqual(directory.liveHosts, []);
+  app.show({ account: 'b', homeIndex: [], companions: [], devices: [] });
+  assert.equal(directory.account, 'b');
+  assert.deepEqual(directory.homeIndex, []);
+  assert.equal(directory.tasks.size, 0);
+  assert.deepEqual(directory.companions, []);
+});
+
+test('Harmony task swipes depend on actions and host access, independent of message and task text', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTaskSwipe } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#swipe');
+  const host = { device: 'mac', linked: true, relay: 'online', devices: [{ id: 'mac' }, { id: 'pc' }] };
+  const task = { host: 'mac', id: 'task', status: 'active' };
+  const swipe = (row = {}, state = {}) => homeTaskSwipe({ ...task, ...row }, { ...host, ...state }, false);
+  assert.deepEqual(swipe(), { leading: 'pin', trailing: 'archive' });
+  assert.deepEqual(swipe({ title: 'changed', running: true }, { cloudMessages: [{ id: 'm' }] }), swipe());
+  assert.deepEqual(swipe({ pinnedAt: 'now' }), { leading: 'unpin', trailing: 'archive' });
+  assert.deepEqual(swipe({ status: 'archived' }), { leading: '', trailing: 'restore' });
+  assert.deepEqual(swipe({ status: 'archived', pinnedAt: 'now' }), { leading: 'unpin', trailing: 'restore' });
+  assert.equal(homeTaskSwipe(task, host, true), undefined);
+  assert.equal(swipe({ automationGroup: { key: 'automation' } }), undefined);
+  assert.equal(swipe({}, { linked: false }), undefined);
+  assert.deepEqual(swipe({ host: 'pc' }, { linked: false }), swipe());
+  assert.equal(swipe({}, { relay: 'connecting' }), undefined);
+  assert.equal(swipe({}, { devices: [] }), undefined);
+  assert.equal(swipe({}, { devices: [{ id: 'mac', offline: true }] }), undefined);
+});
+
+test('Harmony home task sort preserves status order, timestamp fallbacks, and stable ties', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { sortHomeRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-sort');
+  const at = (minute) => new Date(Date.UTC(2026, 11, 13, 0, minute)).toISOString();
+  const list = [
+    { id: 'old', updated: at(8), created: at(8) },
+    { id: 'running', updated: at(10), created: at(1), running: true },
+    { id: 'needs-action', updated: at(4), created: 'invalid', interrupted: true },
+    { id: 'same-a', updated: at(9), created: at(5) },
+    { id: 'same-b', updated: at(9), created: at(5) },
+    { id: 'created-missing', updated: at(7), rightStatus: 'done' },
+    { id: 'before-epoch', updated: '1969-12-31T23:59:59.000Z' },
+  ];
+  const ids = (rows) => rows.map(row => row.id);
+  assert.deepEqual(ids(sortHomeRows(list, false, false)), ['running', 'same-a', 'same-b', 'old', 'created-missing', 'needs-action', 'before-epoch']);
+  assert.deepEqual(ids(sortHomeRows(list, true, false)), ['old', 'created-missing', 'same-a', 'same-b', 'running', 'needs-action', 'before-epoch']);
+  assert.deepEqual(ids(sortHomeRows(list, false, true)), ['needs-action', 'created-missing', 'running', 'same-a', 'same-b', 'old', 'before-epoch']);
+  assert.deepEqual(ids(list), ['old', 'running', 'needs-action', 'same-a', 'same-b', 'created-missing', 'before-epoch']);
+  for (const row of sortHomeRows(list, true, true)) assert.ok(list.includes(row));
+
+  const parse = Date.parse;
+  let parses = 0;
+  try {
+    Date.parse = (value) => {
+      parses++;
+      return parse(value);
+    };
+    sortHomeRows(list, true, true);
+    assert.equal(parses, list.length);
+  } finally {
+    Date.parse = parse;
+  }
+});
+
 test('task question history shows each answer once and waits for the pending request list', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -438,6 +534,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
               case 'local-db:sessions:list': result = [host]; break;
               case 'sidebar-settings:get-project-aliases': result = { platform: 'darwin', aliases: [] }; break;
               case 'local-db:sessions:get': result = args[0] === 'task' ? host : { ...host, id: args[0], source: 'bot', status: 'active' }; break;
+              case 'maker:get-session-agent-switch-intent': result = null; break;
               case 'local-db:messages:list': result = rows.slice().reverse(); break;
               case 'device-link:unsubscribe': break;
               case 'device-link:subscribe': subscriptions++; break;
@@ -764,6 +861,7 @@ test('open a long task, expand its Host range on demand and accept a recommendat
         result = {version:1, messages:detailRows, nextCursor:null, hasMore:false}; break;
       case 'maker:provider:list': return {ok:false, error:{code:'CHANNEL_NOT_ALLOWED'}};
       case 'maker:get-capabilities': result = {availableModels:[{id:'fixture-model', displayName:'Fixture Model', supportsFastMode:true}]}; break;
+      case 'maker:get-session-agent-switch-intent': result = null; break;
       case 'maker:get-pending-interactions': case 'maker:list-active': result = []; break;
       case 'maker:input:get-projection': result = {inputDeliveryVersion:1, pendingQueue:[]}; break;
       case 'maker:predict-prompt': result = {prompt:nextPrompt}; break;
@@ -873,6 +971,101 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   app.toggleWork(work.id);
   textEvent(inside.clientId, 'Inside', {isFullText:true});
   assert.equal(view.messages.some(row => row.title.startsWith('Inside')), false);
+});
+
+async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  const app = new Workspace(() => {});
+  const owner = 'resume-owner', host = 'resume-computer', first = 'resume-task-a', second = 'resume-task-b';
+  const reads = new Map();
+  const waitA = Promise.withResolvers(), waitB = Promise.withResolvers();
+  t.after(() => { waitA.resolve(); waitB.resolve(); app.resetTask(); delete globalThis.harmonyPorts; });
+  const running = new Set();
+  app.cache = { read: async () => undefined, write: async () => {} };
+  app.session = { id: owner };
+  app.show({ account: owner, device: host, relay: 'online', linked: true, tasks: [{ id: first }, { id: second }] });
+  app.client = { async invoke(id, { channel, args }, _timeout, options) {
+    options.beforeDispatch();
+    assert.equal(id, host);
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get': {
+        const task = args[0];
+        const count = (reads.get(task) || 0) + 1;
+        reads.set(task, count);
+        if (count === 2 && task === first) await waitA.promise;
+        if (count === 2 && task === second && holdSecondHostRead) await waitB.promise;
+        result = { id: task, agentKind: 'codex', workspaceKind: 'dialogue', remoteHostId: 'fixture', status: 'active', model: 'model-' + task };
+        break;
+      }
+      case 'maker:list-active':
+        result = [...running].map(task => ({ sessionId: task, isTurnRunning: true }));
+        break;
+      case 'maker:get-pending-interactions': case 'local-db:messages:list': result = []; break;
+      case 'maker:input:get-projection': result = { inputDeliveryVersion: 1, pendingQueue: [] }; break;
+      case 'device-link:subscribe': case 'device-link:unsubscribe': case 'maker:goal:get-status': break;
+      default: assert.fail('Unexpected channel ' + channel);
+    }
+    return { ok: true, result };
+  } };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  async function resume() {
+    app.background();
+    app.foreground();
+    await tick();
+  }
+  await app.openTask(first);
+  await resume();
+  assert.equal(reads.get(first), 2);
+  await app.back();
+  await app.openTask(second);
+  assert.equal(app.state.running, false);
+  running.add(second);
+  return { app, second, reads, waitA, waitB, resume, tick };
+}
+
+test('Harmony foreground recovery refreshes the new task even while a previous task is waiting on its computer', async t => {
+  const { app, second, reads, waitA, resume, tick } = await foregroundRecoveryWorkspace(t);
+  await resume();
+  const refreshedBeforeOldReply = [reads.get(second), app.state.running];
+  waitA.resolve();
+  await tick();
+  assert.deepEqual(refreshedBeforeOldReply, [2, true]);
+  assert.equal(app.state.task, second);
+  assert.equal(app.state.model, 'model-' + second);
+  assert.equal(app.state.error, '');
+  assert.equal(app.state.running, true);
+});
+
+test('Harmony foreground recovery does not allow an old completion to clear the current task’s pending refresh', async t => {
+  const { app, second, reads, waitA, waitB, resume, tick } = await foregroundRecoveryWorkspace(t, true);
+  await resume();
+  const firstRefreshCount = reads.get(second);
+  waitA.resolve();
+  await tick();
+  await resume();
+  const secondRefreshCount = reads.get(second);
+  waitB.resolve();
+  await tick();
+  assert.deepEqual([firstRefreshCount, secondRefreshCount], [2, 2]);
+  assert.equal(app.state.task, second);
+  assert.equal(app.state.model, 'model-' + second);
+  assert.equal(app.state.error, '');
+  assert.equal(app.state.running, true);
+});
+
+test('Harmony foreground recovery still sends only one in-flight refresh per task generation', async t => {
+  const { app, second, reads, waitA, waitB, resume, tick } = await foregroundRecoveryWorkspace(t, true);
+  waitA.resolve();
+  await tick();
+  await resume();
+  await resume();
+  assert.equal(reads.get(second), 2);
+  waitB.resolve();
+  await tick();
+  assert.equal(app.state.model, 'model-' + second);
+  assert.equal(app.state.running, true);
 });
 
 test('a task desktop drops queued input after release and retires its original lease on navigation', async () => {
@@ -1351,6 +1544,7 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
           break;
         }
         case 'maker:get-pending-interactions': result = cards; break;
+        case 'maker:get-session-agent-switch-intent': result = null; break;
         case 'maker:list-active': result = {sessions:[{sessionId:[...sessions.keys()][0],isTurnRunning:true}]}; break;
         case 'maker:input:get-projection': result = {inputDeliveryVersion:1,pendingQueue:[],
           deliveryReceipts:(args[1]?.deliveryClientIds || []).map(clientId => ({clientId,state:receipt.get(clientId) || 'unknown'}))}; break;
@@ -1706,6 +1900,7 @@ test('edit only the latest user turn and recover its replacement across a lost r
         break;
       }
       case 'maker:input:stop': running = false; break;
+      case 'maker:get-session-agent-switch-intent': result = null; break;
       case 'maker:input:enqueue':
         received.push(args[1]);
         history.push({ ...msg('replacement', 'user', JSON.parse(args[1].persistedContent)), clientId: args[1].clientId });
@@ -3294,6 +3489,7 @@ test('select models and configure a separate row in new and existing tasks', asy
         { availableModels: [model], hasFastMode: fastAvailable, supportsModelWindowSwitchGuard: atomic };
       case 'local-db:sessions:get-many': return [];
       case 'local-db:sessions:get': sessionReads++; return { ...session };
+      case 'maker:get-session-agent-switch-intent': return null;
       case 'maker:create-session':
         session = { ...args[0] }; writes.push(channel); return { sessionId: session.id };
       case 'maker:set-model':
@@ -5388,6 +5584,8 @@ test('provider-picker-v1 fetches available catalog without retainedModel and loa
         return [];
       case 'local-db:sessions:get':
         return { ...session };
+      case 'maker:get-session-agent-switch-intent':
+        return null;
       case 'maker:create-session':
         session = { ...args[0] };
         return { sessionId: session.id };
@@ -5618,6 +5816,8 @@ test('unified model picker aligns cross-engine switching, plugin engines, model 
         return {};
       case 'local-db:sessions:get':
         return { ...session };
+      case 'maker:get-session-agent-switch-intent':
+        return session.agentSwitchIntent || null;
       case 'maker:input:enqueue':
         enqueuePayloads.push(args[1]);
         return { pendingQueue: [] };
@@ -5701,4 +5901,679 @@ test('unified model picker aligns cross-engine switching, plugin engines, model 
   await app.loadModelPicker();
   assert.equal(app.state.modelWarning, 'hidden');
   await assert.rejects(() => app.send('should block'), err => err.code === 'MODEL_HIDDEN_RESELECT');
+});
+
+test('enqueue maps DB agentKind values and normalizes Claude sessions across state, hidden-model guard and usage', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#enqueue-agent-kind-normalization',
+  );
+  const app = new Workspace(() => {});
+  app.session = { id: 'enqueue-user' };
+  const store = new Map();
+  app.cache = {
+    read: async k => store.get(JSON.stringify(k)),
+    write: async (k, v) => { if (v === null) store.delete(JSON.stringify(k)); else store.set(JSON.stringify(k), v); },
+  };
+  app.show({ device: 'host-a', linked: true, tasks: [{ id: 'sess-cc' }, { id: 'sess-acp' }] });
+  const enqueuePayloads = [];
+  let claudeRouteReads = 0;
+  let session = {
+    id: 'sess-cc',
+    workingDir: '/work',
+    agentKind: 'cc',
+    providerId: '',
+    model: 'claude-sonnet-4-6',
+    effort: 'medium',
+    fastMode: false,
+    permissionMode: 'ask',
+  };
+  app.invoke = async (channel, args) => {
+    switch (channel) {
+      case 'device-link:subscribe':
+      case 'device-link:unsubscribe':
+        return null;
+      case 'local-db:sessions:get':
+        return { ...session };
+      case 'local-db:messages:list':
+        return [];
+      case 'maker:get-pending-interactions':
+      case 'maker:list-active':
+        return [];
+      case 'maker:goal:get-status':
+        return null;
+      case 'maker:get-session-agent-switch-intent':
+        return null;
+      case 'maker:input:get-projection':
+        return { inputDeliveryVersion: 1, pendingQueue: [] };
+      case 'maker:input:enqueue':
+        enqueuePayloads.push(args[1]);
+        return { pendingQueue: [] };
+      case 'maker:get-context-usage':
+        return { contextTokens: 1000, maxContextTokens: 200000 };
+      case 'local-db:messages:estimatedSessionValue':
+        return { totalValueUsd: 0.25 };
+      case 'maker:claude-session-route:get':
+        claudeRouteReads++;
+        return 'subscription';
+      case 'maker:usage:claude-subscription':
+        return {
+          subscriptionType: 'pro',
+          fiveHour: { utilization: 20, resetsAt: Math.floor((Date.now() + 3600_000) / 1000) },
+        };
+      default:
+        assert.fail(channel);
+    }
+  };
+  t.after(() => { app.resetTask(); app.cancelDraftTimer(); });
+
+  await app.openTask('sess-cc');
+  assert.equal(app.state.agent, 'claude-code');
+  app.show({ modelInfo: { title: 'Claude Sonnet 4.6' } });
+  const usage = await app.taskActions().usage(true);
+  assert.equal(claudeRouteReads, 1);
+  assert.equal(usage.limits.length, 1);
+  assert.match(usage.limits[0].value, /^80%/);
+
+  await app.send('hello claude');
+  assert.equal(enqueuePayloads.at(-1).createOpts.agentKind, 'claude-code');
+
+  app.push('local-db:sessions:patched', { patch: { agentKind: 'cc', model: 'claude-sonnet-4-6' } });
+  assert.equal(app.state.agent, 'claude-code');
+
+  session = { ...session, providerId: 'anthropic' };
+  app.modelVisibilityOverrides = { 'claude-code:anthropic:claude-sonnet-4-6': false };
+  await assert.rejects(() => app.send('blocked hidden cc'), err => err.code === 'MODEL_HIDDEN_RESELECT');
+
+  session = {
+    id: 'sess-acp',
+    workingDir: '/work',
+    agentKind: 'acp',
+    providerId: 'acp-plugin:cursor:acp',
+    model: 'composer-1',
+    effort: 'high',
+    fastMode: false,
+    permissionMode: 'ask',
+  };
+  await app.openTask('sess-acp');
+  assert.equal(app.state.agent, 'acp');
+  app.modelVisibilityOverrides = { 'acp:acp-plugin:cursor:acp:composer-1': false };
+  await app.send('hello acp');
+  assert.equal(enqueuePayloads.at(-1).createOpts.agentKind, 'claude-code');
+});
+
+test('deferred pendingUntilSend model updates reconcile via maker:get-session-agent-switch-intent and live patches', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#deferred-switch-intent-reconcile',
+  );
+  const app = new Workspace(() => {});
+  app.session = { id: 'deferred-user' };
+  const store = new Map();
+  app.cache = {
+    read: async k => store.get(JSON.stringify(k)),
+    write: async (k, v) => { if (v === null) store.delete(JSON.stringify(k)); else store.set(JSON.stringify(k), v); },
+  };
+  app.show({ device: 'host-a', linked: true, tasks: [{ id: 'sess-def' }] });
+  let session = {
+    id: 'sess-def',
+    workingDir: '/work',
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-hidden',
+    effort: 'medium',
+    fastMode: false,
+    permissionMode: 'ask',
+  };
+  let liveIntent = null;
+  let intentError = null;
+  let holdSessionGet = null;
+  let nextSetModelReply = null;
+  const enqueuePayloads = [];
+  const providers = [{
+    id: 'openai',
+    name: 'OpenAI',
+    connected: true,
+    agents: ['codex'],
+    access: { kind: 'subscription' },
+    routing: { codex: {} },
+    models: {
+      codex: [
+        { id: 'gpt-hidden', name: 'GPT Hidden', icon: 'openai', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsFast: true },
+        { id: 'gpt-visible', name: 'GPT Visible', icon: 'openai', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsFast: true },
+      ],
+    },
+  }];
+  app.invoke = async (channel, args) => {
+    switch (channel) {
+      case 'device-link:subscribe':
+      case 'device-link:unsubscribe':
+        return null;
+      case 'local-db:sessions:get':
+        if (holdSessionGet) {
+          const wait = holdSessionGet;
+          holdSessionGet = null;
+          await wait;
+        }
+        return { ...session };
+      case 'local-db:messages:list':
+        return [];
+      case 'maker:get-pending-interactions':
+      case 'maker:list-active':
+        return [];
+      case 'maker:goal:get-status':
+        return null;
+      case 'maker:provider:list':
+        return { providers, providerOrder: ['openai'], modelVisibilityOverrides: { 'codex:openai:gpt-hidden': false } };
+      case 'maker:list-available-agents':
+        return ['codex'];
+      case 'maker:list-plugin-engines':
+      case 'maker:model-favorites:get':
+        return [];
+      case 'model-groups:get':
+        return { routes: [] };
+      case 'model-groups:get-session-binding':
+        return null;
+      case 'maker:usage:model-pricing':
+      case 'maker:usage:codex-rate-limits':
+        return {};
+      case 'maker:api-key:present':
+        return { present: true };
+      case 'maker:get-capabilities':
+        return { hasFastMode: true, supportsModelWindowSwitchGuard: false };
+      case 'maker:get-session-agent-switch-intent':
+        if (intentError) throw intentError;
+        return liveIntent ? { ...liveIntent } : null;
+      case 'maker:set-model':
+        if (nextSetModelReply) {
+          const reply = nextSetModelReply;
+          nextSetModelReply = null;
+          return reply;
+        }
+        liveIntent = {
+          targetAgentKind: 'codex',
+          model: args[1],
+          providerId: args[2] || '',
+          effort: session.effort,
+          fastMode: session.fastMode,
+        };
+        return { deferred: true, superseded: false, pendingUntilSend: true };
+      case 'maker:set-effort':
+        if (liveIntent) liveIntent = { ...liveIntent, effort: args[1] };
+        else session = { ...session, effort: args[1] };
+        return { deferred: true, superseded: false, pendingUntilSend: true };
+      case 'maker:input:get-projection':
+        return { inputDeliveryVersion: 1, pendingQueue: [] };
+      case 'maker:input:enqueue':
+        enqueuePayloads.push(args[1]);
+        return { pendingQueue: [] };
+      default:
+        assert.fail(channel);
+    }
+  };
+  t.after(() => { app.resetTask(); app.cancelDraftTimer(); });
+
+  await app.openTask('sess-def');
+  assert.equal(app.state.canEditHistory, true);
+  const snap = await app.loadModelPicker();
+  const visibleOpt = snap.options.find(o => o.provider === 'openai' && o.model === 'gpt-visible');
+  assert.ok(visibleOpt);
+
+  await app.applyPreference('model', visibleOpt.id);
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.provider, 'openai');
+  assert.equal(app.state.canEditHistory, false);
+
+  await app.setComposerEffort('high');
+  assert.equal(app.state.effort, 'high');
+
+  await app.send('staged visible model allowed');
+  assert.equal(enqueuePayloads.length, 1);
+
+  session = { ...session, agentDeviceId: 'host-b' };
+  liveIntent = { targetAgentKind: 'codex', model: 'gpt-visible', providerId: 'openai', effort: 'high', fastMode: false };
+  await app.openTask('sess-def');
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.agentDeviceId, 'host-b');
+  assert.equal(app.state.canEditHistory, false);
+
+  app.push('local-db:sessions:patched', { patch: { model: 'gpt-hidden', effort: 'low' } });
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.effort, 'high');
+
+  let releaseStaleRead;
+  holdSessionGet = new Promise(resolve => { releaseStaleRead = resolve; });
+  const staleRead = app.readTaskPreferences('sess-def', app.version);
+  session = { ...session, agentDeviceId: '' };
+  liveIntent = null;
+  app.push('local-db:sessions:patched', { patch: { agentDeviceId: '', agentSwitchIntent: null, agentSwitchIntentCanceled: true } });
+  assert.equal(app.state.model, 'gpt-hidden');
+  assert.equal(app.state.canEditHistory, true);
+  releaseStaleRead();
+  await staleRead;
+  assert.equal(app.state.model, 'gpt-hidden');
+  assert.equal(app.state.canEditHistory, true);
+
+  let releaseRuntimeRace;
+  holdSessionGet = new Promise(resolve => { releaseRuntimeRace = resolve; });
+  const runtimeRaceRead = app.readTaskPreferences('sess-def', app.version);
+  app.push('local-db:sessions:patched', { patch: { agentDeviceId: 'host-b', model: 'gpt-visible' } });
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.agentDeviceId, 'host-b');
+  assert.equal(app.state.canEditHistory, false);
+  releaseRuntimeRace();
+  await runtimeRaceRead;
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.agentDeviceId, 'host-b');
+  assert.equal(app.state.canEditHistory, false);
+
+  session = { ...session, agentDeviceId: '', model: 'gpt-hidden', agentSwitchIntent: { targetAgentKind: 'codex', model: 'gpt-visible', providerId: 'openai', effort: 'high', fastMode: false } };
+  liveIntent = null;
+  await app.openTask('sess-def');
+  assert.equal(app.state.model, 'gpt-hidden');
+  assert.equal(app.state.canEditHistory, true);
+  session = { ...session, agentSwitchIntent: undefined };
+
+  liveIntent = { targetAgentKind: 'codex', model: 'gpt-visible', providerId: 'openai', effort: 'high', fastMode: false };
+  app.modelVisibilityOverrides = { 'codex:openai:gpt-hidden': false };
+  let releaseSendGet;
+  holdSessionGet = new Promise(resolve => { releaseSendGet = resolve; });
+  const racingSend = app.send('blocked after cancel');
+  await pause(0);
+  liveIntent = null;
+  app.push('local-db:sessions:patched', { patch: { agentSwitchIntent: null, agentSwitchIntentCanceled: true } });
+  releaseSendGet();
+  await assert.rejects(() => racingSend, err => err.code === 'MODEL_HIDDEN_RESELECT');
+
+  assert.throws(() => app.checkModelReply({ deferred: true }), err => err.feedbackKey === 'action_unavailable');
+  assert.throws(() => app.checkModelReply({ deferred: true, pendingUntilSend: true, superseded: true }), err => err.feedbackKey === 'action_unavailable');
+  assert.throws(() => app.checkModelReply({ contextWindowConfirmationRequired: true }), err => err.feedbackKey === 'action_unavailable');
+
+  const wireApp = new Workspace(() => {});
+  wireApp.session = { id: 'wire-user' };
+  wireApp.cache = app.cache;
+  wireApp.show({ device: 'host-a', linked: true, tasks: [{ id: 'sess-def' }] });
+  wireApp.client = {
+    invoke: async (_host, { channel }) => {
+      switch (channel) {
+        case 'device-link:subscribe':
+        case 'device-link:unsubscribe':
+        case 'maker:goal:get-status':
+          return { ok: true, result: null };
+        case 'local-db:sessions:get':
+          return { ok: true, result: { ...session } };
+        case 'local-db:messages:list':
+        case 'maker:get-pending-interactions':
+        case 'maker:list-active':
+          return { ok: true, result: [] };
+        case 'maker:input:get-projection':
+          return { ok: true, result: { inputDeliveryVersion: 1, pendingQueue: [] } };
+        case 'maker:get-session-agent-switch-intent':
+          return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] intent unavailable' } };
+        default:
+          assert.fail(channel);
+      }
+    },
+  };
+  t.after(() => { wireApp.resetTask(); wireApp.cancelDraftTimer(); });
+  await wireApp.openTask('sess-def');
+  assert.equal(wireApp.state.model, 'gpt-hidden');
+  assert.equal(wireApp.state.canEditHistory, true);
+  wireApp.switchIntent = { targetAgentKind: 'codex', model: 'gpt-visible', providerId: 'openai', effort: 'high', fastMode: false };
+  wireApp.modelVisibilityOverrides = { 'codex:openai:gpt-hidden': false };
+  const legacyRow = await wireApp.sendSession('sess-def', wireApp.version);
+  assert.equal(legacyRow.id, 'sess-def');
+
+  let releaseIntentLookup;
+  const origInvoke = app.invoke;
+  liveIntent = { targetAgentKind: 'codex', model: 'gpt-visible', providerId: 'openai', effort: 'high', fastMode: false };
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-session-agent-switch-intent') {
+      await new Promise(resolve => { releaseIntentLookup = resolve; });
+      return { ...liveIntent };
+    }
+    return origInvoke(channel, args);
+  };
+  const openWithPolicyPush = app.openTask('sess-def');
+  await pause(0);
+  app.push('local-db:sessions:patched', { patch: { permissionMode: 'plan' } });
+  releaseIntentLookup();
+  await openWithPolicyPush;
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.permission, 'plan');
+  app.invoke = origInvoke;
+
+  session = { ...session, model: 'gpt-hidden', permissionMode: 'ask', planModeEnabled: false };
+  liveIntent = null;
+  await app.openTask('sess-def');
+  const policySnap = await app.loadModelPicker();
+  const policyVisibleOpt = policySnap.options.find(o => o.provider === 'openai' && o.model === 'gpt-visible');
+  let releasePolicyRead;
+  holdSessionGet = new Promise(resolve => { releasePolicyRead = resolve; });
+  const applyWithPolicyPush = app.applyPreference('model', policyVisibleOpt.id);
+  await pause(0);
+  app.push('local-db:sessions:patched', { patch: { permissionMode: 'plan', planModeEnabled: true } });
+  releasePolicyRead();
+  await applyWithPolicyPush;
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.permission, 'plan');
+  assert.equal(app.state.planEnabled, true);
+  assert.equal(app.taskRow.permissionMode, 'plan');
+
+  intentError = Object.assign(new Error('transient timeout'), { code: 'INTERNAL_ERROR' });
+  await app.openTask('sess-def');
+  assert.equal(app.ready, true);
+
+  await assert.rejects(() => app.readTaskPreferences('sess-def', app.version), err => err.code === 'INTERNAL_ERROR');
+});
+
+test('switching back from a remote execution host sends explicit agentDeviceId null and respects shared-task guests', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#remote-to-local-switch-null',
+  );
+  const app = new Workspace(() => {});
+  app.session = { id: 'remote-switch-user' };
+  const store = new Map();
+  app.cache = {
+    read: async k => store.get(JSON.stringify(k)),
+    write: async (k, v) => { if (v === null) store.delete(JSON.stringify(k)); else store.set(JSON.stringify(k), v); },
+  };
+  app.show({
+    device: 'host-a',
+    linked: true,
+    devices: [
+      { id: 'host-a', title: 'Mac Studio', platform: 'darwin', offline: false },
+      { id: 'host-b', title: 'Mini Server', platform: 'darwin', offline: false },
+    ],
+  });
+  app.available = id => id === 'host-a' || id === 'host-b';
+  app.client = { invoke: async () => ({ ok: false }) };
+
+  const switches = [];
+  const setModelCalls = [];
+  let allowSetModel = false;
+  let nextSwitchReply = null;
+  let clearIntentAfterSwitch = false;
+  let liveIntent = null;
+  let resolvedRoute = { agentKind: 'acp', providerId: 'acp-plugin:other:acp', model: 'other-1', effort: 'high' };
+  let session = {
+    id: 'sess-remote',
+    workingDir: '/work',
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-5.4',
+    effort: 'high',
+    fastMode: false,
+    permissionMode: 'ask',
+    agentDeviceId: 'host-b',
+  };
+  const providers = [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      connected: true,
+      agents: ['codex'],
+      access: { kind: 'subscription' },
+      routing: { codex: {} },
+      models: {
+        codex: [
+          { id: 'gpt-5.4', name: 'GPT-5.4', icon: 'openai', efforts: ['low', 'high'], defaultEffort: 'high' },
+          { id: 'gpt-5.3', name: 'GPT-5.3', icon: 'openai', efforts: ['low', 'high'], defaultEffort: 'high' },
+        ],
+      },
+    },
+    {
+      id: 'xd',
+      name: 'Cindy AI',
+      connected: true,
+      agents: ['claude-code'],
+      access: { kind: 'api-key' },
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [
+          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', icon: 'anthropic', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+          { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', icon: 'anthropic', efforts: ['medium', 'high'], defaultEffort: 'high' },
+        ],
+      },
+    },
+  ];
+
+  app.invoke = async (channel, args) => {
+    switch (channel) {
+      case 'maker:provider:list':
+        return { providers, providerOrder: ['openai', 'xd'], modelVisibilityOverrides: {} };
+      case 'maker:list-available-agents':
+        return ['claude-code', 'codex'];
+      case 'maker:list-plugin-engines':
+        return [
+          {
+            key: 'cursor:acp',
+            providerId: 'acp-plugin:cursor:acp',
+            name: 'Cursor ACP',
+            models: [
+              { id: 'composer-1', displayName: 'Composer 1', efforts: ['high'], defaultEffort: 'high' },
+              { id: 'composer-2', displayName: 'Composer 2', efforts: ['high'], defaultEffort: 'high' },
+            ],
+          },
+          {
+            key: 'other:acp',
+            providerId: 'acp-plugin:other:acp',
+            name: 'Other ACP',
+            models: [{ id: 'other-1', displayName: 'Other 1', efforts: ['high'], defaultEffort: 'high' }],
+          },
+        ];
+      case 'model-groups:get':
+        return {
+          routes: [{
+            id: 'grp-acp',
+            name: 'ACP Group',
+            strategy: 'expiring',
+            effort: 'high',
+            candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:other:acp', model: 'other-1' }],
+          }],
+        };
+      case 'model-groups:get-session-binding':
+        return null;
+      case 'model-groups:resolve':
+        return { outcome: 'routed', groupName: 'ACP Group', route: resolvedRoute };
+      case 'model-groups:bind-session':
+        return { ok: true };
+      case 'model-groups:unbind-session':
+        return { unbound: true };
+      case 'maker:usage:model-pricing':
+      case 'maker:usage:codex-rate-limits':
+        return {};
+      case 'maker:api-key:present':
+        return { present: true };
+      case 'maker:model-favorites:get':
+        return [];
+      case 'maker:get-capabilities':
+        return { hasFastMode: false };
+      case 'local-db:sessions:get':
+        return { ...session };
+      case 'maker:get-session-agent-switch-intent':
+        return liveIntent ? { ...liveIntent } : null;
+      case 'maker:switch-session-agent': {
+        switches.push(args);
+        if (nextSwitchReply) {
+          const reply = nextSwitchReply;
+          nextSwitchReply = null;
+          return reply;
+        }
+        const [, targetAgent, model, providerId, effort, fastMode, opts] = args;
+        if (clearIntentAfterSwitch) {
+          clearIntentAfterSwitch = false;
+          liveIntent = null;
+          return { deferred: true };
+        }
+        liveIntent = {
+          targetAgentKind: targetAgent,
+          model,
+          providerId: providerId || '',
+          effort: effort || '',
+          fastMode: fastMode || false,
+          ...(opts && 'agentDeviceId' in opts ? { agentDeviceId: opts.agentDeviceId } : {}),
+        };
+        return { deferred: true };
+      }
+      case 'maker:set-model':
+        if (!allowSetModel) assert.fail('expected maker:switch-session-agent instead of maker:set-model');
+        setModelCalls.push(args);
+        session = { ...session, model: args[1], providerId: args[2] || session.providerId };
+        return {};
+      case 'maker:set-effort':
+        return {};
+      default:
+        assert.fail(channel);
+    }
+  };
+
+  app.resetTask();
+  app.ready = true;
+  app.taskRow = { ...session };
+  app.show({ task: session.id, agent: 'codex', provider: 'openai', model: 'gpt-5.4', effort: 'high', agentDeviceId: 'host-b', running: false });
+
+  const snap = await app.loadModelPicker();
+  const localGpt54 = snap.options.find(o => o.kind === 'model' && !o.remoteDeviceId && o.model === 'gpt-5.4');
+  const localGpt53 = snap.options.find(o => o.kind === 'model' && !o.remoteDeviceId && o.model === 'gpt-5.3');
+  const localClaude = snap.options.find(o => o.kind === 'model' && !o.remoteDeviceId && o.model === 'claude-sonnet-4-6');
+  const localClaudeOpus = snap.options.find(o => o.kind === 'model' && !o.remoteDeviceId && o.model === 'claude-opus-4-6');
+  const cursorPlugin = snap.options.find(o => o.kind === 'plugin' && o.provider === 'acp-plugin:cursor:acp' && o.model === 'composer-1');
+  const cursorPlugin2 = snap.options.find(o => o.kind === 'plugin' && o.provider === 'acp-plugin:cursor:acp' && o.model === 'composer-2');
+  const acpGroup = snap.options.find(o => o.kind === 'group' && o.modelGroupId === 'grp-acp');
+
+  await app.applyPreference('model', localGpt54.id);
+  assert.equal(switches.at(-1).length, 7);
+  assert.deepEqual(switches.at(-1)[6], { agentDeviceId: null });
+  assert.equal(app.state.agentDeviceId, '');
+
+  await app.applyPreference('model', localGpt53.id);
+  assert.equal(switches.at(-1).length, 7);
+  assert.deepEqual(switches.at(-1)[6], { agentDeviceId: null });
+  assert.equal(app.state.model, 'gpt-5.3');
+  assert.equal(app.state.agentDeviceId, '');
+
+  session = { ...session, agentKind: 'acp', providerId: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: 'host-b' };
+  liveIntent = null;
+  app.taskRow = { ...session };
+  app.show({ agent: 'acp', provider: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: 'host-b', modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  await app.applyPreference('model', cursorPlugin.id);
+  assert.equal(switches.at(-1).length, 7);
+  assert.deepEqual(switches.at(-1)[6], { agentDeviceId: null });
+  assert.equal(app.state.agentDeviceId, '');
+
+  session = { ...session, agentKind: 'acp', providerId: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: '' };
+  liveIntent = null;
+  app.taskRow = { ...session };
+  app.show({ agent: 'acp', provider: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: '', modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  await app.applyPreference('model', acpGroup.id);
+  assert.equal(switches.at(-1).length, 6);
+  assert.equal(switches.at(-1)[1], 'acp');
+  assert.equal(switches.at(-1)[3], 'acp-plugin:other:acp');
+
+  session = { ...session, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: '' };
+  liveIntent = null;
+  app.taskRow = { ...session };
+  app.show({ agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  await app.applyPreference('model', localClaude.id);
+  assert.equal(switches.at(-1).length, 6);
+  assert.equal(app.state.agent, 'claude-code');
+  assert.equal(app.state.model, 'claude-sonnet-4-6');
+
+  await app.applyPreference('model', localClaudeOpus.id);
+  assert.equal(switches.at(-1).length, 6);
+  assert.equal(switches.at(-1)[1], 'claude-code');
+  assert.equal(switches.at(-1)[2], 'claude-opus-4-6');
+  assert.equal(app.state.model, 'claude-opus-4-6');
+
+  clearIntentAfterSwitch = true;
+  await app.applyPreference('model', localClaude.id);
+  assert.equal(app.state.agent, 'codex');
+  assert.equal(app.state.model, 'gpt-5.4');
+  assert.equal(app.state.canEditHistory, true);
+
+  nextSwitchReply = { sameEngineSuperseded: true };
+  await assert.rejects(() => app.applyPreference('model', localClaude.id));
+
+  session = { ...session, agentKind: 'acp', providerId: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: '' };
+  liveIntent = { targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false };
+  app.taskRow = { ...session };
+  app.switchIntent = { ...liveIntent };
+  app.show({ agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  allowSetModel = true;
+  clearIntentAfterSwitch = true;
+  await app.applyPreference('model', cursorPlugin2.id);
+  assert.equal(switches.at(-1)[1], 'acp');
+  assert.equal(setModelCalls.at(-1)[1], 'composer-2');
+  assert.equal(app.state.agent, 'acp');
+  assert.equal(app.state.model, 'composer-2');
+
+  session = { ...session, agentKind: 'acp', providerId: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: '' };
+  liveIntent = { targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false };
+  app.taskRow = { ...session };
+  app.switchIntent = { ...liveIntent };
+  app.show({ agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', modelGroupId: '', modelGroupName: '' });
+  resolvedRoute = { agentKind: 'acp', providerId: 'acp-plugin:cursor:acp', model: 'composer-2', effort: 'high' };
+  await app.loadModelPicker();
+  clearIntentAfterSwitch = true;
+  await app.applyPreference('model', acpGroup.id);
+  assert.equal(switches.at(-1)[1], 'acp');
+  assert.equal(setModelCalls.at(-1)[1], 'composer-2');
+  assert.equal(app.state.agent, 'acp');
+  assert.equal(app.state.model, 'composer-2');
+  session = { ...session, agentKind: 'acp', providerId: 'acp-plugin:cursor:acp', model: 'composer-1', agentDeviceId: '' };
+  liveIntent = { targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false };
+  app.taskRow = { ...session };
+  app.switchIntent = { ...liveIntent };
+  app.show({ agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', modelGroupId: 'grp-acp', modelGroupName: 'ACP Group' });
+  const beforeGroupRestore = switches.length;
+  await app.loadModelPicker();
+  await app.restoreModelRecommended(acpGroup.id);
+  assert.equal(switches.length, beforeGroupRestore);
+
+  allowSetModel = false;
+  resolvedRoute = { agentKind: 'acp', providerId: 'acp-plugin:other:acp', model: 'other-1', effort: 'high' };
+
+  const sharedGuestDevice = JSON.stringify(['shared-1', 'guest', 'member-1', 'host-a']).padEnd(129, '~');
+  session = { ...session, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: 'host-b' };
+  liveIntent = null;
+  app.taskRow = { ...session };
+  app.show({ device: sharedGuestDevice, agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: 'host-b', modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  await app.applyPreference('model', localClaude.id);
+  assert.equal(switches.at(-1).length, 6);
+
+  session = { ...session, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: '', permissionMode: 'ask', planModeEnabled: false };
+  liveIntent = null;
+  app.taskRow = { ...session };
+  app.show({ device: 'host-a', agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', permission: 'ask', planEnabled: false, modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  let releaseSwitchPolicyRead;
+  const origSwitchInvoke = app.invoke;
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-session-agent-switch-intent') {
+      await new Promise(resolve => { releaseSwitchPolicyRead = resolve; });
+      return liveIntent ? { ...liveIntent } : null;
+    }
+    return origSwitchInvoke(channel, args);
+  };
+  const switchWithPolicyPush = app.applyPreference('model', localClaude.id);
+  await pause(0);
+  app.push('local-db:sessions:patched', { patch: { permissionMode: 'plan', planModeEnabled: true } });
+  releaseSwitchPolicyRead();
+  await switchWithPolicyPush;
+  app.invoke = origSwitchInvoke;
+  assert.equal(app.state.agent, 'claude-code');
+  assert.equal(app.state.model, 'claude-sonnet-4-6');
+  assert.equal(app.state.permission, 'plan');
+  assert.equal(app.state.planEnabled, true);
+  assert.equal(app.taskRow.permissionMode, 'plan');
 });

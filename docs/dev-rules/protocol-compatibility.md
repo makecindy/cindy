@@ -76,6 +76,14 @@ try {
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
 - `maker:orca:remote-worker:caps` 追加 `archiveReasons: true`。执行设备归档失败且缺少该位时，Lead 在原提示后补充更新 Worker 所在电脑的建议；探测失败时不补充，不改变保留结论。
 
+## 同账号远程 Worker 自有 worktree
+
+- 设备能力 `maker:orca:remote-worker:caps` 追加可选 `ownedWorktree: 1`。目前只由 Desktop 执行端声明。新 Lead 仅向声明能力的目标发送 `maker:orca:remote-worker:worktree:v1`，不会退回普通 open、本机创建或其他设备。旧执行端在写入前拒绝新通道，Node Host 明确返回不支持。旧 Lead 与新端继续使用原 open、archive 和 release 载荷。
+- 新通道通过同账号远程控制调用，`open` 必须指定执行电脑上已授权的项目。四个动作 `open`、`status`、`archive`、`abandon` 都按 Lead 会话、团队、Worker 与目标会话四个 ID 关联。只有 `status` 是只读并可重试的设备请求；写请求结果未知时保留原 ID，禁止换 ID 或回退旧通道。确认完整检出、任务绑定和启动后才返回 `ready`。归档结算后保留普通任务的恢复入口。
+- 本机 Host 的执行设备列表、合同指纹、移动端和中转帧保持原协议。新旧版本组合验证时，尤其覆盖「能力探测成功后连接改接到旧端」，并核实旧端零工作树、零任务写入。
+- 执行电脑确认创建失败且没有遗留检出、分支或会话时，保存终态，并在原有 `abandoned` 结果追加可选的 `creationFailure`。同一编号重放返回相同失败。新 Lead 核对四个编号后释放待创建占位。旧 Lead 忽略附加字段，仍可用原编号归档来确认已清理。缺失回执或清理未确认时继续保留原编号。
+- 未创建会话的请求也可按原编号归档或放弃。执行端先封住迟到的创建，只有预备记录和创建时保存的物理身份都能核对时才回收。确认无会话和运行时后，如果必须保留目录，可返回终态 `abandoned` 并追加可选的 `retainedWorktreePath`，无法确认路径时为 `null`。Lead 核对四个编号后释放占位，旧 Lead 忽略附加字段。目录路径仅供显示。
+
 ## 消息来源定位
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。
@@ -101,6 +109,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 
 仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
+
+### 手机控制任务所在电脑时的企业 BYOK 选模
+
+手机在现有 `maker:provider:list` 的 `capabilities` 和控制链路已有的能力列表声明 `mobile-bound-byok-picker-v1`。同账号 Desktop 在该目录响应附上 `mobileBoundByok: { version: 1, routes }`。每条路线包含供应商 ID、模型 ID 和名称、带供应商后缀的 ACP 路线 ID、引擎名称、管理员开放的思考档位、默认档位、权限选项及插件是否自行管理登录。空路线列表表示已支持但当前没有可选绑定。无确认位、未知版本、旧手机、共享任务访客、供应商分享或 Node Host 沿用原目录。
+
+选择后继续使用已有任务创建、设置模型和切换引擎入口。Desktop 按当前同账号手机连接、任务执行位置、绑定目录和模型档位复核。无效路线返回既有 `MODEL_SELECTION_UNAVAILABLE`，手机保留草稿并提示重新选择。已配置任务的消息操作沿用原授权和转发检查。目录能力不会改变帧格式、通道、订阅频率、重连或重试逻辑。
 
 ## 插件下载确认
 
@@ -144,6 +158,11 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 插件资源的 `management:snapshot` 能力回包追加 `agentPluginUninstall: true`。能力缺失时，控制端返回 `REMOTE_UNSUPPORTED`，不会发送卸载。
 - 支持的宿主复用 `management:begin` 的 `agent-write`。请求的 `agentRequest` 带 `kind: 'uninstall'` 和逻辑目标。宿主解析安装实例并暂存确认时的实例快照，确认阶段随原 `writeConfirmationId` 提供 `uninstallTarget`。调用端用原 `management:answer` 应答。确认前和提交时都需有当前账号、目标电脑与调用任务的权限。
 - 提交沿用宿主的卸载锁和清理链路。失去可信回包时，用同一目标电脑和操作号经 `management:operation` 查询回执。手动卸载继续使用原 `uninstall` 操作。
+
+## 手机取回同账号本地绝对路径文件
+
+- 桌面在 `device-link:media:fetch` 准备大文件时可返回 `supportsFileExport: true`（`videoCompat` 兼容转码请求不申报该能力并拒绝 `fileExport`）。手机仅在下载或分享完整文件、直传未命中且拿到该标识和版本时发起异步导出。旧宿主沿用单次完整请求，旧手机忽略新增字段。播放、共享任务、SSH、相对路径导出不变。
+- 同一通道的 `fileExport` 字段以 `action: start` 和准备阶段的 `version` 启动一次上传，后续 `status`、`accept`、`cancel` 仅凭原控制端的 `transferId` 操作该任务。每次状态查询最多等上传 5 秒，完成时重新核验授权路径、大小和版本。手机确认接管后负责对象清理。撤权、无人查询满 60 秒、无进展满 90 秒或总计 30 分钟时宿主取消未交付任务。沿用原有 30 秒请求超时，不新增中转帧或持久化状态。
 
 ## filePeer 图片预览缩略图
 

@@ -179,20 +179,35 @@ private struct AgentActivityBanner: View {
 }
 
 @available(iOS 18.0, *)
-private struct AgentActivityGlance: View {
-  let context: ActivityViewContext<CindyAgentActivityAttributes>
+struct AgentActivityGlance: View {
+  @Environment(\.redactionReasons) private var redactionReasons
+  let state: CindyAgentActivityAttributes.ContentState
+  let isStale: Bool
 
   var body: some View {
-    HStack(spacing: 8) {
-      AgentActivityMascot(state: context.state, size: 30, showBadge: true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(context.state.title).font(.headline).lineLimit(1).privacySensitive()
-        Text(context.state.detail).font(.subheadline).foregroundStyle(context.state.tint).lineLimit(1)
+    HStack(spacing: 6) {
+      if redactionReasons.contains(.privacy) {
+        Label("Cindy", systemImage: "lock.fill")
+      } else if isStale {
+        Image(systemName: "clock.badge.exclamation").foregroundStyle(.secondary)
+        Text(state.staleDetail).font(.footnote).lineLimit(2)
+      } else {
+        AgentActivityMascot(state: state, size: 26, showBadge: true)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(state.title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85).privacySensitive()
+          Text(state.detail).font(.footnote).foregroundStyle(state.tint).lineLimit(1)
+        }
+        Spacer(minLength: 0)
+        AgentActivityCounts(state: state, size: 15)
+          .minimumScaleFactor(0.8)
+          .lineLimit(1)
+          .layoutPriority(1)
+          .privacySensitive()
       }
-      Spacer(minLength: 0)
-      AgentActivityCounts(state: context.state, size: 16)
     }
     .foregroundStyle(.primary)
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -203,7 +218,7 @@ private struct AgentActivityFamilyContent: View {
 
   var body: some View {
     switch family {
-    case .small: AgentActivityGlance(context: context)
+    case .small: AgentActivityGlance(state: context.state, isStale: context.isStale)
     default: AgentActivityBanner(context: context)
     }
   }

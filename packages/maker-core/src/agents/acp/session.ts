@@ -101,6 +101,7 @@ import type { AcpByokModelEffort, AcpLineTransport, AcpTransportClosed } from '.
 import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
+  ACP_ERROR_RESOURCE_NOT_FOUND,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -400,6 +401,14 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
+function resumeRpcReason(error: AcpRpcError): string {
+  if (error.code === ACP_ERROR_RESOURCE_NOT_FOUND) return 'resource-not-found';
+  if (error.code === JSONRPC_METHOD_NOT_FOUND) return 'method-not-found';
+  if (error.code === JSONRPC_INVALID_PARAMS) return 'invalid-params';
+  if (/\bfailed to read session\b/i.test(error.peerMessage ?? '')) return 'session-read-failed';
+  return 'rpc-error';
+}
+
 export class AcpResumeUnavailableError extends Error {
   constructor(readonly sessionId: string, readonly why: 'unsupported' | 'failed', readonly cause?: unknown) {
     super('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new task.');
@@ -421,13 +430,24 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
-function authAware(error: unknown, init: AcpInitializeResult): unknown {
+function logAcpSignInRequired(logger: Logger | undefined, error: AcpRpcError): void {
+  if (!logger) return;
+  const reason = asRecord(error.data).reason;
+  const reasonCode = typeof reason === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(reason)
+    ? reason
+    : reason === undefined ? 'absent' : 'invalid';
+  logger.warn('acp: sign-in required', { method: error.method, code: error.code, reason: reasonCode });
+}
+
+function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | undefined): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
   if (classified && classified.kind !== 'auth-required') return new AcpAccountError(classified, error);
-  return error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')
-    ? new AcpAuthRequiredError(init.authMethods)
-    : error;
+  if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+    logAcpSignInRequired(logger, error);
+    return new AcpAuthRequiredError(init.authMethods);
+  }
+  return error;
 }
 
 class AcpRouter {
@@ -605,7 +625,10 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       const method = init.agentCapabilities.sessionCapabilities.resume
         ? 'session/resume'
         : init.agentCapabilities.loadSession ? 'session/load' : null;
-      if (!method) throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      if (!method) {
+        opts.logger?.warn('acp: session restore unavailable', { reason: 'unsupported' });
+        throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      }
       try {
         result = await connection.request(
           method,
@@ -613,11 +636,14 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        const mapped = authAware(error, init);
+        const mapped = authAware(error, init, opts.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
         if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
+        opts.logger?.warn('acp: session restore unavailable', error instanceof AcpRpcError
+          ? { method, errorType: 'AcpRpcError', rpcCode: error.code, reason: resumeRpcReason(error) }
+          : { method, errorType: error instanceof Error ? 'Error' : 'unknown', reason: 'request-failed' });
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
       sessionId = opts.resumeSessionId;
@@ -630,7 +656,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init);
+        throw authAware(error, init, opts.logger);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
@@ -1301,8 +1327,7 @@ export class AcpSession {
     const toolsDisabled = opts?.toolsDisabled === true;
     if (!policy && !toolsDisabled) return null;
     if (!this.initializeResult.permissionGate) {
-      if (policy) throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
-      return null;
+      throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
     }
     if (policy && this.permissionMode === 'bypassPermissions') {
       throw new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions');
@@ -1492,9 +1517,13 @@ export class AcpSession {
 
   private async selectModel(model: string): Promise<void> {
     const option = findModelOption(this.configOptions);
-    if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
-      if (!option || !this.initialModel) return;
-      model = this.initialModel;
+    if (model === 'default' && !option?.options.some(entry => entry.value === model)) {
+      if (!option || option.options.length === 0) return;
+      const fallback = [this.initialModel, option.currentValue, option.options[0]?.value]
+        .find((candidate): candidate is string =>
+          Boolean(candidate) && option.options.some((entry) => entry.value === candidate));
+      if (!fallback) return;
+      model = fallback;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
     if (!option.options.some((entry) => entry.value === model)) {
@@ -1899,7 +1928,7 @@ export class AcpSession {
       try {
         await this.setModel(requestedModel);
       } catch (error) {
-        const mapped = authAware(error, this.initializeResult);
+        const mapped = authAware(error, this.initializeResult, this.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
@@ -2562,6 +2591,7 @@ export class AcpSession {
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+      logAcpSignInRequired(this.logger, error);
       return { error: 'The agent needs you to sign in again.', reason: 'acp-auth-required' };
     }
     if (classified?.kind === 'network-error') {
@@ -2578,7 +2608,18 @@ export class AcpSession {
           ? 'The plugin engine account has reached its usage limit.'
           : 'The plugin engine service is currently overloaded.'),
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
-        signals: acpCindyErrorSignals(classified),
+        signals: {
+          ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
+        },
+      };
+    }
+    if (error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
+      return {
+        error: error.message,
+        reason: 'acp-request-failed',
+        signals: { sdkError: 'invalid_request', usageLimit: false },
       };
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };

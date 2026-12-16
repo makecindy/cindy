@@ -1,9 +1,17 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
+
 import { gunzipBase64ToText } from './gzipBase64';
 
 export function turnChangeReadApiFor(
   deviceId: string | null | undefined,
 ): Pick<typeof window.electronAPI.maker, 'listTurnChangeSets' | 'getTurnChangeSets'> {
   if (!deviceId) return window.electronAPI.maker;
+  if (isSharedTaskPeer(deviceId)) {
+    return {
+      listTurnChangeSets: async () => [],
+      getTurnChangeSets: async () => [],
+    };
+  }
   return {
     listTurnChangeSets: (sessionId) => invokeOp(deviceId, 'turn-list', { sessionId }),
     getTurnChangeSets: (sessionId, ids) => invokeOp(deviceId, 'turn-get', { sessionId, ids }),

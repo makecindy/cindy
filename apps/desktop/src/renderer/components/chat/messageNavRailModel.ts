@@ -7,7 +7,7 @@ export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-share
 export interface NavRailEntry {
   id: string;
   sender: Pick<ChatMessage,
-    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'createdAt'
+    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'sharedAuthorAccountId' | 'createdAt'
   >;
   orcaSource?: 'lead' | 'worker';
   isOwn: boolean;
@@ -247,11 +247,23 @@ function hasUnclosedLinkBeforeCut(raw: string, cut: number): boolean {
   return linkUrlOpen !== -1 && linkUrlOpen > raw.lastIndexOf(')', lastIndex);
 }
 
+function excerptPrefix(raw: string): string | null {
+  const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
+  if (cut < 0) {
+    const prefix = raw.slice(0, EXCERPT_PREFIX_FAST_THRESHOLD);
+    return prefix.includes('[') || /[<\r\u2028\u2029]/.test(prefix) ? null : prefix;
+  }
+  if (cut < NAV_RAIL_EXCERPT_MAX_CHARS || raw.includes('<!--') || hasUnclosedLinkBeforeCut(raw, cut)) {
+    return null;
+  }
+  return raw.slice(0, cut + 1);
+}
+
 export function normalizeExcerpt(raw: string): string {
-  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD && !raw.includes('<!--')) {
-    const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
-    if (cut >= NAV_RAIL_EXCERPT_MAX_CHARS && !hasUnclosedLinkBeforeCut(raw, cut)) {
-      const normalizedPrefix = normalizeExcerptText(raw.slice(0, cut + 1));
+  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD) {
+    const prefix = excerptPrefix(raw);
+    if (prefix) {
+      const normalizedPrefix = normalizeExcerptText(prefix);
       if (normalizedPrefix.length >= NAV_RAIL_EXCERPT_MAX_CHARS) {
         return normalizedPrefix.slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
       }

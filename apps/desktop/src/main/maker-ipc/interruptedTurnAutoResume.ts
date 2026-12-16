@@ -11,6 +11,7 @@ import {
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
+  isAcpTransientExecutorStepErrorMessage,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
@@ -86,13 +87,15 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
 export const ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON = 'acp-transient-invalid-argument';
 export const ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON = 'acp-transient-model-catalog';
+export const ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON = 'acp-transient-executor-step';
 
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
     || reason === 'session_event_loop_crashed'
     || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
     || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-    || reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+    || reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
 }
 
 export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
@@ -195,6 +198,8 @@ const ACP_TRANSIENT_MODEL_CATALOG_RE =
 
 export const ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+export const ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
@@ -237,15 +242,29 @@ export function isAcpTransientModelCatalogError(signals: InterruptedTurnErrorSig
   );
 }
 
+export function isAcpTransientExecutorStepError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    signals.errorStatus == null &&
+    typeof signals.message === 'string' &&
+    isAcpTransientExecutorStepErrorMessage(signals.message, signals.reason)
+  );
+}
+
 function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boolean {
   return isAcpTransientEntityNotFoundError(signals)
-    || isAcpTransientInvalidArgumentError(signals);
+    || isAcpTransientInvalidArgumentError(signals)
+    || isAcpTransientExecutorStepError(signals);
 }
 
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
   if (isAcpTransientModelCatalogError(signals)) return ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+  if (isAcpTransientExecutorStepError(signals)) return ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -267,6 +286,8 @@ export function acpTransientRebuildMaxAttemptsForReason(reason: string | undefin
       return ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
     case ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON:
       return ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS;
     default:
       return undefined;
   }
@@ -400,6 +421,7 @@ interface SessionGuardState {
   lastTurnStartAt: number;
   lastUserSendAt: number;
   currentAttemptToken: number | null;
+  attemptsAtDispatch: number;
   pendingAttemptToken: number | null;
   sourceSwitched: boolean;
   exhaustedWarned: boolean;
@@ -518,6 +540,7 @@ export class InterruptedTurnAutoResumeGuard {
         lastTurnStartAt: 0,
         lastUserSendAt: 0,
         currentAttemptToken: null,
+        attemptsAtDispatch: 0,
         pendingAttemptToken: null,
         sourceSwitched: false,
         exhaustedWarned: false,
@@ -551,7 +574,10 @@ export class InterruptedTurnAutoResumeGuard {
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
     if (this.noteProgress(sessionId, attemptToken)) {
       const s = this.sessions.get(sessionId);
-      if (s) s.sourceSwitched = true;
+      if (s) {
+        s.sourceSwitched = true;
+        s.attemptsAtDispatch = 0;
+      }
     }
   }
 
@@ -594,9 +620,12 @@ export class InterruptedTurnAutoResumeGuard {
     return true;
   }
 
-  noteAttemptSettled(sessionId: string, attemptToken: number): boolean {
+  noteAttemptSettled(sessionId: string, attemptToken: number, terminalReason?: string): boolean {
     const s = this.sessions.get(sessionId);
     if (!s || s.currentAttemptToken !== attemptToken) return false;
+    if (terminalReason === 'malformed-tool-markup') {
+      s.consecutiveAttempts = Math.max(s.consecutiveAttempts, s.attemptsAtDispatch);
+    }
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     return true;
@@ -691,6 +720,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.sessionTotalResumes += 1;
     const attemptToken = s.sessionTotalResumes;
     s.currentAttemptToken = attemptToken;
+    s.attemptsAtDispatch = s.consecutiveAttempts;
     s.pendingAttemptToken = attemptToken;
     const attempt = s.consecutiveAttempts;
     const delayMs = interruptedTurnResumeDelayMs(attempt, this.deps.random);

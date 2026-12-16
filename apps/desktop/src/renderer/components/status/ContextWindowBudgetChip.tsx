@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import type * as React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -718,7 +719,7 @@ export function useSessionContextWindowBounds(
   useEffect(() => {
     // eslint-disable-next-line no-console
     activeKeyRef.current = key;
-    if (!model || !sessionId) {
+    if (!model || !sessionId || isSharedTaskPeer(deviceId)) {
       setBoundsState({ key, value: null, fetchedAt: 0 });
       return;
     }

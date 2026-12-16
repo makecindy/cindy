@@ -24,7 +24,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -980,6 +980,7 @@ export interface GhostManifest {
   settingsHeight?: number;
   showTaskPreferences?: boolean;
   imEntrance?: boolean;
+  imEntranceMetadata?: { name: string };
   githubRelease?: unknown;
   card?: GhostCardNeeds;
   mail?: true;
@@ -1103,6 +1104,7 @@ export interface InstalledGhost {
   approvedByokModelRelay?: string[];
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedComposerPet?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
@@ -1297,6 +1299,7 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   const host = getPluginHostUi(ghost.manifest);
   if (!host) return;
   const projected = { ...host,
+    ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
     ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
@@ -2103,7 +2106,9 @@ export function diffInstalledGhostPermissionItems(
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
-    const previousItems = [...ghostHostUiPermissionItems(installed.manifest), ...ghostPermissionItems(previous)];
+    const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
+      item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
+    const previousItems = [...hostItems, ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     const legacyGithub = installed.manifest.id === 'cindy-github' && installed.namespace == null &&
       installed.trust?.level === 'cindy-official';
@@ -2565,6 +2570,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'settingsHeight',
   'showTaskPreferences',
   'imEntrance',
+  'imEntranceMetadata',
   'githubRelease',
   'slots',
   'card',
@@ -3874,6 +3880,18 @@ function validateGhostManifestInput(
       return { ok: false, reason: 'imEntrance: true 需要同时声明 agent.tasks 与 agent.targets' };
     }
   }
+  const rawImEntranceMetadata = raw.imEntranceMetadata;
+  const imEntranceName = raw.imEntrance === true
+    && rawImEntranceMetadata && typeof rawImEntranceMetadata === 'object' && !Array.isArray(rawImEntranceMetadata)
+    && Object.keys(rawImEntranceMetadata).length === 1
+    && 'name' in rawImEntranceMetadata && typeof rawImEntranceMetadata.name === 'string'
+    && !/[\u0000-\u001f\u007f]/u.test(rawImEntranceMetadata.name)
+    ? rawImEntranceMetadata.name.trim() : '';
+  const imEntranceMetadata = imEntranceName && imEntranceName.length <= 80 ? { name: imEntranceName } : undefined;
+  if (rawImEntranceMetadata !== undefined && !imEntranceMetadata && !preserveHistoricalParameterSize) {
+    return { ok: false, reason: 'imEntranceMetadata 需要 imEntrance: true 和 1–80 字符的平台名称' };
+  }
+
   if (raw.settingsHeight !== undefined) {
     if (raw.settingsHtml === undefined) {
       return {
@@ -5947,6 +5965,7 @@ function validateGhostManifestInput(
         : {}),
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
+      ...(imEntranceMetadata ? { imEntranceMetadata } : {}),
       ...(tools !== undefined ? { tools } : {}),
       ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
         ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }

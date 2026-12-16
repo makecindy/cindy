@@ -1253,6 +1253,64 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
   });
 
+  it.each([
+    { name: 'explicit edit without memory', configure: true, remembered: false, optedIn: true },
+    { name: 'explicit edit in another caller', configure: true, remembered: false, optedIn: false },
+    { name: 'catalog default with no memory', configure: false, remembered: false, optedIn: true },
+    { name: 'remembered effort equal to the catalog default', configure: false, remembered: true, optedIn: true },
+  ])('carries the merged row effort choice for $name', async ({ configure, remembered, optedIn }) => {
+    const model = 'gpt-6-luna';
+    providersRef.providers = [...providersRef.DEFAULT_PROVIDERS, {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, routing: { codex: {} },
+      models: { codex: [{ id: model, name: model, contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' }] },
+    }];
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{ ...parent, strategy: 'order', auto: true, sources: [{ providerId: 'openai' }] }],
+      routes: [{ id: 'src:luna', name: model, strategy: 'order', parent,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model }] }],
+    };
+    const onAttachSourceModel = vi.fn();
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, onUnifiedSelect,
+      ...(remembered ? {
+        modelMemory: { getEffort: () => 'high', setEffort: vi.fn(), getFast: () => false, setFast: vi.fn() },
+      } : {}),
+      modelGroups: { config, active: null, onSelect: vi.fn(), onAttach: vi.fn(),
+        ...(optedIn ? { onAttachSourceModel } : {}) },
+    });
+    await openDropdown();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'modelGroups.title' })); });
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'));
+    expect(row).toBeDefined();
+    if (configure) {
+      const quickConfig = row!.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(quickConfig).not.toBeNull();
+      await act(async () => { fireEvent.click(quickConfig!); });
+      const slider = await screen.findByRole('slider');
+      await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowLeft' }); });
+    } else {
+      await act(async () => { fireEvent.click(row!); });
+    }
+
+    const effort = configure ? 'low' : 'high';
+    const picked = onUnifiedSelect.mock.lastCall?.[0];
+    expect(picked).toMatchObject({ providerId: 'openai', modelId: model, effort });
+    if (optedIn) {
+      expect(onAttachSourceModel).toHaveBeenCalledExactlyOnceWith(
+        { type: 'route', id: 'src:luna' },
+        expect.objectContaining({ effort }),
+      );
+      const attached = onAttachSourceModel.mock.lastCall?.[1];
+      if (configure || remembered) expect(attached).toHaveProperty('effortChosen', true);
+      else expect(attached).not.toHaveProperty('effortChosen');
+    } else {
+      expect(picked).not.toHaveProperty('effortChosen');
+    }
+  });
+
   it.each(['MiniMax-M4', 'byok/MiniMax-M4'])('uses the catalog brand for route model %s', (modelId) => {
     const { container } = render(<SourceRouteModelMark modelId={modelId} />);
     const mark = container.querySelector('[data-route-source-mark]');
@@ -1458,6 +1516,88 @@ describe('saved user routes', () => {
       ],
     }],
   };
+
+  async function renderManagedTask() {
+    const selection = { type: 'route' as const, id: 'dashen' };
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const onProviderChange = vi.fn();
+    const pending = Promise.withResolvers<boolean>();
+    const onDetach = vi.fn(() => pending.promise);
+    const picker = (managed: boolean, taskId = 'task-a') => (
+      <ModelSelector purpose="chat" remoteAgent={undefined} subscriptionTaskId={taskId} unifiedPanel useMorphPopover
+        modelId="claude-opus-4-8" effort="high" vendorKey="cc" currentProviderId="anthropic"
+        onModelChange={onModelChange} onProviderChange={onProviderChange} onEffortChange={vi.fn()}
+        modelGroups={{
+          config: routeConfig, active: managed ? selection : null, onSelect,
+          managedMeta: managed ? { selection, routeName: '大神', autoSwitch: true } : null,
+          onDetach: managed ? onDetach : undefined,
+        }}
+      />
+    );
+    const view = render(picker(true));
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    await act(async () => fireEvent.click(trigger));
+    const detach = () => screen.getByRole('button', { name: 'modelGroups.picker.detach' });
+    return {
+      trigger, detach, onDetach, onSelect, onModelChange, onProviderChange,
+      confirm: (saved: boolean) => act(async () => pending.resolve(saved)),
+      update: (managed: boolean, taskId?: string) => view.rerender(picker(managed, taskId)),
+    };
+  }
+
+  it.each(['patch', 'confirmation'])('closes a managed task picker once confirmed when %s arrives first', async (first) => {
+    const task = await renderManagedTask();
+    const button = task.detach();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(document.querySelector('[data-model-group="route:dashen"]')!);
+    expect(task.onDetach).toHaveBeenCalledOnce();
+    expect(task.onSelect).not.toHaveBeenCalled();
+    if (first === 'patch') {
+      task.update(false);
+      expect(button.isConnected).toBe(false);
+      expect(document.querySelector('[data-rail-item="provider:anthropic"][aria-pressed="true"]')).toBeTruthy();
+    }
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+    await task.confirm(true);
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('false');
+    if (first === 'confirmation') task.update(false);
+    expect(task.trigger.textContent).toContain('Opus 4.8');
+    expect(task.onModelChange).not.toHaveBeenCalled();
+    expect(task.onProviderChange).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(task.trigger));
+    expect(document.querySelector('[data-model-group-managed-banner]')).toBeNull();
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps the managed picker available for retry after failed or rejected detach', async () => {
+    const task = await renderManagedTask();
+    fireEvent.click(task.detach());
+    await task.confirm(false);
+    task.onDetach.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => fireEvent.click(task.detach()));
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+    task.onDetach.mockResolvedValueOnce(true);
+    await act(async () => fireEvent.click(task.detach()));
+    expect(task.onDetach).toHaveBeenCalledTimes(3);
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it.each(['reopen', 'switch tasks'])('ignores an old detach confirmation after %s', async (action) => {
+    const task = await renderManagedTask();
+    fireEvent.click(task.detach());
+    if (action === 'reopen') {
+      await act(async () => fireEvent.click(task.trigger));
+      expect(task.trigger.getAttribute('aria-expanded')).toBe('false');
+      await act(async () => fireEvent.click(task.trigger));
+    } else {
+      task.update(true, 'task-b');
+    }
+    await task.confirm(true);
+    expect(task.trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(task.detach()).toBeTruthy();
+  });
 
   it('labels a saved route by its name and effort even when it currently resolves to a plugin engine', () => {
     renderSelector({

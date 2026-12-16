@@ -2,6 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 
 import { useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
@@ -9,12 +10,15 @@ import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
-import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { useTranslation } from 'react-i18next';
 import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
@@ -22,6 +26,7 @@ import {
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
   redactSensitiveText,
+  parseAgentErrorCode,
   parseGeminiInputRateLimit,
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
@@ -45,11 +50,13 @@ export function ErrorMessageCard({
   providerId,
   providerName,
   providers,
+  usageResetAt,
   reconnectHandoff,
   toolLoop,
   outputLimit,
   sessionSource,
   canConfigureAutoReview = false,
+  canOpenPluginSettings = false,
   kind = 'reply-error',
   onDiagnose,
   onRetry,
@@ -64,11 +71,13 @@ export function ErrorMessageCard({
   providerId?: string;
   providerName?: string;
   providers?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
+  usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  canOpenPluginSettings?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const retryInFlight = useRef(false);
@@ -85,7 +94,12 @@ export function ErrorMessageCard({
     }
   };
   const decoded = decodeRemoteErrorMessage(message);
-  const externalProviderName = resolveExternalErrorProviderName({ providerId, providerName, providers });
+  const acpQuotaEngineKey = reason === 'acp-usage-limit' ? pluginEngineKeyFromProviderId(providerId) : undefined;
+  const externalProviderName = acpQuotaEngineKey === null ? undefined : resolveExternalErrorProviderName({
+    providerId: acpQuotaEngineKey ? pluginEngineProviderId(acpQuotaEngineKey) : providerId,
+    providerName,
+    providers,
+  });
   const parsedRemoteKey = remoteErrorI18nKey(message);
   const remoteKey = isRemoteAgentResumeRejectedError(message) ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'
     : isMemberBudgetPaused(message) ? 'providerShare.memberBudget.paused' : parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE'
@@ -114,7 +128,18 @@ export function ErrorMessageCard({
         : i18nKey
           ? t(i18nKey)
           : undefined;
-  const subscriptionGuidance = localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
+  const pluginManagedSignIn = usePluginManagedSignIn(
+    canOpenPluginSettings && kind === 'reply-error'
+      && (isAcpSignInRequiredStartupError(decoded)
+        || parseAgentErrorCode(decoded)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+        || (reason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(decoded, reason)))
+      ? providerId : null,
+    decoded,
+    reason,
+  );
+  const accountGuidance = pluginManagedSignIn
+    ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
+    : localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
   const geminiGuidance = parseGeminiInputRateLimit(message) === null ? null :
     t(reason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
@@ -130,11 +155,11 @@ export function ErrorMessageCard({
   const isExternalQuota = !isProviderSafetyRefusal
     && !isAccountUsageLimit
     && !geminiGuidance
-    && !subscriptionGuidance
+    && !accountGuidance
     && (providerId?.trim() || null) !== 'xd'
     && isQuotaExhaustedErrorMessage(decoded);
 
-  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !subscriptionGuidance;
+  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
@@ -195,6 +220,9 @@ export function ErrorMessageCard({
     fallbackText = externalProviderName
       ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
       : t('chat.errorBanner.upstreamServerError');
+  } else if (i18nKey === 'chat.errorBanner.acpExecutorStepInterrupted') {
+    showRetry = canOfferRetry;
+    fallbackText = t('chat.errorBanner.acpExecutorStepInterrupted');
   } else if (upstreamStatusError && !remoteGuidance && !localizedReasonError) {
     showRetry = canOfferRetry;
     fallbackText = externalProviderName
@@ -212,9 +240,14 @@ export function ErrorMessageCard({
     !remoteGuidance &&
     (!localizedReasonError || i18nKey === 'chat.errorBanner.usageLimitReached')
   ) {
-    fallbackText = externalProviderName
-      ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
-      : t('chat.errorBanner.usageLimitReached');
+    const resetAt = formatUsageLimitResetAt(usageResetAt, i18n.resolvedLanguage ?? i18n.language);
+    fallbackText = resetAt
+      ? externalProviderName
+        ? t('chat.errorBanner.usageLimitReachedWithResetWithProvider', { provider: externalProviderName, resetAt })
+        : t('chat.errorBanner.usageLimitReachedWithReset', { resetAt })
+      : externalProviderName
+        ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
+        : t('chat.errorBanner.usageLimitReached');
     explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
   } else if (isExternalQuota && !remoteGuidance && !localizedReasonError) {
     fallbackText = externalProviderName
@@ -232,12 +265,12 @@ export function ErrorMessageCard({
   }
   const text = kind === 'blocked-input'
     ? redactSensitiveText(decoded)
-    : geminiGuidance ?? subscriptionGuidance ?? fallbackText;
+    : geminiGuidance ?? accountGuidance ?? fallbackText;
   const resolvedExplain =
-    kind === 'reply-error' && !isAttachmentAccessDenied && !geminiGuidance && !subscriptionGuidance
+    kind === 'reply-error' && !isAttachmentAccessDenied && !geminiGuidance && !accountGuidance
       ? explain
       : undefined;
-  const showRawToggle = kind === 'reply-error' && Boolean(decoded);
+  const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
 
   if (!text) return null;
   return (
@@ -246,10 +279,12 @@ export function ErrorMessageCard({
       className="p-2"
       message={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : text}
       description={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-        : kind === 'reply-error' && renderProviderErrorExplanation(message, text, t)}
+        : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t)}
       explain={resolvedExplain}
       details={showRawToggle ? message : undefined}
-      actions={kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
+      actions={pluginManagedSignIn ? (
+        <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
+      ) : kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
         <Button size="sm" compact type="button" onClick={onReselectFailedModel}>
           {t('chat.errorBanner.chooseAnotherModel')}
         </Button>

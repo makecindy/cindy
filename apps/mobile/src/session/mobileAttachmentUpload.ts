@@ -300,14 +300,17 @@ function createRetryableUploadError(
   message: string,
   reason: RetryableUploadErrorCode,
   cause?: unknown,
+  status?: number,
 ): Error {
   const err = new Error(message) as Error & {
     retryable: true;
     retryableReason: RetryableUploadErrorCode;
+    status?: number;
     cause?: unknown;
   };
   err.retryable = true;
   err.retryableReason = reason;
+  if (typeof status === 'number' && Number.isInteger(status) && status > 0) err.status = status;
   if (cause !== undefined) err.cause = cause;
   return err;
 }
@@ -480,9 +483,13 @@ async function putAttachmentWithRecovery(
         const message = i18n.t('composer.upload.failedHttp', {
           status: result.status, code: code ? ` (${code})` : '',
         });
-        lastError = retryableHttp
-          ? createRetryableUploadError(message, 'UPLOAD_RETRYABLE_HTTP')
-          : new Error(message);
+        if (retryableHttp) {
+          lastError = createRetryableUploadError(message, 'UPLOAD_RETRYABLE_HTTP', undefined, result.status);
+        } else {
+          const nonRetryableError = new Error(message) as Error & { status?: number };
+          nonRetryableError.status = result.status;
+          lastError = nonRetryableError;
+        }
         const fallbackFromAccelerate = viaAccelerate && attempt + 1 < plan.length;
         if (!retryableHttp && !fallbackFromAccelerate) throw lastError;
       }
@@ -898,12 +905,18 @@ async function snapshotMobileAttachmentFile(uri: string): Promise<{
   cleanup: () => Promise<void>;
 }> {
   const FileSystem = await import('expo-file-system/legacy');
+  const sourceInfo = await FileSystem.getInfoAsync(uri).catch(() => null);
+  if (sourceInfo && 'isDirectory' in sourceInfo && sourceInfo.isDirectory) {
+    const dirError = new Error(i18n.t('composer.upload.noFileRead')) as Error & { code?: string };
+    dirError.code = 'ATTACHMENT_IS_DIRECTORY';
+    throw dirError;
+  }
   const dir = FileSystem.cacheDirectory;
   if (!dir) throw new Error(i18n.t('composer.upload.snapshotFailedNoCacheDir'));
   const snapshotUri = `${dir}device-link-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   await FileSystem.copyAsync({ from: uri, to: snapshotUri });
   const info = await FileSystem.getInfoAsync(snapshotUri);
-  if (!info.exists || typeof info.size !== 'number') {
+  if (!info.exists || info.isDirectory || typeof info.size !== 'number') {
     await FileSystem.deleteAsync(snapshotUri, { idempotent: true }).catch(() => undefined);
     throw new Error(i18n.t('composer.upload.snapshotFailed'));
   }

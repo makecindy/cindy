@@ -5,7 +5,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJ
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
   resolveSessionTotalMoney, normalizeRemoteMoney, formatRemoteMoney, summarizeContextUsage, readSessionMenuAccountUsage, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './protocol.generated';
 import { TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
-  ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree, projectDirectoryName } from './protocol.generated';
+  ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree, projectDirectoryName, dbToMakerEngineKind } from './protocol.generated';
 import { TaskInputActions } from './taskInputActions';
 import { homeTask } from './homeList';
 import { projectMark } from './taskTools';
@@ -606,7 +606,7 @@ export class TaskActions extends TaskInputActions {
       if (provider && reply?.providerId !== provider) throw unavailable();
       return reply;
     };
-    const modelLabel = selected.agent === row.agentKind && selected.provider === row.providerId && selected.model === row.model
+    const modelLabel = selected.agent === (row.agentKind ? dbToMakerEngineKind(row.agentKind) : '') && selected.provider === row.providerId && selected.model === row.model
       ? selected.label : undefined;
     const readAccount = () => readSessionMenuAccountUsage({...row,model:row.model || ''},{
       getCodexRateLimits:provider => scoped('maker:usage:codex-rate-limits',provider ? [provider] : [],provider && provider !== 'openai' ? provider : undefined),

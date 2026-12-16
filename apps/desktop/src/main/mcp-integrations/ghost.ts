@@ -131,7 +131,11 @@ import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-bra
 
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
-import { FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, scaffoldGhostDir } from '../cindy-brain/forge.js';
+import {
+  FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, prepareForgePackage, scaffoldGhostDir,
+  type ForgePackOptions, type ForgePackResult, type ForgePreparedResult,
+} from '../cindy-brain/forge.js';
+import { describeForgeAuthoring } from '../cindy-brain/forgeAuthoringReview.js';
 import { readForgeSimulationInstall, simulateForgePlugin } from '../cindy-brain/forgeSimulation.js';
 
 import {
@@ -537,7 +541,10 @@ async function authorizeDesktopSessionPath(
 }
 
 
-async function packForgeSource(
+type ForgeSourceSuccess = Extract<ForgePackResult | ForgePreparedResult, { ok: true }>;
+
+async function packForgeSource<Result extends ForgeSourceSuccess>(
+  build: (dir: string, options: ForgePackOptions) => Promise<Result | Extract<ForgePackResult, { ok: false }>>,
   dir: string,
   sessionWorkdir: string,
   iconSource?: string,
@@ -548,7 +555,6 @@ async function packForgeSource(
   } = {},
 ) {
   let iconPng: Buffer | undefined;
-  let iconNote = '';
   if (iconSource !== undefined) {
     try {
       const resolved = blobStore.resolveSafe(iconSource);
@@ -560,9 +566,7 @@ async function packForgeSource(
         throw new Error(`icon_source 体积必须在 1–${MAX_FORGE_ICON_SOURCE_BYTES} 字节之间`);
       }
       iconPng = await convertForgeIconToPng(resolved.absPath);
-      iconNote = 'AI 图标已嵌入安装包。';
     } catch (err) {
-      iconNote = 'AI 图标处理失败，已保留默认图标。';
       log.warn('ghost forge icon fallback', {
         dir,
         error: err instanceof Error ? err.message : String(err),
@@ -586,18 +590,18 @@ async function packForgeSource(
       : {}),
     ...(packFlags.isCurrent ? { isCurrent: packFlags.isCurrent } : {}),
   };
-  let packed = await packGhostDir(dir, iconPng ? { ...packOptions, iconPng } : packOptions);
+  let packed = await build(dir, iconPng ? { ...packOptions, iconPng } : packOptions);
   if (!packed.ok && iconPng) {
-    const fallbackPacked = await packGhostDir(dir, packOptions);
-    if (fallbackPacked.ok) {
-      packed = fallbackPacked;
-      iconNote = 'AI 图标处理失败，已保留默认图标。';
-    } else {
-      return { ok: false as const, result: fallbackPacked };
-    }
+    iconPng = undefined;
+    packed = await build(dir, packOptions);
   }
   if (!packed.ok) return { ok: false as const, result: packed };
-  return { ok: true as const, packed, iconNote };
+  let iconNote = '';
+  if (iconSource !== undefined) {
+    iconNote = iconPng ? 'AI 图标已嵌入包内。'
+      : packed.manifest.icon ? 'AI 图标处理失败，包内保留源码原图标。' : 'AI 图标处理失败，使用默认符号。';
+  }
+  return { ok: true as const, packed, iconNote, authoring: describeForgeAuthoring(packed.manifest, iconPng !== undefined) };
 }
 
 
@@ -2940,6 +2944,7 @@ function getCindyGhostsMcpDeps(
       try {
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
+          agentCall: !pageCall && !settingsCall,
           tool,
           args: mergedArgs,
           callId,
@@ -3075,17 +3080,31 @@ function getCindyGhostsMcpDeps(
           sessionWorkdir: gate.workingDir,
           sessionContext,
           toolName: 'ghost_forge_pack',
-          operation: 'write',
+          operation: intent === 'check' ? 'read' : 'write',
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!access.ok) return access;
         const currentAccess = assertForgeGrantCurrent(access);
         if (!currentAccess.ok) return currentAccess;
-        const attempt = await packForgeSource(dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess));
+        const build = intent === 'check' ? prepareForgePackage : packGhostDir;
+        const attempt = await packForgeSource<ForgeSourceSuccess>(
+          build, dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess),
+        );
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
-        const { packed, iconNote } = attempt;
+        const { packed, iconNote, authoring } = attempt;
+        if (!('cindyPath' in packed)) {
+          return {
+            ok: true,
+            checked: true,
+            id: packed.manifest.id,
+            name: packed.manifest.name,
+            version: packed.manifest.version,
+            authoring,
+            note: `已预检当前源码。未生成交付产物或安装插件。${iconNote}`,
+          };
+        }
         if (intent === 'publish') {
           const alreadyInstalled = getGhostManager()
             .list()
@@ -3116,6 +3135,7 @@ function getCindyGhostsMcpDeps(
             publishToken: staged.ticket,
             publishTargets: forgePublishTargets(),
             ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
+            authoring,
             note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
@@ -3128,6 +3148,7 @@ function getCindyGhostsMcpDeps(
           version: packed.manifest.version,
           publishTargets: forgePublishTargets(),
           ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
+          authoring,
           note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });
@@ -3148,7 +3169,7 @@ function getCindyGhostsMcpDeps(
         if (!access.ok) return access;
         const currentAccess = assertForgeGrantCurrent(access);
         if (!currentAccess.ok) return currentAccess;
-        const attempt = await packForgeSource(dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess));
+        const attempt = await packForgeSource(packGhostDir, dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess));
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
@@ -3156,6 +3177,7 @@ function getCindyGhostsMcpDeps(
           ok: true as const,
           packed: attempt.packed,
           iconNote: attempt.iconNote,
+          authoring: attempt.authoring,
           mutationOwner,
           ...(stillGranted.isCurrent
             ? { isCurrent: stillGranted.isCurrent }
@@ -3193,6 +3215,7 @@ function getCindyGhostsMcpDeps(
           instanceId: installedGhostStoragePart(installed.ghost),
           namespace: installed.ghost.namespace ?? null,
           publishTargets: forgePublishTargets(),
+          authoring: packedAttempt.authoring,
           note:
             installed.action === 'installed'
               ? `${packedAttempt.iconNote}插件已完成校验、打包和安装，并已启用。`
@@ -3283,11 +3306,17 @@ function getCindyGhostsMcpDeps(
             };
       }
       try {
+        const context = resolveSessionContext();
+        const sessionId = context?.sessionId;
+        const instanceId = context?.sessionInstanceId;
+        const task = sessionId && instanceId && hostDeps.getLiveSessionGrantState && !context?.remoteHostId && !context?.hostCaller
+          ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
+          : undefined;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
-        }, audienceHint);
+        }, audienceHint, task);
         return {
           ok: true,
           transferId: started.transferId,

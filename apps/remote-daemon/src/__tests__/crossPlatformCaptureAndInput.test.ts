@@ -692,4 +692,20 @@ rl.on('line', (line) => {
       vi.useRealTimers();
     }
   });
+
+  it('reports canCapture false when Linux or Windows native capture is unavailable', async () => {
+    const linuxAdapter = createDefaultPlatformAdapter({
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'wayland' },
+      probeDisplaysOverride: async () => [],
+    });
+    await expect(linuxAdapter.canCapture?.()).resolves.toBe(false);
+
+    const winAdapter = createDefaultPlatformAdapter({
+      platform: 'win32',
+      mediaBinaryPath: path.join(tmpRoot, 'missing-media.exe'),
+      probeDisplaysOverride: async () => [],
+    });
+    await expect(winAdapter.canCapture?.()).resolves.toBe(false);
+  });
 });

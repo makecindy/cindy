@@ -40,7 +40,7 @@ import { CODEX_CUSTOM_PROVIDER_ROUTE_ROOT, deriveCodexCustomProviderRoutes, isCo
 import { captureGuestRequestUsage, guestProviderModelAllowed, registerGuestProviderRoute, resetGuestProviderRoutesForTest, setGuestProviderModelCatalogReader, type GuestRequestUsage } from '../guest-provider-route-store';
 import { bindHostedSessionProvider, clearAllSessionProviders, clearSessionProvider, setSessionProvider } from '../session-provider-store';
 import { setCustomProviderKeyReader } from '../provider-route';
-import { createUsagePricingObserver } from '../model-usage-pricing';
+import { clearUsagePricing, createUsagePricingObserver, registerUsagePricing } from '../model-usage-pricing';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
 import { bindPoolExecutionRoute, registerSessionSubscriptionAccount } from '../../subscription-accounts/session';
 
@@ -431,6 +431,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     extraOpenAiProviders?: ReadonlySet<string>;
     onFitRequest?: () => Promise<void>;
     encryptedRetry?: boolean;
+    outboundFetch?: typeof fetch;
   }) {
     const host = createCodexProxyHost({
       bearerKeyFromHeaders: () => null,
@@ -455,7 +456,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
         id === 'openai' || (!!id && opts.extraOpenAiProviders?.has(id) === true),
       createXaiProxyAuthInvalidationObserver: () => () => null,
       resolveDesktopOutboundProxy: async () => null,
-      outboundFetch: async () => new Response(null),
+      outboundFetch: opts.outboundFetch ?? (async () => new Response(null)),
       readSilentEncryptedRetrySettings: () => ({ enabled: opts.encryptedRetry ?? false }),
       recordXaiRateLimitSnapshot: () => {},
       CODEX_IMAGE_GENERATION_ACTOR_HEADER: 'x-cindy-image-generation-actor',
@@ -1157,6 +1158,135 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     await secondTurn;
     expect(usageSamples).toEqual([
       { model: 'gpt-5.5-mini', inputTokens: 80, outputTokens: 15, cacheReadTokens: 10, cacheCreateTokens: 0 },
+    ]);
+  });
+
+  it('observes served model and guest usage through live openai-chat and anthropic-messages local bridges', async () => {
+    const chatProvider = buildUserProvider({
+      id: 'custom-chat-bridge',
+      name: 'Custom Chat Bridge',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://chat-bridge.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+        },
+      },
+    });
+    const anthropicProvider = buildUserProvider({
+      id: 'custom-anthropic-bridge',
+      name: 'Custom Anthropic Bridge',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://anthropic-bridge.example',
+          wireProtocol: 'anthropic-messages',
+          models: [{ id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' }],
+        },
+      },
+    });
+    setCustomProviders([chatProvider, anthropicProvider]);
+    setCustomProviderKeyReader(() => 'fixture-bridge-key');
+
+    const chatSse = [
+      { id: 'chatcmpl_1', model: 'deepseek-v4.1-flash', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: null }] },
+      {
+        id: 'chatcmpl_1',
+        model: 'deepseek-v4.1-flash',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 200, completion_tokens: 45, prompt_tokens_details: { cached_tokens: 60 } },
+      },
+    ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const anthropicSse = [
+      ['message_start', {
+        type: 'message_start',
+        message: {
+          id: 'msg_bridge_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5-20261101',
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 50, cache_read_input_tokens: 80, cache_creation_input_tokens: 20, output_tokens: 1 },
+        },
+      }],
+      ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+      ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } }],
+      ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+      ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 25 } }],
+      ['message_stop', { type: 'message_stop' }],
+    ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+
+    const host = createLiveCodexHost({
+      upstreamUrl: 'http://127.0.0.1:2',
+      outboundFetch: async (input) => {
+        const url = String(input);
+        if (url.startsWith('https://chat-bridge.example')) {
+          return new Response(chatSse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        if (url.startsWith('https://anthropic-bridge.example')) {
+          return new Response(anthropicSse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    host.setCodexProxyAuthInjection('env-key');
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint();
+
+    const chatResolve = registerUsagePricing('bridge-chat-session', true);
+    const anthropicResolve = registerUsagePricing('bridge-anthropic-session', true);
+    cleanups.push(() => {
+      clearUsagePricing('bridge-chat-session');
+      clearUsagePricing('bridge-anthropic-session');
+    });
+
+    setSessionProvider('bridge-chat-session', 'custom-chat-bridge');
+    host.registerComposed('bridge-chat-session', 'bridge-chat-thread', 'prompt');
+    const chatRes = await fetch(`${endpoint}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'bridge-chat-thread' },
+      body: JSON.stringify({ model: 'deepseek-chat', stream: true, input: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(chatRes.status).toBe(200);
+    await chatRes.text();
+    expect(chatResolve({ threadId: 'bridge-chat-thread', inputTokens: 200, outputTokens: 45, cacheReadTokens: 60 }))
+      .toEqual({ model: 'deepseek-v4.1-flash' });
+
+    setSessionProvider('bridge-anthropic-session', 'custom-anthropic-bridge');
+    host.registerComposed('bridge-anthropic-session', 'bridge-anthropic-thread', 'prompt');
+    const anthropicRes = await fetch(`${endpoint}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'bridge-anthropic-thread' },
+      body: JSON.stringify({ model: 'claude-sonnet-5-5', stream: true, input: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(anthropicRes.status).toBe(200);
+    await anthropicRes.text();
+    expect(anthropicResolve({ threadId: 'bridge-anthropic-thread', inputTokens: 150, outputTokens: 25, cacheReadTokens: 80 }))
+      .toEqual({ model: 'claude-sonnet-5-5-20261101' });
+
+    const guestUsageSamples: GuestRequestUsage[] = [];
+    const guest = registerGuestProviderRoute(
+      'guest-bridge-session',
+      'custom-chat-bridge',
+      async (model) => model === 'deepseek-chat',
+      () => true,
+      undefined,
+      (sample) => guestUsageSamples.push(sample),
+    );
+    cleanups.push(() => guest.release());
+    setSessionProvider('guest-bridge-session', 'custom-chat-bridge');
+    host.registerComposed('guest-bridge-session', 'guest-bridge-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('guest-bridge-scope', 'env-key', [], 'custom-chat-bridge', 'guest-bridge-session');
+    const guestEndpoint = host.getCodexCustomContextProxyEndpoint('guest-bridge-scope');
+    const guestRes = await fetch(`${guestEndpoint}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'guest-bridge-thread' },
+      body: JSON.stringify({ model: 'deepseek-chat', stream: true, input: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(guestRes.status).toBe(200);
+    await guestRes.text();
+    expect(guestUsageSamples).toEqual([
+      { model: 'deepseek-chat', inputTokens: 140, outputTokens: 45, cacheReadTokens: 60, cacheCreateTokens: 0 },
     ]);
   });
 });
