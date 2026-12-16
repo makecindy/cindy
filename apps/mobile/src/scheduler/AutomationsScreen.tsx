@@ -14,6 +14,10 @@ import type { RemoteScheduleRun, RemoteScheduleWriteInput } from '@cindy/maker-s
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { formatRemoteError } from '@/device-link/remoteStatus';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NewTaskSelectionRow } from '@/session/NewTaskSelectionRow';
 import { SheetModal } from '@/session/SheetModal';
@@ -73,7 +77,12 @@ function subscribeScheduleStore(listener: () => void): () => void {
 
 export default function AutomationsScreen({ initialDeviceId = '' }: { initialDeviceId?: string }) {
   const auth = useAuth();
-  return <AutomationsDirectory key={auth.accountGeneration} initialDeviceId={initialDeviceId} />;
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  return <AutomationsDirectory key={`${auth.accountGeneration}:${relayGeneration}`} initialDeviceId={initialDeviceId} />;
 }
 
 function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) {
@@ -312,7 +321,9 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const handleDelete = useCallback(
     async (item: HostedAutomationItem) => {
       try {
-        const { preview } = await previewDelete(item);
+        const previewResult = await previewDelete(item);
+        if (!previewResult) return;
+        const { preview } = previewResult;
         const detail = describeScheduleDeletePreview(preview, automationsPresentationLocalizer);
         Alert.alert(
           t('automations.delete.title', { name: item.schedule.name || item.schedule.id }),

@@ -85,6 +85,8 @@ function automationsAccountPrefix(accountKey: string): string {
 let automationsStorage: AutomationsCacheStoragePort | null = null;
 let automationsMemoryCache: AutomationsMemoryCache | null = null;
 let automationsDetailRunsCache: AutomationsDetailAndRunsCache | null = null;
+let automationsScopeWriteSeq = 0;
+let automationsHydratingKey: string | null = null;
 let automationsWriteTimer: ReturnType<typeof setTimeout> | null = null;
 let automationsDirty = false;
 let pendingRemovalScope: {
@@ -222,22 +224,33 @@ export async function activateAutomationsCacheScope(
   accountKey: string,
   relayKey: string,
 ): Promise<void> {
-  cancelAutomationsWriteTimer();
-  automationsDirty = false;
-  pendingRemovalScope = null;
   const normalizedAccount = accountKey.trim();
   const normalizedRelay = relayKey.trim();
   if (!normalizedAccount || !normalizedRelay) {
+    cancelAutomationsWriteTimer();
+    automationsDirty = false;
+    pendingRemovalScope = null;
+    automationsScopeWriteSeq += 1;
     automationsMemoryCache = null;
     automationsDetailRunsCache = null;
     emitAutomationsCache();
     return;
   }
   const owner = getMobileAuthOwner();
-  if (owner.switching || owner.accountKey !== normalizedAccount) {
+  if (owner.switching) {
+    cancelAutomationsWriteTimer();
+    automationsDirty = false;
+    pendingRemovalScope = null;
+    automationsScopeWriteSeq += 1;
     automationsMemoryCache = null;
     automationsDetailRunsCache = null;
     emitAutomationsCache();
+    return;
+  }
+  if (
+    owner.accountKey !== normalizedAccount
+    || coldStartRelayKey(getActiveSelfHostedRelay()) !== normalizedRelay
+  ) {
     return;
   }
   const relayGen = getSelfHostedRelayRouteGeneration();
@@ -250,18 +263,28 @@ export async function activateAutomationsCacheScope(
   ) {
     return;
   }
+  cancelAutomationsWriteTimer();
+  automationsDirty = false;
+  pendingRemovalScope = null;
+  const activationWriteSeq = ++automationsScopeWriteSeq;
+  const hadMemory = automationsMemoryCache !== null || automationsDetailRunsCache !== null;
   automationsMemoryCache = null;
   automationsDetailRunsCache = null;
   if (!automationsStorage) {
     emitAutomationsCache();
     return;
   }
+  if (hadMemory) {
+    emitAutomationsCache();
+  }
   const key = automationsStorageKey(normalizedAccount, normalizedRelay);
+  automationsHydratingKey = key;
   try {
     const raw = await automationsStorage.getItem(key);
     if (!raw) return;
     if (
-      !isMobileAuthOwnerCurrent(owner)
+      automationsScopeWriteSeq !== activationWriteSeq
+      || !isMobileAuthOwnerCurrent(owner)
       || coldStartRelayKey(getActiveSelfHostedRelay()) !== normalizedRelay
       || getSelfHostedRelayRouteGeneration() !== relayGen
     ) {
@@ -309,12 +332,19 @@ export async function activateAutomationsCacheScope(
     };
     emitAutomationsCache();
   } catch {
+  } finally {
+    if (automationsHydratingKey === key && automationsScopeWriteSeq === activationWriteSeq) {
+      automationsHydratingKey = null;
+    }
   }
 }
 
 export async function clearAutomationsCacheAccount(accountKey: string): Promise<void> {
   const normalized = accountKey.trim();
-  if (automationsMemoryCache?.ownerAccountKey === normalized) {
+  if (
+    automationsMemoryCache?.ownerAccountKey === normalized
+    || automationsDetailRunsCache?.ownerAccountKey === normalized
+  ) {
     clearAutomationsMemoryCache();
   }
   if (!automationsStorage || !normalized) return;
@@ -348,6 +378,8 @@ export function clearAutomationsMemoryCache(): void {
   cancelAutomationsWriteTimer();
   automationsDirty = false;
   pendingRemovalScope = null;
+  automationsScopeWriteSeq += 1;
+  automationsHydratingKey = null;
   automationsMemoryCache = null;
   automationsDetailRunsCache = null;
   emitAutomationsCache();
@@ -377,31 +409,27 @@ export function syncAutomationsMemoryCache(
   targets: AutomationHostTarget[],
   byDevice: Record<string, DeviceAutomationsState>,
 ): void {
+  if (owner.switching || !owner.accountKey.trim()) return;
   if (
     !isMobileAuthOwnerCurrent(owner)
     || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKey
     || getSelfHostedRelayRouteGeneration() !== relayGeneration
   ) {
-    if (
-      automationsMemoryCache &&
-      (automationsMemoryCache.ownerAccountKey !== owner.accountKey ||
-        automationsMemoryCache.ownerGeneration !== owner.generation ||
-        automationsMemoryCache.relayKey !== relayKey ||
-        automationsMemoryCache.relayGeneration !== relayGeneration)
-    ) {
-      automationsMemoryCache = null;
-    }
     return;
   }
+  automationsScopeWriteSeq += 1;
   if (targets.length === 0 && Object.keys(byDevice).length === 0) {
-    if (
-      automationsMemoryCache &&
-      automationsMemoryCache.ownerAccountKey === owner.accountKey &&
-      automationsMemoryCache.ownerGeneration === owner.generation &&
-      automationsMemoryCache.relayKey === relayKey &&
-      automationsMemoryCache.relayGeneration === relayGeneration
-    ) {
+    const storageKey = automationsStorageKey(owner.accountKey, relayKey);
+    const hasMemoryForScope = Boolean(
+      automationsMemoryCache
+      && automationsMemoryCache.ownerAccountKey === owner.accountKey
+      && automationsMemoryCache.ownerGeneration === owner.generation
+      && automationsMemoryCache.relayKey === relayKey
+      && automationsMemoryCache.relayGeneration === relayGeneration,
+    );
+    if (hasMemoryForScope || automationsHydratingKey === storageKey) {
       automationsMemoryCache = null;
+      automationsHydratingKey = null;
       pendingRemovalScope = {
         ownerAccountKey: owner.accountKey,
         ownerGeneration: owner.generation,
@@ -492,8 +520,28 @@ export function writeDetailRunsCache(
   };
 }
 
-export function deleteDetailRunsCacheKey(key: string): void {
+export function deleteDetailRunsCacheKey(
+  key: string,
+  scope?: {
+    owner: MobileAuthOwnerGeneration;
+    relayKey: string;
+    relayGeneration: number;
+  },
+): void {
   if (!automationsDetailRunsCache) return;
+  if (scope) {
+    if (
+      !isMobileAuthOwnerCurrent(scope.owner)
+      || coldStartRelayKey(getActiveSelfHostedRelay()) !== scope.relayKey
+      || getSelfHostedRelayRouteGeneration() !== scope.relayGeneration
+      || automationsDetailRunsCache.ownerAccountKey !== scope.owner.accountKey
+      || automationsDetailRunsCache.ownerGeneration !== scope.owner.generation
+      || automationsDetailRunsCache.relayKey !== scope.relayKey
+      || automationsDetailRunsCache.relayGeneration !== scope.relayGeneration
+    ) {
+      return;
+    }
+  }
   delete automationsDetailRunsCache.details[key];
   delete automationsDetailRunsCache.runs[key];
 }

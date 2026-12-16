@@ -11,6 +11,7 @@ import {
   setMobileAuthOwner,
   __testing as authOwnerTesting,
 } from '@/auth/authOwnerGeneration';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 
 const mocks = vi.hoisted(() => ({
   encryptedOnly: false,
@@ -39,6 +40,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
   MOBILE_VISUAL_MOCK_ENABLED: false,
+  setDeviceLinkApiBaseOverride: vi.fn(),
 }));
 vi.mock('@/device-link/remoteStatus', () => ({
   formatRemoteError: (error: Error) => error.message,
@@ -743,4 +745,83 @@ it('settles refresh() with null when skipped while editing, failed, or blurred m
     inflight.resolve({ devices: [{ ...device, appVersion: '9.9.9' }] });
   });
   expect(state.devices).toEqual([device]);
+});
+
+it('resets devices and ignores stale list responses when the active relay changes', async () => {
+  const oldList = deferred<{ devices: DeviceView[] }>();
+  apiFetch.mockReturnValueOnce(oldList.promise);
+  await render();
+
+  const relayDevice: DeviceView = { ...device, deviceId: 'relay/1', name: 'Relay Mac' };
+  const relayList = deferred<{ devices: DeviceView[] }>();
+  apiFetch.mockReturnValueOnce(relayList.promise);
+  try {
+    await act(async () => {
+      setActiveSelfHostedRelay({
+        relayId: 'relay-1',
+        name: 'Relay 1',
+        baseUrl: 'https://relay-1.example.invalid',
+        credential: 'cred-1',
+        signing: null,
+      });
+    });
+    expect(state.devices).toEqual([]);
+
+    await act(async () => {
+      oldList.resolve({ devices: [device] });
+    });
+    expect(state.devices).toEqual([]);
+
+    await act(async () => {
+      relayList.resolve({ devices: [relayDevice] });
+    });
+    expect(state.devices).toEqual([relayDevice]);
+  } finally {
+    await act(async () => {
+      setActiveSelfHostedRelay(null);
+    });
+  }
+});
+
+it('rejects retained delete/rename/refresh callbacks and reloads directory when relay switches mid-edit', async () => {
+  await render();
+  const retainedRefresh = state.refresh;
+  act(() => state.openDelete(device));
+  const retainedConfirmDelete = state.confirmDelete;
+
+  const relayDevice: DeviceView = { ...device, deviceId: 'relay/2', name: 'Relay 2 Mac' };
+  const relayList = deferred<{ devices: DeviceView[] }>();
+  apiFetch.mockClear();
+  apiFetch.mockReturnValueOnce(relayList.promise);
+
+  try {
+    await act(async () => {
+      setActiveSelfHostedRelay({
+        relayId: 'relay-2',
+        name: 'Relay 2',
+        baseUrl: 'https://relay-2.example.invalid',
+        credential: 'cred-2',
+        signing: null,
+      });
+    });
+    expect(state.deleteTarget).toBeNull();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      expect(await retainedConfirmDelete()).toBe(false);
+      expect(await retainedRefresh()).toBeNull();
+    });
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.removeDevice).not.toHaveBeenCalled();
+
+    await act(async () => {
+      relayList.resolve({ devices: [relayDevice] });
+    });
+    expect(state.devices).toEqual([relayDevice]);
+    expect(state.loading).toBe(false);
+  } finally {
+    await act(async () => {
+      setActiveSelfHostedRelay(null);
+    });
+  }
 });

@@ -4,6 +4,7 @@ import {
   projectScheduleEvent,
   type ScheduleEventProjection,
 } from '@cindy/maker-shared/schedule-events';
+import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import {
   deviceHasFailedScheduleInIndexCache,
   hasCurrentScheduleIndexRecord,
@@ -292,3 +293,7 @@ export function applyRemoteScheduleTimingsToIndex<
   }
   return next ?? index;
 }
+
+subscribeSelfHostedRelayRoute(() => {
+  remoteScheduleEventStore.clearAll();
+});

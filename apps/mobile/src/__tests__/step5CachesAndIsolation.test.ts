@@ -530,6 +530,54 @@ describe('Step 5 caches and account/relay isolation', () => {
       await clearPersistedAutomationsCache();
       expect([...mockAsyncStorage.store.keys()].filter((k) => k.startsWith('xdt.mobileAutomations.v1.'))).toEqual([]);
     });
+
+    it('rejects stale relay writes and scoped deletions without wiping the active relay cache', async () => {
+      const owner = getMobileAuthOwner();
+      const officialRelayKey = coldStartRelayKey(null);
+      const officialRelayGen = getSelfHostedRelayRouteGeneration();
+      const schedA = makeSchedule('sched-a', 'Official Schedule');
+      const schedB = makeSchedule('sched-b', 'Relay A Schedule');
+
+      setActiveSelfHostedRelay(RELAY_A);
+      const relayAKey = coldStartRelayKey(RELAY_A);
+      const relayAGen = getSelfHostedRelayRouteGeneration();
+      syncAutomationsMemoryCache(
+        owner,
+        relayAKey,
+        relayAGen,
+        [{ deviceId: 'dev-1', deviceName: 'Relay A Mac', online: true }],
+        {
+          'dev-1': { schedules: [schedB], loading: false, loadedOnce: true, error: null },
+        },
+      );
+      writeDetailRunsCache(owner, relayAKey, relayAGen, {
+        details: { 'dev-1::sched-b': { schedule: schedB, loading: false, error: null } },
+      });
+
+      syncAutomationsMemoryCache(
+        owner,
+        officialRelayKey,
+        officialRelayGen,
+        [{ deviceId: 'dev-1', deviceName: 'Official Mac', online: true }],
+        {
+          'dev-1': { schedules: [schedA], loading: false, loadedOnce: true, error: null },
+        },
+      );
+      await activateAutomationsCacheScope(owner.accountKey, officialRelayKey);
+      const { deleteDetailRunsCacheKey } = await import('@/scheduler/automationsCacheStore');
+      deleteDetailRunsCacheKey('dev-1::sched-b', {
+        owner,
+        relayKey: officialRelayKey,
+        relayGeneration: officialRelayGen,
+      });
+
+      const activeMem = readAutomationsMemoryCache(owner, relayAKey, relayAGen);
+      expect(activeMem?.byDevice['dev-1']?.schedules.map((s) => s.id)).toEqual(['sched-b']);
+      const activeDetail = readDetailRunsCache(owner, relayAKey, relayAGen);
+      expect(activeDetail?.details['dev-1::sched-b']?.schedule?.id).toBe('sched-b');
+
+      await clearPersistedAutomationsCache();
+    });
   });
 
   describe('sideChatsCache', () => {

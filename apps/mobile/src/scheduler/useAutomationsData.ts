@@ -34,6 +34,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import {
   getActiveSelfHostedRelay,
   getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
@@ -170,6 +171,19 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
+const EMPTY_TARGETS: AutomationHostTarget[] = [];
+const EMPTY_BY_DEVICE: Record<string, DeviceAutomationsState> = {};
+const EMPTY_DETAILS: Record<string, AutomationDetailState> = {};
+const EMPTY_RUNS_MAP: Record<string, AutomationRunsState> = {};
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+interface AutomationsScope {
+  key: string;
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
 function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
   const normalized = normalizeScheduleList(raw ? [raw] : [])[0];
   if (!normalized) return null;
@@ -196,32 +210,65 @@ export function useAutomationsData(focused: boolean) {
     getAutomationsCacheVersion,
   );
   const devicesState = useDeviceManagement(auth.apiFetch, focused);
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  const scopedOwner = useMemo(
+    () => getMobileAuthOwner(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [auth.accountGeneration],
+  );
   const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
-  const relayGeneration = getSelfHostedRelayRouteGeneration();
-  const initialOwnerRef = useRef<MobileAuthOwnerGeneration | null>(null);
-  if (initialOwnerRef.current === null) {
-    initialOwnerRef.current = getMobileAuthOwner();
-  }
+  const scopeKey = `${scopedOwner.accountKey}\0${scopedOwner.generation}\0${scopedOwner.switching ? '1' : '0'}\0${auth.accountGeneration}\0${relayKey}\0${relayGeneration}`;
+  const currentScope = useMemo<AutomationsScope>(
+    () => ({
+      key: scopeKey,
+      owner: scopedOwner,
+      relayKey,
+      relayGeneration,
+    }),
+    [relayGeneration, relayKey, scopeKey, scopedOwner],
+  );
   const initialCacheRef = useRef<AutomationsMemoryCache | null | undefined>(undefined);
   if (initialCacheRef.current === undefined) {
-    initialCacheRef.current = readAutomationsMemoryCache(initialOwnerRef.current, relayKey, relayGeneration);
+    initialCacheRef.current = readAutomationsMemoryCache(currentScope.owner, relayKey, relayGeneration);
   }
   const initialDetailRunsRef = useRef<AutomationsDetailAndRunsCache | null | undefined>(undefined);
   if (initialDetailRunsRef.current === undefined) {
-    initialDetailRunsRef.current = readDetailRunsCache(initialOwnerRef.current, relayKey, relayGeneration);
+    initialDetailRunsRef.current = readDetailRunsCache(currentScope.owner, relayKey, relayGeneration);
   }
-  const cachedTargetsRef = useRef<AutomationHostTarget[]>(
-    initialCacheRef.current?.targets ?? [],
-  );
+  const cachedTargetsRef = useRef<{ scopeKey: string; targets: AutomationHostTarget[] }>({
+    scopeKey,
+    targets: initialCacheRef.current?.targets ?? [],
+  });
 
   const targets = useMemo<AutomationHostTarget[]>(() => {
+    if (currentScope.owner.switching || !isMobileAuthOwnerCurrent(currentScope.owner)) {
+      cachedTargetsRef.current = { scopeKey, targets: EMPTY_TARGETS };
+      return EMPTY_TARGETS;
+    }
+    if (cachedTargetsRef.current.scopeKey !== scopeKey || cachedTargetsRef.current.targets.length === 0) {
+      const hydrated = readAutomationsMemoryCache(
+        currentScope.owner,
+        currentScope.relayKey,
+        currentScope.relayGeneration,
+      );
+      if (cachedTargetsRef.current.scopeKey !== scopeKey || (hydrated && hydrated.targets.length > 0)) {
+        cachedTargetsRef.current = {
+          scopeKey,
+          targets: hydrated?.targets ?? [],
+        };
+      }
+    }
     const directoryPendingOrFailed = devicesState.loading || Boolean(devicesState.error);
     const useCachedTargets =
       directoryPendingOrFailed &&
       devicesState.devices.length === 0 &&
-      cachedTargetsRef.current.length > 0;
+      cachedTargetsRef.current.targets.length > 0;
     if (useCachedTargets) {
-      return cachedTargetsRef.current.map((target) => {
+      return cachedTargetsRef.current.targets.map((target) => {
         const presence = getPresenceAvailability(target.deviceId);
         const online = presence === null ? target.online : presence;
         return online === target.online ? target : { ...target, online };
@@ -239,15 +286,18 @@ export function useAutomationsData(focused: boolean) {
         };
       });
     if (!directoryPendingOrFailed || next.length > 0) {
-      cachedTargetsRef.current = next;
+      cachedTargetsRef.current = { scopeKey, targets: next };
     }
     return next;
   }, [
+    cacheVersion,
+    currentScope,
     devicesState.devices,
     devicesState.error,
     devicesState.loading,
     getPresenceAvailability,
     presenceVersion,
+    scopeKey,
   ]);
 
   const targetSignature = useMemo(
@@ -266,22 +316,96 @@ export function useAutomationsData(focused: boolean) {
     () => '',
   );
 
-  const [byDevice, setByDevice] = useState<Record<string, DeviceAutomationsState>>(() =>
-    initialCacheRef.current ? snapshotByDeviceForCache(initialCacheRef.current.byDevice) : {},
-  );
-  const [detailByKey, setDetailByKey] = useState<Record<string, AutomationDetailState>>(() =>
-    initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.details } : {},
-  );
-  const [refreshing, setRefreshing] = useState(false);
-  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>(() =>
-    initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.runs } : {},
+  const [byDeviceState, setByDeviceState] = useState<{
+    scopeKey: string;
+    value: Record<string, DeviceAutomationsState>;
+  }>(() => ({
+    scopeKey,
+    value: initialCacheRef.current ? snapshotByDeviceForCache(initialCacheRef.current.byDevice) : EMPTY_BY_DEVICE,
+  }));
+  const [detailState, setDetailState] = useState<{
+    scopeKey: string;
+    value: Record<string, AutomationDetailState>;
+  }>(() => ({
+    scopeKey,
+    value: initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.details } : EMPTY_DETAILS,
+  }));
+  const [refreshingState, setRefreshingState] = useState<{ scopeKey: string; value: boolean }>(() => ({
+    scopeKey,
+    value: false,
+  }));
+  const [busyState, setBusyState] = useState<{ scopeKey: string; value: ReadonlySet<string> }>(() => ({
+    scopeKey,
+    value: EMPTY_STRING_SET,
+  }));
+  const [runsState, setRunsState] = useState<{
+    scopeKey: string;
+    value: Record<string, AutomationRunsState>;
+  }>(() => ({
+    scopeKey,
+    value: initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.runs } : EMPTY_RUNS_MAP,
+  }));
+
+  const byDevice = byDeviceState.scopeKey === scopeKey ? byDeviceState.value : EMPTY_BY_DEVICE;
+  const detailByKey = detailState.scopeKey === scopeKey ? detailState.value : EMPTY_DETAILS;
+  const refreshing = refreshingState.scopeKey === scopeKey ? refreshingState.value : false;
+  const busyKeys = busyState.scopeKey === scopeKey ? busyState.value : EMPTY_STRING_SET;
+  const runsByKey = runsState.scopeKey === scopeKey ? runsState.value : EMPTY_RUNS_MAP;
+
+  const updateByDevice = useCallback(
+    (
+      scope: AutomationsScope,
+      updater: (prev: Record<string, DeviceAutomationsState>) => Record<string, DeviceAutomationsState>,
+    ) => {
+      setByDeviceState((prev) => {
+        const current = prev.scopeKey === scope.key ? prev.value : EMPTY_BY_DEVICE;
+        const next = updater(current);
+        if (prev.scopeKey === scope.key && next === current) return prev;
+        return { scopeKey: scope.key, value: next };
+      });
+    },
+    [],
   );
 
-  const ownerRef = useRef(getMobileAuthOwner());
-  const relayScopeRef = useRef({ relayKey, relayGeneration });
-  relayScopeRef.current = { relayKey, relayGeneration };
+  const updateDetailByKey = useCallback(
+    (
+      scope: AutomationsScope,
+      updater: (prev: Record<string, AutomationDetailState>) => Record<string, AutomationDetailState>,
+    ) => {
+      setDetailState((prev) => {
+        const current = prev.scopeKey === scope.key ? prev.value : EMPTY_DETAILS;
+        const next = updater(current);
+        if (prev.scopeKey === scope.key && next === current) return prev;
+        return { scopeKey: scope.key, value: next };
+      });
+    },
+    [],
+  );
+
+  const updateRunsByKey = useCallback(
+    (
+      scope: AutomationsScope,
+      updater: (prev: Record<string, AutomationRunsState>) => Record<string, AutomationRunsState>,
+    ) => {
+      setRunsState((prev) => {
+        const current = prev.scopeKey === scope.key ? prev.value : EMPTY_RUNS_MAP;
+        const next = updater(current);
+        if (prev.scopeKey === scope.key && next === current) return prev;
+        return { scopeKey: scope.key, value: next };
+      });
+    },
+    [],
+  );
+
+  const setRefreshing = useCallback((scope: AutomationsScope, value: boolean) => {
+    setRefreshingState((prev) => (prev.scopeKey === scope.key && prev.value === value ? prev : { scopeKey: scope.key, value }));
+  }, []);
+
+  const scopeRef = useRef<AutomationsScope>(currentScope);
+  scopeRef.current = currentScope;
   const mountedRef = useRef(true);
+  const nextOpIdRef = useRef(0);
+  const refreshSeqRef = useRef(0);
   const deviceLoadGenRef = useRef(new Map<string, number>());
   const inFlightDeviceLoadsRef = useRef(new Set<string>());
   const pendingSilentReloadRef = useRef(new Set<string>());
@@ -291,11 +415,23 @@ export function useAutomationsData(focused: boolean) {
   const inFlightDetailRef = useRef(new Map<string, Promise<RemoteSchedule | null>>());
   const runsLimitByKeyRef = useRef(new Map<string, number>());
   const runsLoadGenRef = useRef(new Map<string, number>());
-  const inFlightLoadMoreKeysRef = useRef(new Set<string>());
+  const inFlightLoadMoreKeysRef = useRef(new Map<string, number>());
   const deviceItemsCacheRef = useRef(new Map<string, CachedDeviceItemsEntry>());
   const fetchedEpochByDeviceRef = useRef(new Map<string, number>());
   const topicSubscriptionsRef = useRef(new Map<string, () => void>());
-  const prevRunningKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const prevRunningKeysRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
+  const prevLifecycleScopeKeyRef = useRef(scopeKey);
+
+  const isScopeStillCurrent = useCallback(
+    (scope: AutomationsScope) =>
+      mountedRef.current
+      && !scope.owner.switching
+      && scopeRef.current.key === scope.key
+      && isMobileAuthOwnerCurrent(scope.owner)
+      && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+      && getSelfHostedRelayRouteGeneration() === scope.relayGeneration,
+    [],
+  );
 
   useEffect(() => {
     const subs = topicSubscriptionsRef.current;
@@ -305,17 +441,53 @@ export function useAutomationsData(focused: boolean) {
       }
       subs.clear();
     };
-  }, [auth.accountGeneration, subscribe, unsubscribe]);
+  }, [scopeKey, subscribe, unsubscribe]);
 
   useEffect(() => {
-    ownerRef.current = getMobileAuthOwner();
+    const scopeChanged = prevLifecycleScopeKeyRef.current !== currentScope.key;
+    prevLifecycleScopeKeyRef.current = currentScope.key;
+    scopeRef.current = currentScope;
     mountedRef.current = true;
+    if (scopeChanged) {
+      const hydrated = readAutomationsMemoryCache(
+        currentScope.owner,
+        currentScope.relayKey,
+        currentScope.relayGeneration,
+      );
+      const hydratedDetails = readDetailRunsCache(
+        currentScope.owner,
+        currentScope.relayKey,
+        currentScope.relayGeneration,
+      );
+      cachedTargetsRef.current = {
+        scopeKey: currentScope.key,
+        targets: hydrated?.targets ?? [],
+      };
+      setByDeviceState({
+        scopeKey: currentScope.key,
+        value: hydrated ? snapshotByDeviceForCache(hydrated.byDevice) : EMPTY_BY_DEVICE,
+      });
+      setDetailState({
+        scopeKey: currentScope.key,
+        value: hydratedDetails ? { ...hydratedDetails.details } : EMPTY_DETAILS,
+      });
+      setRunsState({
+        scopeKey: currentScope.key,
+        value: hydratedDetails ? { ...hydratedDetails.runs } : EMPTY_RUNS_MAP,
+      });
+      setBusyState({ scopeKey: currentScope.key, value: EMPTY_STRING_SET });
+      setRefreshingState({ scopeKey: currentScope.key, value: false });
+      prevRunningKeysRef.current = EMPTY_STRING_SET;
+    }
     const debounceTimers = eventDebounceTimersRef.current;
     const inFlightDeviceLoads = inFlightDeviceLoadsRef.current;
     const pendingSilentReloads = pendingSilentReloadRef.current;
     const inFlightDetails = inFlightDetailRef.current;
     const inFlightLoadMoreKeys = inFlightLoadMoreKeysRef.current;
     const fetchedEpochs = fetchedEpochByDeviceRef.current;
+    const lastListEventVersions = lastListEventVersionRef.current;
+    const runsLimits = runsLimitByKeyRef.current;
+    const deviceItemsCache = deviceItemsCacheRef.current;
     return () => {
       mountedRef.current = false;
       for (const timer of debounceTimers.values()) {
@@ -327,63 +499,76 @@ export function useAutomationsData(focused: boolean) {
       inFlightDetails.clear();
       inFlightLoadMoreKeys.clear();
       fetchedEpochs.clear();
+      lastListEventVersions.clear();
+      runsLimits.clear();
+      deviceItemsCache.clear();
     };
-  }, [auth.accountGeneration]);
+  }, [currentScope]);
 
   useEffect(() => {
-    const owner = ownerRef.current;
-    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
-    const hydrated = readAutomationsMemoryCache(owner, currentRelayKey, currentRelayGen);
+    if (!isScopeStillCurrent(currentScope)) return;
+    const hydrated = readAutomationsMemoryCache(
+      currentScope.owner,
+      currentScope.relayKey,
+      currentScope.relayGeneration,
+    );
     if (!hydrated) return;
-    if (cachedTargetsRef.current.length === 0 && hydrated.targets.length > 0) {
-      cachedTargetsRef.current = hydrated.targets;
+    if (
+      cachedTargetsRef.current.scopeKey !== currentScope.key
+      || (cachedTargetsRef.current.targets.length === 0 && hydrated.targets.length > 0)
+    ) {
+      cachedTargetsRef.current = { scopeKey: currentScope.key, targets: hydrated.targets };
     }
-    setByDevice((prev) => {
+    updateByDevice(currentScope, (prev) => {
       if (Object.keys(prev).length > 0) return prev;
       const snap = snapshotByDeviceForCache(hydrated.byDevice);
       return Object.keys(snap).length > 0 ? snap : prev;
     });
-  }, [cacheVersion]);
+  }, [cacheVersion, currentScope, isScopeStillCurrent, updateByDevice]);
 
   useEffect(() => {
-    const owner = ownerRef.current;
-    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
+    if (!isScopeStillCurrent(currentScope)) return;
+    if (byDeviceState.scopeKey !== currentScope.key) return;
     if ((devicesState.loading || Boolean(devicesState.error)) && targets.length === 0) return;
-    const cachedByDevice = snapshotByDeviceForCache(byDevice);
-    syncAutomationsMemoryCache(owner, currentRelayKey, currentRelayGen, targets, cachedByDevice);
-  }, [byDevice, devicesState.error, devicesState.loading, targets]);
+    const cachedByDevice = snapshotByDeviceForCache(byDeviceState.value);
+    syncAutomationsMemoryCache(
+      currentScope.owner,
+      currentScope.relayKey,
+      currentScope.relayGeneration,
+      targets,
+      cachedByDevice,
+    );
+  }, [byDeviceState, currentScope, devicesState.error, devicesState.loading, isScopeStillCurrent, targets]);
 
   useEffect(() => {
-    const owner = ownerRef.current;
-    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
-    if (Object.keys(detailByKey).length === 0 && Object.keys(runsByKey).length === 0) return;
-    writeDetailRunsCache(owner, currentRelayKey, currentRelayGen, {
-      details: detailByKey,
-      runs: runsByKey,
+    if (!isScopeStillCurrent(currentScope)) return;
+    if (detailState.scopeKey !== currentScope.key && runsState.scopeKey !== currentScope.key) return;
+    const currentDetails = detailState.scopeKey === currentScope.key ? detailState.value : EMPTY_DETAILS;
+    const currentRuns = runsState.scopeKey === currentScope.key ? runsState.value : EMPTY_RUNS_MAP;
+    if (Object.keys(currentDetails).length === 0 && Object.keys(currentRuns).length === 0) return;
+    writeDetailRunsCache(currentScope.owner, currentScope.relayKey, currentScope.relayGeneration, {
+      details: currentDetails,
+      runs: currentRuns,
     });
-  }, [detailByKey, runsByKey]);
-
-  const isCurrent = useCallback(
-    () => mountedRef.current && isMobileAuthOwnerCurrent(ownerRef.current),
-    [],
-  );
+  }, [currentScope, detailState, isScopeStillCurrent, runsState]);
 
   const makeTransport = useCallback(
-    (deviceId: string) =>
+    (deviceId: string, scope: AutomationsScope) =>
       createMobileMakerTransport({
         deviceId,
         invoke,
-        isCurrent,
+        isCurrent: () => isScopeStillCurrent(scope),
       }),
-    [invoke, isCurrent],
+    [invoke, isScopeStillCurrent],
   );
 
-  const setKeyBusy = useCallback((key: string, busy: boolean) => {
-    setBusyKeys((prev) => {
-      const next = new Set(prev);
+  const setKeyBusy = useCallback((scope: AutomationsScope, key: string, busy: boolean) => {
+    setBusyState((prev) => {
+      const current = prev.scopeKey === scope.key ? prev.value : EMPTY_STRING_SET;
+      const next = new Set(current);
       if (busy) next.add(key);
       else next.delete(key);
-      return next;
+      return { scopeKey: scope.key, value: next };
     });
   }, []);
 
@@ -392,6 +577,8 @@ export function useAutomationsData(focused: boolean) {
       deviceId: string,
       opts: { silent?: boolean; coalesce?: boolean; showSyncing?: boolean } = {},
     ) => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       const pendingTimer = eventDebounceTimersRef.current.get(deviceId);
       if (pendingTimer) {
         clearTimeout(pendingTimer);
@@ -403,13 +590,13 @@ export function useAutomationsData(focused: boolean) {
         return;
       }
 
-      const nextGen = (deviceLoadGenRef.current.get(deviceId) ?? 0) + 1;
+      const nextGen = ++nextOpIdRef.current;
       deviceLoadGenRef.current.set(deviceId, nextGen);
       inFlightDeviceLoadsRef.current.add(deviceId);
 
       const exposeLoading = !opts.silent || Boolean(opts.showSyncing);
       if (exposeLoading) {
-        setByDevice((prev) => ({
+        updateByDevice(scope, (prev) => ({
           ...prev,
           [deviceId]: {
             schedules: prev[deviceId]?.schedules ?? [],
@@ -422,16 +609,22 @@ export function useAutomationsData(focused: boolean) {
 
       try {
         const raw = await withTransientRemoteRetry(async () => {
+          if (!isScopeStillCurrent(scope) || deviceLoadGenRef.current.get(deviceId) !== nextGen) {
+            throw new Error('Automations request superseded');
+          }
           await openLink(deviceId);
-          const maker = makeTransport(deviceId);
+          if (!isScopeStillCurrent(scope) || deviceLoadGenRef.current.get(deviceId) !== nextGen) {
+            throw new Error('Automations request superseded');
+          }
+          const maker = makeTransport(deviceId, scope);
           return maker.schedule.list(undefined, { summaryOnly: true });
         }, {
           maxAttempts: 3,
-          shouldRetry: () => isCurrent() && deviceLoadGenRef.current.get(deviceId) === nextGen,
+          shouldRetry: () => isScopeStillCurrent(scope) && deviceLoadGenRef.current.get(deviceId) === nextGen,
         });
-        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        if (!isScopeStillCurrent(scope) || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
         const schedules = normalizeScheduleList(raw);
-        setByDevice((prev) => ({
+        updateByDevice(scope, (prev) => ({
           ...prev,
           [deviceId]: {
             schedules,
@@ -441,9 +634,9 @@ export function useAutomationsData(focused: boolean) {
           },
         }));
       } catch (err) {
-        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        if (!isScopeStillCurrent(scope) || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
         fetchedEpochByDeviceRef.current.delete(deviceId);
-        setByDevice((prev) => ({
+        updateByDevice(scope, (prev) => ({
           ...prev,
           [deviceId]: {
             schedules: prev[deviceId]?.schedules ?? [],
@@ -453,37 +646,41 @@ export function useAutomationsData(focused: boolean) {
           },
         }));
       } finally {
-        if (deviceLoadGenRef.current.get(deviceId) === nextGen) {
+        if (isScopeStillCurrent(scope) && deviceLoadGenRef.current.get(deviceId) === nextGen) {
           inFlightDeviceLoadsRef.current.delete(deviceId);
-          if (pendingSilentReloadRef.current.delete(deviceId) && isCurrent()) {
+          if (pendingSilentReloadRef.current.delete(deviceId)) {
             void loadDeviceSchedules(deviceId, { silent: true, coalesce: true });
           }
         }
       }
     },
-    [isCurrent, makeTransport, openLink],
+    [isScopeStillCurrent, makeTransport, openLink, updateByDevice],
   );
 
   const scheduleDebouncedDeviceReload = useCallback(
     (deviceId: string) => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       if (inFlightDeviceLoadsRef.current.has(deviceId)) {
         pendingSilentReloadRef.current.add(deviceId);
         return;
       }
       if (eventDebounceTimersRef.current.has(deviceId)) return;
       const timer = setTimeout(() => {
-        eventDebounceTimersRef.current.delete(deviceId);
-        if (!isCurrent()) return;
+        if (eventDebounceTimersRef.current.get(deviceId) === timer) {
+          eventDebounceTimersRef.current.delete(deviceId);
+        }
+        if (!isScopeStillCurrent(scope)) return;
         void loadDeviceSchedules(deviceId, { silent: true, coalesce: true });
       }, EVENT_LIST_REFRESH_DEBOUNCE_MS);
       eventDebounceTimersRef.current.set(deviceId, timer);
     },
-    [isCurrent, loadDeviceSchedules],
+    [isScopeStillCurrent, loadDeviceSchedules],
   );
 
   useEffect(() => {
     const subs = topicSubscriptionsRef.current;
-    if (!focused) {
+    if (!focused || currentScope.owner.switching) {
       for (const stop of subs.values()) {
         stop();
       }
@@ -518,10 +715,10 @@ export function useAutomationsData(focused: boolean) {
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focused, targetSignature, subscribe, unsubscribe]);
+  }, [focused, scopeKey, targetSignature, subscribe, unsubscribe]);
 
   useEffect(() => {
-    if (!focused) {
+    if (!focused || currentScope.owner.switching) {
       fetchedEpochByDeviceRef.current.clear();
       return;
     }
@@ -534,7 +731,17 @@ export function useAutomationsData(focused: boolean) {
     for (const trackedId of fetchedEpochByDeviceRef.current.keys()) {
       if (!onlineIds.has(trackedId)) fetchedEpochByDeviceRef.current.delete(trackedId);
     }
-    setByDevice((prev) => {
+    for (const deviceId of inFlightDeviceLoadsRef.current) {
+      if (!validIds.has(deviceId)) {
+        deviceLoadGenRef.current.set(deviceId, ++nextOpIdRef.current);
+        inFlightDeviceLoadsRef.current.delete(deviceId);
+        pendingSilentReloadRef.current.delete(deviceId);
+      }
+    }
+    for (const deviceId of pendingSilentReloadRef.current) {
+      if (!validIds.has(deviceId)) pendingSilentReloadRef.current.delete(deviceId);
+    }
+    updateByDevice(currentScope, (prev) => {
       const next: Record<string, DeviceAutomationsState> = {};
       let pruned = false;
       for (const [id, value] of Object.entries(prev)) {
@@ -556,7 +763,7 @@ export function useAutomationsData(focused: boolean) {
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focused, targetSignature, connectionEpoch]);
+  }, [focused, scopeKey, targetSignature, connectionEpoch]);
 
   useEffect(() => {
     if (!focused) return;
@@ -573,11 +780,14 @@ export function useAutomationsData(focused: boolean) {
         scheduleDebouncedDeviceReload(target.deviceId);
       }
     }
-  }, [focused, listEventKey, scheduleDebouncedDeviceReload, targets]);
+  }, [focused, listEventKey, scheduleDebouncedDeviceReload, scopeKey, targets]);
 
   const refresh = useCallback(
     async (targetDeviceId?: string) => {
-      setRefreshing(true);
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
+      const seq = ++refreshSeqRef.current;
+      setRefreshing(scope, true);
       devicesState.refresh();
       const onlineTargets = targets.filter(
         (t) => t.online && (!targetDeviceId || t.deviceId === targetDeviceId),
@@ -596,10 +806,12 @@ export function useAutomationsData(focused: boolean) {
         ]);
       } finally {
         if (capTimer) clearTimeout(capTimer);
-        if (isCurrent()) setRefreshing(false);
+        if (isScopeStillCurrent(scope) && refreshSeqRef.current === seq) {
+          setRefreshing(scope, false);
+        }
       }
     },
-    [devicesState, isCurrent, loadDeviceSchedules, targets],
+    [devicesState, isScopeStillCurrent, loadDeviceSchedules, setRefreshing, targets],
   );
 
   const retryFailedDevices = useCallback(
@@ -623,17 +835,19 @@ export function useAutomationsData(focused: boolean) {
       scheduleId: string,
       opts: { force?: boolean; silent?: boolean } = {},
     ): Promise<RemoteSchedule | null> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return null;
       const key = automationItemKey(deviceId, scheduleId);
       const existingPromise = inFlightDetailRef.current.get(key);
       if (existingPromise && !opts.force) {
         return existingPromise;
       }
 
-      const nextGen = (detailLoadGenRef.current.get(key) ?? 0) + 1;
+      const nextGen = ++nextOpIdRef.current;
       detailLoadGenRef.current.set(key, nextGen);
 
       if (!opts.silent) {
-        setDetailByKey((prev) =>
+        updateDetailByKey(scope, (prev) =>
           upsertBoundedRecord(
             prev,
             key,
@@ -650,12 +864,12 @@ export function useAutomationsData(focused: boolean) {
       const task = (async (): Promise<RemoteSchedule | null> => {
         try {
           await openLink(deviceId);
-          if (!isCurrent() || detailLoadGenRef.current.get(key) !== nextGen) return null;
-          const maker = makeTransport(deviceId);
+          if (!isScopeStillCurrent(scope) || detailLoadGenRef.current.get(key) !== nextGen) return null;
+          const maker = makeTransport(deviceId, scope);
           const raw = await maker.schedule.get(scheduleId);
-          if (!isCurrent() || detailLoadGenRef.current.get(key) !== nextGen) return null;
+          if (!isScopeStillCurrent(scope) || detailLoadGenRef.current.get(key) !== nextGen) return null;
           const schedule = normalizeSingleSchedule(raw);
-          setDetailByKey((prev) =>
+          updateDetailByKey(scope, (prev) =>
             upsertBoundedRecord(
               prev,
               key,
@@ -669,8 +883,8 @@ export function useAutomationsData(focused: boolean) {
           );
           return schedule;
         } catch (err) {
-          if (!isCurrent() || detailLoadGenRef.current.get(key) !== nextGen) return null;
-          setDetailByKey((prev) =>
+          if (!isScopeStillCurrent(scope) || detailLoadGenRef.current.get(key) !== nextGen) return null;
+          updateDetailByKey(scope, (prev) =>
             upsertBoundedRecord(
               prev,
               key,
@@ -684,7 +898,7 @@ export function useAutomationsData(focused: boolean) {
           );
           return null;
         } finally {
-          if (detailLoadGenRef.current.get(key) === nextGen) {
+          if (isScopeStillCurrent(scope) && detailLoadGenRef.current.get(key) === nextGen) {
             inFlightDetailRef.current.delete(key);
           }
         }
@@ -693,26 +907,30 @@ export function useAutomationsData(focused: boolean) {
       inFlightDetailRef.current.set(key, task);
       return task;
     },
-    [isCurrent, makeTransport, openLink],
+    [isScopeStillCurrent, makeTransport, openLink, updateDetailByKey],
   );
 
-  const cacheFullSchedule = useCallback((deviceId: string, raw: unknown) => {
-    const normalized = normalizeSingleSchedule(raw);
-    if (!normalized) return;
-    const key = automationItemKey(deviceId, normalized.id);
-    setDetailByKey((prev) =>
-      upsertBoundedRecord(
-        prev,
-        key,
-        {
-          schedule: normalized,
-          loading: false,
-          error: null,
-        },
-        MAX_CACHED_DETAILS,
-      ),
-    );
-  }, []);
+  const cacheFullSchedule = useCallback(
+    (scope: AutomationsScope, deviceId: string, raw: unknown) => {
+      if (!isScopeStillCurrent(scope)) return;
+      const normalized = normalizeSingleSchedule(raw);
+      if (!normalized) return;
+      const key = automationItemKey(deviceId, normalized.id);
+      updateDetailByKey(scope, (prev) =>
+        upsertBoundedRecord(
+          prev,
+          key,
+          {
+            schedule: normalized,
+            loading: false,
+            error: null,
+          },
+          MAX_CACHED_DETAILS,
+        ),
+      );
+    },
+    [isScopeStillCurrent, updateDetailByKey],
+  );
 
   const items = useMemo<HostedAutomationItem[]>(() => {
     const cache = deviceItemsCacheRef.current;
@@ -771,6 +989,8 @@ export function useAutomationsData(focused: boolean) {
       scheduleId: string,
       opts: { silent?: boolean; limit?: number; append?: boolean } = {},
     ) => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       const key = automationItemKey(deviceId, scheduleId);
       const resolvedLimit = Math.min(
         MAX_RUNS_LIMIT,
@@ -778,11 +998,11 @@ export function useAutomationsData(focused: boolean) {
       );
       runsLimitByKeyRef.current.set(key, resolvedLimit);
 
-      const nextGen = (runsLoadGenRef.current.get(key) ?? 0) + 1;
+      const nextGen = ++nextOpIdRef.current;
       runsLoadGenRef.current.set(key, nextGen);
 
       if (opts.append) {
-        setRunsByKey((prev) =>
+        updateRunsByKey(scope, (prev) =>
           upsertBoundedRecord(
             prev,
             key,
@@ -798,7 +1018,7 @@ export function useAutomationsData(focused: boolean) {
           ),
         );
       } else if (!opts.silent) {
-        setRunsByKey((prev) =>
+        updateRunsByKey(scope, (prev) =>
           upsertBoundedRecord(
             prev,
             key,
@@ -817,13 +1037,13 @@ export function useAutomationsData(focused: boolean) {
 
       try {
         await openLink(deviceId);
-        if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
-        const maker = makeTransport(deviceId);
+        if (!isScopeStillCurrent(scope) || runsLoadGenRef.current.get(key) !== nextGen) return;
+        const maker = makeTransport(deviceId, scope);
         const raw = await maker.schedule.listRuns(scheduleId, resolvedLimit);
-        if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
+        if (!isScopeStillCurrent(scope) || runsLoadGenRef.current.get(key) !== nextGen) return;
         const runs = normalizeScheduleRuns(raw);
         const hasMore = runs.length >= resolvedLimit && resolvedLimit < MAX_RUNS_LIMIT;
-        setRunsByKey((prev) =>
+        updateRunsByKey(scope, (prev) =>
           upsertBoundedRecord(
             prev,
             key,
@@ -839,8 +1059,8 @@ export function useAutomationsData(focused: boolean) {
           ),
         );
       } catch (err) {
-        if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
-        setRunsByKey((prev) =>
+        if (!isScopeStillCurrent(scope) || runsLoadGenRef.current.get(key) !== nextGen) return;
+        updateRunsByKey(scope, (prev) =>
           upsertBoundedRecord(
             prev,
             key,
@@ -857,24 +1077,29 @@ export function useAutomationsData(focused: boolean) {
         );
       }
     },
-    [isCurrent, makeTransport, openLink],
+    [isScopeStillCurrent, makeTransport, openLink, updateRunsByKey],
   );
 
   const loadMoreRuns = useCallback(
     async (deviceId: string, scheduleId: string) => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       const key = automationItemKey(deviceId, scheduleId);
       if (inFlightLoadMoreKeysRef.current.has(key)) return;
       const currentLimit = runsLimitByKeyRef.current.get(key) ?? INITIAL_RUNS_LIMIT;
       if (currentLimit >= MAX_RUNS_LIMIT) return;
-      inFlightLoadMoreKeysRef.current.add(key);
+      const opToken = ++nextOpIdRef.current;
+      inFlightLoadMoreKeysRef.current.set(key, opToken);
       const nextLimit = Math.min(MAX_RUNS_LIMIT, currentLimit + RUNS_PAGE_STEP);
       try {
         await loadRuns(deviceId, scheduleId, { limit: nextLimit, append: true });
       } finally {
-        inFlightLoadMoreKeysRef.current.delete(key);
+        if (isScopeStillCurrent(scope) && inFlightLoadMoreKeysRef.current.get(key) === opToken) {
+          inFlightLoadMoreKeysRef.current.delete(key);
+        }
       }
     },
-    [loadRuns],
+    [isScopeStillCurrent, loadRuns],
   );
 
   const toggleStatus = useCallback(
@@ -883,16 +1108,18 @@ export function useAutomationsData(focused: boolean) {
       nextActive: boolean,
       opts: { confirmed?: boolean } = {},
     ): Promise<PauseToggleResult> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return { status: 'done' };
       const { deviceId, schedule } = item;
       const key = item.key;
-      setKeyBusy(key, true);
+      setKeyBusy(scope, key, true);
       try {
         await openLink(deviceId);
-        if (!isCurrent()) return { status: 'done' };
-        const maker = makeTransport(deviceId);
+        if (!isScopeStillCurrent(scope)) return { status: 'done' };
+        const maker = makeTransport(deviceId, scope);
         if (!nextActive && !opts.confirmed) {
           const inflightRaw = await maker.schedule.getInflightCount(schedule.id).catch(() => 0);
-          if (!isCurrent()) return { status: 'done' };
+          if (!isScopeStillCurrent(scope)) return { status: 'done' };
           const inflightCount = normalizeScheduleInflightCount(inflightRaw);
           const confirmation = buildSchedulePauseConfirmation(
             schedule,
@@ -906,50 +1133,56 @@ export function useAutomationsData(focused: boolean) {
         const updated = nextActive
           ? await maker.schedule.resume(schedule.id)
           : await maker.schedule.pause(schedule.id);
-        if (isCurrent()) {
-          cacheFullSchedule(deviceId, updated);
+        if (isScopeStillCurrent(scope)) {
+          cacheFullSchedule(scope, deviceId, updated);
           await loadDeviceSchedules(deviceId, { silent: true });
         }
         return { status: 'done' };
       } finally {
-        if (isCurrent()) setKeyBusy(key, false);
+        if (isScopeStillCurrent(scope)) setKeyBusy(scope, key, false);
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
+    [cacheFullSchedule, isScopeStillCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
   );
 
   const runNow = useCallback(
     async (item: HostedAutomationItem): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       const { deviceId, schedule } = item;
       const key = item.key;
-      setKeyBusy(key, true);
+      setKeyBusy(scope, key, true);
       try {
         await openLink(deviceId);
-        if (!isCurrent()) return;
-        const maker = makeTransport(deviceId);
+        if (!isScopeStillCurrent(scope)) return;
+        const maker = makeTransport(deviceId, scope);
         await maker.schedule.runNow(schedule.id);
-        if (isCurrent()) {
+        if (isScopeStillCurrent(scope)) {
           await Promise.all([
             loadDeviceSchedules(deviceId, { silent: true }),
             loadRuns(deviceId, schedule.id, { silent: true }),
           ]);
         }
       } finally {
-        if (isCurrent()) setKeyBusy(key, false);
+        if (isScopeStillCurrent(scope)) setKeyBusy(scope, key, false);
       }
     },
-    [isCurrent, loadDeviceSchedules, loadRuns, makeTransport, openLink, setKeyBusy],
+    [isScopeStillCurrent, loadDeviceSchedules, loadRuns, makeTransport, openLink, setKeyBusy],
   );
 
   const previewDelete = useCallback(
-    async (item: HostedAutomationItem): Promise<AutomationDeletePreviewResult> => {
+    async (item: HostedAutomationItem): Promise<AutomationDeletePreviewResult | null> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return null;
       const target = buildScheduleDeleteTarget(item.schedule);
       await openLink(item.deviceId);
-      const maker = makeTransport(item.deviceId);
+      if (!isScopeStillCurrent(scope)) return null;
+      const maker = makeTransport(item.deviceId, scope);
       const [runsRaw, inflightRaw] = await Promise.all([
         maker.schedule.listRuns(item.schedule.id, DELETE_PREVIEW_RUN_LIMIT).catch(() => []),
         maker.schedule.getInflightCount(item.schedule.id).catch(() => 0),
       ]);
+      if (!isScopeStillCurrent(scope)) return null;
       const runs = normalizeScheduleRuns(runsRaw);
       const inflightCount = normalizeScheduleInflightCount(inflightRaw);
       const preview = buildScheduleDeletePreview(
@@ -960,18 +1193,20 @@ export function useAutomationsData(focused: boolean) {
       );
       return { target, preview };
     },
-    [makeTransport, openLink],
+    [isScopeStillCurrent, makeTransport, openLink],
   );
 
   const deleteAutomation = useCallback(
     async (item: HostedAutomationItem): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       const target = buildScheduleDeleteTarget(item.schedule);
       const key = item.key;
-      setKeyBusy(key, true);
+      setKeyBusy(scope, key, true);
       try {
         await openLink(item.deviceId);
-        if (!isCurrent()) return;
-        const maker = makeTransport(item.deviceId);
+        if (!isScopeStillCurrent(scope)) return;
+        const maker = makeTransport(item.deviceId, scope);
         if (isProjectAutomationSchedule(target) && target.workingDir && target.projectConfigId) {
           await maker.projectAutomation.removeSchedule({
             workingDir: target.workingDir,
@@ -980,94 +1215,111 @@ export function useAutomationsData(focused: boolean) {
         } else {
           await maker.schedule.delete(target.id);
         }
-        if (isCurrent()) {
-          setDetailByKey((prev) => {
+        if (isScopeStillCurrent(scope)) {
+          runsLimitByKeyRef.current.delete(key);
+          deleteDetailRunsCacheKey(key, scope);
+          updateDetailByKey(scope, (prev) => {
             if (!(key in prev)) return prev;
             const next = { ...prev };
             delete next[key];
-            deleteDetailRunsCacheKey(key);
+            return next;
+          });
+          updateRunsByKey(scope, (prev) => {
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
             return next;
           });
           await loadDeviceSchedules(item.deviceId, { silent: true });
         }
       } finally {
-        if (isCurrent()) setKeyBusy(key, false);
+        if (isScopeStillCurrent(scope)) setKeyBusy(scope, key, false);
       }
     },
-    [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
+    [isScopeStillCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy, updateDetailByKey, updateRunsByKey],
   );
 
   const createAutomation = useCallback(
     async (deviceId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       await openLink(deviceId);
-      if (!isCurrent()) return;
-      const maker = makeTransport(deviceId);
+      if (!isScopeStillCurrent(scope)) return;
+      const maker = makeTransport(deviceId, scope);
       const created = await maker.schedule.create(payload);
-      if (isCurrent()) {
-        cacheFullSchedule(deviceId, created);
+      if (isScopeStillCurrent(scope)) {
+        cacheFullSchedule(scope, deviceId, created);
         await loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [cacheFullSchedule, isScopeStillCurrent, loadDeviceSchedules, makeTransport, openLink],
   );
 
   const updateAutomation = useCallback(
     async (deviceId: string, scheduleId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       await openLink(deviceId);
-      if (!isCurrent()) return;
-      const maker = makeTransport(deviceId);
+      if (!isScopeStillCurrent(scope)) return;
+      const maker = makeTransport(deviceId, scope);
       const updated = await maker.schedule.update(scheduleId, payload);
-      if (isCurrent()) {
-        cacheFullSchedule(deviceId, updated);
+      if (isScopeStillCurrent(scope)) {
+        cacheFullSchedule(scope, deviceId, updated);
         await loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [cacheFullSchedule, isScopeStillCurrent, loadDeviceSchedules, makeTransport, openLink],
   );
 
   const markRunRead = useCallback(
     async (deviceId: string, scheduleId: string, runId: string): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       try {
         await openLink(deviceId);
-        if (!isCurrent()) return;
-        const maker = makeTransport(deviceId);
+        if (!isScopeStillCurrent(scope)) return;
+        const maker = makeTransport(deviceId, scope);
         await maker.schedule.markRunRead(runId);
-        if (isCurrent()) {
+        if (isScopeStillCurrent(scope)) {
           await loadRuns(deviceId, scheduleId, { silent: true });
         }
       } catch {
       }
     },
-    [isCurrent, loadRuns, makeTransport, openLink],
+    [isScopeStillCurrent, loadRuns, makeTransport, openLink],
   );
 
   const markScheduleRunsRead = useCallback(
     async (deviceId: string, scheduleId: string): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       try {
         await openLink(deviceId);
-        if (!isCurrent()) return;
-        const maker = makeTransport(deviceId);
+        if (!isScopeStillCurrent(scope)) return;
+        const maker = makeTransport(deviceId, scope);
         await maker.schedule.markScheduleRunsRead(scheduleId);
-        if (isCurrent()) {
+        if (isScopeStillCurrent(scope)) {
           await loadRuns(deviceId, scheduleId, { silent: true });
         }
       } catch {
       }
     },
-    [isCurrent, loadRuns, makeTransport, openLink],
+    [isScopeStillCurrent, loadRuns, makeTransport, openLink],
   );
 
   const deleteRun = useCallback(
     async (deviceId: string, scheduleId: string, runId: string): Promise<void> => {
+      const scope = scopeRef.current;
+      if (!isScopeStillCurrent(scope)) return;
       await openLink(deviceId);
-      if (!isCurrent()) return;
-      const maker = makeTransport(deviceId);
+      if (!isScopeStillCurrent(scope)) return;
+      const maker = makeTransport(deviceId, scope);
       await maker.schedule.deleteRun(runId);
-      if (isCurrent()) {
+      if (isScopeStillCurrent(scope)) {
         await loadRuns(deviceId, scheduleId, { silent: true });
       }
     },
-    [isCurrent, loadRuns, makeTransport, openLink],
+    [isScopeStillCurrent, loadRuns, makeTransport, openLink],
   );
 
   const loadingDevices = useMemo(
