@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import {
   Archive,
@@ -64,7 +64,16 @@ export function WorktreeCheckoutConflictSheet({
   const activeDialog = dialog ?? lastDialogRef.current;
 
   const [snap, setSnap] = useState<ContextSheetSnap>('half');
-  const [strategy, setStrategy] = useState<CheckoutStrategyChoice>('carry');
+  const dialogBranch = dialog?.branch;
+  const [choice, setChoice] = useState<{ branch: string; value: CheckoutStrategyChoice | null }>();
+  const selected = dialogBranch !== undefined && choice?.branch === dialogBranch ? choice.value : undefined;
+  const carryAllowed = activeDialog?.status.carryAllowed === true;
+  const selectionAllowed = selected !== 'carry' || carryAllowed;
+  const invalidChoice = !selectionAllowed || (selected === 'worktree' && !onUseWorktree);
+  const strategy = invalidChoice ? null : selected === undefined ? (carryAllowed ? 'carry' : 'stash') : selected;
+  const setStrategy = (value: CheckoutStrategyChoice) => {
+    if (dialogBranch !== undefined) setChoice({ branch: dialogBranch, value });
+  };
   const [filesOpen, setFilesOpen] = useState(false);
 
   const sheetHeights = useMemo(
@@ -75,18 +84,17 @@ export function WorktreeCheckoutConflictSheet({
     [heights.full, heights.half],
   );
 
-  useEffect(() => {
-    if (!dialog) return;
-    setStrategy(dialog.status.carryAllowed ? 'carry' : 'stash');
+  useLayoutEffect(() => {
+    setChoice(undefined);
+    if (dialogBranch === undefined) return;
     setFilesOpen(false);
     setSnap('half');
-  }, [dialog]);
+  }, [dialogBranch]);
 
-  useEffect(() => {
-    if (!onUseWorktree && strategy === 'worktree') {
-      setStrategy(dialog?.status.carryAllowed ? 'carry' : 'stash');
-    }
-  }, [dialog?.status.carryAllowed, onUseWorktree, strategy]);
+  useLayoutEffect(() => {
+    if (!invalidChoice || dialogBranch === undefined) return;
+    setChoice({ branch: dialogBranch, value: null });
+  }, [dialogBranch, invalidChoice]);
 
   const targetBranch = activeDialog ? activeDialog.branch.replace(/^refs\/remotes\//, '') : '';
   const currentBranch = activeDialog?.status.current ?? '';
@@ -96,10 +104,10 @@ export function WorktreeCheckoutConflictSheet({
   const extraFileCount = Math.max(0, files.length - previewFiles.length);
 
   const handleConfirm = () => {
-    if (busy || !activeDialog) return;
+    if (busy || !dialog || !strategy) return;
     if (strategy === 'worktree') {
       if (!onUseWorktree) return;
-      onUseWorktree(activeDialog.branch);
+      onUseWorktree(dialog.branch);
       checkout.usedWorktree();
       return;
     }
@@ -134,7 +142,7 @@ export function WorktreeCheckoutConflictSheet({
         footer={
           <ContextSheetFooterButton
             busy={busy}
-            disabled={busy}
+            disabled={busy || strategy === null || !dialog}
             label={
               strategy === 'worktree'
                 ? t('session.checkout.useWorktree')
