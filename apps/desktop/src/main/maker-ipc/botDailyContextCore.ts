@@ -21,6 +21,7 @@ export const dailyContextBoundarySql = `
         AND json_extract(m.agent_meta, '$.sourcePlugin') IS NULL
         AND coalesce(json_extract(m.agent_meta, '$.autoResume'), 0) = 0
         AND coalesce(json_extract(m.agent_meta, '$.silentInput'), 0) = 0
+        AND coalesce(json_extract(m.agent_meta, '$.delivery'), '') <> 'steer'
       ELSE 0 END
       AND ltrim(CASE WHEN json_valid(m.content) THEN
         CASE json_type(m.content)

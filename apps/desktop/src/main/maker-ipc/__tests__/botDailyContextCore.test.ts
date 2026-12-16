@@ -43,6 +43,8 @@ it('selects only opted-in main chats and skips automated activity, duplicates an
     assert.equal(read('human'), undefined);
     db.exec("INSERT INTO messages VALUES ('s','normal','user','Explain /context',8,NULL,NULL)");
     assert.equal(read(), 'normal');
+    db.exec("INSERT INTO messages VALUES ('s','steer','user','steered input',8,NULL,'{\"delivery\":\"steer\"}')");
+    assert.equal(read(), 'normal');
     db.exec(`INSERT INTO messages VALUES
       ('s','switch','agent_switch','{}',8,NULL,NULL),
       ('s','quiet','user','skip',8,NULL,'{"silentInput":true}'),
