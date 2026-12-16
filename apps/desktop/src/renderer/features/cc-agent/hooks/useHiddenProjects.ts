@@ -31,8 +31,9 @@ export function useHiddenProjects(): UseHiddenProjectsReturn {
     const currentOwner = getDataOwnerGeneration();
     const owner =
       currentOwner.dataOwnerId === mountedOwner.dataOwnerId ? currentOwner : mountedOwner;
-    const snapshot = window.electronAPI.sidebarSettings.loadSnapshot();
+    const snapshot = window.electronAPI?.sidebarSettings?.loadSnapshot?.();
     if (
+      snapshot &&
       snapshot.dataOwnerId === mountedOwner.dataOwnerId &&
       snapshot.ownerGeneration === dataOwnerGeneration &&
       isDataOwnerPushStampCurrent(snapshot)
@@ -79,15 +80,18 @@ export function useHiddenProjects(): UseHiddenProjectsReturn {
         return current;
       });
     };
-    const unsubscribe = window.electronAPI.sidebarSettings.onHiddenProjectKeysChanged(reconcile);
-    const latest = window.electronAPI.sidebarSettings.loadSnapshot();
+    const api = window.electronAPI?.sidebarSettings;
+    if (!api) return;
+    const unsubscribe = api.onHiddenProjectKeysChanged(reconcile);
+    const latest = api.loadSnapshot();
     reconcile(latest.hiddenProjectKeys, latest);
     return unsubscribe;
   }, [isBoundOwnerStampCurrent]);
 
   const setProjectHidden = useCallback(
     (projectKey: string, hidden: boolean) =>
-      window.electronAPI.sidebarSettings.setProjectHidden(projectKey, hidden, ownerStamp),
+      window.electronAPI?.sidebarSettings?.setProjectHidden(projectKey, hidden, ownerStamp)
+        ?? Promise.resolve(false),
     [ownerStamp],
   );
 
