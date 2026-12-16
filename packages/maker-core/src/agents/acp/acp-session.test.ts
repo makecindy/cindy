@@ -2370,6 +2370,22 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  it.each([
+    ['The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.', 'context-overflow'],
+    ['The output token count exceeds the maximum number of tokens allowed (8192).', 'acp-request-failed'],
+    ['The input token count exceeds the maximum number of tokens allowed per minute.', 'acp-request-failed'],
+  ])('classifies ACP prompt rejection: %s', async (detail, reason) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const message = `INVALID_ARGUMENT (code 400): ${detail}`;
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({ isTerminal: true, reason });
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);

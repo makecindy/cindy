@@ -325,6 +325,8 @@ export class NativeInputBridge {
             y: Math.round(display.y + clampedY * spanY),
           });
         }
+      } else if (ev.kind === 'text' && this.platform === 'win32') {
+        mapped.push({ ...ev, text: ev.text.toWellFormed() });
       } else {
         mapped.push(ev);
       }
