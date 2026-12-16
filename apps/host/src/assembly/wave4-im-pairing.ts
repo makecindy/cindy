@@ -33,7 +33,7 @@ const hook = {
     enabled: 'required', companionBotId: 'optional', lifecycleAnnouncement: 'required', url: 'required',
     workspaces: 'required', status: 'required', lastError: 'required', binding: 'required', bindings: 'required',
     pendingBind: 'required', serverMultiTeam: 'required', serverSlackCommunications: 'optional',
-    telegram: 'required', x: 'required', feishu: 'required', discord: 'required',
+    telegram: 'required', x: 'required', feishu: 'required', discord: 'required', wecom: 'required',
   } satisfies ResultFields<SlackHookView>,
   'result.hook.binding': { state: 'required', slackUserId: 'required', slackUserName: 'required', message: 'required',
     authorizeUrl: 'required', reason: 'required', installUrl: 'required', teamName: 'required' } satisfies ResultFields<NonNullable<SlackHookView['binding']>>,
@@ -42,6 +42,7 @@ const hook = {
   'result.hook.pendingBind': { purpose: 'optional', state: 'required', message: 'required', authorizeUrl: 'required',
     reason: 'required', installUrl: 'required', teamId: 'required', intent: 'required' } satisfies ResultFields<NonNullable<SlackHookView['pendingBind']>>,
   ...lane('result.hook.telegram'), ...lane('result.hook.x'), ...lane('result.hook.feishu'), ...lane('result.hook.discord'),
+  ...lane('result.hook.wecom'),
 } as const;
 
 const resultFields = {

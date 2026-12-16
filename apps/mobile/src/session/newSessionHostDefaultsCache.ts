@@ -1,4 +1,5 @@
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { getColdStartValue, putColdStartValue } from './mobileColdStartCache';
 import { hostDraftModelGroupFromDefaults, type NewSessionAgentKind, type NewSessionRuntime } from './newSession';
 
@@ -31,12 +32,19 @@ export function applyNewSessionHostModelGroupPush(deviceId: string, payload: unk
 
 export const clearNewSessionHostDefaults = () => cache.clear();
 subscribeMobileAuthOwner(clearNewSessionHostDefaults);
+subscribeSelfHostedRelayRoute(clearNewSessionHostDefaults);
 
 export function getNewSessionHostDefaults(deviceId: string): NewSessionHostDefaults | null {
   const cached = cache.get(deviceId);
   if (cached) return cached;
-  const byAgent = getColdStartValue('defaults', deviceId);
-  return byAgent ? { deviceId, byAgent } : null;
+  const saved = getColdStartValue('defaults', deviceId);
+  if (!saved) return null;
+  const { selectedModelGroup, ...byAgent } = saved;
+  return {
+    deviceId,
+    byAgent,
+    ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
+  };
 }
 
 export function cacheNewSessionHostDefaults(
@@ -64,7 +72,10 @@ export function cacheNewSessionHostDefaults(
     byAgent,
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   };
-  putColdStartValue('defaults', next.deviceId, byAgent);
+  putColdStartValue('defaults', next.deviceId, {
+    ...byAgent,
+    ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
+  });
   cache.set(next.deviceId, merged);
   return merged;
 }
@@ -90,9 +101,14 @@ export function rememberNewSessionHostModelGroup(
   selection: { type: 'route'; id: string } | null,
 ): void {
   const current = getNewSessionHostDefaults(deviceId);
+  const byAgent = current?.byAgent ?? {};
+  putColdStartValue('defaults', deviceId, {
+    ...byAgent,
+    selectedModelGroup: selection,
+  });
   cache.set(deviceId, {
     deviceId,
-    byAgent: current?.byAgent ?? {},
+    byAgent,
     selectedModelGroup: selection,
   });
 }

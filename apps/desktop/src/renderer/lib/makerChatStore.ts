@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
@@ -269,6 +270,7 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import {
   extractUsageLimitRecoveryHint,
+  readAcpUsageLimitAttribution,
   type UsageLimitRecoveryHint,
 } from '@/lib/usageLimitRecovery';
 import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
@@ -430,7 +432,7 @@ export function remoteErrorMessageForBanner(error: unknown): string {
 }
 
 function liveErrorBannerText(message: string, reason: string | undefined): string {
-  if (hasProviderErrorDetails(message)) return message;
+  if (reason === ACP_ACTION_REQUIRED_REASON || hasProviderErrorDetails(message)) return message;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(message, reason)) {
     return message;
   }
@@ -601,6 +603,8 @@ export interface ChatMessage {
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   errorProviderId?: string;
+  errorUsageResetAt?: number;
+  actionRequired?: AcpActionRequiredDetails;
   errorDismissed?: boolean;
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
@@ -2321,7 +2325,9 @@ export interface SessionChatState {
   error: string | null;
   sharedTaskRecoveryAcknowledged?: string;
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
+  errorSourceProviderId?: string;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -2410,7 +2416,9 @@ export type SessionChatLightState = Pick<
   | 'isStreaming'
   | 'error'
   | 'usageLimitRecovery'
+  | 'errorSourceProviderId'
   | 'errorReason'
+  | 'actionRequired'
   | 'reconnectHandoff'
   | 'toolLoop'
   | 'outputLimit'
@@ -2823,6 +2831,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.error !== next.error ||
     prev.usageLimitRecovery !== next.usageLimitRecovery ||
     prev.errorReason !== next.errorReason ||
+    prev.actionRequired !== next.actionRequired ||
     prev.reconnectHandoff !== next.reconnectHandoff ||
     prev.toolLoop !== next.toolLoop ||
     prev.outputLimit !== next.outputLimit ||
@@ -4471,6 +4480,9 @@ function setState(
   if (!next.error && (next.errorInstanceId || next.hostErrorTailRecoveryId)) {
     next = { ...next, errorInstanceId: undefined, hostErrorTailRecoveryId: undefined };
   }
+  if (!next.error && next.errorSourceProviderId) {
+    next = { ...next, errorSourceProviderId: undefined };
+  }
   if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
@@ -4847,7 +4859,8 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
-  if (hostErrorReceiptRequired(projection.sessionId)) {
+  const tracksHostErrorReceipt = hostErrorReceiptRequired(projection.sessionId);
+  if (tracksHostErrorReceipt) {
     const current = sessions.get(projection.sessionId);
     const previous = current?.hostProjectionVersion;
     const next = projection.hostProjectionVersion;
@@ -5082,9 +5095,15 @@ function applyInputProjection(
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
         : null;
+    const sameErrorInstance = tracksHostErrorReceipt && !!projection.error && !!projection.errorInstanceId
+      && projection.errorInstanceId === s.errorInstanceId;
+    const sameAcpQuotaReceipt = sameErrorInstance && s.errorReason === 'acp-usage-limit';
+    const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
+      && projectionErrorReason === s.errorReason
+      && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
     const usageLimitRecovery = !projection.error
       ? null
-      : projection.error === s.error && projectionErrorReason === s.errorReason
+      : sameProjectedError
         ? s.usageLimitRecovery
         : extractUsageLimitRecoveryHint({
             message: projection.error,
@@ -5107,19 +5126,26 @@ function applyInputProjection(
       queueAbortPending: projection.queueAbortPending,
       error: projection.error,
       usageLimitRecovery,
-      errorReason: recoverableError ? s.errorReason : projectionErrorReason,
+      errorSourceProviderId: sameProjectedError ? s.errorSourceProviderId : undefined,
+      errorReason: recoverableError || (sameAcpQuotaReceipt && !projectionErrorReason)
+        ? s.errorReason : projectionErrorReason,
+      actionRequired: !recoverableError && projectionErrorReason === ACP_ACTION_REQUIRED_REASON
+        ? projection.actionRequired
+          ? readAcpActionRequiredDetails(projection.actionRequired)
+          : projection.error === s.error && s.errorReason === ACP_ACTION_REQUIRED_REASON ? s.actionRequired : undefined
+        : undefined,
       reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      ...(hostErrorReceiptRequired(projection.sessionId) ? {
+      ...(tracksHostErrorReceipt ? {
         errorInstanceId: projection.errorInstanceId,
         hostProjectionVersion: projection.hostProjectionVersion,
         hostErrorTailRecoveryId: projection.tailRecovery?.id,
       } : {}),
-      errorPersistId: hostErrorReceiptRequired(projection.sessionId)
+      errorPersistId: tracksHostErrorReceipt
         ? (projection.error && projection.errorInstanceId
           ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
         : !projection.error
@@ -6549,6 +6575,7 @@ export function handleStreamEvent(
         reconnectHandoff,
         toolLoop: toolLoopRaw,
         outputLimit: outputLimitRaw,
+        actionRequired,
       } = event.data as {
         message: string;
         reason?: string;
@@ -6556,6 +6583,7 @@ export function handleStreamEvent(
         reconnectHandoff?: unknown;
         toolLoop?: unknown;
         outputLimit?: unknown;
+        actionRequired?: unknown;
       };
       const toolLoop = parseToolLoopErrorDetails(toolLoopRaw);
       const outputLimit = parseOutputLimitDetails(outputLimitRaw);
@@ -6645,6 +6673,11 @@ export function handleStreamEvent(
             : extractUsageLimitRecoveryHint(event.data),
         errorReason:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (reason ?? null),
+        errorSourceProviderId:
+          !isPlannedUpgradeClose && !suppressAutoResumeBroadcastError
+            ? readAcpUsageLimitAttribution(errorData).providerId : undefined,
+        actionRequired: !isPlannedUpgradeClose && !suppressAutoResumeBroadcastError && reason === ACP_ACTION_REQUIRED_REASON
+          ? readAcpActionRequiredDetails(actionRequired) : undefined,
         reconnectHandoff: suppressAutoResumeBroadcastError ? undefined : parseReconnectHandoff(reason, reconnectHandoff),
         toolLoop:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (toolLoop ?? null),
@@ -7411,6 +7444,7 @@ function handleStatusUpdate(
     error: isTurnStart ? null : state.error,
     usageLimitRecovery: isTurnStart ? null : state.usageLimitRecovery,
     errorReason: isTurnStart ? null : state.errorReason,
+    actionRequired: isTurnStart ? undefined : state.actionRequired,
     reconnectHandoff: isTurnStart ? undefined : state.reconnectHandoff,
     toolLoop: isTurnStart ? null : state.toolLoop,
     outputLimit: isTurnStart ? null : state.outputLimit,
@@ -7753,7 +7787,8 @@ function logErrorBannerOutcome(
   before: SessionChatState | undefined,
   after: SessionChatState | undefined,
 ): void {
-  const errData = (data as { message?: string; sdkError?: string } | null) ?? {};
+  const errData = (data as { message?: string; sdkError?: string; reason?: string } | null) ?? {};
+  if (errData.reason === ACP_ACTION_REQUIRED_REASON) return;
   const message = redactSensitiveText(errData.message ?? '');
   const sdkError = errData.sdkError ?? null;
   const suppression = errorBannerSuppression(data, before, after);
@@ -10122,7 +10157,9 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     isStreaming: state.isStreaming,
     error: state.error,
     usageLimitRecovery: state.usageLimitRecovery,
+    errorSourceProviderId: state.errorSourceProviderId,
     errorReason: state.errorReason,
+    actionRequired: state.actionRequired,
     reconnectHandoff: state.reconnectHandoff,
     toolLoop: state.toolLoop,
     outputLimit: state.outputLimit,
@@ -10194,7 +10231,9 @@ function lightStateEqualsExceptAgentStatus(
     a.isStreaming === b.isStreaming &&
     a.error === b.error &&
     a.usageLimitRecovery === b.usageLimitRecovery &&
+    a.errorSourceProviderId === b.errorSourceProviderId &&
     a.errorReason === b.errorReason &&
+    a.actionRequired === b.actionRequired &&
     a.reconnectHandoff === b.reconnectHandoff &&
     a.toolLoop === b.toolLoop &&
     a.outputLimit === b.outputLimit &&
@@ -19221,8 +19260,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
       const outputLimit = parseOutputLimitDetails(c.outputLimit);
-      const errorProviderId =
-        typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
+      const acpQuota = readAcpUsageLimitAttribution(c);
+      const errorProviderId = reason === 'acp-usage-limit' ? acpQuota.providerId
+        : typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
       return {
         clientId: m.clientId,
         role: m.role,
@@ -19234,6 +19274,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(acpQuota.usageResetAt !== undefined ? { errorUsageResetAt: acpQuota.usageResetAt } : {}),
+        ...(reason === ACP_ACTION_REQUIRED_REASON ? { actionRequired: readAcpActionRequiredDetails(c.actionRequired) } : {}),
         ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),
       };

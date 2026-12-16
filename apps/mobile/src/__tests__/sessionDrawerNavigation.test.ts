@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRouter';
-import { reduceStack } from './navigationFixture';
+import { reduceStack, stackState } from './navigationFixture';
 import {
   createdSessionNavigationState,
   createdSessionRouteParams,
@@ -14,6 +14,7 @@ import {
   collectVisibleHomeSessionItems,
   pickNextSessionAfterRemoval,
 } from '@/session/sessionRemovalNavigation';
+import { drawerConversationTarget, existingDrawerConversationState } from '@/session/taskListNavigationPolicy';
 import type { HomeSection } from '@/session/homeSections';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import type { RemoteSession } from '@/session/types';
@@ -38,6 +39,23 @@ describe('wide session drawer navigation', () => {
       sessionId: 'session-b',
       sessionEntry: 'taskList',
     });
+  });
+
+  it('preserves the offline watch when accepting and switching to a cached companion', () => {
+    const params = { deviceId: 'mac', deviceName: 'Mac', sessionId: 'cached',
+      taskListEntry: 'sidebar' as const, resourceId: 'bot', resourceKind: 'bot', offlineWatchGeneration: '7' };
+    const href = { pathname: '/sessions/[sessionId]' as const, params };
+    const target = drawerConversationTarget(href);
+    expect(target).toEqual(params);
+
+    const replaceParams = vi.fn();
+    switchDrawerSessionInPlace({ replaceParams }, target!);
+    expect(replaceParams).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...params, sessionEntry: 'taskList' }));
+
+    const router = StackRouter({ initialRouteName: 'sessions/[sessionId]' });
+    const options = { routeNames: ['sessions/[sessionId]'], routeParamList: {}, routeGetIdList: {}, routeKeyChanges: [] };
+    const state = reduceStack(router, stackState(options), { type: 'SET_PARAMS', payload: { params: { sessionId: 'cached', deviceId: 'mac' } } }, options);
+    expect(existingDrawerConversationState(state, href)?.routes[0]?.params).toEqual(params);
   });
 
   it('keeps companion history identity and the matched message when opening a search result', () => {

@@ -214,6 +214,19 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
   }
 });
 
+it('shows only the two model labels for a change within the same plugin on one device', () => {
+  const provider = 'acp-plugin:_root__example:engine';
+  const items = buildMobileMessageRenderItems([
+    msg('switch', 'assistant', '', { agentMeta: { modelChange: {
+      modelOnly: true, fromModel: 'test-model', toModel: 'claude-sonnet-5-5',
+      fromProviderId: provider, toProviderId: provider, fromProviderDeviceId: 'origin', toProviderDeviceId: 'origin',
+    } } }),
+  ]);
+  const html = renderToStaticMarkup(<MessageRenderer items={items} />);
+  expect(html).toContain('test-model → Sonnet 5.5');
+  expect(html).not.toContain(provider);
+});
+
 it.each([
   ['origin', 'origin', 'provA · shared-luna → provB · shared-luna'],
   ['other', 'origin', 'prova · shared-luna → provb · shared-luna'],
