@@ -1022,6 +1022,32 @@ describe('SessionPrManager', () => {
     expect(screen.getByRole('link', { name: 'Title 2' })).toBeTruthy();
   });
 
+  it.each([
+    ['newer fetched status', 1, 2, ['manager-1', 'manager-2', 'manager-3', 'manager-4']],
+    ['newer shared status', 2, 1, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+    ['matching timestamps', 2, 2, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+    ['unavailable fetched status', 1, null, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+  ] as const)('orders a reopened PR by %s', async (_case, sharedAt, fetchedAt, expectedOrder) => {
+    const f = fixture();
+    const open = f.statusFor(2);
+    if (!open.ok) throw new Error('Expected a confirmed fixture status');
+    managerMocks.confirmedStatuses.set(prStatusKey(open), {
+      ...open, status: 'closed', observedAt: sharedAt,
+    });
+    f.statuses.mockImplementation(async (queries) => queries.map(({ prNumber }) => {
+      if (prNumber !== 2) return f.statusFor(prNumber);
+      return fetchedAt === null
+        ? { owner: open.owner, repo: open.repo, prNumber, ok: false, reason: 'fetch-failed' }
+        : { ...open, observedAt: fetchedAt };
+    }));
+
+    await f.open();
+
+    const dialog = screen.getByRole('dialog');
+    expect(Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+      row.getAttribute('data-sortable-id'))).toEqual(expectedOrder);
+  });
+
   it.each([undefined, 'device-2'])(
     'queries 12 rows in serial batches and stops after close (%s)',
     async (deviceId) => {

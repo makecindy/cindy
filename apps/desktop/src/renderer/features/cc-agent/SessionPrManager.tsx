@@ -83,7 +83,15 @@ export function SessionPrManager({
 
   const statusFor = (ref: SessionPrRef) => {
     const key = prStatusKey(ref);
-    return successfulStatuses?.get(key) ?? statuses.get(key);
+    const shared = successfulStatuses?.get(key);
+    const fetched = statuses.get(key);
+    if (!shared?.ok) return fetched ?? shared;
+    if (!fetched?.ok || shared.status === 'merged') return shared;
+    return typeof shared.observedAt === 'number'
+      && typeof fetched.observedAt === 'number'
+      && fetched.observedAt > shared.observedAt
+      ? fetched
+      : shared;
   };
 
   const orderActive = (refs: SessionPrRef[]) => orderSessionPrs(
