@@ -27,7 +27,7 @@ export async function openHostIpcSession(profile: string): Promise<HostIpcSessio
       const local = findHostIpcEntry(channel);
       if (!local) throw refused(501, HOST_IPC_REJECTION.channelUnsupported);
       const manifest = await controlRequest(profile, endpoint, HOST_IPC_MANIFEST_PATH, {}, HOST_IPC_MANIFEST_TIMEOUT_MS) as Manifest | null;
-      if (manifest?.instanceId !== endpoint.instanceId) throw refused(409, HOST_IPC_REJECTION.instanceChanged);
+      if (!manifest || manifest.instanceId !== endpoint.instanceId) throw refused(409, HOST_IPC_REJECTION.instanceChanged);
       const offered = Array.isArray(manifest.entries)
         ? (manifest.entries as { channel?: unknown; fingerprint?: unknown }[]).find(item => item?.channel === channel) : undefined;
       if (typeof offered?.fingerprint !== 'string') throw refused(501, HOST_IPC_REJECTION.channelUnsupported);
