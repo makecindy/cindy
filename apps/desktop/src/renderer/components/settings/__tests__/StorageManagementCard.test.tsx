@@ -136,7 +136,7 @@ beforeEach(() => {
     value: {
       cindyMediaStorage: storageApi(),
       taskManagement: {
-        read: vi.fn(async () => ({ enabled: false, days: 7 })),
+        read: vi.fn(async () => ({ enabled: true, days: 7 })),
         preview: vi.fn(async () => ({ candidateCount: 0, keptCount: 23, lastCheckAt: null })),
         onChanged: vi.fn(() => () => undefined),
         onArchived: vi.fn(() => () => undefined),

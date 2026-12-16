@@ -22,6 +22,8 @@ describe('remote official provider links', () => {
     ['telegram', 'https://applink.larksuite.com/client/bot/open?appId=cli_f17e000000000001'],
     ['feishu', 'https://accounts.feishu.cn.evil.invalid/authorize'],
     ['feishu', null],
+    ['wecom', 'https://work.weixin.qq.com/'],
+    ['wecom', null],
   ] as const)('refuses an unavailable or wrong-provider link for %s', (provider, url) => {
     expect(() => providerActionUrlFromIpc({ providerActionUrl: () => url }, provider, 'connect'))
       .toThrow('[INVALID_PARAMS]');

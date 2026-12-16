@@ -398,6 +398,7 @@ interface GroupSwitchRound {
   tried: Set<string>;
   at: number;
   relayResumeSwitch?: RelayResumeSwitch;
+  pendingPluginQuota?: { token: string; providerId: string; model: string; nativeSessionId: string };
 }
 
 interface GroupSwitchOffer {
@@ -2868,9 +2869,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || decision.cause === 'auth'
         || failureDescription.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     const localMemberActive = relayDeps?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) !== false;
+    const pending = round?.pendingPluginQuota;
+    const retry = isPlugin && phase === 'start' && decision.action === 'switch' && decision.cause === 'usage-limit'
+      && pending && pending.providerId === run.providerId && pending.model === model
+      && pending.nativeSessionId === run.resumeSessionId
+      && takeGroupSwitchToken(run.controller, run.hostSessionId, pending.token) ? pending : undefined;
     if (localAccountRecovery && localMemberActive && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
       && deps.canSwitchLocalAccount && localAccountFailureCause
-      && (!round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
+      && (retry || !round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
       const sendCallId = run.lastSendCallId;
       const authorizedModel = run.authorizedModel;
       const providerId = run.providerId;
@@ -2904,10 +2910,25 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return null;
       }
       if (available) {
+        if (retry) {
+          if (!round || groupSwitchRounds.get(key(run.controller, run.hostSessionId)) !== round
+            || round.pendingPluginQuota !== retry || !takeGroupSwitchToken(run.controller, run.hostSessionId, retry.token)) {
+            logDecision('not-issued', 'probe-invalidated');
+            return null;
+          }
+          delete round.pendingPluginQuota;
+          logDecision('issued', 'switchAvailable');
+          return retry.token;
+        }
         const exclude = noteGroupSwitchTried(run, member);
         exclude.delete(member.memberKey);
         logDecision('issued', 'switchAvailable');
-        return issueGroupSwitchToken(run, exclude, member, trace);
+        const token = issueGroupSwitchToken(run, exclude, member, trace);
+        if (isPlugin && nativeSessionId && decision.cause === 'usage-limit') {
+          const issued = groupSwitchRounds.get(key(run.controller, run.hostSessionId))!;
+          issued.pendingPluginQuota = { token, providerId, model, nativeSessionId };
+        }
+        return token;
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
     }

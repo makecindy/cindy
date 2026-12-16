@@ -9,6 +9,9 @@ import type { Logger, McpProvider, McpProviderContext } from '@cindy/maker-core'
 import type { AppServerConfig } from '../../mcp-apps/connection.js';
 import {
   getActiveCodexBridgeServerNames,
+  hasAttestedCodexDescendantMcpContext,
+  registerCodexDescendantMcpProbe,
+  canCodexDescendantCallGhost,
   getCodexExtraSpawnConfig,
   registerCodexMcpThreadContext,
   setCodexEnvironmentShutdownHook,
@@ -79,6 +82,82 @@ describe('codexEnvironment', () => {
     setCodexEnvironmentShutdownHook(null);
     await shutdownCodexEnvironment();
     clearAppServerConfigs();
+  });
+
+  it('requires matching attested root and descendant contexts on an active Cindy bridge', async () => {
+    const query = () => hasAttestedCodexDescendantMcpContext('child', 'root', 'session');
+    expect(query()).toBe(false);
+    const provider: McpProvider = {
+      name: 'cindy',
+      toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: new McpServer({ name: 'cindy', version: '1.0.0' }) }),
+    };
+    await getCodexExtraSpawnConfig({ mcpProviders: [provider], logger: noopLogger() });
+    const root = { agentKind: 'codex' as const, sessionId: 'session', sessionInstanceId: 'instance', workingDir: '/repo', mcpCallerKind: 'root' as const, mcpCallerAttested: true };
+    const child = { ...root, mcpCallerKind: 'descendant' as const };
+    registerCodexMcpThreadContext('root', root);
+    registerCodexMcpThreadContext('child', { ...child, mcpCallerAttested: false });
+    expect(query()).toBe(false);
+    registerCodexMcpThreadContext('child', child);
+    expect(query()).toBe(true);
+    registerCodexMcpThreadContext('root-2', { ...root, sessionId: 'session-2', sessionInstanceId: 'instance-2' });
+    registerCodexMcpThreadContext('child-2', { ...child, sessionId: 'session-2', sessionInstanceId: 'instance-2' });
+    closeCodexMcpSessionInstance('instance');
+    expect(query()).toBe(false);
+    expect(hasAttestedCodexDescendantMcpContext('child-2', 'root-2', 'session-2')).toBe(true);
+    registerCodexMcpThreadContext('root', root);
+    expect(query()).toBe(false);
+    registerCodexMcpThreadContext('child', child);
+    expect(query()).toBe(true);
+    expect(hasAttestedCodexDescendantMcpContext('child', 'root', 'other')).toBe(false);
+    expect(hasAttestedCodexDescendantMcpContext('root', 'root', 'session')).toBe(false);
+    registerCodexMcpThreadContext('child', { ...child, sessionInstanceId: 'other-instance' });
+    expect(query()).toBe(false);
+    unregisterCodexMcpThreadContext('child', 'other-instance');
+    registerCodexMcpThreadContext('child', { ...child, sessionInstanceId: 'instance', vendorOptions: { [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [], cindyRuntimeMcpServerNames: [] } });
+    expect(query()).toBe(false);
+    unregisterCodexMcpThreadContext('child', 'instance');
+    registerCodexMcpThreadContext('child', child);
+    unregisterCodexMcpThreadContext('root', 'instance');
+    expect(query()).toBe(false);
+    await shutdownCodexEnvironment();
+    expect(query()).toBe(false);
+  });
+
+  it('requires a current descendant gateway probe and discards results after context changes', async () => {
+    const provider: McpProvider = {
+      name: 'cindy',
+      toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: new McpServer({ name: 'cindy', version: '1.0.0' }) }),
+    };
+    await getCodexExtraSpawnConfig({ mcpProviders: [provider], logger: noopLogger() });
+    const root = { agentKind: 'codex' as const, sessionId: 'task', sessionInstanceId: 'instance', workingDir: '/repo', mcpCallerKind: 'root' as const, mcpCallerAttested: true };
+    const child = { ...root, mcpCallerKind: 'descendant' as const };
+    registerCodexMcpThreadContext('root-probe', root);
+    registerCodexMcpThreadContext('child-probe', child);
+    const query = () => canCodexDescendantCallGhost('child-probe', 'root-probe', 'task');
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'other', workingDir: '/repo', probe: async () => true });
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => false });
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => { throw new Error('unavailable'); } });
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => true });
+    expect(await query()).toBe(true);
+    let complete!: (value: boolean) => void;
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: () => new Promise(resolve => { complete = resolve; }) });
+    const pending = query();
+    registerCodexMcpThreadContext('child-probe', child);
+    complete(true);
+    expect(await pending).toBe(false);
+    expect(await query()).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: () => new Promise(resolve => { complete = resolve; }) });
+    const rootPending = query();
+    registerCodexMcpThreadContext('root-probe', root);
+    complete(true);
+    expect(await rootPending).toBe(false);
+    registerCodexDescendantMcpProbe({ threadId: 'child-probe', sessionInstanceId: 'instance', workingDir: '/repo', probe: async () => true });
+    closeCodexMcpSessionInstance('instance');
+    expect(await query()).toBe(false);
   });
 
   it('releases ended instance transports without closing a sibling or a replacement thread', async () => {

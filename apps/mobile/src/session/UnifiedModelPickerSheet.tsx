@@ -262,7 +262,7 @@ export interface UnifiedMobilePickerBaseOptions {
   scope: string;
   capabilitiesDeviceId?: string | null;
   agents: readonly AgentKind[];
-  loadCapabilities(agent: AgentKind): Promise<MobileAgentCapabilities>;
+  loadCapabilities(agent: AgentKind, isCurrent: () => boolean): Promise<MobileAgentCapabilities>;
   onSelect(
     configuration: MobileModelConfiguration,
     source?: { deviceId: string | null },
@@ -738,7 +738,7 @@ function UnifiedModelPickerSheetBody(
       }
       loadedCapabilityAgentsRef.current.add(agent);
       void loadCapabilitiesRef
-        .current(agent)
+        .current(agent, () => opening.current === openGen)
         .then((value) => {
           if (opening.current !== openGen) return;
           capabilityRetryAttemptsRef.current.delete(agent);

@@ -1539,13 +1539,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? executionMakerForDevice(catalogDeviceId)
       : maker).getCapabilities(agent), [executionMakerForDevice, maker]);
   const capabilitiesForSelection = useModelPickerCapabilities(modelSheetOpen, selectedDeviceId, readNewSessionCapabilities);
-  const loadNewSessionCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+  const loadNewSessionCapabilities = useCallback((agent: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId: selectedDeviceIdRef.current,
     agentKind: agent,
     openLink,
     getCapabilities: (kind) => maker.getCapabilities(kind as AgentKind),
   }), [maker, openLink]);
-  const loadCollabCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+  const loadCollabCapabilities = useCallback((agent: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId: collabWorkerDeviceId,
     agentKind: agent,
     openLink,
