@@ -12,6 +12,7 @@ import {
   type RemoteActionInvokeResponse,
   type RemoteCollectionDescriptor,
   type RemoteCollectionItem,
+  type RemoteCollectionListRequest,
   type RemoteCollectionListResponse,
   type RemoteResourceAvatar,
   type RemoteResourceDisplay,
@@ -571,6 +572,15 @@ export function mergeRemoteCollectionHostShards(
   const sourceFor = (deviceId: string) => (successfulDeviceIds.has(deviceId) ? next : current)
     .filter((entry) => entry.host.deviceId === deviceId);
   return targets.flatMap((target) => sourceFor(target.deviceId));
+}
+
+export async function listOrcaWorkerCompanions(invoke: RemoteInvoke, deviceId: string, locale?: string) {
+  const request: RemoteCollectionListRequest = {
+    client: clientDescriptor(locale), collectionId: 'teammates', view: 'orca-worker', limit: 200,
+  };
+  const response = await invoke<RemoteCollectionListResponse>(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+  if (response?.view !== 'orca-worker' || response.collectionId !== request.collectionId) return [];
+  return normalizeRemoteCollectionItems(response, request.collectionId);
 }
 
 export async function listRemoteCollection(

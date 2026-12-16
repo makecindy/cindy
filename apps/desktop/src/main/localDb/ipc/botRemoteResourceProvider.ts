@@ -1,7 +1,9 @@
 import { TEAMMATE_STATUS_ORDER, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { getDbClient } from '../client/current.js';
-import { botSessionLinks } from '../schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks } from '../schema.js';
+import { isScopedPeer } from '@cindy/device-link';
+import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 import type { BotRemoteResourceSource } from './bots.js';
 import { getAgentIslandService } from '../../agent-island/service.js';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation.js';
@@ -70,8 +72,31 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
   if (registered) return;
   remoteResourceRegistry.register({
     collection: createTeammatesCollection(management ? { settings: true, create: true } : {}),
-    async list(_context, request) {
+    async list(context, request) {
       const scope = captureDataOwnerBroadcastScope();
+      if (request.view === 'orca-worker') {
+        if (!context.controllerDeviceId || isScopedPeer(context.controllerDeviceId)) {
+          throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Companion Workers unavailable');
+        }
+        const rows = await getDbClient().drizzle
+          .select({ id: botProfiles.id, name: botProfiles.displayName, updatedAt: botProfiles.updatedAt })
+          .from(botProfiles)
+          .innerJoin(botProfileVersions, and(
+            eq(botProfileVersions.botId, botProfiles.id),
+            eq(botProfileVersions.version, botProfiles.currentVersion),
+          ))
+          .where(and(eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt)))
+          .orderBy(desc(botProfiles.pinnedAt), desc(botProfiles.updatedAt), botProfiles.id);
+        if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+        const items = rows.filter(row => !isCompanionShadowed(row.id)).slice(0, request.limit ?? 200).map(row => ({
+          ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: row.id },
+          display: { title: row.name },
+          revision: String(row.updatedAt),
+          links: [],
+        }));
+        return { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, view: request.view, items,
+          revision: items.map(item => item.revision).join('|') };
+      }
       const rawQuery = request.query?.trim().toLocaleLowerCase() ?? '';
       const sources = visibleBotRemoteResourceSources(await listBotRemoteResourceSources());
       const filtered = rawQuery

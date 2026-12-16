@@ -14,6 +14,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/ContextSheetCollabView.tsx"
+  - "apps/mobile/src/session/useSessionOrcaCollab.ts"
   - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
@@ -37,8 +39,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-15
-verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
+verified: 2026-12-16
+verifiedRevision: 92c85439f879a69964bf71ed20565a94db59d901
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -65,6 +67,8 @@ verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
 
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
+
+在手机上打开已有团队的 Lead 任务，进入「协同」→「新建 Worker」。点「普通 Worker」可选择 Lead 所在电脑上的可用伙伴。新 Worker 会使用伙伴的记忆、技能和默认模型。想为这次任务换模型，点「伙伴默认模型」。如果没有可选伙伴，请检查电脑端版本，以及伙伴是否已加入团队。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
 

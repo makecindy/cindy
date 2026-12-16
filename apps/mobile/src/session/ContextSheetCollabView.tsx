@@ -55,6 +55,7 @@ import {
   useTheme,
 } from '@/theme';
 import type { OrcaExecutionDeviceView, OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import type { OrcaWorkerCompanion } from '@/session/useOrcaWorkerCompanions';
 import type { OrcaWorkerEditDraft } from '@/session/useSessionOrcaCollab';
 
 const ROW_NAMES_ITSELF = Platform.OS === 'ios';
@@ -69,6 +70,8 @@ export interface OrcaWorkerFormViewProps {
   deviceId?: string | null;
   form: OrcaWorkerFormValue;
   customRoleMode: boolean;
+  companions?: readonly OrcaWorkerCompanion[];
+  onSelectCompanion?(id: string | undefined): void;
   roles: readonly string[];
   rolesEditable: boolean;
   onSelectRole(role: string | null): void;
@@ -94,6 +97,8 @@ export function OrcaWorkerFormView({
   deviceId,
   form,
   customRoleMode,
+  companions = [],
+  onSelectCompanion,
   roles,
   rolesEditable,
   onSelectRole,
@@ -122,7 +127,10 @@ export function OrcaWorkerFormView({
     form.agent === 'acp' ? form.model?.providerId : null,
     form.agentDeviceId,
   );
-  const modelLabel = form.modelGroup?.name
+  const missingCompanion = form.botId && !companions.some(bot => bot.id === form.botId);
+  const modelLabel = form.botId && !form.modelSelectionExplicit
+    ? t('session.collab.companionModel')
+    : form.modelGroup?.name
     ?? (form.agent === 'acp'
       ? [
           selectedPluginEngine?.name ?? t('models.pluginEngines.genericName'),
@@ -150,6 +158,22 @@ export function OrcaWorkerFormView({
   const title = (label: string) => (ROW_NAMES_ITSELF ? '' : label);
   return (
     <>
+      {onSelectCompanion && (companions.length > 0 || form.botId) ? (
+        <ContextSheetGroup label="" footer={form.botId && !missingCompanion ? t('session.collab.companionHint') : undefined}>
+          <ContextSheetSelectRow
+            disabled={busy}
+            label={t('session.collab.member')}
+            options={[
+              { id: 'ordinary', label: t('session.collab.ordinaryWorker') },
+              ...(missingCompanion ? [{ id: `bot:${form.botId}`, label: t('session.collab.companionUnavailable'), disabled: true }] : []),
+              ...companions.map(bot => ({ id: `bot:${bot.id}`, label: bot.name })),
+            ]}
+            value={form.botId ? `bot:${form.botId}` : 'ordinary'}
+            onChange={id => onSelectCompanion(id === 'ordinary' ? undefined : id.slice(4))}
+            testID="collab.member"
+          />
+        </ContextSheetGroup>
+      ) : null}
       <ContextSheetGroup footer={notice ?? description} label="">
         <ContextSheetChipRow
           add={rolesEditable ? {
@@ -225,17 +249,19 @@ export function OrcaWorkerFormView({
           value={form.initialTask}
         />
       </ContextSheetGroup>
-      <ContextSheetGroup label="">
-        <ContextSheetRow
-          label={t('session.collab.moreSettings')}
-          onPress={() => setMoreOpen(!showMore)}
-          testID="collab.moreSettings"
-          trailing={<MoreIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          trailingSize={iconSize.lg}
-          value={showMore ? undefined : executionDeviceName}
-        />
-      </ContextSheetGroup>
-      {showMore ? (
+      {!form.botId ? (
+        <ContextSheetGroup label="">
+          <ContextSheetRow
+            label={t('session.collab.moreSettings')}
+            onPress={() => setMoreOpen(!showMore)}
+            testID="collab.moreSettings"
+            trailing={<MoreIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            trailingSize={iconSize.lg}
+            value={showMore ? undefined : executionDeviceName}
+          />
+        </ContextSheetGroup>
+      ) : null}
+      {!form.botId && showMore ? (
         <>
           <ContextSheetGroup label={title(t('session.collab.agentLabel'))}>
             <ContextSheetChoiceRow

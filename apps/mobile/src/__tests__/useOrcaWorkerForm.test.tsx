@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
 import { buildOrcaEnableOptions, narrowOrcaWorkerProvider } from '@/session/orcaTeam';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
+import { useOrcaWorkerCompanions } from '@/session/useOrcaWorkerCompanions';
 
 const storage = new Map<string, string>();
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -471,6 +474,133 @@ it.each([
   expect(maker.getCapabilities).not.toHaveBeenCalled();
 });
 
+describe('Worker companion roster diagnostics', () => {
+  const log = vi.fn();
+  const offline = ['warn', 'device-link', ['orca worker companions failed', { stage: 'list', errorCode: 'SYNC_DEVICE_OFFLINE' }]];
+  const empty = { collectionId: 'teammates', view: 'orca-worker', items: [] };
+  let companions: ReturnType<typeof useOrcaWorkerCompanions>;
+
+  function Roster({ epoch, deviceId = 'source-host' }: { epoch: number; deviceId?: string }) {
+    companions = useOrcaWorkerCompanions({
+      enabled: true, deviceId, sessionId: 'task', prefsScope: 'user-1', connectionEpoch: epoch, workers: [],
+    });
+    return null;
+  }
+
+  beforeEach(() => setMobileDebugSink(log));
+  afterEach(() => {
+    setMobileDebugSink(undefined);
+    log.mockClear();
+    catalogInvoke.mockReset();
+  });
+
+  it('logs only controlled codes across reconnects and rearms after recovery', async () => {
+    const failure = Object.assign(new Error('private response'), { code: 'DEVICE_OFFLINE', cause: 'private cause' });
+    catalogInvoke.mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(new Error('[IPC_ERROR] [DEVICE_OFFLINE] private details'))
+      .mockRejectedValueOnce({ code: 'arbitrary-code', message: 'private body' })
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(empty)
+      .mockRejectedValueOnce(failure);
+    for (let epoch = 1; epoch <= 6; epoch++) {
+      await act(async () => root.render(<Roster epoch={epoch} />));
+      expect(companions).toEqual([]);
+    }
+    expect(catalogInvoke).toHaveBeenCalledTimes(6);
+    expect(log.mock.calls).toEqual([
+      offline,
+      ['warn', 'device-link', ['orca worker companions failed', { stage: 'list', errorCode: 'SYNC_FAILED' }]],
+      ['info', 'device-link', ['orca worker companions recovered', { stage: 'list' }]],
+      offline,
+    ]);
+  });
+
+  it('ignores aborted and superseded reads and isolates failures between hosts', async () => {
+    const old = Promise.withResolvers<unknown>();
+    catalogInvoke.mockReturnValueOnce(old.promise)
+      .mockRejectedValueOnce(new DOMException('cancelled', 'AbortError'))
+      .mockRejectedValueOnce({ code: 'CANCELLED' })
+      .mockRejectedValue({ code: 'DEVICE_OFFLINE' });
+    await act(async () => root.render(<Roster epoch={1} />));
+    await act(async () => root.render(<Roster epoch={2} />));
+    await act(async () => old.reject(new Error('private late failure')));
+    await act(async () => root.render(<Roster epoch={3} />));
+    expect(log).not.toHaveBeenCalled();
+    await act(async () => root.render(<Roster epoch={4} />));
+    await act(async () => root.render(<Roster epoch={4} deviceId="another-host" />));
+    expect(log.mock.calls).toEqual([offline, offline]);
+  });
+});
+
+it('only offers active buddies from the Lead host and blocks a stale choice after reconnect', async () => {
+  const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
+  const ref: { current: ReturnType<typeof useSessionOrcaCollab> | null } = { current: null };
+  const createWorker = vi.fn(async () => ({ workerSessionId: 'new-worker' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: vi.fn(async () => ({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerCompanion: true })),
+    orca: {
+      ...oldComputer(), createWorker,
+      listWorkers: vi.fn(async () => [
+        { id: 'one', sessionId: 's1', bot: { id: 'taken', name: 'Taken' } },
+        { id: 'two', sessionId: 's2', bot: { id: 'available', name: 'Remote' },
+          executionDevice: { deviceId: 'remote', remoteSessionId: 'remote-session' } },
+      ]),
+      listExecutionDevices: vi.fn(async () => ({ devices: [] })),
+      getCollaborationSettings: vi.fn(async () => ({})),
+    },
+  } as unknown as MobileMakerTransport;
+  const row = (id: string, kind = 'bot') => ({
+    ref: { id, collectionId: 'teammates', kind }, revision: '1', links: [], display: { title: id },
+  });
+  const items = [row('lead'), row('taken'), row('available'), row('available'), row('group', 'bot-group')];
+  catalogInvoke.mockResolvedValueOnce({ collectionId: 'teammates', view: 'orca-worker', items })
+    .mockResolvedValueOnce({ collectionId: 'teammates', items }).mockRejectedValueOnce(new Error('offline'));
+  function Host({ supported = true, epoch = 1, ssh = false, open = true, deviceId = 'host' }) {
+    ref.current = useSessionOrcaCollab({
+      maker, deviceId, sessionId: 'task', prefsScope: null, enabled: true,
+      session: { id: 'task', workspaceKind: 'dialogue', orcaRole: 'lead', agentKind: 'codex',
+        remoteHostId: ssh ? 'ssh' : null, companion: { id: 'lead', role: 'collab' } } as RemoteSession,
+      sheetView: 'collab-create', sheetOpen: open, setSheetView: vi.fn(), setSheetOpen: vi.fn(), openSession: vi.fn(),
+      workerCompanionSelectable: supported, connectionEpoch: epoch,
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Host supported={false} />));
+    await act(async () => root.render(<Host open={false} />));
+    await act(async () => root.render(<Host ssh />));
+    await act(async () => root.render(<Host deviceId={sharedTaskHostPeer('task', 'host')} />));
+    await act(async () => root.render(<Host deviceId={providerShareHostPeer('share', 'host')} />));
+    expect(catalogInvoke).not.toHaveBeenCalled();
+    await act(async () => root.render(<Host />));
+    expect(catalogInvoke).toHaveBeenCalledWith('host', 'maker:remote-resources:list', [expect.objectContaining({ collectionId: 'teammates', view: 'orca-worker' })]);
+    expect(ref.current!.companions).toEqual([{ id: 'available', name: 'available' }]);
+    const ordinaryCreate = ref.current!.submitCreate;
+    await act(async () => ref.current!.workerForm.selectCompanion('available'));
+    expect(ref.current!.canSubmit).toBe(true);
+    await act(async () => ordinaryCreate());
+    expect(createWorker).not.toHaveBeenCalled();
+    await act(async () => ref.current!.submitCreate());
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ botId: 'available', leadSessionId: 'task' }));
+    expect(maker.orca.applyWorkerRoles).not.toHaveBeenCalled();
+    const staleCreate = ref.current!.submitCreate;
+    await act(async () => root.render(<Host epoch={2} />));
+    expect(ref.current!.companions).toEqual([]);
+    expect(ref.current!.canSubmit).toBe(false);
+    await act(async () => ref.current!.submitCreate());
+    await act(async () => staleCreate());
+    await act(async () => ordinaryCreate());
+    expect(createWorker).toHaveBeenCalledOnce();
+    await act(async () => root.render(<Host epoch={3} />));
+    expect(ref.current!.companions).toEqual([]);
+    await act(async () => ref.current!.workerForm.selectCompanion(undefined));
+    expect(ref.current!.canSubmit).toBe(true);
+  } finally {
+    catalogInvoke.mockReset();
+  }
+});
+
 it('rejects callbacks captured before fresh metadata identifies a remote Worker', async () => {
   const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
   const ref: { current: ReturnType<typeof useSessionOrcaCollab> | null } = { current: null };
@@ -677,6 +807,76 @@ describe('worker roles kept on the task computer', () => {
     return { maker, getWorkerRoles, applyWorkerRoles };
   }
   const settle = async () => { await flush(); await flush(); };
+
+  it('isolates the selected companion from remembered role models and restores the ordinary draft', async () => {
+    const host = hostWithRoles([{ role: 'Docs', model: route }, { role: 'Review', model: route }]);
+    await act(async () => root.render(<Probe maker={host.maker} />));
+    await act(async () => { latest!.reset(); await settle(); });
+    expect(latest!.form.modelSelectionExplicit).toBe(true);
+    await act(async () => latest!.selectCompanion('buddy'));
+    await act(async () => latest!.selectRole('Review'));
+    expect(latest!.submission).toMatchObject({ botId: 'buddy', role: 'Review', model: null, modelSelectionExplicit: false });
+    await act(async () => {
+      await latest!.modelPicker.select({ agent: 'codex', modelId: 'picked', providerId: 'source', effort: 'high', fast: false });
+    });
+    expect(latest!.submission).toMatchObject({ botId: 'buddy', model: { id: 'picked' }, modelSelectionExplicit: true });
+    await act(async () => latest!.selectCompanion('other'));
+    expect(latest!.submission).toMatchObject({ botId: 'other', model: null, modelSelectionExplicit: false });
+    await act(async () => latest!.selectCompanion(undefined));
+    expect(latest!.submission.botId).toBeUndefined();
+    expect(latest!.submission.model?.id).toBe(route.model);
+    await act(async () => latest!.selectCompanion('buddy'));
+    await act(async () => { latest!.reset(); await settle(); });
+    expect(latest!.form.botId).toBeUndefined();
+  });
+
+  it.each([
+    { saved: 'bypassPermissions', choice: 'auto', model: route },
+    { saved: 'auto', choice: 'bypassPermissions', model: undefined },
+    { saved: 'bypassPermissions', choice: 'default', model: route },
+  ] as const)('keeps the $choice permission when switching back from a companion after changing roles', async ({ saved, choice, model }) => {
+    const { createOrcaWorker } = await import('@/session/orcaTeam');
+    const host = hostWithRoles([{ role: 'Docs' }, { role: 'Review', permission: saved, model }]);
+    const createWorker = vi.fn(async (_input: unknown) => ({ workerSessionId: 'worker' }));
+    const maker = {
+      ...host.maker,
+      getCapabilities: async () => ({ supportsOrcaWorkerPermissionMode: true }),
+      orca: {
+        ...host.maker.orca,
+        createWorker,
+        workerPermissionPreference: async (request?: { kind: 'reset' }) => ({
+          defaultMode: 'auto', override: request ? null : saved,
+        }),
+      },
+    } as unknown as MobileMakerTransport;
+    function Host() {
+      latest = useOrcaWorkerForm({
+        maker, prefsScope: 'user-1', active: true, leadPermissionMode: 'auto', setSheetOpen: () => undefined,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Host />));
+    await act(async () => { latest!.reset(); await settle(); });
+    await act(async () => latest!.selectCompanion('buddy'));
+    await act(async () => latest!.selectRole('Review'));
+    expect(latest!.form.permissionMode).toBe(saved);
+    if (choice === 'default') {
+      await act(async () => { await latest!.restoreDefaultPermission(); });
+    } else {
+      await act(async () => latest!.changePermission(choice));
+    }
+    const permission = { permissionMode: choice === 'default' ? 'auto' : choice, followPermissionDefault: choice === 'default' };
+    expect(latest!.form).toMatchObject(permission);
+    await act(async () => latest!.selectCompanion('other'));
+    await act(async () => latest!.selectCompanion(undefined));
+    expect(latest!.form).toMatchObject({ role: 'Review', ...permission });
+    if (model) expect(latest!.submission.model?.id).toBe(model.model);
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining(
+      choice === 'default' ? { followsWorkerPermissionDefault: true } : { workerPermissionMode: choice },
+    ));
+    expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty(choice === 'default' ? 'workerPermissionMode' : 'followsWorkerPermissionDefault');
+  });
 
   it('opens on the computer’s most recent role with the task, permission and model it remembered', async () => {
     const host = hostWithRoles([
@@ -1587,6 +1787,128 @@ it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worke
     resetHostModelGroupsCacheForTests();
     act(() => { setMobileAuthOwner(null); });
   }
+});
+
+it.each(['before', 'after'])('revalidates the ordinary model when the old response arrives %s leaving a buddy', async timing => {
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const defaults = defaultOrcaWorkerCreationPrefs();
+  saveOrcaWorkerCreationPrefs('user-1', {
+    ...defaults, lastAgent: 'claude-code',
+    agents: { ...defaults.agents, pi: { ...defaults.agents.pi, model: 'retired' } },
+  });
+  const createWorker = vi.fn(async (_input: unknown) => ({ workerSessionId: 'worker' }));
+  const maker = { ...fakeMaker(), orca: { ...oldComputer(), createWorker } } as unknown as MobileMakerTransport;
+  await act(async () => root.render(<Probe maker={maker} />));
+  await act(async () => { latest!.reset(); await flush(); });
+  const first = Promise.withResolvers<unknown>();
+  vi.mocked(maker.getCapabilities).mockReturnValueOnce(first.promise)
+    .mockResolvedValue({ availableModels: [model('pi-model')], supportsOrcaWorkerPermissionMode: true });
+  await act(async () => latest!.changeAgent('pi'));
+  expect(latest!.form.model?.id).toBe('retired');
+  await act(async () => latest!.selectCompanion('buddy'));
+  const finish = async () => {
+    first.resolve({ availableModels: [model('retired')] });
+    await flush();
+  };
+  if (timing === 'before') await act(finish);
+  expect(latest!.submission).toMatchObject({ botId: 'buddy', model: null });
+  await act(async () => latest!.selectCompanion('other'));
+  await act(async () => latest!.selectCompanion(undefined));
+  if (timing === 'after') await act(finish);
+  expect(latest!.submission).toMatchObject({ agent: 'pi', model: null });
+  expect(latest!.modelPicker.flatModelOptions.map(option => option.id)).toEqual(['pi-model']);
+  await createOrcaWorker(maker, 'lead', latest!.submission, []);
+  expect(createWorker.mock.calls[0]?.[0]).toMatchObject({ agent: 'pi' });
+  expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty('model');
+});
+
+it.each(['before', 'after'])('uses the available engines when their list arrives %s leaving a buddy', async timing => {
+  const agents = Promise.withResolvers<'codex'[]>();
+  const maker = fakeMaker();
+  vi.mocked(maker.listAvailableAgents).mockReturnValue(agents.promise);
+  await act(async () => root.render(<ExecutionProbe maker={maker} target={() => maker} enabled={false} />));
+  await act(async () => { latest!.reset(); await flush(); });
+  await act(async () => latest!.changeAgent('pi'));
+  await act(async () => latest!.selectCompanion('buddy'));
+  const finish = async () => { agents.resolve(['codex']); await flush(); };
+  if (timing === 'before') await act(finish);
+  expect(latest!.submission).toMatchObject({ botId: 'buddy', model: null });
+  await act(async () => latest!.selectCompanion(undefined));
+  if (timing === 'after') await act(finish);
+  expect(latest!.submission.agent).toBe('codex');
+  expect(maker.listAvailableAgents).toHaveBeenCalledTimes(1);
+});
+
+it('preserves a manually picked ordinary model outside the local catalog when leaving a buddy', async () => {
+  const maker = fakeMaker();
+  await act(async () => root.render(<Probe maker={maker} />));
+  await act(async () => { latest!.reset(); await flush(); });
+  await act(async () => latest!.changeAgent('codex'));
+  await act(async () => latest!.selectCompanion('buddy'));
+  const pending = Promise.withResolvers<unknown>();
+  vi.mocked(maker.getCapabilities).mockClear().mockReturnValueOnce(pending.promise);
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(maker.getCapabilities).toHaveBeenLastCalledWith('codex');
+  await act(async () => {
+    await latest!.modelPicker.select({ agent: 'codex', modelId: 'picked', providerId: 'provider', effort: 'high', fast: false });
+  });
+  const picked = latest!.submission;
+  await act(async () => pending.resolve({ availableModels: [model('other')] }));
+  expect(latest!.submission).toEqual(picked);
+  vi.mocked(maker.getCapabilities).mockClear();
+  await act(async () => latest!.selectCompanion('buddy'));
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(latest!.submission).toEqual(picked);
+  expect(maker.getCapabilities).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: 'remote', route: { agentDeviceId: 'peer' } },
+  { kind: 'plugin', route: { agent: 'acp' } },
+  { kind: 'group', route: { modelGroup: { id: 'group', name: 'Group' }, model: null } },
+] as const)('skips local model lookup for a $kind route when leaving a buddy', async ({ route }) => {
+  const maker = fakeMaker();
+  await act(async () => root.render(<Probe maker={maker} />));
+  await act(async () => { latest!.restore({ ...latest!.form, ...route }); await flush(); });
+  const ordinary = latest!.submission;
+  vi.mocked(maker.getCapabilities).mockClear();
+  await act(async () => latest!.selectCompanion('buddy'));
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(latest!.submission).toEqual(ordinary);
+  expect(maker.getCapabilities).not.toHaveBeenCalled();
+});
+
+it.each(['lead', 'manual'])('keeps the ordinary %s route after leaving a buddy and cancelling the picker', async source => {
+  const maker = fakeMaker();
+  const defaults = defaultOrcaWorkerCreationPrefs();
+  saveOrcaWorkerCreationPrefs('user-1', {
+    ...defaults, lastAgent: 'claude-code',
+    agents: { ...defaults.agents, pi: { ...defaults.agents.pi, model: 'pi-model' } },
+  });
+  function WorkerForm() {
+    const [active, setSheetOpen] = useState(true);
+    latest = useOrcaWorkerForm({
+      maker, prefsScope: 'user-1', active, setSheetOpen,
+      leadModel: { agent: 'codex', model: 'codex/gpt-5.5', providerId: 'lead-provider' },
+    });
+    return null;
+  }
+
+  await act(async () => root.render(<WorkerForm />));
+  await act(async () => { latest!.reset(); await flush(); });
+  if (source === 'manual') await act(async () => latest!.changeAgent('pi'));
+  const ordinary = latest!.submission;
+  expect(ordinary).toMatchObject(source === 'lead'
+    ? { agent: 'codex', model: { id: 'codex/gpt-5.5', providerId: 'lead-provider' } }
+    : { agent: 'pi', model: { id: 'pi-model' } });
+  await act(async () => latest!.selectCompanion('buddy'));
+  await act(async () => latest!.selectCompanion('other'));
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(latest!.submission).toEqual(ordinary);
+  await act(async () => latest!.modelPicker.openPicker());
+  await act(async () => { latest!.modelPicker.close(); latest!.modelPicker.closed(); });
+  expect(maker.listAvailableAgents).toHaveBeenCalledTimes(2);
+  expect(latest!.submission).toEqual(ordinary);
 });
 
 it('follows leadModel (built-in, plugin engine, or custom model group) when host has no saved Worker selection', async () => {

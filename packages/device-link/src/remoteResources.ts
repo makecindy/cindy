@@ -151,6 +151,7 @@ export interface RemoteResourceManifestResponse {
 }
 
 export interface RemoteCollectionListRequest {
+  view?: 'orca-worker';
   client: RemoteResourceClientDescriptor;
   collectionId: string;
   cursor?: string;
@@ -159,6 +160,7 @@ export interface RemoteCollectionListRequest {
 }
 
 export interface RemoteCollectionListResponse {
+  view?: 'orca-worker';
   collectionId: string;
   revision: string;
   items: RemoteCollectionItem[];
@@ -287,6 +289,7 @@ export function parseRemoteCollectionListRequest(
   return {
     client,
     collectionId,
+    ...(collectionId === 'teammates' && record.view === 'orca-worker' ? { view: 'orca-worker' as const } : {}),
     ...(cursor ? { cursor } : {}),
     ...(query ? { query } : {}),
     ...(limit ? { limit } : {}),

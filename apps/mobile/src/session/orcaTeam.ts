@@ -38,6 +38,7 @@ export type { OrcaTeamWorker, OrcaCollaborationSettings, OrcaWorkerAgentKind, Or
 export type OrcaWorkerFormAgentKind = OrcaWorkerAgentKind | 'acp';
 
 export interface OrcaWorkerFormValue {
+  botId?: string;
   role: string;
   modelSelectionExplicit?: boolean;
   modelGroup?: { id: string; name: string; effort?: string };
@@ -166,6 +167,12 @@ export function orcaWorkerProvidersForLead(
   });
 }
 
+function workerPermissionFields(form: OrcaWorkerFormValue) {
+  return form.followPermissionDefault
+    ? { followsWorkerPermissionDefault: true as const }
+    : { workerPermissionMode: form.permissionMode };
+}
+
 function formWireFields(form: OrcaWorkerFormValue) {
   if (form.executionDeviceId && form.remoteDirMode === 'path' && !isAbsoluteOrcaWorkerDir(form.remoteDir ?? '')) {
     throw new Error('[INVALID_PARAMS] execution device working directory must be absolute');
@@ -177,8 +184,7 @@ function formWireFields(form: OrcaWorkerFormValue) {
     ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
     ...(model ? { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
-    ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
-    ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
+    ...workerPermissionFields(form),
     ...(form.executionDeviceId ? {
       executionDeviceId: form.executionDeviceId,
       ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),
@@ -339,7 +345,7 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 async function assertWorkerPermissionSupported(
   maker: MobileMakerTransport,
   agent: OrcaWorkerFormAgentKind,
-  placement: { executionDeviceId?: string; agentDeviceId?: string | null; modelGroup?: OrcaWorkerFormValue['modelGroup'] | string },
+  placement: { botId?: string; executionDeviceId?: string; agentDeviceId?: string | null; modelGroup?: OrcaWorkerFormValue['modelGroup'] | string },
 ): Promise<void> {
   const probeAgent = agent === 'acp' || placement.modelGroup || placement.executionDeviceId || typeof placement.agentDeviceId === 'string'
     ? (await maker.listAvailableAgents())[0]
@@ -349,6 +355,9 @@ async function assertWorkerPermissionSupported(
     : null;
   if (capabilities?.supportsOrcaWorkerPermissionMode !== true) {
     throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Orca Worker permission mode');
+  }
+  if (placement.botId && capabilities.supportsOrcaWorkerCompanion !== true) {
+    throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support companion Workers');
   }
   if (placement.modelGroup && capabilities?.supportsOrcaWorkerModelGroup !== true) {
     throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Worker model groups');
@@ -401,7 +410,15 @@ export async function createOrcaWorker(
   form: OrcaWorkerFormValue,
   existingWorkers: readonly OrcaTeamWorker[],
 ): Promise<{ workerSessionId: string | null }> {
-  await assertWorkerPermissionSupported(maker, form.agent, form);
+  const botId = form.botId?.trim();
+  if (form.botId !== undefined && (!botId || form.executionDeviceId)) {
+    throw new Error('[INVALID_PARAMS] companion Worker requires a local companion');
+  }
+  const useCompanionModel = botId && !form.modelSelectionExplicit;
+  await assertWorkerPermissionSupported(maker, form.agent, useCompanionModel ? { botId } : form);
+  const route = useCompanionModel
+    ? { botId, ...workerPermissionFields(form) }
+    : { ...(botId ? { botId } : {}), agent: form.agent, ...formWireFields(form) };
   const role = form.role.trim() || 'developer';
   const submit = async (label: string) => {
     try {
@@ -409,8 +426,7 @@ export async function createOrcaWorker(
         leadSessionId,
         role,
         label,
-        agent: form.agent,
-        ...formWireFields(form),
+        ...route,
         ...(form.initialTask.trim() ? { initialTask: form.initialTask.trim() } : {}),
       });
       return typeof result?.workerSessionId === 'string' ? result.workerSessionId : null;
@@ -419,7 +435,8 @@ export async function createOrcaWorker(
       const committed = await probeCommittedWorker(
         maker,
         leadSessionId,
-        (worker) => worker.label?.toLowerCase() === label,
+        (worker) => worker.label?.toLowerCase() === label
+          && (!botId || (!worker.executionDevice && worker.bot?.id === botId)),
       );
       if (committed) return committed.sessionId;
       throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation timed out and could not be confirmed');
@@ -684,8 +701,9 @@ export function orcaWorkerStatusLabel(status: OrcaTeamWorker['status']): string 
   return i18n.t(`session.collab.status.${status}`);
 }
 
-export function orcaWorkerDisplayName(worker: Pick<OrcaTeamWorker, 'role' | 'label'>): string {
-  return worker.label && worker.label !== worker.role ? `${worker.role} #${worker.label}` : worker.role;
+export function orcaWorkerDisplayName(worker: Pick<OrcaTeamWorker, 'role' | 'label' | 'bot'>): string {
+  const role = worker.label && worker.label !== worker.role ? `${worker.role} #${worker.label}` : worker.role;
+  return worker.bot && worker.bot.name !== worker.role ? `${worker.bot.name} · ${role}` : role;
 }
 
 export function orcaAgentLabel(agent: OrcaWorkerFormAgentKind): string {

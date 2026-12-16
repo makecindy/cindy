@@ -9430,6 +9430,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsOrcaWorkerModelGroup: true,
       supportsOrcaWorkerProject: true,
       supportsOrcaWorkerDialogue: true,
+      supportsOrcaWorkerCompanion: readDeviceLinkModelSelectionOrigin() === 'owner',
       supportsSideChatChildId: true,
       supportsOrcaAgentRelocation: true,
       supportsOrcaRemoteWorkerAgentRelocation: true,
@@ -14735,6 +14736,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         avatar: botProfiles.avatar,
         avatarColor: botProfiles.avatarColor,
         status: botProfiles.status,
+        hiddenAt: botProfiles.hiddenAt,
         capabilitiesJson: botProfileVersions.capabilitiesJson,
       })
       .from(botProfiles)
@@ -14747,7 +14749,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       )
       .where(eq(botProfiles.id, botId))
       .limit(1);
-    if (!row || row.status !== 'active') {
+    const remoteWorkerCreate = getDeviceLinkInvokeContext()?.channel === MAKER_INVOKE.WORKER_CREATE;
+    if (!row || row.status !== 'active' || (remoteWorkerCreate
+      && (readDeviceLinkModelSelectionOrigin() !== 'owner' || row.hiddenAt != null || isCompanionShadowed(botId)))) {
       return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: `companion "${botId}" not found or inactive` };
     }
     let caps: Record<string, unknown> = {};

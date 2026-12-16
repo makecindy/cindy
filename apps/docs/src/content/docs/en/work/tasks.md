@@ -14,6 +14,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/ContextSheetCollabView.tsx"
+  - "apps/mobile/src/session/useSessionOrcaCollab.ts"
   - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
@@ -37,8 +39,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-15
-verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
+verified: 2026-12-16
+verifiedRevision: 92c85439f879a69964bf71ed20565a94db59d901
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -65,6 +67,8 @@ In an open desktop task, the storage indicator below the message box shows backg
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
 
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
+
+On your phone, open the Lead task of an existing team and go to **Collaboration → New Worker**. Tap **Regular Worker** to choose an available buddy on the Lead’s computer. The new Worker uses the buddy’s memory, skills and default model. Tap **Buddy’s default model** to change the model for this task. If no buddies appear, check the desktop app version and whether the buddy is already on the team.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 

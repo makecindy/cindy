@@ -2353,6 +2353,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     openSession: openCollabSession,
     workerAgentLocationSelectable: capabilities?.supportsOrcaWorkerAgentDevice === true,
     workerModelGroupSelectable: capabilities?.supportsOrcaWorkerModelGroup === true,
+    workerCompanionSelectable: hostCapabilities?.supportsOrcaWorkerCompanion === true,
     screenFocused: pluginPushRefreshActive,
     canUpdateWorker: capabilities?.supportsOrcaWorkerUpdate === true,
     hasOlderMessages: hasOlderMessages || historyView.snapshot.hasMore,
@@ -13572,6 +13573,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : contextSheetView === 'collab' || contextSheetView === 'collab-create' ? (
             <OrcaWorkerFormView
               agents={collab.workerForm.agents}
+              companions={collab.companions}
+              onSelectCompanion={collab.workerForm.selectCompanion}
               deviceId={deviceId}
               executionDevices={collab.workerForm.executionDevices}
               executionDevicesLoading={collab.workerForm.executionDevicesLoading}

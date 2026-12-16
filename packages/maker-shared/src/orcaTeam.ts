@@ -131,6 +131,7 @@ export interface OrcaTeamWorker {
   label: string | null;
   status: OrcaWorkerStatus;
   focused: boolean;
+  bot?: { id: string; name: string };
   agentKind: OrcaRemoteWorkerAgentKind;
   providerId?: string;
   pluginEngineProviderId?: string;
@@ -242,6 +243,9 @@ export function parseOrcaTeamWorkers(value: unknown): OrcaTeamWorker[] {
     const sessionId = text(row?.sessionId);
     if (!row || !workerId || !sessionId) continue;
     const session = record(row.session);
+    const bot = record(row.bot);
+    const botId = text(bot?.id);
+    const botName = text(bot?.name);
     const model = readOrcaWorkerModelIdentity(row.modelIdentity) ?? session;
     const agent = agentKind(model?.agentKind);
     const providerId = text(model?.providerId);
@@ -254,6 +258,7 @@ export function parseOrcaTeamWorkers(value: unknown): OrcaTeamWorker[] {
       label: text(row.label),
       status: workerStatus(row.status),
       focused: row.focused === true,
+      ...(botId && botName ? { bot: { id: botId, name: botName } } : {}),
       agentKind: agent,
       ...(providerId ? { providerId } : {}),
       ...(agent === 'acp' && providerId ? { pluginEngineProviderId: providerId } : {}),

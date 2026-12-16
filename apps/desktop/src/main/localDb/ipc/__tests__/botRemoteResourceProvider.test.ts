@@ -1,4 +1,6 @@
 import Database from 'better-sqlite3';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { companionHomes } from '../../../companion-cloud/homes.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll } from 'vitest';
 import { expect, it, vi } from 'vitest';
@@ -34,6 +36,43 @@ sqlite.exec('CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, s
 db.client = { drizzle: drizzle(sqlite) };
 afterAll(() => sqlite.close());
 activity.snapshots.mockImplementation(() => [{ sessionId: 'session-1', ...activity.snapshot() }]);
+
+it('lists active local Worker candidates without opening conversations or provisioning a buddy', async () => {
+  sqlite.exec(`
+    CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT, status TEXT, hidden_at INTEGER,
+      pinned_at INTEGER, updated_at INTEGER, current_version INTEGER);
+    CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER);
+    INSERT INTO bot_profiles VALUES
+      ('local', 'Sora', 'active', NULL, NULL, 10, 1),
+      ('hidden', 'Hidden', 'active', 3, NULL, 11, 1),
+      ('paused', 'Paused', 'paused', NULL, NULL, 12, 1),
+      ('archived', 'Archived', 'archived', NULL, NULL, 13, 1),
+      ('missing', 'Missing', 'active', NULL, NULL, 14, 2),
+      ('moved', 'Moved', 'active', NULL, 1, 15, 1);
+    INSERT INTO bot_profile_versions SELECT id, 1 FROM bot_profiles;
+  `);
+  registerBotRemoteResourceProvider();
+  const list = (controllerDeviceId = 'phone') => remoteResourceRegistry.list({ controllerDeviceId }, {
+    client: { protocolVersion: 1, primitives: [] }, collectionId: 'teammates', view: 'orca-worker', limit: 1,
+  });
+  db.list.mockClear();
+  companionHomes.update({ enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: ['moved'],
+    actors: [{ id: 'actor', externalId: 'moved', name: 'Moved', avatar: null, homeDeviceId: 'laptop' }] });
+  try {
+    await expect(list()).resolves.toEqual({
+      collectionId: 'teammates', view: 'orca-worker', revision: '10',
+      items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'local' },
+        display: { title: 'Sora' }, revision: '10', links: [] }],
+    });
+    await expect(list(sharedTaskHostPeer('task', 'guest'))).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    db.current = false;
+    await expect(list()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.list).not.toHaveBeenCalled();
+  } finally {
+    db.current = true;
+    companionHomes.reset();
+  }
+});
 
 it('rejects a previously discovered hidden companion and allows it again after restoration', async () => {
   const source: BotRemoteResourceSource = {

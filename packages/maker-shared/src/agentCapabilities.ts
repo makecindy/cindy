@@ -30,6 +30,7 @@ export interface MobileAgentCapabilities {
   supportsOrcaWorkerModelGroup?: boolean;
   supportsOrcaWorkerProject?: boolean;
   supportsOrcaWorkerDialogue?: boolean;
+  supportsOrcaWorkerCompanion?: boolean;
   supportsSideChatChildId?: boolean;
   supportsOrcaAgentRelocation?: boolean;
   supportsOrcaRemoteWorkerAgentRelocation?: boolean;
@@ -159,6 +160,7 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaWorkerModelGroup: value.supportsOrcaWorkerModelGroup === true,
     supportsOrcaWorkerProject: value.supportsOrcaWorkerProject === true,
     supportsOrcaWorkerDialogue: value.supportsOrcaWorkerDialogue === true,
+    supportsOrcaWorkerCompanion: value.supportsOrcaWorkerCompanion === true,
     supportsSideChatChildId: value.supportsSideChatChildId === true,
     supportsOrcaAgentRelocation: value.supportsOrcaAgentRelocation === true,
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,

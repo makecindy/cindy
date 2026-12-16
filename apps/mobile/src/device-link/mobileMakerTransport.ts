@@ -932,12 +932,14 @@ export interface MobileOrcaEnableResult {
   dispatched?: boolean;
 }
 
-export interface MobileOrcaCreateWorkerInput {
+export type MobileOrcaCreateWorkerInput = (
+  | { botId: string; agent?: OrcaWorkerAgentKind | "acp" }
+  | { botId?: never; agent: OrcaWorkerAgentKind | "acp" }
+) & {
   modelGroup?: string;
   leadSessionId: string;
   role: string;
   label: string;
-  agent: OrcaWorkerAgentKind | "acp";
   model?: string;
   effort?: string;
   fast?: boolean | 'ultrafast';
@@ -948,7 +950,7 @@ export interface MobileOrcaCreateWorkerInput {
   executionDeviceId?: string;
   workingDir?: string;
   agentDeviceId?: string | null;
-}
+};
 
 export interface MobileOrcaCreateWorkerResult {
   ok?: boolean;

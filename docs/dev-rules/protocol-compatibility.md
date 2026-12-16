@@ -184,6 +184,11 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 跨电脑草稿里选了其他 Agent 设备上的模型、已有任务里切换到其他 Agent 设备上的模型或在同一台 Agent 设备上换模型，都按上一条写回任务所在电脑；在已有任务里改回任务所在电脑自己的模型时沿用内置选模写回并带 `selectDraftAgent`，被控端据此清掉其他设备上的默认。本机任务里做同样的切换时直接记进本机新建草稿。
 - 旧控制端不发送 `agentDeviceId`；旧被控端缺省 `selectedAgentDevice`，也不申报 `supportsNewMakerAgentDevicePref`，新控制端对它的行为不变，并保持不写回其他 Agent 设备上的模型。Node Host 没有草稿，不返回 `selectedAgentDevice`、不申报该能力位，并以 `INVALID_PARAMS` 拒绝带 `agentDeviceId` 的写入。手机端忽略这些字段。不新增通道或往返。
 
+## 手机向现有协同团队添加伙伴
+
+- 同账号 Desktop 在 `maker:get-capabilities` 声明 `supportsOrcaWorkerCompanion: true`，手机通过已有 `teammates` 集合请求 `view: "orca-worker"`。该视图只读可见、活跃且属于本机的伙伴，不创建默认伙伴，不读取会话内容。能力位不为真或响应未返回同一视图时不提供选择。Node Host 暂不声明，旧手机忽略能力位，普通目录读写不变。
+- 手机仅在已有 Lead 的本机 Worker 创建表单按需读取名单，提交前随权限复核能力。选中伙伴后通过 `maker:worker:create` 发送已有的 `botId`，默认省略模型路由字段，由宿主解析配置并绑定独立会话。能力失效或绑定失败时不改建普通 Worker。
+
 ## 远控 Lead 的 Worker 项目选择
 
 - Desktop 在 `maker:get-capabilities` 申报可选布尔位 `supportsOrcaWorkerProject: true`。新桌面控制端只有收到真值才提供现有 Lead 的 Worker 项目选择；SSH、共享任务访客、未解析归属、分离侧栏与草稿不提供。Node Host 不申报；旧桌面和手机忽略该字段，原有运行设备及目录设置照旧。
