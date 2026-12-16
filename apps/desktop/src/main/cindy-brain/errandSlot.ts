@@ -370,6 +370,9 @@ export class GhostErrandSlot {
     if (!job || job.ghostId !== ghostId) {
       return fail('JOB_NOT_FOUND', '查无此任务(可能已过期或主机重启过),请重新提交');
     }
+    if (job.status === 'running' && this.deps.isSharedGuestCall?.(ghostId) === true) {
+      job.sharedGuest = true;
+    }
     return this.jobResult(payload.jobId, job);
   }
 

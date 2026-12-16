@@ -1057,9 +1057,12 @@ export class GhostNodeRuntimeBroker {
     }
     const child = entry.children.get(message.childId);
     if (!child || child.stopping) return;
+    const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     if (message.type === 'child-stdin') {
+      if (this.isSharedGuestWorkerWork(entry, ghostId)) child.sharedGuest = true;
       child.proc.stdin.write(message.b64);
     } else if (message.type === 'child-stdin-end') {
+      if (this.isSharedGuestWorkerWork(entry, ghostId)) child.sharedGuest = true;
       child.proc.sendControl?.({ type: 'stdin-end' });
     } else if (message.type === 'child-kill') {
       this.stopChild(entry, child, false);

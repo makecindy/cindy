@@ -48,6 +48,7 @@ import { createRuntimePluginInputHooks } from '../../maker-ipc/runtimePluginTask
 import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, withSharedGuestInput, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
+import { GhostCindySlot } from '../cindySlot.js';
 import { GhostFsSlot } from '../fsSlot.js';
 import { GhostNetworkSlot } from '../networkSlot.js';
 import { HostTerminalService } from '../../terminal/hostTerminalService.js';
@@ -1860,10 +1861,33 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
     });
     replyRpc(rpcInbox[1]!.id, { jobId: 'owner-child' });
     await expect(ownerRpc).resolves.toMatchObject({ ok: true });
+    const ownerChildReply = controlReplies.find(reply => reply.type === 'spawn-child-result' && reply.reqId === 'spawn-owner-1' && reply.ok === true);
+    const ownerChildId = ownerChildReply!.childId as string;
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
     expect(payload(await callWorkerHostTool('req-during-owner-child', 'send_group_message', { group_id: ROOM_ID, text: 'owner during owner child' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(2);
+
+    const reuseChildCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-reuse-child',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    const reuseChildRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'feed_owner_child', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(3));
+    sendControlToHost({ type: 'child-stdin', childId: ownerChildId, b64: Buffer.from('guest stdin\n').toString('base64') });
+    replyRpc(rpcInbox[2]!.id, { queued: true });
+    await expect(reuseChildRpc).resolves.toMatchObject({ ok: true });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { queued: true } });
+    await expect(reuseChildCall).resolves.toMatchObject({ ok: true });
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+    expect(code(await callWorkerHostTool('req-from-reused-child', 'send_group_message', { group_id: ROOM_ID, text: 'from guest-reused child stdout' }))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
     spawnedChildren[1]!.emit('exit', 0, null);
+    await vi.waitFor(() => expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false));
 
     networkGate = new Promise<void>(resolve => { resolveNetwork = resolve; });
     const netGuestCall = dispatcher.callGhostTool({
@@ -1873,13 +1897,13 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
       sessionId: 'shared-page-bg-net',
       sharedGuest: true,
     });
-    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(3));
     const netGuestRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'start_bg_net', params: {} });
-    await vi.waitFor(() => expect(rpcInbox).toHaveLength(3));
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(4));
     sendControlToHost({ type: 'network-request', reqId: 'net-guest-1', request: { op: 'fetch', url: 'https://example.test/guest' } });
-    replyRpc(rpcInbox[2]!.id, { queued: true });
+    replyRpc(rpcInbox[3]!.id, { queued: true });
     await expect(netGuestRpc).resolves.toMatchObject({ ok: true });
-    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { queued: true } });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: { queued: true } });
     await expect(netGuestCall).resolves.toMatchObject({ ok: true });
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
     expect(code(await callWorkerHostTool('req-during-guest-net', 'send_group_message', { group_id: ROOM_ID, text: 'during surviving guest fetch' }))).toBe('PERMISSION_DENIED');
@@ -2616,6 +2640,162 @@ it('retains shared-guest isolation for picked-directory watchers until unwatch o
   } finally {
     fsSlot.disposeAll();
   }
+});
+
+it('retains shared-guest isolation while an in-flight non-submit Cindy model request is pending', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000101';
+  const SELF_ID = '10000000-0000-4000-8000-000000000101';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.cindy = { image: ['generate'] };
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  const mediaResolvers: Array<() => void> = [];
+  let cindySlot!: GhostCindySlot;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    null,
+    null,
+    [{ hasPendingSharedGuestWorkFor: id => cindySlot.hasPendingSharedGuestWorkFor(id) }],
+  )!;
+  cindySlot = new GhostCindySlot({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    getOwnerScopeKey: () => 'owner-scope-1',
+    isOwnerBoundaryPending: () => false,
+    invokeMedia: async () => {
+      await new Promise<void>(resolve => { mediaResolvers.push(resolve); });
+      return { url: 'cindy-media://blobs/img-1.png', hash: 'a'.repeat(64), ext: '.png', mimeType: 'image/png', bytes: 3 };
+    },
+    saveGhostMedia: async () => ({ url: 'cindy-media://blobs/img-1.png', hash: 'a'.repeat(64), ext: '.png' }),
+    resolveOwnedMedia: async () => null,
+    getImageConfig: () => ({
+      models: [{ id: 'img-std', label: 'Image Std' }],
+      defaults: { standard: 'img-std', draft: 'img-std', best: 'img-std' },
+    }),
+    getVideoConfig: () => ({ models: [], defaults: null }),
+  });
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-16T05:20:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000006${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+  const sendGroup = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+
+  const guestCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard',
+    tool: 'run_page_action',
+    args: {},
+    sessionId: 'shared-page-gen-image',
+    sharedGuest: true,
+  });
+  await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+  const guestGenImage = cindySlot.handleModelRequest('dashboard', {
+    type: 'cindy-request',
+    kind: 'gen_image',
+    prompt: 'guest image request',
+  });
+  await vi.waitFor(() => expect(mediaResolvers).toHaveLength(1));
+  dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { started: true } });
+  await expect(guestCall).resolves.toMatchObject({ ok: true });
+
+  expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+  expect(cindySlot.hasInflightWorkFor('dashboard')).toBe(true);
+  expect(cindySlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+  expect(code(await sendGroup('while guest gen_image inflight'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(0);
+
+  mediaResolvers[0]!();
+  await expect(guestGenImage).resolves.toMatchObject({ ok: true });
+  expect(cindySlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+  expect(payload(await sendGroup('owner after guest gen_image settled'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(1);
+
+  const ownerGenImage = cindySlot.handleModelRequest('dashboard', {
+    type: 'cindy-request',
+    kind: 'gen_image',
+    prompt: 'owner image request',
+  });
+  await vi.waitFor(() => expect(mediaResolvers).toHaveLength(2));
+  expect(cindySlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+  expect(payload(await sendGroup('owner during owner gen_image'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(2);
+  mediaResolvers[1]!();
+  await expect(ownerGenImage).resolves.toMatchObject({ ok: true });
 });
 
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {

@@ -1362,6 +1362,47 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(hostFsSlot.hasPendingSharedGuestWorkFor('tavern'), false);
         assert.equal(body(await callFromWorker('host-watch-after-unwatch', 'after host guest unwatch')).ok, true);
         assert.equal(writes.length, 14);
+
+        const ownerHostChildRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'start_owner_host_child', params: {} });
+        while (rpcInbox.length < 6) await new Promise(resolve => setTimeout(resolve, 1));
+        for (const listener of controlListeners) {
+          listener({ type: 'spawn-child', reqId: 'host-spawn-owner-child-1', entry: 'node/child.cjs' });
+        }
+        while (!controlReplies.some(reply => reply.type === 'spawn-child-result' && reply.reqId === 'host-spawn-owner-child-1' && reply.ok === true)) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        const ownerHostChildId = controlReplies.find(reply => reply.type === 'spawn-child-result' && reply.reqId === 'host-spawn-owner-child-1' && reply.ok === true).childId;
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[5].id, result: { jobId: ownerHostChildId } })}\n`);
+        await ownerHostChildRpc;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+
+        const reuseChildParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-reuse-child',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const reuseChildRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'feed_owner_host_child', params: {} });
+        while (rpcInbox.length < 7) await new Promise(resolve => setTimeout(resolve, 1));
+        for (const listener of controlListeners) {
+          listener({ type: 'child-stdin', childId: ownerHostChildId, b64: Buffer.from('guest input\n').toString('base64') });
+        }
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[6].id, result: { queued: true } })}\n`);
+        await reuseChildRpc;
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[10], ok: true, result: { queued: true } });
+        await reuseChildParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-reused-child-denied', 'from reused host child')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 14);
+        spawnedHostChildren[1].emit('exit', 0, null);
+        while (composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive)) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        assert.equal(body(await callFromWorker('host-reused-child-after-exit', 'after reused host child exit')).ok, true);
+        assert.equal(writes.length, 15);
       } finally {
         hostFsSlot.disposeAll();
         await hostNetwork.disposeAll();

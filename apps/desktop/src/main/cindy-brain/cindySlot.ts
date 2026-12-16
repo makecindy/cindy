@@ -321,6 +321,7 @@ export class GhostCindySlot {
   private readonly inflight = new Map<string, number>();
   private readonly mediaOps = new Map<string, number>();
   private readonly jobs = new Map<string, CindyAsyncJob>();
+  private readonly sharedGuestInflight = new Map<string, Set<{ ownerScopeKey: string }>>();
   private readonly depositBuckets = new Map<string, { tokens: number; at: number }>();
 
   constructor(private readonly deps: CindySlotDeps) {}
@@ -377,6 +378,36 @@ export class GhostCindySlot {
   }
 
   async handleModelRequest(ghostId: string, payload: unknown, sessionId?: string): Promise<GhostPipeModelResult> {
+    const rawCallId = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as { callId?: unknown }).callId
+      : undefined;
+    const requestCallId = typeof rawCallId === 'string' && rawCallId.length > 0 ? rawCallId : undefined;
+    const sharedGuest = this.deps.isSharedGuestCall?.(ghostId, requestCallId) === true;
+    const guestToken = sharedGuest && !this.deps.isOwnerBoundaryPending()
+      ? { ownerScopeKey: this.deps.getOwnerScopeKey() }
+      : null;
+    if (guestToken) {
+      const active = this.sharedGuestInflight.get(ghostId) ?? new Set<{ ownerScopeKey: string }>();
+      active.add(guestToken);
+      this.sharedGuestInflight.set(ghostId, active);
+    }
+    try {
+      return await this.dispatchModelRequest(ghostId, payload, sessionId, sharedGuest);
+    } finally {
+      if (guestToken) {
+        const active = this.sharedGuestInflight.get(ghostId);
+        active?.delete(guestToken);
+        if (active?.size === 0) this.sharedGuestInflight.delete(ghostId);
+      }
+    }
+  }
+
+  private async dispatchModelRequest(
+    ghostId: string,
+    payload: unknown,
+    sessionId: string | undefined,
+    sharedGuest: boolean,
+  ): Promise<GhostPipeModelResult> {
     this.sweepJobs();
     const p = payload as {
       kind?: unknown;
@@ -477,7 +508,7 @@ export class GhostCindySlot {
       }
     }
     if (p?.kind === 'query_job') {
-      return this.handleQueryJob(ghostId, p);
+      return this.handleQueryJob(ghostId, p, sharedGuest);
     }
     if (p?.kind === 'deposit_media' || p?.kind === 'release_media') {
       const verb = p.kind === 'deposit_media' ? '寄存' : '撤回寄存';
@@ -578,7 +609,7 @@ export class GhostCindySlot {
     }
     const rawCallId = typeof p.callId === 'string' && p.callId.length > 0 ? p.callId : undefined;
     const callId = rawCallId ?? 'unattributed';
-    const sharedGuest = this.deps.isSharedGuestCall?.(ghostId, rawCallId) === true;
+    const isSharedGuest = sharedGuest || this.deps.isSharedGuestCall?.(ghostId, rawCallId) === true;
 
     if (p.aspectRatio !== undefined) {
       if (info.category !== 'image') {
@@ -922,7 +953,7 @@ export class GhostCindySlot {
           startedAt: Date.now(),
           status: 'running',
           ownerScopeKey,
-          ...(sharedGuest ? { sharedGuest: true } : {}),
+          ...(isSharedGuest ? { sharedGuest: true } : {}),
         };
         this.jobs.set(jobId, job);
         backgrounded = true;
@@ -1010,6 +1041,14 @@ export class GhostCindySlot {
   hasPendingSharedGuestWorkFor(ghostId: string): boolean {
     if (this.deps.isOwnerBoundaryPending()) return false;
     const ownerScopeKey = this.deps.getOwnerScopeKey();
+    const inflight = this.sharedGuestInflight.get(ghostId);
+    if (inflight) {
+      for (const token of [...inflight]) {
+        if (token.ownerScopeKey === ownerScopeKey) return true;
+        inflight.delete(token);
+      }
+      if (inflight.size === 0) this.sharedGuestInflight.delete(ghostId);
+    }
     for (const job of this.jobs.values()) {
       if (
         job.ghostId === ghostId
@@ -1908,7 +1947,7 @@ export class GhostCindySlot {
     }
   }
 
-  private handleQueryJob(ghostId: string, p: { jobId?: unknown }): GhostPipeModelResult {
+  private handleQueryJob(ghostId: string, p: { jobId?: unknown }, sharedGuest = false): GhostPipeModelResult {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost || !ghost.enabled) {
       return { ok: false, message: '意识不在可用状态' };
@@ -1924,6 +1963,7 @@ export class GhostCindySlot {
       return { ok: false, message: '查无此任务(可能已过期清理或应用重启丢失;请重新提交)' };
     }
     if (job.status === 'running') {
+      if (sharedGuest) job.sharedGuest = true;
       return {
         ok: true,
         jobId: p.jobId,
