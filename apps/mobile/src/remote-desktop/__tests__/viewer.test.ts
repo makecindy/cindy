@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
 import { parseRemoteDesktopRequest } from "@cindy/device-link";
+import { REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
 import { DESKTOP_TRANSFORM_SCRIPT } from "../geometry";
 import { remoteDesktopViewerHtml } from "../viewerHtml";
 
@@ -166,12 +167,15 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
   const source = remoteDesktopViewerHtml("#fff", "#111", nativeMedia).match(
     /<script>([\s\S]*)<\/script>/,
   )![1];
+  const page = { hidden: false };
   vm.runInNewContext(source, {
     RTCPeerConnection: Peer,
     Date: { now: () => now },
     performance: { now: () => now },
     matchMedia: () => ({ matches: false }),
     document: {
+      get hidden() { return page.hidden; },
+      createElement: () => ({ getContext: () => null }),
       getElementById: (key: string) => elements[key],
       get activeElement() {
         return activeElement;
@@ -202,8 +206,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     },
     setInterval: (fn: () => void) => intervals.push(fn),
     clearInterval() {},
-    setTimeout: android ? setTimeout : () => 1,
-    clearTimeout: android ? clearTimeout : () => {},
+    setTimeout: android || vi.isFakeTimers() ? setTimeout : () => 1,
+    clearTimeout: android || vi.isFakeTimers() ? clearTimeout : () => {},
     requestAnimationFrame: (fn: (time: number) => void) => {
       frames.set(++id, fn);
       return id;
@@ -219,6 +223,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     bgDraws,
     bgClear: bgContext.clearRect,
     videoFrames,
+    hideDocument: (hidden: boolean) => {
+      page.hidden = hidden;
+      documentListeners.visibilitychange({});
+    },
     connection: (state: string) => {
       peer.connectionState = state;
       peer.onconnectionstatechange!();
@@ -2820,6 +2828,44 @@ describe("remote desktop network status layer", () => {
     v.send({ type: "nativeVideo", epoch: "native", active: false });
     expect(status.style.clipPath).toBe("");
   });
+});
+
+describe("remote desktop frame recovery deadlines", () => {
+  it.each(["disconnect", "hidden before reconnect", "hidden after reconnect", "document hidden"])(
+    "gives the current recovery its own deadline after %s",
+    (scenario) => {
+      vi.useFakeTimers();
+      try {
+        const client = viewer(true);
+        client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+        client.playVideo();
+        client.videoFrame();
+        client.frame();
+        client.frame();
+        const fallback = () => client.messages.filter((message) => message.type === "fallback");
+        const hide = (hidden: boolean) => scenario === "document hidden"
+          ? client.hideDocument(hidden)
+          : client.send({ type: "statsVisibility", hidden });
+        client.connection("disconnected");
+        if (scenario === "hidden before reconnect") hide(true);
+        client.connection("connected");
+        vi.advanceTimersByTime(net.disconnectedMs / 2);
+        if (scenario === "disconnect") client.connection("disconnected");
+        else hide(true);
+        vi.advanceTimersByTime(net.disconnectedMs / 2 + 1);
+        expect(fallback()).toHaveLength(0);
+        if (scenario === "disconnect") client.connection("connected");
+        else hide(false);
+        vi.advanceTimersByTime(net.disconnectedMs - 1);
+        expect(fallback()).toHaveLength(0);
+        vi.advanceTimersByTime(1);
+        expect(fallback()).toHaveLength(1);
+        client.send({ type: "stop" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("remote desktop three-segment backdrop", () => {

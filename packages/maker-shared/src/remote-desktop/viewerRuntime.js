@@ -465,6 +465,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   listen(document, "visibilitychange", () => {
     if (document.hidden) resumeKeyboard = false;
+    syncRecoveryDeadline();
     resetStats();
     updateFirstFrameDeadline();
   });
@@ -2608,8 +2609,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (g !== generation) return;
         videoPaintCallback = null;
         if (recoveringVideo) {
-          clearTimeout(deadlineTimer);
           recoveringVideo = false;
+          syncRecoveryDeadline();
         }
         videoPresented = true;
         updateFirstFrameDeadline();
@@ -2643,6 +2644,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     deadlineTimer = null,
     firstFrameTimer = null,
     disconnectTimer = null,
+    recoveryTimer = null,
     stableTimer = null,
     iceTimer = null,
     gatherTimer = null,
@@ -2703,12 +2705,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (g === generation) retries = 0;
     }, net.stableMs);
   }
+  function syncRecoveryDeadline() {
+    if (!recoveringVideo || disconnectTimer !== null || statsHidden || document.hidden) {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = null;
+      return;
+    }
+    if (recoveryTimer !== null) return;
+    const deadline = setTimeout(() => {
+      if (recoveryTimer === deadline) failRtc("disconnected");
+    }, net.disconnectedMs);
+    recoveryTimer = deadline;
+  }
   function clearRtcTimers() {
     for (const timer of [
       retryTimer,
       deadlineTimer,
       firstFrameTimer,
       disconnectTimer,
+      recoveryTimer,
       stableTimer,
       iceTimer,
       gatherTimer,
@@ -2718,6 +2733,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       deadlineTimer =
       firstFrameTimer =
       disconnectTimer =
+      recoveryTimer =
       stableTimer =
       iceTimer =
       gatherTimer =
@@ -3237,6 +3253,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             disconnectTimer = setTimeout(() => {
               if (g === generation) failRtc("disconnected");
             }, net.disconnectedMs);
+            syncRecoveryDeadline();
           }
         } else if (rtc.connectionState === "connected") {
           const resuming = disconnectTimer !== null;
@@ -3246,9 +3263,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           clearTimeout(deadlineTimer);
           armStableTimer(g);
           if (resuming) {
-            deadlineTimer = setTimeout(() => {
-              if (g === generation && recoveringVideo) failRtc("disconnected");
-            }, net.disconnectedMs);
+            syncRecoveryDeadline();
             video.onplaying();
           }
         }
@@ -3407,6 +3422,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "statsVisibility":
         if (statsHidden !== (message.hidden === true)) {
           statsHidden = message.hidden === true;
+          syncRecoveryDeadline();
           resetStats();
           updateFirstFrameDeadline();
         }
