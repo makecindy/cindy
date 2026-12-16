@@ -8,19 +8,24 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
+verified: 2026-12-17
+verifiedRevision: 65094d039bc13cf6e9b7e330fd134c603e31e101
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -29,6 +34,8 @@ verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
 
 If the computer is missing, check the account and edition on both devices and make sure the computer is awake. To see or operate the screen, [enable remote desktop](/docs/en/devices/remote-desktop/).
+
+When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
 

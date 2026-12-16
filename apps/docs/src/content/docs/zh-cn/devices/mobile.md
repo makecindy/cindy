@@ -8,19 +8,24 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
+verified: 2026-12-17
+verifiedRevision: 65094d039bc13cf6e9b7e330fd134c603e31e101
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -29,6 +34,8 @@ verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
 
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
+
+用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
 
