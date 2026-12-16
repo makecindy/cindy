@@ -623,7 +623,6 @@ it('excludes hidden IM, narrowed creator, and snoozed inbox tasks from the badge
   act(() => {
     modeHook.result.current.setMode('inbox');
     persistHideIm(true, 'inbox');
-    persistCreators('none', state.owner.dataOwnerId, 'inbox');
   });
 
   render(<AppBadgeAttentionSync />);
@@ -648,6 +647,41 @@ it('excludes hidden IM, narrowed creator, and snoozed inbox tasks from the badge
     modeHook.result.current.setMode('tasks');
   });
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+});
+
+it('updates task-list badges when teammate tasks are hidden and restores unread counts without flashing', () => {
+  vi.stubGlobal('electronAPI', { platform: 'linux', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [{
+    id: 'teammate-task',
+    status: 'active',
+    workingDir: '/repo',
+    projectDir: '/repo',
+    workspaceKind: 'project',
+    createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'bot-1', title: 'Cindy' },
+  }];
+  state.attention = new Map([['teammate-task', 'done']]);
+
+  const modeHook = renderHook(useTaskListMode);
+  render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const expectCounts = (count: number) => {
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count }));
+    expect(navigation.result.current.tasks).toBe(count);
+  };
+  expectCounts(1);
+
+  act(() => persistCreators('none', state.owner.dataOwnerId, 'tasks'));
+  expectCounts(0);
+
+  act(() => modeHook.result.current.setMode('inbox'));
+  expectCounts(1);
+
+  act(() => modeHook.result.current.setMode('tasks'));
+  expectCounts(0);
+
+  act(() => persistCreators('all', state.owner.dataOwnerId, 'tasks'));
+  expectCounts(1);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ windowsHasNewAttention: false }));
 });
 
 it.each(['win32', 'linux'] as const)(
