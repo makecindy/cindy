@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "余筹 {{remaining}} / {{total}}"
     },
+    "minimax": {
+      "title": "MiniMax 套餐余量",
+      "currentWindow": "当前时段",
+      "thirdPartyTitle": "外部套餐余量"
+    },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
       "period": "当期",
@@ -8813,12 +8818,14 @@
         "fullAccessConfirm": {
           "title": "令「{{name}}」以完全访问行之乎？",
           "description": "此后于此群新开之差事皆径行，不复逐项确认，群中无论何人 @ 机器人皆然。群议之言由成员掌之，请确保群中之人皆可信。",
+          "dmDescription": "此后于此机器人任一私话中新开之差事，皆以完全访问行之，不复逐项确认。",
           "confirm": "改为完全访问",
           "cancel": "罢"
         },
         "widerConfirm": {
           "title": "宽「{{name}}」之权柄乎？",
           "description": "此后于此群新开之差事，将由「{{current}}」易为「{{next}}」，群中无论何人 @ 机器人皆然。群议之言由成员掌之，请确保群中之人皆可信。",
+          "dmDescription": "此后于此机器人任一私话中新开之差事，其权柄由「{{current}}」易为「{{next}}」。",
           "confirm": "仍改之",
           "cancel": "罢"
         },
@@ -18926,6 +18933,8 @@
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权之式已易，此差事不能续 —— 请新开差事，方生效。",
       "codexStartupAuthBlocked": "模型所出未获授权，Codex 未能启动，原信未发。请于供此任务模型之电脑或服务复授权，再试。",
+      "codexFallbackMetadataStale": "此差事不能始：Codex 之版本与本机 {{appName}} 所期者不符。",
+      "codexFallbackMetadataStaleRecovery": "请将本机 {{appName}} 与 Codex 更新至最新，然后点「再试」。若仍不成，请以此错告诸 {{appName}} 之众。",
       "codexTaskLoginDisconnected": "此务所用 Codex 登录已断，请复登 ChatGPT 后重试。",
       "codexSharedAuthLinkUnavailable": "本机之 Codex 已登入，而此差事不能读其登入：指向其之链接建不出来（Windows 常权之下，通常建不了）。请确认此电脑之 {{appName}} 有权建立链接（Windows 上可以管理员之身执行一次，或开启开发人员模式），而后点「再试」。亦可点「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",

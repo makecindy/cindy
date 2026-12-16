@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
+    "minimax": {
+      "title": "MiniMax プランのクォータ",
+      "currentWindow": "現在の期間",
+      "thirdPartyTitle": "外部サービスのプランクォータ"
+    },
     "mimo": {
       "usage": "MiMo Token Plan の使用量を表示",
       "period": "現在の周期",
@@ -8813,12 +8818,14 @@
         "fullAccessConfirm": {
           "title": "「{{name}}」をフルアクセスで実行しますか？",
           "description": "このグループで今後作成されるタスクは、誰がボットを @ しても手順ごとの確認なしで実行されます。グループのメッセージはメンバーが書き込めるため、全員を信頼できる場合だけ選んでください。",
+          "dmDescription": "このボットとのすべてのダイレクトメッセージで、今後作成するタスクはフルアクセスで実行され、手順ごとの確認は行われません。",
           "confirm": "フルアクセスにする",
           "cancel": "キャンセル"
         },
         "widerConfirm": {
           "title": "「{{name}}」の権限を広げますか？",
           "description": "このグループで今後作成されるタスクは、誰がボットを @ しても「{{current}}」から「{{next}}」に変わります。グループのメッセージはメンバーが書き込めるため、全員を信頼できる場合だけ変更してください。",
+          "dmDescription": "このボットとのすべてのダイレクトメッセージで、今後作成するタスクの権限が「{{current}}」から「{{next}}」に変わります。",
           "confirm": "このまま変更",
           "cancel": "キャンセル"
         },
@@ -18935,6 +18942,8 @@
       "accountBoundaryPending": "Cindy がアカウント状態を切り替え中のため、まだこのタスクを開始できません。少し待ってから「再試行」を押してください。繰り返し表示される場合は Cindy を再起動してください。",
       "codexThreadStale": "Codex の認証モードが切り替わりました。このタスクは続行できません。新しいタスクを開始してください。",
       "codexStartupAuthBlocked": "モデルの提供元で認証が必要なため、Codex を起動できませんでした。メッセージはまだ送信されていません。このタスクにモデルを提供しているコンピューターまたはサービスで認証を復旧してから、再試行してください。",
+      "codexFallbackMetadataStale": "このタスクを開始できません:Codex のバージョンが、この {{appName}} ビルドの想定と一致しません。",
+      "codexFallbackMetadataStaleRecovery": "{{appName}} と Codex を最新バージョンに更新してから「再試行」を選んでください。それでも失敗する場合は、このエラーを {{appName}} チームに報告してください。",
       "codexTaskLoginDisconnected": "このタスクで使用する Codex の接続が解除されています。ChatGPT に再度ログインしてから、もう一度お試しください。",
       "codexSharedAuthLinkUnavailable": "このコンピューターでは Codex にログイン済みですが、このタスクはそのログイン情報を読み取れません。そのログイン情報へのリンクを作成できないためです（Windows の標準アカウントでは通常作成できません）。このコンピューターで {{appName}} がリンクを作成できる権限があるか確認してください（Windows では管理者として一度実行するか、開発者モードを有効にしてください）。その後「再試行」を押してください。「ChatGPT に再ログイン」を押して、Cindy がこのタスク用に独自のログイン情報を使うようにすることもできます。",
       "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",

@@ -99,6 +99,7 @@ export interface DraftSyncAdapter {
       text?: JSONContent | null;
       attachments?: AttachedFile[];
       preserveLocalOnlyAttachments?: boolean;
+      unconfirmedLocalAttachmentIds?: ReadonlySet<string>;
       targetDeviceId?: string;
     },
   ) => void;
@@ -690,11 +691,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const filtered = pendingRemovedIds?.size || cancelledAddIds?.size
       ? record.attachments.filter((att) => !pendingRemovedIds?.has(att.id) && !cancelledAddIds?.has(att.id))
       : record.attachments;
-    const attachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
+    const hostAttachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
+    const previouslySynced = syncedAttachmentIdsByKey.get(key);
+    const hostAttachmentIds = new Set(hostAttachments.map((att) => att.id));
+    const removedLastAttachment = op === 'removeAttachment' &&
+      record.text.trim().length === 0 && hostAttachments.length === 0;
+    const unconfirmedLocalAttachmentIds = remoteDeviceId || removedLastAttachment
+      ? undefined
+      : new Set(adapter.getDraftSnapshot(localKey).attachments
+          .filter((att) =>
+            !previouslySynced?.has(att.id) &&
+            !hostAttachmentIds.has(att.id) &&
+            !pendingRemovedIds?.has(att.id) &&
+            !cancelledAddIds?.has(att.id))
+          .map((att) => att.id));
     if (!remoteDeviceId) {
       const previous = observedLocalSpills.get(key);
       const observed = new Map<string, () => void>();
-      for (const file of attachments) {
+      for (const file of hostAttachments) {
         previous?.delete(file.id);
         const confirm = adapter.observeLocalImage?.(localKey, file);
         if (confirm) observed.set(file.id, confirm);
@@ -706,13 +720,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const targetKind: DraftSyncTarget['kind'] = remoteDeviceId ? 'remote' : 'local';
     syncedAttachmentIdsByKey.set(
       key,
-      new Map(attachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
+      new Map(hostAttachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
     );
 
     const update: Parameters<DraftSyncAdapter['applySyncedState']>[1] = {
       op: syncText ? op : 'addAttachment',
-      attachments,
+      attachments: hostAttachments,
       preserveLocalOnlyAttachments: true,
+      unconfirmedLocalAttachmentIds,
       targetDeviceId: remoteDeviceId,
     };
 
@@ -2441,7 +2456,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     lastRevisionByKey.clear();
     syncedTextByHostKey.clear();
     observedLocalSpills.clear();
-    syncedAttachmentIdsByKey.clear();
     pendingRemoteClearsByKey.clear();
     dirtyRemoteTextByKey.clear();
     pendingRemoteRemovedByKey.clear();
@@ -2477,6 +2491,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function resetForTest(): void {
     resetOwnerState();
+    syncedAttachmentIdsByKey.clear();
     remoteNewSessionClearedListeners.clear();
     localPushUnsub?.();
     localPushUnsub = null;

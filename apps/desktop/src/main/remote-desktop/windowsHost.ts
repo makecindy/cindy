@@ -91,10 +91,12 @@ async function resolveArtifacts(
         'Cargo.toml',
         'Cargo.lock',
         'src/desktop.rs',
+        'src/editable.rs',
         'src/main.rs',
         'src/mute.rs',
         'src/privacy.rs',
         'src/selection.rs',
+        'src/verify.rs',
       ].map((file) => path.join('windows-input', file)),
     );
     const installHash = createHash('sha256')

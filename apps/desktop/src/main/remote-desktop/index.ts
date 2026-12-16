@@ -1926,7 +1926,12 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       : systemAudioMuteGuard.restore('remote-desktop'),
   viewerHidden: setViewerHidden,
   videoBackground: setVideoBackground,
-  editableAt: process.platform === 'darwin' ? isEditableDesktopPoint : undefined,
+  ...(process.platform === 'win32'
+    ? {
+        editableAvailable: input.windowsEditable.editableAvailable,
+        editableAt: input.windowsEditable.editableAt,
+      }
+    : { editableAt: process.platform === 'darwin' ? isEditableDesktopPoint : undefined }),
   displayModes: readDesktopDisplayModes,
   displayPresent: async (displayId) => {
     if (gnomeWayland())

@@ -335,6 +335,7 @@ vi.mock('../inputHost', () => ({
     constructor(onFailure: () => void) {
       h.inputFailure = onFailure;
     }
+    windowsEditable = { editableAvailable: async () => false, editableAt: async () => false };
     stop = vi.fn();
     release = vi.fn(async () => {});
     input = h.hostInput;
