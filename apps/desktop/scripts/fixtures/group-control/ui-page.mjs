@@ -84,6 +84,10 @@ export default {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
     },
+    'effort-recovery': {
+      about: 'A local buddy cannot start a group topic with the saved reasoning effort',
+      data: { ...base, sidebar: false, topicMode: 'open', effortFailure: true, members: [{ botId: 'b', name: 'Nova', actorKind: 'bot' }] },
+    },
     'model-recovery': {
       about: 'Recovery for a group assistant, a same-name buddy and an unidentified historical notice',
       data: { ...base, sidebar: false, modelFailures: true, members: [
@@ -724,6 +728,18 @@ export default {
       await receipt('ok');
       await outbox.waitFor({ state: 'detached' });
       assert.equal(await input.inputValue(), 'Keep this new draft');
+      return;
+    }
+    if (ui.case === 'effort-recovery') {
+      const trigger = page.getByTestId('bot-group-inline-failure');
+      await page.getByTestId('bot-group-topic-card').waitFor();
+      await trigger.click();
+      const details = page.getByTestId('bot-group-inline-failure-popover');
+      await details.waitFor();
+      await ui.capture('effort-recovery');
+      const [summary, recovery] = (await ui.t('bots.groupChat.notice.effortRecovery.buddy')).replace('{{name}}', 'Nova').split('\n');
+      assert.equal(await trigger.innerText(), summary);
+      assert.ok((await details.innerText()).includes(recovery));
       return;
     }
     if (ui.case === 'model-recovery') {

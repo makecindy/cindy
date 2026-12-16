@@ -1,12 +1,12 @@
 import { ComposerNativeInput, nativeComposerAvailable } from './ComposerNativeInput';
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
-import { Platform, StyleSheet } from 'react-native';
+import { AppState, Platform, StyleSheet } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { File, Paths } from 'expo-file-system';
 import * as Clipboard from 'expo-clipboard';
 import {
-  normalizeComposerDocument,
   composerDocumentProjectedText,
   composerCaretPosition,
   composerSelectionOffset,
@@ -34,8 +34,8 @@ export interface ComposerRichInputHandle {
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
   applyDocumentAndSetSelectionToEnd(document: ComposerDocument): void;
-  applyDocumentAndFocusSelection(document: ComposerDocument, offset: number): void;
-  applyDocumentAndSetSelection(document: ComposerDocument, offset: number): void;
+  applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean }): void;
+  applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
   focus(): void;
   insertNode(node: ComposerNode): void;
@@ -52,6 +52,7 @@ export interface ComposerRichInputProps {
   caretHidden?: boolean;
   maxHeight: number;
   onBlur?: () => void;
+  onCaretPosition?: (position: { x: number; y: number }, typing: boolean) => void;
   onChangeDocument(document: ComposerDocument): void;
   onFocus?: () => void;
   onHeightChange?: (height: number) => void;
@@ -112,6 +113,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       caret?: { nodeIndex: number; offset: number };
     } | null>(null);
     const pendingFocusRef = useRef(false);
+    const pendingKeyboardRef = useRef<(() => boolean) | undefined>(undefined);
     const pendingNodeInsertionsRef = useRef<ComposerNode[]>([]);
     const pendingImagePastesRef = useRef(new Map<string, PendingImagePaste>());
     const pendingImagePasteOrderRef = useRef<string[]>([]);
@@ -164,6 +166,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       rejectSnapshot();
       readyRef.current = false;
       pendingFocusRef.current = false;
+      pendingKeyboardRef.current = undefined;
       if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
       const failedPastes = [...pendingImagePastesRef.current.values()];
       pendingImagePastesRef.current.clear();
@@ -197,8 +200,14 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       if (hidden || !editable) return;
       if (recovery.onInteraction()) pendingFocusRef.current = true;
     }, [editable, hidden, recovery.onInteraction]);
-    const applyDocument = useCallback((value: ComposerDocument, focusAfter = false, caret?: { nodeIndex: number; offset: number }) => {
+    const applyDocument = useCallback((
+      value: ComposerDocument,
+      focusAfter = false,
+      caret?: { nodeIndex: number; offset: number },
+      showKeyboardIf?: () => boolean,
+    ) => {
       rejectSnapshot();
+      pendingKeyboardRef.current = Platform.OS === 'android' && focusAfter ? showKeyboardIf : undefined;
       if (value !== webDocumentRef.current.document && selectionRef.current?.atomRange) selectionRef.current = null;
       const documentId = webDocumentRef.current.id + 1;
       webDocumentRef.current = { document: value, draft: composerDocumentProjectedText(value), id: documentId };
@@ -217,6 +226,9 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       webSignatureRef.current = signature;
       applyDocument(document);
     }, [applyDocument, document]);
+    useEffect(() => {
+      if (!editable || hidden) pendingKeyboardRef.current = undefined;
+    }, [editable, hidden]);
     useEffect(() => {
       inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
     }, [inject, runtimeConfig]);
@@ -247,16 +259,18 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           webSignatureRef.current = JSON.stringify(value);
           applyDocument(value, true);
         },
-        applyDocumentAndFocusSelection: (value, offset) => {
+        applyDocumentAndFocusSelection: (value, offset, options) => {
           webSignatureRef.current = JSON.stringify(value);
-          applyDocument(value, true, composerCaretPosition(value, offset));
+          applyDocument(value, true, composerCaretPosition(value, offset), options?.showKeyboardIf);
         },
-        applyDocumentAndSetSelection: (value, offset) => {
+        applyDocumentAndSetSelection: (value, offset, options) => {
           webSignatureRef.current = JSON.stringify(value);
-          applyDocument(value, false, composerCaretPosition(value, offset));
+          const pending = options?.continuingVoiceEdit ? pendingKeyboardRef.current : undefined;
+          applyDocument(value, pending?.() === true, composerCaretPosition(value, offset), pending);
         },
         blur: () => {
           pendingFocusRef.current = false;
+          pendingKeyboardRef.current = undefined;
           if (pendingDocumentRef.current?.focusAfter) {
             pendingDocumentRef.current = {
               ...pendingDocumentRef.current,
@@ -409,7 +423,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
         const pending = pendingDocumentRef.current;
         pendingDocumentRef.current = null;
-        if (pending) applyDocument(pending.document, pending.focusAfter, pending.caret);
+        if (pending) applyDocument(pending.document, pending.focusAfter, pending.caret, pendingKeyboardRef.current);
         else applyDocument(webDocumentRef.current.document);
         const pendingNodeInsertions = pendingNodeInsertionsRef.current;
         pendingNodeInsertionsRef.current = [];
@@ -433,9 +447,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           if (message.pendingPaste || message.documentId !== pending.documentId) { rejectSnapshot(); return; }
         }
         if ((message.documentId ?? 0) !== webDocumentRef.current.id) return;
-        const next = parseStoredComposerDocument(message.document);
-        if (!next) { if (pending) rejectSnapshot(); return; }
-        const normalized = normalizeComposerDocument(next);
+        const normalized = parseStoredComposerDocument(message.document);
+        if (!normalized) { if (pending) rejectSnapshot(); return; }
         if (pending) {
           pendingSnapshotRef.current = null;
           clearTimeout(pending.timer);
@@ -450,12 +463,18 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       }
       if (message.type === 'selection') {
         const current = webDocumentRef.current;
-        if (hidden || message.documentId !== current.id) return;
+        if (message.documentId !== current.id) return;
+        const showKeyboardIf = pendingKeyboardRef.current;
+        pendingKeyboardRef.current = undefined;
+        if (hidden) return;
         const start = composerSelectionOffset(current.document, message.before);
         const end = composerSelectionOffset(current.document, message.through);
         if (start !== null && end !== null && start <= end && end <= current.draft.length) {
           selectionRef.current = { draft: current.draft, start, end,
             atomRange: { start: message.before.atomCount, end: message.through.atomCount } };
+          if (showKeyboardIf && runtimeConfig.editable && AppState.currentState === 'active' && showKeyboardIf()) {
+            requestAndroidComposerKeyboard(event);
+          }
         }
         return;
       }
@@ -467,7 +486,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       }
       if (message.type === 'scroll-edge') return onScrollEdgeChange?.({ atTop: message.atTop, atBottom: message.atBottom });
       if (message.type === 'focus') return onFocus?.();
-      if (message.type === 'blur') return onBlur?.();
+      if (message.type === 'blur') {
+        pendingKeyboardRef.current = undefined;
+        return onBlur?.();
+      }
       if (message.type === 'paste-text-request') {
         void commitPlainTextPaste(message);
         return;
@@ -539,6 +561,12 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     );
   },
 );
+
+function requestAndroidComposerKeyboard({ nativeEvent }: WebViewMessageEvent) {
+  if (!('target' in nativeEvent) || typeof nativeEvent.target !== 'number' || nativeEvent.target <= 0) return;
+  const composer = requireOptionalNativeModule<{ showKeyboard?(tag: number): Promise<boolean> }>('CindyComposer');
+  void composer?.showKeyboard?.(nativeEvent.target).catch(() => undefined);
+}
 
 function extensionForMime(mimeType: string): string {
   if (mimeType === 'image/png') return 'png';

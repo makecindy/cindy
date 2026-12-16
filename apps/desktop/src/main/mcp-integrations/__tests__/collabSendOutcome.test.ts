@@ -187,6 +187,8 @@ import { createDesktopMcpProviders } from '../mcp-providers.js';
 import type { RemoteSessionHandoffResult } from '../sessionHandoffRemote.js';
 import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
+import * as historyCallbacks from '../historyToolCallbacks.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { FeishuBotMcpHostDeps, WechatBotMcpHostDeps, XdtHelperMcpDeps } from '@cindy/mcps';
@@ -543,6 +545,40 @@ describe('collab send outcome semantics', () => {
       switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED' });
       expect(await move()).toMatchObject({ ok: false, errorCode: 'FAILED' });
     } finally { active.mockRestore(); }
+  });
+
+  it('requires account input for companion history after an IM lane is released', () => {
+    const createHistory = vi.spyOn(historyCallbacks, 'createHistoryToolCallbacks');
+    const sessionId = 'companion-history-caller';
+    const sessionInstanceId = 'history-instance';
+    mockState.invitationSession = { instanceId: sessionInstanceId, stablePermissionModeState: { mode: 'bypass', generation: 1 } };
+    const attachLane = (requesterIsOwner: boolean) => beginChannelToolScope({
+      sessionId, sessionInstanceId,
+      scope: { channel: 'wechat', botId: 'companion', laneUserId: 'test-user', chatId: 'test-chat',
+        chatKind: 'direct', requesterIsOwner, companion: true },
+    });
+    try {
+      createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+        pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+      const isBlocked = createHistory.mock.calls[0]?.[0].companionCloud?.isCallerBlocked;
+      expect(isBlocked).toBeTypeOf('function');
+
+      const releaseGuestLane = attachLane(false);
+      try {
+        expect(isBlocked?.(sessionId)).toBe(true);
+      } finally { releaseGuestLane(); }
+
+      mockState.invitationOwner = false;
+      expect(isBlocked?.(sessionId)).toBe(true);
+
+      const releaseOwnerLane = attachLane(true);
+      try {
+        expect(isBlocked?.(sessionId)).toBe(false);
+      } finally { releaseOwnerLane(); }
+
+      mockState.invitationOwner = true;
+      expect(isBlocked?.(sessionId)).toBe(false);
+    } finally { createHistory.mockRestore(); }
   });
 
   it('binds invitations to live task authority regardless of the Agent execution device', async () => {

@@ -1445,7 +1445,8 @@
     "privacyScreen": "연결 중 프라이버시 화면 사용",
     "privacyScreenHint": "원격 제어 중 이 컴퓨터의 화면을 가립니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
     "privacyActive": "프라이버시 화면이 켜져 있습니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
-    "privacyFailed": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다. 원격 컴퓨터가 Mac인 경우 해당 Mac에서 실행 중인 Cindy의 제어 권한을 확인하세요.",
+    "privacyFailed": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다.",
+    "privacyPermissionRequired": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다. 원격 컴퓨터가 Mac인 경우 해당 Mac에서 실행 중인 Cindy의 제어 권한을 확인하세요.",
     "hostMute": "원격 컴퓨터 음소거",
     "hostMuteHint": "연결 중 원격 컴퓨터의 소리를 음소거합니다",
     "hostMuteFailed": "원격 컴퓨터의 음소거 상태를 변경할 수 없습니다",
@@ -2491,6 +2492,22 @@
       "deviceUnavailable": "사용 불가"
     },
     "appearance": {
+      "userBubble": {
+        "title": "내 메시지 말풍선 색상",
+        "presets": "색상",
+        "default": "기본값",
+        "peach": "초안",
+        "yellow": "새벽빛",
+        "sage": "영감",
+        "blue": "꿈결",
+        "lavender": "밤고양이",
+        "red": "목걸이",
+        "custom": "사용자 지정 색상",
+        "preview": "메시지 미리보기",
+        "sampleUser": "오늘 떠오른 아이디어를 정리해 줘.",
+        "sampleAssistant": "좋아요, 함께 아이디어를 정리해 봐요.",
+        "hint": "라이트·다크 모드에 맞춰 밝기가 자동 조정됩니다. 이 기기에만 저장됩니다."
+      },
       "chatLayout": {
         "label": "채팅 레이아웃",
         "standard": "표준",
@@ -12190,6 +12207,7 @@
       "cancellingAction": "정리 취소 중…",
       "finalizingAction": "마무리 중…",
       "cancelHint": "안전하게 취소할 수 있습니다. 원본 데이터베이스를 유지하고 Cindy를 계속 시작합니다.",
+      "recoveryHint": "데이터베이스를 복구하고 있습니다. 지금은 취소할 수 없습니다.",
       "cancellingHint": "정리를 중지하고 있습니다. 원본 데이터베이스는 변경되지 않습니다.",
       "finalizingHint": "데이터베이스를 안전하게 교체하고 있습니다. Cindy를 종료하지 마세요."
     },
@@ -14269,6 +14287,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}이(가) 대기 시간 내에 처리를 시작하지 못해 이번 요청이 종료되었습니다.\n동반자의 소유자에게 해당 컴퓨터에서 Cindy가 정상 실행 중이고 네트워크에 연결되어 있는지 확인해 달라고 요청하세요."
         },
+        "effortRecovery": {
+          "buddy": "{{name}}의 모델은 선택한 추론 강도를 지원하지 않습니다.\n동반자 설정에서 모델이나 추론 강도를 다시 선택한 뒤 동반자를 다시 멘션하세요.",
+          "group": "{{name}}의 모델은 선택한 추론 강도를 지원하지 않습니다.\n그룹 실행 설정에서 모델이나 추론 강도를 다시 선택한 뒤 동반자를 다시 멘션하세요."
+        },
         "modelUnavailableRecovery": {
           "assistant": "요청을 보낸 멤버는 그룹 설정에서 자신이 선택한 실행 컴퓨터를 확인하세요. 해당 컴퓨터의 새 작업에서 사용 가능한 모델이나 스마트 라우팅을 선택한 후 새 주제에서 다시 시도하세요.",
           "buddy": "동반자 설정에서 연결된 사용 가능한 모델을 선택한 뒤 메시지를 다시 보내세요.",
@@ -14786,6 +14808,13 @@
             "runtimeSectionTitle": "그룹 실행 설정",
             "guestSectionTitle": "그룹 멤버 질문 및 권한",
             "scopeCaption": "변경 사항은 이 그룹의 다음 답변부터 적용되며 이 컴퓨터에만 저장됩니다.",
+            "scopeCaptionRemote": "변경 사항은 이 그룹의 다음 답장부터 반영되며 {{device}}에 적용됩니다.",
+            "scopeCaptionRemoteUnknown": "변경 사항은 이 그룹의 다음 답장부터 반영되며 동반자가 있는 컴퓨터에 적용됩니다.",
+            "remoteOfflineNotice": "{{device}}이(가) 오프라인이라 그룹 실행 설정과 세부 권한 설정을 변경할 수 없습니다.",
+            "remoteControlOffNotice": "{{device}}에서 원격 제어가 꺼져 있어 그룹 실행 설정과 세부 권한 설정을 변경할 수 없습니다.",
+            "remoteUnsupportedNotice": "{{device}}의 Cindy를 최신 버전으로 업데이트하면 여기에서 전체 그룹 실행 및 권한 설정을 편집할 수 있습니다.",
+            "remoteLoadFailedNotice": "{{device}}에 연결해 그룹 실행 설정을 불러올 수 없습니다.",
+            "remoteRetry": "다시 시도",
             "statusPaused": "멤버 답변 일시정지",
             "statusReadOnly": "프로젝트 읽기 전용",
             "statusAuto": "자동 승인 한도",
@@ -17654,6 +17683,7 @@
       "label": "브랜치",
       "loading": "브랜치 불러오는 중…",
       "loadFailed": "브랜치를 불러오지 못했습니다. 눌러서 다시 시도",
+      "empty": "선택할 수 있는 브랜치가 없습니다. 클릭하여 새로 고침",
       "currentTooltip": "현재 브랜치",
       "sourceTooltip": "worktree 소스 브랜치",
       "searchPlaceholder": "브랜치 검색",
@@ -18824,6 +18854,7 @@
       "viewBalance": "잔액 보기",
       "pluginEngineSignIn": "로그인",
       "pluginLoginRequired": "{{pluginName}}에 로그인해야 합니다. 플러그인 설정에서 로그인한 후 다시 시도하세요.",
+      "openNamedPluginSettings": "{{pluginName}} 설정 열기",
       "openPluginSettings": "플러그인 설정 열기",
       "viewBalanceTitle": "「사용량 및 결제」를 열어 잔액을 확인하고 충전",
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 작업에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",
@@ -18883,6 +18914,13 @@
       "providerSafetyRefusal": "모델 프로바이더의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
       "switchModelAndRetry": "모델 변경 후 재시도",
       "switchModelAndRetryTitle": "다른 모델을 선택해 이번 차례를 다시 시도",
+      "claudeSessionOwnerSwitchBack": "{{computer}}(으)로 돌아가 계속",
+      "claudeSessionOwnerSwitchBackLocal": "이 컴퓨터로 돌아가 계속",
+      "claudeSessionOwnerSwitchBackFailed": "원래 컴퓨터로 돌아가지 못했습니다. 온라인 상태인지 확인한 후 다시 시도하세요.",
+      "claudeSessionOwnerContinueInCopy": "현재 계정으로 사본에서 계속",
+      "claudeSessionOwnerCopyConfirmTitle": "현재 Claude 계정으로 사본에서 계속할까요?",
+      "claudeSessionOwnerCopyConfirmDescription": "사본은 여기까지의 대화를 현재 로그인한 Claude 계정으로 Claude에 보냅니다. 원래 작업은 그대로 남습니다. 전송되지 않은 메시지는 사본의 입력창에 들어가며, 확인한 후 직접 보낼 수 있습니다.",
+      "claudeSessionOwnerCopyConfirm": "사본 만들기",
       "silentStopContinue": "계속",
       "silentStopContinueTitle": "현재 작업 계속",
       "piTransportClosed": "원격 Pi 연결이 끊어졌습니다(SSH 채널 닫힘). 원격 작업은 계속 실행 중입니다. 다시 연결하면 계속할 수 있습니다.",
@@ -20615,7 +20653,8 @@
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",
-        "im": "IM 작업"
+        "im": "IM 작업",
+        "emptyProjects": "빈 프로젝트"
       },
       "filterCreatorsNone": "모두 숨기기",
       "filterSelectedCreators": "{{count}}명 선택됨",
@@ -24324,8 +24363,7 @@
       "notStarted": "시작 안 함: {{reason}}",
       "branchUnavailable": "브랜치를 사용할 수 없음",
       "companionModel": "동반자의 자체 모델",
-      "leadMemberUpdates": "리드는 이후 멤버 변경 사항을 전달받고 전체 목록도 확인할 수 있습니다",
-      "viewProgress": "진행 상황 보기",
+      "viewTeam": "팀 보기",
       "retryFailed": "생성에 실패한 멤버 다시 시도",
       "taskComputer": "작업이 실행되는 컴퓨터",
       "append": {
@@ -24343,6 +24381,7 @@
       "appendMembers_other": "{{count}}명 추가",
       "localComputerDescription": "로컬 · 이 컴퓨터",
       "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
+      "unassignedByLead": "초기 작업이 없는 멤버에게는 Lead가 작업을 배정합니다",
       "anotherComputerHint": "컴퓨터를 선택해 구성원 추가",
       "onlyThisComputer": "사용할 수 있는 컴퓨터가 한 대뿐입니다. 모든 멤버가 같은 컴퓨터에서 실행됩니다.",
       "emptyTeam": "아직 멤버가 없습니다",
@@ -24466,15 +24505,18 @@
       "templateLabel": "Worker에게 맡길 일",
       "templates": {
         "developer": {
-          "name": "개발"
+          "name": "개발",
+          "example": "예: 로그인 기능 구현하기"
         },
         "reviewer": {
           "name": "리뷰",
-          "task": "Lead의 작업을 살펴보고 몇 가지 제안을 해 주세요."
+          "task": "Lead의 작업을 살펴보고 몇 가지 제안을 해 주세요.",
+          "example": "예: 이번 변경에서 빠진 부분이 없는지 확인하기"
         },
         "tester": {
           "name": "테스트",
-          "task": "Lead가 지금까지 만든 결과물을 테스트하고 실패한 항목과 재현 절차를 보고하세요."
+          "task": "Lead가 지금까지 만든 결과물을 테스트하고 실패한 항목과 재현 절차를 보고하세요.",
+          "example": "예: 새 기능에 대한 테스트 추가하기"
         }
       },
       "removePreset": "{{role}} 제거",
@@ -24538,6 +24580,8 @@
         "error": "오류"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} 순서 변경",
+      "reorderListHint": "드래그하여 순서를 변경합니다.",
       "workersHeader": "Workers",
       "workerCountSummary_other": "전체 Worker {{totalCount}} · 실행 중 {{activeCount}}",
       "statusAria": "상태 {{status}}",
@@ -24550,6 +24594,7 @@
       "layoutMenuLabel": "Worker 목록 표시 방식",
       "layoutTabs": "탭",
       "layoutDropdown": "드롭다운",
+      "reorderHint": "드래그하여 순서를 변경합니다. 순서는 이 컴퓨터에 저장됩니다.",
       "scrollWorkersLeft": "이전 Worker 보기",
       "scrollWorkersRight": "다음 Worker 보기",
       "scrollWorkersLeftEdge": "이미 첫 Worker를 표시하고 있습니다",
@@ -27533,10 +27578,10 @@
       "activityDays_other": "{{count}}일",
       "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
       "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
-      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",
+      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 마지막에 배정되며 현재 턴이 끝난 뒤 변경됩니다. 비활성화된 소스의 작업은 선택한 기간과 관계없이 포함됩니다.",
       "plannedTarget": "적용 후 → {{target}}",
       "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
-      "otherComputers_other": "다른 컴퓨터의 작업 {{count}}개 제외",
+      "otherComputers_other": "다른 컴퓨터에서 만든 작업 {{count}}개 제외.",
       "pendingTitle": "소스 전환 대기",
       "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
       "error": "분배를 업데이트하지 못했습니다. 최신 계획을 확인하고 다시 시도하세요.",
@@ -27548,6 +27593,7 @@
       "pendingList": "전환 대기 중인 작업",
       "waiting": "다음 메시지를 기다리는 중",
       "taskCount_other": "{{count}}개",
+      "unchangedSources_other": "나머지 소스 {{count}}개는 변경 없음",
       "unchanged": "유지 {{count}}개({{reasons}})",
       "older_other": "이전 작업 {{count}}개는 이번에 조정하지 않습니다.",
       "sourceUnknown": "사용할 수 없는 소스",
@@ -27732,7 +27778,7 @@
       "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
       "quotaResetOn": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
-      "weightHint": "비율대로 배분할 때 숫자가 클수록 작업을 더 많이 받습니다. 1\u2060–\u20601000.",
+      "weightHint": "비율대로 배분할 때 숫자가 클수록 작업을 더 많이 받습니다. 1⁠–⁠1000.",
       "sources": "쓸 수 있는 소스",
       "sourcesEmpty": "서로 다른 모델을 함께 넣을 수 있습니다 · 실제로 쓴 모델은 작업에 표시됩니다 · 아래에서 연결된 모델 추가",
       "sourcesEmptyMerged": "아직 소스가 없습니다. 아래에서 연결된 제공자를 추가하세요.",

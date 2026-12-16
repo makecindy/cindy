@@ -38,6 +38,7 @@ import {
   installDaemonSupervisor,
   installPlatformService,
   installSupervisorRuntime,
+  migrateWindowsDaemonTask,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
@@ -409,9 +410,16 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       : await resolveBundledRemoteDaemonRelease();
 
   const bridgeOptions = { ...options, rootDir, bundledRelease: bundled };
-  if (await attachToIndependentRemoteDaemon(bridgeOptions)) {
+  const attachExisting = async () => {
+    if (!await attachToIndependentRemoteDaemon(bridgeOptions)) return false;
+    if (process.platform === 'win32' && options.registerService && bundled && options.authorized) {
+      await migrateWindowsDaemonTask({
+        daemonRoot: rootDir, brandSlug: options.serviceName, release: bundled, authorized: options.authorized,
+      }).catch(() => log.warn('could not update the Windows remote desktop task action'));
+    }
     return true;
-  }
+  };
+  if (await attachExisting()) return true;
 
   if (options.autoStart === false || !bundled) {
     return false;
@@ -429,7 +437,7 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       { label: 'remote-daemon desktop bootstrap', waitMs: 0 },
       async (status) => {
         if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
-        if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
+        if (await attachExisting()) return true;
 
         if (options.authorized && !options.authorized()) return false;
         await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService, options.serviceName);

@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
@@ -43,6 +44,8 @@ interface DisplayMount {
   sandboxFrame?: WebFrameMain;
   frameTreeNodeId?: number;
   sandboxCommitted?: boolean;
+  resourceFrame?: { sandbox: WebFrameMain; frameTreeNodeId: number };
+  resourceLost?: true;
   onLost?: McpAppDisplayOptions['onLost'];
 }
 interface AppDocumentEntry {
@@ -185,7 +188,7 @@ export function supplyMcpAppDocument(
     bridge: invoke ? { key: randomUUID(), invoke } : undefined,
   });
 }
-export function notifyMcpAppSandboxFailed(frame: WebFrameMain | undefined, reason?: 'MCP_PLUGIN_UNAVAILABLE'): void {
+export function notifyMcpAppSandboxFailed(frame: WebFrameMain | undefined, reason?: 'MCP_PLUGIN_UNAVAILABLE' | 'MCP_APP_RESOURCE_NAVIGATION_FAILED'): void {
   try {
     const failure = { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed', params: reason ? { code: reason } : undefined };
     void frame?.executeJavaScript?.(`window.parent.postMessage(${JSON.stringify(failure)}, '*')`).catch(() => {});
@@ -327,13 +330,30 @@ export function registerMcpAppProtocol(): void {
         if (entry.display?.carrier?.contents === contents) loseMcpAppDisplay(id, entry);
       }
     };
-    contents.on('destroyed', releaseContents);
-    contents.on('render-process-gone', releaseContents);
-    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+    onWebContentsEvent(contents, 'destroyed', releaseContents);
+    onWebContentsEvent(contents, 'render-process-gone', releaseContents);
+    const resourceMount = (frame: WebFrameMain | undefined) => {
+      const sandbox = frame?.parent;
+      if (!frame || frame.detached || !sandbox || !sandbox.url.startsWith('cindy-mcp-app:')) return;
+      const id = new URL(sandbox.url).hostname;
+      const entry = documents.get(id);
+      const display = entry?.display;
+      if (!entry?.bridge || !currentMount(id, entry) || !isDisplayContents(display, contents.id) ||
+          !isCurrentSandboxFrame(sandbox, id) ||
+          (display.carrier && sandbox !== display.carrier.frame) ||
+          (display.sandboxFrame && sandbox !== display.sandboxFrame)) return;
+      return { display, sandbox };
+    };
+    onWebContentsEvent(contents, 'did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
       if (isMainFrame) releaseCaller();
       try {
         const frame = webFrameMain.fromId(processId, routingId);
         const frameTreeNodeId = frame?.frameTreeNodeId;
+        if (!isMainFrame && frameTreeNodeId !== undefined) {
+          const resource = resourceMount(frame);
+          if (resource && !resource.display.resourceLost && isMcpAppFrameNavigationAllowed(resource.sandbox.url, url))
+            resource.display.resourceFrame = { sandbox: resource.sandbox, frameTreeNodeId };
+        }
         for (const [id, entry] of documents) {
           const display = entry.display;
           if (!display || display.contentsId !== contents.id) continue;
@@ -347,6 +367,22 @@ export function registerMcpAppProtocol(): void {
         }
       } catch (error) { if (!isDisposedFrameError(error)) throw error; }
     });
+    const resourceLoadFailed = (_event: Electron.Event, _code: number, description: string, url: string,
+      isMainFrame: boolean, processId: number, routingId: number) => {
+      if (isMainFrame || description !== 'ERR_BLOCKED_BY_CSP') return;
+      try {
+        const frame = webFrameMain.fromId(processId, routingId);
+        const resource = resourceMount(frame);
+        const bound = resource?.display.resourceFrame;
+        if (!frame || !resource || !bound || resource.display.resourceLost || bound.sandbox !== resource.sandbox ||
+            bound.frameTreeNodeId !== frame.frameTreeNodeId || frame.url !== url ||
+            isMcpAppFrameNavigationAllowed(resource.sandbox.url, url)) return;
+        resource.display.resourceLost = true;
+        notifyMcpAppSandboxFailed(resource.sandbox, 'MCP_APP_RESOURCE_NAVIGATION_FAILED');
+      } catch (error) { if (!isDisposedFrameError(error)) throw error; }
+    };
+    onWebContentsEvent(contents, 'did-fail-provisional-load', resourceLoadFailed);
+    onWebContentsEvent(contents, 'did-fail-load', resourceLoadFailed);
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
@@ -431,22 +467,29 @@ export function registerMcpAppProtocol(): void {
     }
     if (url.pathname === '/bridge' && url.hostname === id) {
       const bridge = entry.bridge;
-      const frame = entry.display?.sandboxFrame;
+      const display = entry.display;
+      const frame = display?.sandboxFrame;
       const displayCurrent = () => currentMount(id, entry) &&
-        entry.display?.sandboxFrame === frame && isCurrentSandboxFrame(frame, id) &&
-        !entry.display?.carrier?.contents.isDestroyed();
+        display?.sandboxFrame === frame && isCurrentSandboxFrame(frame, id) &&
+        !display?.carrier?.contents.isDestroyed();
+      const navigationFailed = () => Response.json({ code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' }, { status: 410 });
       if (request.method !== 'POST' || !bridge ||
         request.headers.get(frameHeader) !== bridge.key || !displayCurrent())
         return new Response(null, { status: 403 });
       try {
+        if (display?.resourceLost) return navigationFailed();
         const text = await readBridgeBody(request);
         if (!displayCurrent()) return new Response(null, { status: 403 });
+        if (display?.resourceLost) return navigationFailed();
         const result = await bridge.invoke(JSON.parse(text), () => {
           if (!displayCurrent()) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+          if (display?.resourceLost) throw new Error('MCP_APP_RESOURCE_NAVIGATION_FAILED');
         });
-        return displayCurrent() ? Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
-          : new Response(null, { status: 403 });
+        if (!displayCurrent()) return new Response(null, { status: 403 });
+        if (display?.resourceLost) return navigationFailed();
+        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
+        if (display?.resourceLost && displayCurrent()) return navigationFailed();
         const code = error instanceof Error ? (extractIpcError(error)?.message ?? error.message) : undefined;
         if (code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED')
           return Response.json({ code }, { status: 410 });

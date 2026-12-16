@@ -1457,7 +1457,8 @@
     "privacyScreen": "Sichtschutz während der Verbindung",
     "privacyScreenHint": "Verdeckt den Bildschirm dieses Computers während der Fernsteuerung. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
-    "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar. Ist der ferngesteuerte Computer ein Mac, prüfe dort die Steuerungsberechtigung der laufenden Cindy-App.",
+    "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
+    "privacyPermissionRequired": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar. Ist der ferngesteuerte Computer ein Mac, prüfe dort die Steuerungsberechtigung der laufenden Cindy-App.",
     "hostMute": "Gesteuerten Computer stummschalten",
     "hostMuteHint": "Gesteuerten Computer während der Verbindung stummschalten",
     "hostMuteFailed": "Stummschaltung des gesteuerten Computers konnte nicht geändert werden",
@@ -2529,6 +2530,22 @@
       "deviceUnavailable": "Nicht verfügbar"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Farbe meiner Nachrichtenblasen",
+        "presets": "Farbe",
+        "default": "Standard",
+        "peach": "Erster Entwurf",
+        "yellow": "Tagesanbruch",
+        "sage": "Funke",
+        "blue": "Traumwelt",
+        "lavender": "Nachtkatze",
+        "red": "Rotes Halsband",
+        "custom": "Eigene Farbe",
+        "preview": "Nachrichtenvorschau",
+        "sampleUser": "Hilf mir, meine heutigen Ideen zu ordnen.",
+        "sampleAssistant": "Klar, lass uns deine Ideen gemeinsam durchgehen.",
+        "hint": "Passt sich an den hellen und dunklen Modus an, damit der Text lesbar bleibt. Wird nur auf diesem Gerät gespeichert."
+      },
       "chatLayout": {
         "label": "Chat-Layout",
         "standard": "Standard",
@@ -12253,6 +12270,7 @@
       "cancellingAction": "Bereinigung wird abgebrochen…",
       "finalizingAction": "Wird abgeschlossen…",
       "cancelHint": "Du kannst sicher abbrechen. Cindy behält die ursprüngliche Datenbank und setzt den Start fort.",
+      "recoveryHint": "Die Datenbank wird wiederhergestellt. Ein Abbruch ist gerade nicht möglich.",
       "cancellingHint": "Bereinigung wird gestoppt. Die ursprüngliche Datenbank bleibt unverändert.",
       "finalizingHint": "Datenbank wird sicher ersetzt. Schließe Cindy nicht."
     },
@@ -14338,6 +14356,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
+        "effortRecovery": {
+          "buddy": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle in den Einstellungen des Freundes ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut.",
+          "group": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle unter „Laufzeiteinstellungen der Gruppe“ ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
           "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
@@ -14855,6 +14877,13 @@
             "runtimeSectionTitle": "Laufzeiteinstellungen der Gruppe",
             "guestSectionTitle": "Zugriff für Gruppenmitglieder auf {{name}}",
             "scopeCaption": "Änderungen werden ab der nächsten Antwort in dieser Gruppe wirksam und gelten auf diesem Computer.",
+            "scopeCaptionRemote": "Änderungen gelten ab der nächsten Antwort in dieser Gruppe auf {{device}}.",
+            "scopeCaptionRemoteUnknown": "Änderungen gelten ab der nächsten Antwort in dieser Gruppe auf dem Computer dieses Freundes.",
+            "remoteOfflineNotice": "{{device}} ist offline. Laufzeit- und detaillierte Berechtigungseinstellungen der Gruppe können derzeit nicht geändert werden.",
+            "remoteControlOffNotice": "Die Fernsteuerung ist auf {{device}} deaktiviert. Laufzeit- und detaillierte Berechtigungseinstellungen der Gruppe können derzeit nicht geändert werden.",
+            "remoteUnsupportedNotice": "Aktualisiere Cindy auf {{device}}, um hier alle Laufzeit- und Berechtigungseinstellungen der Gruppe zu bearbeiten.",
+            "remoteLoadFailedNotice": "{{device}} konnte nicht erreicht werden, um die Gruppen-Laufzeiteinstellungen zu laden.",
+            "remoteRetry": "Erneut versuchen",
             "statusPaused": "Mitglieder pausiert",
             "statusReadOnly": "Projekt schreibgeschützt",
             "statusAuto": "Automatische Genehmigung",
@@ -17740,6 +17769,7 @@
       "label": "Branch",
       "loading": "Branches werden geladen…",
       "loadFailed": "Branches konnten nicht geladen werden — zum Wiederholen klicken",
+      "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "currentTooltip": "Aktueller Branch",
       "sourceTooltip": "Quellbranch des Worktrees",
       "searchPlaceholder": "Branches suchen",
@@ -18889,6 +18919,7 @@
       "viewBalance": "Guthaben anzeigen",
       "pluginEngineSignIn": "Anmelden",
       "pluginLoginRequired": "Für {{pluginName}} ist eine Anmeldung erforderlich. Melde dich in den Plugin-Einstellungen an und versuche es erneut.",
+      "openNamedPluginSettings": "Einstellungen von {{pluginName}} öffnen",
       "openPluginSettings": "Plugin-Einstellungen öffnen",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
@@ -18948,6 +18979,13 @@
       "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "switchModelAndRetry": "Modell wechseln & wiederholen",
       "switchModelAndRetryTitle": "Anderes Modell wählen und diesen Zug wiederholen",
+      "claudeSessionOwnerSwitchBack": "Zurück zu {{computer}} wechseln",
+      "claudeSessionOwnerSwitchBackLocal": "Zurück zu diesem Computer wechseln",
+      "claudeSessionOwnerSwitchBackFailed": "Der Wechsel zurück zum ursprünglichen Computer ist fehlgeschlagen. Prüfe, ob er online ist, und versuche es erneut.",
+      "claudeSessionOwnerContinueInCopy": "Mit diesem Konto in einer Kopie fortfahren",
+      "claudeSessionOwnerCopyConfirmTitle": "Mit dem aktuellen Claude-Konto in einer Kopie fortfahren?",
+      "claudeSessionOwnerCopyConfirmDescription": "Die Kopie sendet die bisherige Unterhaltung mit dem jetzt angemeldeten Konto an Claude. Die ursprüngliche Aufgabe bleibt erhalten. Nicht gesendete Nachrichten landen im Eingabefeld der Kopie, damit du sie prüfen und senden kannst.",
+      "claudeSessionOwnerCopyConfirm": "Kopie erstellen",
       "silentStopContinue": "Weiter",
       "silentStopContinueTitle": "Aktuelle Aufgabe fortsetzen",
       "piTransportClosed": "Verbindung zu Remote Pi unterbrochen (SSH-Kanal geschlossen). Die Remote-Aufgabe läuft weiter — verbinde dich erneut, um fortzufahren.",
@@ -20726,7 +20764,8 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
-        "im": "IM-Aufgaben"
+        "im": "IM-Aufgaben",
+        "emptyProjects": "Leere Projekte"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",
@@ -24463,8 +24502,7 @@
       "notStarted": "Nicht gestartet: {{reason}}",
       "branchUnavailable": "Branch nicht verfügbar",
       "companionModel": "Eigenes Modell des Freundes",
-      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
-      "viewProgress": "Fortschritt ansehen",
+      "viewTeam": "Team anzeigen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
       "taskComputer": "Computer, auf dem die Aufgabe läuft",
       "append": {
@@ -24485,6 +24523,7 @@
       "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
+      "unassignedByLead": "Lead verteilt Arbeit an Mitglieder ohne Aufgabe",
       "anotherComputerHint": "Computer für neues Mitglied wählen",
       "onlyThisComputer": "Nur ein Computer ist verfügbar. Alle Mitglieder arbeiten auf diesem Computer.",
       "emptyTeam": "Noch keine Mitglieder",
@@ -24608,15 +24647,18 @@
       "templateLabel": "Was der Worker übernimmt",
       "templates": {
         "developer": {
-          "name": "Entwickeln"
+          "name": "Entwickeln",
+          "example": "Z. B. die Anmeldung implementieren"
         },
         "reviewer": {
           "name": "Prüfen",
-          "task": "Sieh dir die Arbeit des Leads an und mach ein paar Vorschläge."
+          "task": "Sieh dir die Arbeit des Leads an und mach ein paar Vorschläge.",
+          "example": "Z. B. prüfen, ob bei den Änderungen etwas fehlt"
         },
         "tester": {
           "name": "Testen",
-          "task": "Teste die bisherige Arbeit des Leads und melde Fehler mit Schritten zur Reproduktion."
+          "task": "Teste die bisherige Arbeit des Leads und melde Fehler mit Schritten zur Reproduktion.",
+          "example": "Z. B. Tests für die neue Funktion ergänzen"
         }
       },
       "removePreset": "{{role}} entfernen",
@@ -24680,6 +24722,8 @@
         "error": "Fehler"
       },
       "worker": "Worker",
+      "reorderWorker": "Reihenfolge von {{name}} ändern",
+      "reorderListHint": "Zum Sortieren ziehen.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} aktiv",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} aktiv",
@@ -24693,6 +24737,7 @@
       "layoutMenuLabel": "Layout der Worker-Liste",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Zum Sortieren ziehen. Die Reihenfolge wird auf diesem Computer gespeichert.",
       "scrollWorkersLeft": "Zu früheren Workern scrollen",
       "scrollWorkersRight": "Zu weiteren Workern scrollen",
       "scrollWorkersLeftEdge": "Bereits beim ersten Worker",
@@ -27695,12 +27740,12 @@
       "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
       "title_other": "Aufgaben an neue Einstellungen anpassen ({{count}})",
-      "applyDescription": "Nach dem Anwenden wechselt jede Aufgabe mit ihrer nächsten Nachricht die Quelle. Abgelaufene Caches und kürzere Gespräche haben Vorrang. Laufende Aufgaben bleiben unverändert.",
+      "applyDescription": "Nach dem Anwenden wechselt jede Aufgabe mit ihrer nächsten Nachricht die Quelle. Abgelaufene Caches und kürzere Gespräche haben Vorrang. Laufende Aufgaben kommen zuletzt und wechseln nach der aktuellen Runde. Aufgaben mit deaktivierten Quellen zählen unabhängig vom gewählten Zeitraum.",
       "plannedTarget": "Nach dem Anwenden → {{target}}",
       "pendingEntry_one": "Wechsel ausstehend: {{count}} · Anzeigen",
       "pendingEntry_other": "Wechsel ausstehend: {{count}} · Anzeigen",
-      "otherComputers_other": "Ohne {{count}} Aufgaben auf anderen Computern",
-      "otherComputers_one": "Ohne {{count}} Aufgabe auf einem anderen Computer",
+      "otherComputers_other": "Ohne {{count}} auf anderen Computern erstellte Aufgaben.",
+      "otherComputers_one": "Ohne {{count}} auf einem anderen Computer erstellte Aufgabe.",
       "pendingTitle": "Ausstehende Quellenwechsel",
       "pendingDescription_one": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
       "pendingDescription_other": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
@@ -27714,6 +27759,8 @@
       "waiting": "Wartet auf die nächste Nachricht",
       "taskCount_one": "{{count}} Aufgabe",
       "taskCount_other": "{{count}} Aufgaben",
+      "unchangedSources_one": "{{count}} weitere Quelle bleibt unverändert",
+      "unchangedSources_other": "Die übrigen {{count}} Quellen bleiben unverändert",
       "unchanged": "Unverändert: {{count}} ({{reasons}})",
       "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}.",
       "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}.",
@@ -27901,7 +27948,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1⁠–⁠1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",

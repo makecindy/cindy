@@ -416,10 +416,9 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        const finishMetric = startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
+        child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
           : args.includes('worktree') && args.includes('list') ? 'worktree list'
-            : args.includes('status') ? 'status' : 'git other');
-        if (finishMetric) child.once('close', finishMetric);
+            : args.includes('status') ? 'status' : 'git other'));
         if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
