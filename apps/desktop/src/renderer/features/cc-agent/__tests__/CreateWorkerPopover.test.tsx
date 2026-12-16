@@ -1400,7 +1400,7 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
     const values = () => readWorkerTeamDraftMemory(scope).draft?.members[0]?.values;
     await waitFor(() => expect(values()?.effort).toBe('medium'));
-    expect(values()?.teamRoleSources).toEqual(['model', 'fast', 'permission']);
+    expect(values()?.teamRoleSources).toEqual(['model', 'permission']);
     const selectComputer = async (name: string | RegExp) => {
       const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
       fireEvent.keyDown(picker, { key: 'ArrowDown' });
@@ -1412,7 +1412,7 @@ describe('CreateWorkerPopover', () => {
     await selectComputer('orca.createWorker.thisComputer');
     await waitFor(() => expect(values()?.model).toBe(local.id));
     expect(values()?.effort).toBe('medium');
-    expect(values()?.teamRoleSources).toEqual(['model', 'fast', 'permission']);
+    expect(values()?.teamRoleSources).toEqual(['model', 'permission']);
   });
 
   it.each(['single', 'team'] as const)('uses the remote role model before the collaboration default in %s creation', async mode => {
@@ -9459,12 +9459,34 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('marks speed as inherited only when the role and computer remembered it explicitly', () => {
+    const selected = { ...createWorkerDraft(false), selectedRole: 'reviewer', modelSelectionChosen: true, fast: false };
+    const modelOnly = rememberTeamRoleEdit(undefined, selected, 'local', 'model');
+    expect(teamRoleDraftDefaults(modelOnly, 'reviewer', 'local', true)).toMatchObject({
+      fast: false, teamRoleSources: ['model', 'effort'],
+    });
+
+    const explicitOff = rememberTeamRoleEdit(modelOnly, { ...selected, modelSettingsEdited: true }, 'local', 'fast');
+    const nextModel = rememberTeamRoleEdit(explicitOff, { ...selected, model: 'replacement' }, 'local', 'model');
+    const remoteModel = rememberTeamRoleEdit(nextModel, selected, 'remote', 'model');
+    expect(teamRoleDraftDefaults(remoteModel, 'reviewer', 'local', true)).toMatchObject({
+      model: 'replacement', fast: false, teamRoleSources: ['model', 'effort', 'fast'],
+    });
+    expect(teamRoleDraftDefaults(remoteModel, 'reviewer', 'remote', true).teamRoleSources).not.toContain('fast');
+
+    const activeFast = rememberTeamRoleEdit(undefined, { ...selected, fast: true }, 'local', 'model');
+    expect(teamRoleDraftDefaults(activeFast, 'reviewer', 'local', true)).toMatchObject({
+      fast: true, teamRoleSources: ['model', 'effort', 'fast'],
+    });
+  });
+
   it('keeps provenance only for role settings still applied to the current draft', () => {
     const defaults = createWorkerDraft(false);
     const selected = { ...defaults, selectedRole: 'reviewer', modelSelectionChosen: true, effort: 'high' as const,
       permissionChosen: true, selectedWorkerPermissionMode: 'auto' as const };
     const models = rememberTeamRoleEdit(undefined, selected, 'local', 'model');
-    const memory = rememberTeamRoleEdit(models, selected, 'local', 'permission');
+    const speeds = rememberTeamRoleEdit(models, { ...selected, modelSettingsEdited: true }, 'local', 'fast');
+    const memory = rememberTeamRoleEdit(speeds, selected, 'local', 'permission');
     const inherited = { ...defaults, ...teamRoleDraftDefaults(memory, 'reviewer', 'local', true) };
     expect(inherited.teamRoleSources).toEqual(['model', 'effort', 'fast', 'permission']);
     expect(teamRoleDraftDefaults(memory, 'reviewer', 'remote', true).teamRoleSources).toEqual(['permission']);

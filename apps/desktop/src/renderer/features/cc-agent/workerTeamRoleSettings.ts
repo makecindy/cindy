@@ -7,7 +7,7 @@ type ModelSettings = Pick<WorkerDraftValues,
   'modelSelectionChosen' | 'restoredModelSelection' | 'modelSettingsEdited'>;
 
 interface RoleSettings {
-  models?: ReadonlyMap<string, Partial<ModelSettings>>;
+  models?: ReadonlyMap<string, Partial<ModelSettings> & { fastRemembered?: boolean }>;
   permission?: WorkerDraftValues['selectedWorkerPermissionMode'];
 }
 
@@ -38,6 +38,7 @@ export function rememberTeamRoleEdit(
     if (edit === 'model' && draft.modelSelectionChosen) {
       models.set(computer, {
         ...workerModelSnapshot(draft),
+        fastRemembered: draft.fast === true || priorModel?.fastRemembered,
         restoredModelSelection: true,
         pluginEngineOrigin: draft.pluginEngine ? 'restored' : null,
         modelGroupOrigin: draft.modelGroup ? 'restored' : null,
@@ -47,6 +48,7 @@ export function rememberTeamRoleEdit(
         ...(edit === 'effort' && draft.modelGroup
           ? { ...workerModelSnapshot(draft), modelGroupOrigin: 'restored', restoredModelSelection: true }
           : { ...priorModel, [edit]: draft[edit] }),
+        fastRemembered: edit === 'fast' || priorModel?.fastRemembered,
         modelSettingsEdited: true,
       });
     } else {
@@ -62,12 +64,12 @@ export function teamRoleDraftDefaults(
 ): Partial<WorkerDraftValues> {
   const key = role && normalizeOrcaWorkerRole(role);
   const values = key && key.ok ? settings?.get(key.value) : undefined;
-  const model = values?.models?.get(computer);
+  const { fastRemembered, ...model } = values?.models?.get(computer) ?? {};
   const permission = permissionSupported ? values?.permission : undefined;
   const sources: TeamRoleEdit[] = [];
-  if (model?.agent) sources.push('model');
-  if (model && modelEffort(model)) sources.push('effort');
-  if (model && !model.modelGroup && !model.pluginEngine && model.fast !== undefined) sources.push('fast');
+  if (model.agent) sources.push('model');
+  if (modelEffort(model)) sources.push('effort');
+  if (fastRemembered && !model.modelGroup && !model.pluginEngine && model.fast !== undefined) sources.push('fast');
   if (permission !== undefined) sources.push('permission');
   return {
     ...model,

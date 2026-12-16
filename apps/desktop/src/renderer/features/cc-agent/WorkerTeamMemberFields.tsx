@@ -60,7 +60,7 @@ export function WorkerTeamMemberFields({
   };
   const inherited = teamRoleSources?.length ? (
     <Tip text={<ul>{teamRoleSources.map(field => <li key={field}>{inheritedLabels[field]}</li>)}</ul>}>
-      <span tabIndex={0} className="max-w-full text-11 font-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+      <span tabIndex={0} className="max-w-full rounded-sm text-11 font-normal text-[var(--text-secondary)] outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
         {t('orca.teamView.inheritedRoleSettings')}
       </span>
     </Tip>
@@ -85,7 +85,12 @@ export function WorkerTeamMemberFields({
           onTaskChange={onTaskChange}
         />
         {suggestedTask && normalizedSuggestion && !taskVoice.displayText.trim().includes(normalizedSuggestion) && (
-          <Tip text={suggestedTask} contentClassName="max-w-[min(420px,calc(100vw-32px))] break-normal whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <Tip
+            text={suggestedTask}
+            side="bottom"
+            align="start"
+            contentClassName="max-w-[min(420px,calc(100vw-32px))] break-normal whitespace-pre-wrap [overflow-wrap:anywhere]"
+          >
             <button
               type="button"
               className="mt-1.5 block max-w-full rounded-sm text-left text-12 text-[var(--text-secondary)] outline-none enabled:hover:text-[var(--text-primary)] enabled:hover:underline focus-visible:text-[var(--text-primary)] focus-visible:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
