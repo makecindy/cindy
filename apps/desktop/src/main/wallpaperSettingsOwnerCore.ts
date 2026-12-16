@@ -391,11 +391,11 @@ export function createWallpaperSettingsOwner(
   async function remove(check: Check, deliver: Check) {
     await removeGlobalWallpaper(lock, custom.customWallpaperStore, undefined, check, async () => {
       deliver();
-      if (!playlistActive() && appearance.read().wallpaperId === 'custom') {
+      if (!playlistActive()) {
         try { check(); } catch { deliver(); return; }
-        await appearance.updateAtomic(() => {
+        await appearance.updateAtomic(({ value }) => {
           check();
-          return playlistActive() || appearance.read().wallpaperId !== 'custom' ? null : { wallpaperId: 'none' };
+          return playlistActive() || value.wallpaperId !== 'custom' ? null : { wallpaperId: 'none' };
         }, { assertWritable: check });
       }
     }, deliver);

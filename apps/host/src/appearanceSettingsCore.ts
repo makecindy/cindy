@@ -9,7 +9,13 @@ import {
 } from '../../desktop/src/main/attachedAppearanceCore.js';
 import { readBoundedFileNoFollowSync } from '../../desktop/src/main/utils/readBoundedFile.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
-import { normalizeCustomWallpaperUrl } from '../../desktop/src/shared/appearanceSettings.js';
+import type { OverrideSettingsState } from '../../desktop/src/main/maker-host/override-settings-file.js';
+import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  normalizeAppearanceSettings,
+  normalizeCustomWallpaperUrl,
+  type AppearanceSettings,
+} from '../../desktop/src/shared/appearanceSettings.js';
 
 const APPEARANCE_MAX_BYTES = 16 * 1024;
 const CUSTOM_WALLPAPER_MAX_BYTES = 4096;
@@ -98,5 +104,30 @@ export function resetAppearanceFields(dataDir: string, file: string, fields: unk
     for (const key of Object.keys(patch)) delete next[key];
     publish(next);
     return { settings: appearanceSnapshot(dataDir, next), clearedWallpaper: Object.hasOwn(patch, 'wallpaperId') };
+  });
+}
+
+export function updateAppearanceOverrides(
+  dataDir: string,
+  file: string,
+  check: Check,
+  save: Save,
+  updater: (current: OverrideSettingsState<AppearanceSettings>) => Partial<AppearanceSettings> | null,
+): Promise<AppearanceSettings> {
+  return update(file, check, save, publish => {
+    const existing = readStrictAppearanceOverrides(file);
+    const value = normalizeAppearanceSettings({ ...DEFAULT_APPEARANCE_SETTINGS, ...existing });
+    const customizedKeys = Object.keys(existing);
+    const patch = updater({
+      value,
+      defaults: DEFAULT_APPEARANCE_SETTINGS,
+      isCustomized: customizedKeys.length > 0,
+      customizedKeys,
+    });
+    const theme = getHostThemeAppearanceProjection(dataDir);
+    if (!patch) return composeAppearanceSnapshot(existing, readCustomWallpaperMeta(dataDir), theme);
+    const { overrides } = mergeAppearanceOverrides(existing, patch, !!theme && Object.keys(theme).length > 0);
+    if (JSON.stringify(overrides) !== JSON.stringify(existing)) publish(overrides);
+    return composeAppearanceSnapshot(overrides, readCustomWallpaperMeta(dataDir), theme);
   });
 }

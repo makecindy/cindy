@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
-import { appearanceSnapshot, applyAppearancePatch, resetAppearanceFields } from './appearanceSettingsCore.ts';
+import {
+  appearanceSnapshot,
+  applyAppearancePatch,
+  resetAppearanceFields,
+  updateAppearanceOverrides,
+} from './appearanceSettingsCore.ts';
 import { coerceLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { appShortcutOverridesOf, normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
 import { normalizeVoiceInputDataSnapshot } from '../../desktop/src/shared/voiceInputData.ts';
@@ -150,6 +155,11 @@ export async function writeAppearanceSettingsPatch(input, patch, assertWritable 
 export async function resetAppearanceSettingsFields(input, rawFields, assertWritable = () => {}) {
   const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
   return resetAppearanceFields(input.dataDir, file, rawFields, assertWritable, writeJsonAtomic);
+}
+
+export async function updateAppearanceSettingsAtomic(input, updater, assertWritable = () => {}) {
+  const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
+  return updateAppearanceOverrides(input.dataDir, file, assertWritable, writeJsonAtomic, updater);
 }
 
 export function writeLayout(input, layout) {
