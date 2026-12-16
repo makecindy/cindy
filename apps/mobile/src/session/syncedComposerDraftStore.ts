@@ -430,10 +430,16 @@ export function retireDraftUploads(
   const clearText = sent && sent.text && entry.text === sent.text && entry.updatedAt === sent.updatedAt;
   if (!ids.length && !clearText) return;
   writeSyncedComposerDraft(deviceId, sessionKey, {
-    ...entry, localUploads: entry.localUploads?.filter(item => !ids.includes(item.id)),
+    ...entry, ...retiredUploadFields(entry, ids),
     ...(clearText ? { text: '', updatedAt: Math.max(entry.updatedAt, sent.sentAt), dirtyText: true } : {}),
-    skippedHostAttachmentIds: [...new Set([...entry.skippedHostAttachmentIds, ...ids])],
   }, { immediate: true });
+}
+
+function retiredUploadFields(entry: SyncedComposerDraftCacheEntry, ids: readonly string[]) {
+  return {
+    localUploads: entry.localUploads?.filter(item => !ids.includes(item.id)),
+    skippedHostAttachmentIds: [...new Set([...entry.skippedHostAttachmentIds ?? [], ...ids])],
+  };
 }
 
 export function writeSyncedComposerDraft(
@@ -578,6 +584,7 @@ export function recordPendingRemoteDraftAttachmentRemoval(
       sessionKey,
       text: prev?.text ?? '',
       attachments: (prev?.attachments ?? []).filter((item) => item.id !== attachmentId),
+      ...(prev?.localUploads?.some(file => file.id === attachmentId) ? retiredUploadFields(prev, [attachmentId]) : {}),
       revision: prev?.revision ?? 0,
       updatedAt: Date.now(),
       pendingRemovedAttachmentIds: [...ids],
