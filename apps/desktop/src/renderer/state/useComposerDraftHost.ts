@@ -4,6 +4,7 @@ import {
   markRemoteDraftDeviceReconnected,
   observeRemoteDraftDevicePresence,
   onRemoteNewSessionDraftCleared,
+  resumeLegacyComposerDrafts,
   setComposerDraftRemoteSessionResolver,
 } from '@/lib/composerDraftStore';
 import {
@@ -154,7 +155,10 @@ export function useComposerDraftHost(): void {
   useEffect(() => {
     setComposerDraftRemoteSessionResolver(
       (sessionId) => remoteProjectsStore.getSessionDeviceId(sessionId) ?? null,
+      (sessionId) => Boolean(sessionsStore.findById(sessionId)),
     );
+    const offRemoteDrafts = remoteProjectsStore.subscribe(resumeLegacyComposerDrafts);
+    const offLocalDrafts = sessionsStore.subscribe(resumeLegacyComposerDrafts);
     registerDesktopRemoteOutboxHandlers({
       onCreationCompleted: (sessionId) => {
         makerChatStore.resumeRemoteOptimisticSends(sessionId);
@@ -219,6 +223,8 @@ export function useComposerDraftHost(): void {
     };
     window.addEventListener('online', onBrowserOnline);
     return () => {
+      offRemoteDrafts();
+      offLocalDrafts();
       setComposerDraftRemoteSessionResolver(undefined);
       offOwner();
       offNewClear();
