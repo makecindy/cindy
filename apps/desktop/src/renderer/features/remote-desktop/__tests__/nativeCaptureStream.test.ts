@@ -383,7 +383,7 @@ it.each([30, 60])('checks an isolated Mac texture at %i fps while the next nativ
   expect(finish).toBeDefined();
   expect(track.requestFrame).toHaveBeenCalledTimes(2);
   const reads = read.mock.calls.length;
-  await vi.advanceTimersByTimeAsync(35);
+  await vi.advanceTimersByTimeAsync(55);
   expect(track.requestFrame).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(300);
   expect(encoded).toHaveBeenCalledTimes(3);
@@ -394,6 +394,21 @@ it.each([30, 60])('checks an isolated Mac texture at %i fps while the next nativ
   expect(encoded).toHaveBeenCalledTimes(3);
   stream.stop();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([30, 60])('avoids repainting while WebRTC caches the pre-draw count at %i fps', async (fps) => {
+  const { stream, change, encoded, track } = await isolatedPicture(fps);
+  const sampledAt: number[] = [];
+  encoded.mockImplementation(async () => {
+    sampledAt.push(performance.now());
+    return performance.now() - sampledAt[0] < 50 ? 7 : 8;
+  });
+  change();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(track.requestFrame).toHaveBeenCalledTimes(2);
+  expect(sampledAt).toHaveLength(2);
+  expect(sampledAt[1] - sampledAt[0]).toBeLessThanOrEqual(60);
+  stream.stop();
 });
 
 it('does not resend a Mac update that was encoded on its first attempt', async () => {

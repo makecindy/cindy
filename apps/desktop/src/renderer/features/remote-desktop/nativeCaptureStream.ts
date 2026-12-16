@@ -5,6 +5,7 @@ import { DESKTOP_MOTION, desktopFrameChange } from '../../../shared/remoteDeskto
 const MOTION_SAMPLE_MS = 150;
 const STILL_UPDATE_MS = 80;
 const ENCODER_CHECK_MS = 34;
+const FRESH_ENCODER_STATS_MS = 54;
 const MAX_STILL_REPAINTS = 6;
 async function jpegMotionSample(bytes: Uint8Array<ArrayBuffer>, width: number, height: number) {
   const desiredWidth = Math.ceil(width / 8);
@@ -136,7 +137,7 @@ export async function nativeCaptureStream(
     checkTimer = setTimeout(() => {
       checkTimer = undefined;
       void checkStillPicture();
-    }, ENCODER_CHECK_MS);
+    }, FRESH_ENCODER_STATS_MS);
   };
   const checkStillPicture = async () => {
     const picture = pendingPicture;
