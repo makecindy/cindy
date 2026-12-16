@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AI_VIRTUAL_DISPLAY_CHANNEL } from '@cindy/device-link';
+import { AI_VIRTUAL_DISPLAY_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import {
   AiVirtualDisplayService,
   type AiVirtualDisplayBackend,
 } from '../../ai-virtual-display/index.js';
 import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
-import { createAiVirtualDisplayToolCallbacks } from '../aiVirtualDisplayCallbacks.js';
+import { createAiVirtualDisplayToolCallbacks, type AiVirtualDisplayCallbacksDeps } from '../aiVirtualDisplayCallbacks.js';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -59,7 +59,65 @@ function makeBackend(createGate?: Promise<void>, onCreateStart?: () => void) {
   return { backend, createSpy, destroySpy, routeWindowSpy };
 }
 
+function remoteCallbacks(invokeRemote: NonNullable<AiVirtualDisplayCallbacksDeps['invokeRemote']>) {
+  return createAiVirtualDisplayToolCallbacks({
+    localService: { handleRequest: vi.fn() },
+    isSessionSharedTaskActive: () => false,
+    isAppSessionBoundaryPending: () => false,
+    activeOwnerScopeKey: () => 'account-a',
+    assertTaskActionCurrent: async () => undefined,
+    captureTaskActionSyncGuard: () => undefined,
+    invokeRemote,
+  });
+}
+
 describe('createAiVirtualDisplayToolCallbacks', () => {
+  it('returns each remote display result without repeating the operation', async () => {
+    const { backend, createSpy, destroySpy, routeWindowSpy } = makeBackend();
+    const remote = new AiVirtualDisplayService(backend);
+    const target = { callerSessionId: 'session-1', device: 'dev-remote' };
+    const invoke = vi.fn(async (device: string, channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      expect(device).toBe(target.device);
+      expect(channel).toBe(AI_VIRTUAL_DISPLAY_CHANNEL);
+      return { ok: true, result: await remote.handleRequest(args[0]) };
+    });
+    const callbacks = remoteCallbacks(invoke);
+    const started = await callbacks.start({ ...target, width: 1280, height: 720 });
+    const status = await callbacks.getStatus(target);
+    const routed = await callbacks.routeWindow({ ...target, target: 'window', pid: 42 });
+    const stopped = await callbacks.stop(target);
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(routeWindowSpy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    const success = { ok: true, scope: 'remote', device: target.device };
+    expect(started).toMatchObject({ ...success, created: true, status: { active: true } });
+    expect(status).toMatchObject({ ...success, status: { active: true, display: { displayId: '42' } } });
+    expect(routed).toMatchObject({ ...success, result: { moved: true, displayId: '42' } });
+    expect(stopped).toMatchObject({ ...success, destroyed: true, status: { active: false } });
+  });
+
+  it('distinguishes a target refusal from an older host that rejects the channel', async () => {
+    const target = { callerSessionId: 'session-1', device: 'dev-remote' };
+    const refusal = { ok: false, errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED', message: 'Control disabled.' };
+    const denied = remoteCallbacks(async () => ({ ok: true, result: refusal }));
+    expect(await denied.getStatus(target)).toEqual(refusal);
+
+    const legacy = remoteCallbacks(async () => ({
+      ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'channel not allowed' },
+    }));
+    expect(await legacy.getStatus(target)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_BY_HOST' });
+  });
+
+  it('rejects empty and mismatched remote replies', async () => {
+    for (const result of [null, { ok: true, op: 'destroy', destroyed: true }]) {
+      const callbacks = remoteCallbacks(async () => ({ ok: true, result }));
+      expect(await callbacks.getStatus({ callerSessionId: 'session-1', device: 'dev-remote' }))
+        .toMatchObject({ ok: false, errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    }
+  });
+
   it('blocks queued local mutations when task-action authorization is revoked while an earlier operation is in flight', async () => {
     const createGate = Promise.withResolvers<void>();
     const { backend, destroySpy, routeWindowSpy } = makeBackend(createGate.promise);
@@ -186,7 +244,7 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
         }
         options?.preSend?.();
         sentFrames.push({ channel, args });
-        return { ok: true, op: 'destroy', destroyed: true, status: { active: false } };
+        return { ok: true, result: { ok: true, op: 'destroy', destroyed: true, status: { active: false } } } satisfies InvokeResultPayload;
       },
     );
 

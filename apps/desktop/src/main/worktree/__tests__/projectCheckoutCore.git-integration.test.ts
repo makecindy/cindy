@@ -92,7 +92,7 @@ afterAll(async () => {
   if (root) await fs.rm(root, { recursive: true, force: true });
 });
 
-async function reserve() {
+async function initProject() {
   const id = randomUUID();
   const repo = path.join(root, 'repo-' + id);
   await fs.mkdir(repo);
@@ -103,6 +103,11 @@ async function reserve() {
   await fs.writeFile(path.join(repo, 'project.txt'), 'original');
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'original');
+  return { id, repo };
+}
+
+async function reserve() {
+  const { id, repo } = await initProject();
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
     sessionId: id, baseRepo: repo, name: 'eager-archimedes', sourceBranch: 'main',
@@ -586,6 +591,107 @@ async function withOwnedWorkerReceiver<T>(
     sqlite.close();
   }
 }
+
+async function ordinaryCheckout(sparseProfile?: string) {
+  const { id, repo } = await initProject();
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'instructions');
+  if (sparseProfile) {
+    await fs.mkdir(path.join(repo, '.cindy'));
+    await fs.writeFile(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1, profiles: { [sparseProfile]: { sparse_paths: ['src'] } },
+    }));
+  }
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'checkout inputs');
+  const name = 'ordinary';
+  const branch = 'cindy/' + name;
+  const hook = path.join(repo, '.git', 'hooks', 'post-checkout');
+  const target = path.join(repo, '.cindy-worktrees', name);
+  const create = () => createWorktree({ sessionId: id, baseRepo: repo, name, sourceBranch: 'main', sparseProfile }, {
+    trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true,
+  });
+  return { id, repo, hook, target, branch, create };
+}
+
+it.each([undefined, 'lite'])('rolls back ordinary checkout failure and permits retry with profile %s', async (profile) => {
+  const { id, repo, hook, target, branch, create } = await ordinaryCheckout(profile);
+  const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const before = refs();
+  const worktrees = git(repo, 'worktree', 'list', '--porcelain');
+  await fs.writeFile(hook, '#!/bin/sh\necho checkout-refused >&2\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false, error: { rawStderr: expect.stringContaining('checkout-refused') } });
+  expect(getForRead(id)).toBeFalsy();
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
+  expect(await fs.readdir(path.dirname(target))).toEqual([]);
+  expect(refs()).toBe(before);
+
+  await fs.unlink(hook);
+  await expect(create()).resolves.toMatchObject({ ok: true, meta: { branch, path: target } });
+  await ensureBackgroundCheckoutReady(id);
+  expect(git(target, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
+it('does not claim a branch created by a competitor just before ordinary worktree add', async () => {
+  const { repo, branch, create } = await ordinaryCheckout();
+  failure.onAdd = () => { git(repo, 'branch', branch, 'main'); };
+  try {
+    await expect(create()).resolves.toMatchObject({ ok: false });
+  } finally {
+    failure.onAdd = null;
+  }
+  expect(git(repo, 'rev-parse', branch)).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
+it('preserves an ordinary checkout when the failing hook moved the branch', async () => {
+  const { repo, hook, target, branch, create } = await ordinaryCheckout();
+  await fs.writeFile(hook, '#!/bin/sh\ngit update-ref HEAD HEAD^ || exit 1\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false });
+  expect(git(repo, 'rev-parse', branch)).toBe(git(repo, 'rev-parse', 'main^'));
+  expect(git(target, 'symbolic-ref', '--short', 'HEAD')).toBe(branch);
+}, 30_000);
+
+it.each(['.worktree-keep', 'user.txt'])('keeps an ordinary checkout protected by %s', async (file) => {
+  const { repo, hook, target, branch, create } = await ordinaryCheckout();
+  await fs.writeFile(hook, '#!/bin/sh\necho saved > ' + file + '\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false });
+  expect((await fs.readFile(path.join(target, file), 'utf8')).trim()).toBe('saved');
+  expect(git(repo, 'rev-parse', branch)).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
+it('keeps the ordinary branch when the original source ref moved after add', async () => {
+  const { repo, hook, branch, create } = await ordinaryCheckout();
+  const original = git(repo, 'rev-parse', 'main');
+  await fs.writeFile(hook, '#!/bin/sh\ngit update-ref refs/heads/main HEAD^\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false });
+  expect(git(repo, 'rev-parse', 'main')).not.toBe(original);
+  expect(git(repo, 'rev-parse', branch)).toBe(original);
+}, 30_000);
+
+it('preserves the ordinary branch if its tip moves just before conditional deletion', async () => {
+  const { repo, hook, branch, create } = await ordinaryCheckout();
+  const other = git(repo, 'rev-parse', 'main^');
+  await fs.writeFile(hook, '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  failure.onWithdrawBranch = () => { git(repo, 'update-ref', 'refs/heads/' + branch, other); };
+  try {
+    await expect(create()).resolves.toMatchObject({ ok: false });
+  } finally {
+    failure.onWithdrawBranch = null;
+  }
+  expect(git(repo, 'rev-parse', branch)).toBe(other);
+}, 30_000);
+
+it('keeps the ordinary branch if another worktree takes it over during rollback', async () => {
+  const { repo, hook, branch, create } = await ordinaryCheckout();
+  await fs.writeFile(hook, '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  const other = path.join(repo, 'other');
+  failure.onRemove = () => { git(repo, 'worktree', 'add', '-q', '--force', '--no-checkout', other, branch); };
+  try {
+    await expect(create()).resolves.toMatchObject({ ok: false });
+  } finally {
+    failure.onRemove = null;
+  }
+  expect(git(other, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
 
 it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
   const source = await reserve();

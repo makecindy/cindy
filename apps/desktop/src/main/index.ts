@@ -62,7 +62,6 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
-import { applyRegExpPolicy } from './process-monitor/v8-regexp-policy.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -74,7 +73,6 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
-  const regExpPolicy = applyRegExpPolicy();
   registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
@@ -406,11 +404,6 @@ async function startDesktop(): Promise<void> {
     );
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
-  }
-  if (regExpPolicy.interpretAll) {
-    log.info('V8 regexp interpreter-only on arm64 to protect the machine-code range (set XDT_REGEXP_NATIVE=1 to opt out)');
-  } else if (regExpPolicy.reason === 'opt-out') {
-    log.info('V8 regexp native compilation kept via XDT_REGEXP_NATIVE=1');
   }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {

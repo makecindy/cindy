@@ -94,6 +94,75 @@ describe('mobile offlineInboxIntents', () => {
     expect([...storage.keys()]).toEqual([]);
   });
 
+  it('does not restore a resolved completion from a late storage read', async () => {
+    const raw = makeSession();
+    const other = makeSession({ id: 'sess-other' });
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', other.id, other);
+    const snapshot = [...storage.values()][0]!;
+    __testing.reset();
+    await hydrateMobileOfflineInboxIntents('user-a');
+    let finish!: (value: string) => void;
+    const delayed = new Promise<string>(resolve => { finish = resolve; });
+    asyncStorageMock.getItem.mockReturnValueOnce(delayed);
+    const hydration = hydrateMobileOfflineInboxIntents('user-a');
+    await removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id);
+    finish(snapshot);
+    await hydration;
+    expect(getMobileOfflineInboxIntentsForDevice('dev-1').map(item => item.sessionId)).toEqual([other.id]);
+  });
+
+  it.each(['current', 'stale', 'switched'] as const)(
+    'protects new activity on reconnect with a %s home snapshot', async state => {
+      const raw = makeSession({ inboxHandledAt: null });
+      const fresh = { ...raw, lastActivityAt: '2026-11-26T10:15:00.000Z' };
+      await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [fresh]);
+      expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
+      const notifyRejected = vi.fn();
+      const requestReseed = vi.fn();
+      let current = true;
+      const deps = {
+        userId: 'user-a',
+        deviceId: 'dev-1',
+        getIntents: getMobileOfflineInboxIntentsForDevice,
+        getCurrentIntent: getMobileOfflineInboxIntent,
+        removeIntent: async (...args: Parameters<typeof removeMobileOfflineInboxIntent>) => {
+          await removeMobileOfflineInboxIntent(...args);
+          if (state === 'switched') current = false;
+        },
+        isStillCurrent: () => current,
+        getCachedFreshSession: () => state === 'current' ? fresh : raw,
+        requestReseed,
+        fetchFreshSession: vi.fn(async () => fresh),
+        isRunning: () => false,
+        checkActiveBoundAutomation: vi.fn(),
+        checkActiveOwnedSharedTask: vi.fn(),
+        preflightWorktree: vi.fn(),
+        patchMeta: vi.fn(),
+        applyPatchedSession: vi.fn(),
+        markAutomationTaskRead: vi.fn(),
+        notifyRejected,
+        notifySnoozeFailed: vi.fn(),
+      };
+      await Promise.all([replayMobileOfflineInboxIntentsForDevice(deps), replayMobileOfflineInboxIntentsForDevice(deps)]);
+      await replayMobileOfflineInboxIntentsForDevice(deps);
+      expect(deps.fetchFreshSession).toHaveBeenCalledOnce();
+      expect(deps.patchMeta).not.toHaveBeenCalled();
+      expect(deps.markAutomationTaskRead).not.toHaveBeenCalled();
+      expect(requestReseed).toHaveBeenCalledTimes(state === 'stale' ? 1 : 0);
+      if (state === 'switched') {
+        expect(notifyRejected).not.toHaveBeenCalled();
+        return;
+      }
+      expect(notifyRejected).toHaveBeenCalledOnce();
+      expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: raw.id }), 'new-activity');
+      expect(remoteSessionStore.getHomeSessions()[0]).toMatchObject({
+        status: 'active', lastActivityAt: fresh.lastActivityAt, inboxHandledAt: null,
+      });
+    },
+  );
+
   it('rolls back optimistic UI state and rejects when AsyncStorage write or undo fails', async () => {
     const raw = makeSession();
     remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [raw]);

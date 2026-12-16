@@ -1264,6 +1264,20 @@ describe('provider share approval follows the computer that generated the link',
 });
 
 describe('provider share guest routing', () => {
+  it('rechecks a missing share on explicit catalog retry without refreshing ordinary lookups', async () => {
+    state.received = [];
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockClear();
+    state.received = [received('active')];
+    await expect(resolveRemoteAgentTargetWhenReady('share:share-1')).rejects.toThrow(/REMOTE_AGENT_SHARE_REMOVED/);
+    expect(list).not.toHaveBeenCalled();
+    const retry = () => resolveRemoteAgentTargetWhenReady('share:share-1', { retryDirectory: true });
+    const target = providerShareHostPeer('share-1', 'owner-mac');
+    await expect(Promise.all([retry(), retry()])).resolves.toEqual([target, target]);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers an unavailable share on an explicit catalog retry and joins concurrent retries', async () => {
     state.received = [received('active')];
     const list = vi.spyOn(providerShareApi, 'listReceived');
