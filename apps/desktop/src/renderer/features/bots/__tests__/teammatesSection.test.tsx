@@ -471,6 +471,47 @@ describe('one Cindy entry across devices', () => {
     expect(localStorage.getItem(storageKey)).toBe(saved);
   });
 
+  it.each([
+    ['up', false], ['down', false], ['up', true], ['down', true],
+  ] as const)('keeps merged Cindy pinned in the edited position after moving %s (from neighbor: %s)', async (direction, fromNeighbor) => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const original = '["peer","cindy-default"]';
+    const aggregate = '["cindy"]';
+    const neighbor = '[null,"writer"]';
+    const unavailable = '["offline-peer","buddy"]';
+    const originalPins = direction === 'up' ? [neighbor, unavailable, original] : [original, unavailable, neighbor];
+    const expected = direction === 'up' ? [aggregate, neighbor] : [neighbor, aggregate];
+    const peer = remote('peer', 'Peer', { name: 'Peer Cindy' });
+    const writer = bot({ id: 'writer', name: 'Writer' });
+    mocks.profiles = [writer];
+    mocks.remoteBots = [peer];
+    mocks.params = { botId: 'cindy-default', deviceId: 'peer' };
+    localStorage.setItem(storageKey, JSON.stringify({ folders: [], membership: {}, pins: originalPins, legacyUnpinned: [] }));
+    const view = await renderSidebar();
+    mocks.profiles = [writer, bot({ id: 'cindy-default', name: 'Local Cindy' })];
+    view.rerender(<TeammatesSection />);
+    const merged = () => screen.getByTestId('cindy-device-row').querySelector('button')!;
+    expect(merged().closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key')).toBe(original);
+    fireEvent.contextMenu(fromNeighbor ? screen.getByText('Writer').closest('button')! : merged());
+    const menuDirection = fromNeighbor ? (direction === 'up' ? 'down' : 'up') : direction;
+    fireEvent.click(await screen.findByRole('menuitem', { name: menuDirection === 'up' ? 'bots.folders.pinUp' : 'bots.folders.pinDown' }));
+    fireEvent.contextMenu(merged());
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.hide' }));
+    const pinnedKeys = () => [...screen.getByRole('region', { name: 'bots.folders.pinned' }).querySelectorAll('[data-teammate-organization-key]')]
+      .map(row => row.getAttribute('data-teammate-organization-key'));
+    expect.soft(pinnedKeys()).toEqual(expected);
+    mocks.remoteBots = [];
+    view.rerender(<TeammatesSection />);
+    expect.soft(pinnedKeys()).toEqual(expected);
+    const saved = JSON.parse(localStorage.getItem(storageKey)!);
+    expect.soft(saved.pins.filter((key: string) => key !== aggregate)).toEqual(originalPins);
+    expect.soft(saved.aggregateCindyMemberKeys).toEqual(['["peer","cindy-default"]', '[null,"cindy-default"]']);
+    mocks.profiles = [writer];
+    mocks.remoteBots = [remote('other', 'Other', { name: 'Unrelated Cindy' })];
+    view.rerender(<TeammatesSection />);
+    expect(pinnedKeys()).toEqual([neighbor]);
+  });
+
   it.each([true, false])('keeps the original aggregate preferences when a legacy Cindy leaves the roster (pinned: %s)', async pinned => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const aggregate = '["cindy"]';

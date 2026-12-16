@@ -38,7 +38,7 @@ export type TeammateOrganizationAction =
   | { type: 'reveal'; id: string }
   | { type: 'move-buddy'; key: string; folderId: string | null; mergedCindyMembers?: readonly string[] }
   | { type: 'pin'; key: string; pinned: boolean; legacy: readonly string[]; mergedCindyMembers?: readonly string[] }
-  | { type: 'reorder'; key: string; adjacent: string; legacy: readonly string[]; visiblePins?: readonly string[] };
+  | { type: 'reorder'; key: string; adjacent: string; legacy: readonly string[]; visiblePins?: readonly string[]; mergedCindyMembers?: readonly string[] };
 
 type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };
 export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);

@@ -1169,8 +1169,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   };
   const organizationMenuItems = (key: string, name: string) => {
     const folderId = organization.membership[key];
-    const mergedCindyMembers = showCindy && key === mergedCindyKey && key !== LEGACY_CINDY_ORGANIZATION_KEY
+    const inheritedCindyMembers = showCindy && mergedCindyKey !== LEGACY_CINDY_ORGANIZATION_KEY
       ? cindyOptions.map(option => option.key) : undefined;
+    const mergedCindyMembers = key === mergedCindyKey ? inheritedCindyMembers : undefined;
     const shownPins = pinnedChats.filter(entry => entry.kind !== 'group').map(organizationKey);
     const position = shownPins.indexOf(key);
     return (
@@ -1199,8 +1200,16 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         </DropdownMenuItem>}
         {position >= 0 && shownPins.length > 1 && ([[-1, ArrowUp, 'up'], [1, ArrowDown, 'down']] as const).map(([offset, Icon, label]) => (
           <DropdownMenuItem key={label} disabled={!shownPins[position + offset]}
-            onSelect={() => applyOrganization({ type: 'reorder', key, adjacent: shownPins[position + offset]!,
-              legacy: legacyPins, visiblePins: shownPins }, key, folderId)}>
+            onSelect={() => {
+              const owner = menuOwnerRef.current;
+              const adjacent = shownPins[position + offset];
+              if (!owner || !isDataOwnerGenerationCurrent(owner) || !adjacent) return;
+              const reorderFromNeighbor = adjacent === mergedCindyKey && inheritedCindyMembers;
+              applyOrganization({ type: 'reorder', key: reorderFromNeighbor ? adjacent : key,
+                adjacent: reorderFromNeighbor ? key : adjacent, legacy: legacyPins, visiblePins: shownPins,
+                mergedCindyMembers: reorderFromNeighbor || mergedCindyMembers },
+                mergedCindyMembers ? LEGACY_CINDY_ORGANIZATION_KEY : key, folderId);
+            }}>
             <Icon size={14} className="mr-2" />{t(label === 'up' ? 'bots.folders.pinUp' : 'bots.folders.pinDown')}
           </DropdownMenuItem>
         ))}

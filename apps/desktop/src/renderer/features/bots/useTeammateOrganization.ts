@@ -8,7 +8,7 @@ import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { taskBotKey } from './remoteBotRoster';
 import { cloudTeammateOrganizationKey, emptyTeammateOrganization, LEGACY_CINDY_ORGANIZATION_KEY, migrateTeammateOrganizationKeys,
-  parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases,
+  parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases, teammatePinnedKeys,
   type TeammateOrganization, type TeammateOrganizationAction } from './teammateOrganization';
 
 const key = 'sidebar.teammateOrganization.v1';
@@ -76,26 +76,44 @@ export function updateTeammateOrganization(
     : action?.type === 'pin' ? { ...action, key: resolve(action.key), legacy: action.legacy.map(resolve) }
       : action?.type === 'move-buddy' ? { ...action, key: resolve(action.key) } : action;
   let base = migrated;
-  if ((mapped?.type === 'pin' || mapped?.type === 'move-buddy') && mapped.mergedCindyMembers &&
+  let mergedReorderedPins: string[] | undefined;
+  if ((mapped?.type === 'pin' || mapped?.type === 'move-buddy' || mapped?.type === 'reorder') && mapped.mergedCindyMembers &&
       mapped.key !== LEGACY_CINDY_ORGANIZATION_KEY) {
     if (new Set(mapped.mergedCindyMembers).size < 2 || hasLegacyCindyOrganization(migrated)) return false;
     const source = mapped.key;
     const aggregate = LEGACY_CINDY_ORGANIZATION_KEY;
     const inheritedFolder = migrated.membership[source];
+    let pins = migrated.pins.flatMap(key => key === source ? [key, aggregate] : [key]);
+    if (mapped.type === 'reorder') {
+      const adjacent = mapped.adjacent;
+      const ordered = teammatePinnedKeys(migrated, mapped.legacy);
+      const from = ordered.indexOf(source);
+      const to = ordered.indexOf(adjacent);
+      if (from < 0 || to < 0 || from === to) return false;
+      pins = ordered.map(key => key === source ? aggregate : key);
+      mergedReorderedPins = ordered.flatMap(key => {
+        if (key === source && !migrated.pins.includes(source)) return [];
+        if (key !== adjacent) return [key];
+        return to < from ? [aggregate, key] : [key, aggregate];
+      });
+    }
     base = {
       ...migrated,
       membership: inheritedFolder ? { ...migrated.membership, [aggregate]: inheritedFolder } : migrated.membership,
-      pins: migrated.pins.flatMap(key => key === source ? [key, aggregate] : [key]),
+      pins,
       legacyUnpinned: migrated.legacyUnpinned.includes(source) ? [...migrated.legacyUnpinned, aggregate] : migrated.legacyUnpinned,
       aggregateCindyMemberKeys: [...new Set(mapped.mergedCindyMembers)].sort(),
       singletonCindyDeviceKey: undefined,
     };
-    mapped = mapped.type === 'pin'
-      ? { ...mapped, key: aggregate, legacy: mapped.legacy.map(key => key === source ? aggregate : key) }
-      : { ...mapped, key: aggregate };
+    const aggregateKey = (key: string) => key === source ? aggregate : key;
+    mapped = mapped.type === 'reorder'
+      ? { ...mapped, key: aggregate, legacy: mapped.legacy.map(aggregateKey), visiblePins: mapped.visiblePins?.map(aggregateKey) }
+      : mapped.type === 'pin' ? { ...mapped, key: aggregate, legacy: mapped.legacy.map(aggregateKey) }
+        : { ...mapped, key: aggregate };
   }
   let next = mapped ? reduceTeammateOrganization(base, mapped) : base;
   if (mapped && next === base) return false;
+  if (mergedReorderedPins) next = { ...next, pins: mergedReorderedPins };
   if (base === migrated && mapped && 'key' in mapped && (mapped.key === LEGACY_CINDY_ORGANIZATION_KEY ||
       (mapped.type === 'reorder' && mapped.adjacent === LEGACY_CINDY_ORGANIZATION_KEY))) {
     const previousSource = migrated.singletonCindyDeviceKey;
