@@ -2459,6 +2459,9 @@ async function inspectAllPackagesServed(
       inspectionCache = { identity: identityAtStart, computedAt: capturedAt, value };
       return { inspected: value, computedAt: capturedAt };
     }
+    if (!superseded && inspectionCache?.identity === identityAtStart && inspectionCache.computedAt <= capturedAt) {
+      inspectionCache = undefined;
+    }
     return {
       inspected: value,
       computedAt: capturedAt,
