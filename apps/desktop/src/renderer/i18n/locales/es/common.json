@@ -24771,8 +24771,7 @@
       "notStarted": "No iniciado: {{reason}}",
       "branchUnavailable": "Rama no disponible",
       "companionModel": "Modelo propio del amigo",
-      "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
-      "viewProgress": "Ver progreso",
+      "viewTeam": "Ver equipo",
       "retryFailed": "Reintentar con los miembros que no se crearon",
       "taskComputer": "Equipo donde se ejecuta la tarea",
       "append": {

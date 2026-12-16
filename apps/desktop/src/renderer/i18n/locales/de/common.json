@@ -24495,8 +24495,7 @@
       "notStarted": "Nicht gestartet: {{reason}}",
       "branchUnavailable": "Branch nicht verfügbar",
       "companionModel": "Eigenes Modell des Freundes",
-      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
-      "viewProgress": "Fortschritt ansehen",
+      "viewTeam": "Team anzeigen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
       "taskComputer": "Computer, auf dem die Aufgabe läuft",
       "append": {

@@ -24356,8 +24356,7 @@
       "notStarted": "未始：{{reason}}",
       "branchUnavailable": "分支不可用",
       "companionModel": "同伴自备模型",
-      "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
-      "viewProgress": "观进度",
+      "viewTeam": "观团队",
       "retryFailed": "再试未置之员",
       "taskComputer": "任务所在之机",
       "append": {
