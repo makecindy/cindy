@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { findInlineCodeRanges } from '@cindy/maker-shared/math-markdown';
 import matter from 'gray-matter';
 
 import {
@@ -867,6 +868,24 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
+export function coreCommentState(line: string, inComment = false): 'none' | 'open' | 'closed' {
+  if (!inComment && !line.includes('<!--')) return 'none';
+  const code = findInlineCodeRanges(line);
+  let range = 0;
+  let state: 'none' | 'open' | 'closed' = inComment ? 'open' : 'none';
+  for (const match of line.matchAll(/\\[\\<]|<!--|-->/g)) {
+    if (state === 'open') {
+      if (match[0] === '-->') state = 'closed';
+      continue;
+    }
+    if (match[0] !== '<!--') continue;
+    while (range < code.length && code[range][1] <= match.index) range++;
+    if (range < code.length && code[range][0] <= match.index) continue;
+    state = 'open';
+  }
+  return state;
+}
+
 export function* coreLinesOutsideFences(body: string, { skipMetadata = false } = {}) {
   const frontmatterEnd = skipMetadata && /^---\r?\n/.test(body) ? body.search(/\n---[ \t]*(?=\r?\n|$)/) : -1;
   let inComment = false;
@@ -887,8 +906,7 @@ export function* coreLinesOutsideFences(body: string, { skipMetadata = false } =
       continue;
     }
     if (skipMetadata) {
-      const opened = line.lastIndexOf('<!--');
-      if (inComment || opened >= 0) inComment = line.lastIndexOf('-->') <= opened;
+      inComment = coreCommentState(line, inComment) === 'open';
       if (inComment) continue;
     }
     yield match;

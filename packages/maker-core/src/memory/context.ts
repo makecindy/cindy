@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
 import { USER_INDEX_HEADING, type MakerMemoryManager } from './manager.js';
-import { coreLinesOutsideFences, isSafeMemoryMarkdownFilename } from './storage.js';
+import { coreCommentState, coreLinesOutsideFences, isSafeMemoryMarkdownFilename } from './storage.js';
 import { MAKER_MEMORY_RULES } from './system-prompt.js';
 import { CORE_MEMORY_INDEX_MAX_BYTES } from './types.js';
 
@@ -56,7 +56,7 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
     const bullet = /^[-*+] +/.exec(firstLine)?.[0] ?? '';
     const text = firstLine.slice(bullet.length);
     const isNotePath = /^\S+\.md(?:[?#]|\s|$)/i.test(text);
-    if (/^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text) && !isNotePath && !firstLine.includes('<!--')) {
+    if (/^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text) && !isNotePath && coreCommentState(firstLine) === 'none') {
       const buffer = Buffer.alloc(remaining);
       const written = buffer.write(firstLine);
       if (written > bullet.length) prefix = buffer.toString('utf8', 0, written);

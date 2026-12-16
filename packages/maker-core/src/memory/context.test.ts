@@ -92,6 +92,31 @@ describe('project core memory budget', () => {
     }
   });
 
+  it.each(['`<!--`', '``a ` <!--``', '\\<!--'])('keeps a literal %s and the following preferences and paths', async literal => {
+    const prefix = `# Memory\n- Use ${literal} to start template comments.\n- Keep releases private.`;
+    await writeFile(file, `${prefix}\n${'x'.repeat(5000)}\n- travel.md`);
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index.startsWith(prefix)).toBe(true);
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
+  it('distinguishes a literal opener from a real comment when clipping the first preference', async () => {
+    const preference = '- Use `<!--` for templates. ';
+    await writeFile(file, `${preference}${'x'.repeat(5000)}`);
+    expect((await readProjectCoreMemoryIndex(directory)).startsWith(preference)).toBe(true);
+    await writeFile(file, `${preference}<!-- secret ${'x'.repeat(5000)} -->\n- travel.md`);
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index).not.toContain('secret');
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
+  it.each(['`<!--` <!--', '\\\\<!--', 'unmatched ` <!--'])('still hides paths in real comments after %s', async opening => {
+    await writeFile(file, ['# Memory', 'x'.repeat(5000), opening, '- hidden.md', '-->', '- travel.md'].join('\n'));
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index).not.toContain('hidden.md');
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
   it.each(['- Keep releases private.', '* CI/CD must stay private.', '+ 优先选择安静的房间。'])('uses the available space for a long preference starting with %s', async start => {
     const line = `${start} ${'x'.repeat(5000)}`;
     await writeFile(file, line);
