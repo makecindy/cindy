@@ -23,7 +23,7 @@ import { ChoicePickerRow, SettingsGroup, SettingsSwitchRow } from '@/session/Set
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
-import { saveLiveActivityPreference, useLiveActivityPreference } from '@/widgets/liveActivityPreference';
+import { useLiveActivityPreference, useLiveActivityPreferenceSave } from '@/widgets/liveActivityPreference';
 
 export default function NotificationSettingsScreen() {
   const { t } = useTranslation();
@@ -176,7 +176,7 @@ function LiveActivitySettingsGroup() {
   const { t } = useTranslation();
   const isAndroid = Platform.OS === 'android';
   const preference = useLiveActivityPreference();
-  const [saveFailed, setSaveFailed] = useState(false);
+  const { saveFailed, save } = useLiveActivityPreferenceSave();
   const [systemDisabled, setSystemDisabled] = useState(false);
 
   useEffect(() => {
@@ -234,10 +234,7 @@ function LiveActivitySettingsGroup() {
         accessibilityLabel={t(titleKey)}
         disabled={!preference.ready}
         label={t(titleKey)}
-        onValueChange={(next) => {
-          setSaveFailed(false);
-          void saveLiveActivityPreference(next).catch(() => setSaveFailed(true));
-        }}
+        onValueChange={save}
         switchTestID="settings.liveActivity.switch"
         testID="settings.liveActivity.row"
         value={preference.enabled}
