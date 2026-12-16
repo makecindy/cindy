@@ -35,6 +35,7 @@ function fixture(focused: string | null = null, saved?: object) {
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
     nativeInitialBookmarkRef: ref(null),
+    nativeInitialTailRef: ref(null),
     anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
@@ -168,6 +169,15 @@ describe('message entry lifecycle', () => {
     h.bindings.listData = [{ key: 'latest' }]; h.layout(); h.layout();
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledExactlyOnceWith(false);
     expect(h.bindings.nearBottomRef.current).toBe(true);
+  });
+
+  it('does not race a native cold entry with an imperative tail seek', () => {
+    const h = fixture();
+    h.bindings.nativeInitialTailRef.current = { pending: true };
+    h.layout();
+    expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
+    expect(h.bindings.nearBottomRef.current).toBe(true);
+    expect(h.state.revealed).toBe(false);
   });
   it('restores deliberate history reading and lets an explicit link override the bookmark', () => {
     const saved = { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } };

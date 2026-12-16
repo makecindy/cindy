@@ -569,7 +569,7 @@ const noReadingPositionSubscription = () => () => {};
 const MOBILE_PROGRAMMATIC_SCROLL_SETTLE_MS = 1000;
 const MOBILE_PROGRAMMATIC_ANIMATED_SCROLL_SETTLE_MS = 1400;
 const MAX_INITIAL_HISTORY_AUTOFILL_PAGES = 3;
-const MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE = 100;
+const MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE = Platform.OS === 'ios' ? 100 + spacing.lg : 100;
 const MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES = 180;
 const MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS = 3000;
 const MOBILE_HISTORY_ANCHOR_STABLE_FRAMES = 2;
@@ -589,6 +589,10 @@ const MOBILE_MESSAGE_DRAW_DISTANCE = Platform.OS === 'android' ? 400 : 800;
 const ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH = 16_000;
 const ANDROID_TABLE_DOCUMENT_MAX_HEIGHT = 2_800;
 const FOLDABLE_HEADER_HIT_SLOP = { bottom: 10, left: 4, right: 4, top: 10 };
+
+function MobileMessageListSeparator() {
+  return <View style={{ height: spacing.lg }} />;
+}
 
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
   return item.type === 'pending_send' ? 'message' : item.type;
@@ -1084,6 +1088,7 @@ export function MessageRenderer({
   }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
   const nativeInitialBookmarkRef = useRef<{ key: string; index: number; viewOffset: number; pending: boolean } | null | undefined>(undefined);
+  const nativeInitialTailRef = useRef<{ pending: boolean } | null | undefined>(items.length > 0 ? undefined : null);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top';
     nativeSeeded?: boolean;
   } | null>(null);
@@ -1167,6 +1172,7 @@ export function MessageRenderer({
     tailFollowerRef.current = null;
     initialAnchorDoneRef.current = false;
     nativeInitialBookmarkRef.current = undefined;
+    nativeInitialTailRef.current = items.length > 0 ? undefined : null;
     entryBookmarkRef.current = undefined;
     reopeningAnchorRef.current = null;
     if (reopeningFrameRef.current !== null) {
@@ -1358,6 +1364,7 @@ export function MessageRenderer({
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
             userControllingScroll: isUserControllingScroll(),
             preservingHistory: readingOlderRef.current || !historyPositioningRef.current
+              || nativeInitialTailRef.current?.pending === true
               || disclosureResizePendingRef.current.size > 0,
             layoutSettleAt: mvcpSettleAtRef.current,
             animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
@@ -1386,6 +1393,7 @@ export function MessageRenderer({
     intent: 'follow' | 'explicit' = 'follow',
   ) => {
     if (intent === 'explicit') {
+      if (nativeInitialTailRef.current) nativeInitialTailRef.current.pending = false;
       disclosureResizePendingRef.current.clear();
       disclosureFollowSuspendedRef.current = false;
       disclosureViewportRef.current = null;
@@ -1408,6 +1416,7 @@ export function MessageRenderer({
     animatedOrOffset: boolean | number = true,
     viewOffset?: number,
   ) => {
+    if (nativeInitialTailRef.current) nativeInitialTailRef.current.pending = false;
     const animated = typeof animatedOrOffset === 'boolean' ? animatedOrOffset : false;
     const resolvedOffset = typeof animatedOrOffset === 'number'
       ? animatedOrOffset
@@ -1748,8 +1757,8 @@ export function MessageRenderer({
 
   const listData = items;
   if (nativeInitialBookmarkRef.current === undefined && listData.length > 0) {
-    const saved = Platform.OS === 'ios' && historyPositioning && !focusedItemKey && shouldRestoreSavedPosition
-      ? readingPosition?.read()?.anchor : undefined;
+    const nativeEntry = Platform.OS === 'ios' && historyPositioning && !focusedItemKey;
+    const saved = nativeEntry && shouldRestoreSavedPosition ? readingPosition?.read()?.anchor : undefined;
     const key = saved?.identityKey
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.identityKey) ?? saved.key)
       : saved?.key;
@@ -1757,13 +1766,33 @@ export function MessageRenderer({
     nativeInitialBookmarkRef.current = saved && key && index >= 0
       ? { key, index, viewOffset: saved.viewportOffset, pending: true }
       : null;
+    if (nativeInitialTailRef.current === undefined && nativeEntry && readingPosition && !shouldRestoreSavedPosition && !bookmarkHydrating
+      && !conversationHeader && !isSessionStreaming && !hasPendingInteraction) {
+      const reply = findMobileLatestTurnReply(listData);
+      const viewportHeight = windowDimensions.height;
+      const mayAnchorAtTurnTop = reply && doesMobileReplyOverflowViewport({
+        ...reply,
+        viewportHeight,
+        contentHeight: Infinity,
+        topInsetPx: topOverlayHeight,
+        bottomInsetPx: mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset),
+        leadHeightPx: findMobileTurnQuestionLead(listData, reply.index)?.leadHeightPx,
+      });
+      if (viewportHeight > 0 && !mayAnchorAtTurnTop) nativeInitialTailRef.current = { pending: true };
+    }
   }
   const nativeInitialBookmark = nativeInitialBookmarkRef.current;
-  const handleNativeInitialBookmarkLoad = useCallback(() => {
-    if (!nativeInitialBookmark?.pending || nativeInitialBookmarkRef.current !== nativeInitialBookmark) return;
-    nativeInitialBookmark.pending = false;
-    reconcileReopeningAnchor();
-  }, [nativeInitialBookmark, reconcileReopeningAnchor]);
+  const nativeInitialTail = nativeInitialTailRef.current;
+  const handleNativeInitialPositionLoad = useCallback(() => {
+    if (nativeInitialBookmark?.pending && nativeInitialBookmarkRef.current === nativeInitialBookmark) {
+      nativeInitialBookmark.pending = false;
+      reconcileReopeningAnchor();
+    }
+    if (nativeInitialTail?.pending && nativeInitialTailRef.current === nativeInitialTail) {
+      nativeInitialTail.pending = false;
+      getTailFollower().reconcile();
+    }
+  }, [nativeInitialBookmark, nativeInitialTail, getTailFollower, reconcileReopeningAnchor]);
   const companionContinuationKeys = useStableValue(
     useMemo(() => companion ? companionTurnContinuations(items) : new Set<string>(), [companion, items]),
     (previous, next) => previous.size === next.size && [...previous].every(key => next.has(key)),
@@ -2754,6 +2783,7 @@ export function MessageRenderer({
   }, [saveCurrentReadingPosition]);
 
   const takeOverEntryPosition = useCallback(() => {
+    if (nativeInitialTailRef.current) nativeInitialTailRef.current.pending = false;
     entryBookmarkRef.current = null;
     reopeningAnchorRef.current = null;
   }, []);
@@ -3151,6 +3181,7 @@ export function MessageRenderer({
 
   useEffect(() => {
     if (!historyPositioning) {
+      if (nativeInitialTailRef.current) nativeInitialTailRef.current.pending = false;
       tailFollowerRef.current?.reset();
       if (reopeningAnchorRef.current?.source === 'bookmark') reopeningAnchorRef.current = null;
       isDraggingRef.current = false;
@@ -3482,7 +3513,7 @@ export function MessageRenderer({
       if (!anchored) {
         nearBottomRef.current = true;
         setIsAwayFromBottom(false);
-        scrollToEndProgrammatically(false);
+        if (!nativeInitialTailRef.current) scrollToEndProgrammatically(false);
       }
     }
   }, [
@@ -3801,9 +3832,11 @@ export function MessageRenderer({
         alwaysRender={tableDocuments.alwaysRender}
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
+        ItemSeparatorComponent={Platform.OS === 'ios' ? MobileMessageListSeparator : undefined}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         initialScrollIndex={nativeInitialBookmark ?? undefined}
-        onLoad={nativeInitialBookmark ? handleNativeInitialBookmarkLoad : undefined}
+        initialScrollAtEnd={!!nativeInitialTail}
+        onLoad={nativeInitialBookmark || nativeInitialTail ? handleNativeInitialPositionLoad : undefined}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
         maintainScrollAtEnd={false}
         maintainVisibleContentPosition={historyPrependNativeMvcpDisabled
@@ -10397,7 +10430,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messages: {
     flexGrow: 1,
     justifyContent: 'flex-end',
-    gap: spacing.lg,
+    gap: Platform.OS === 'ios' ? 0 : spacing.lg,
     paddingBottom: MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,

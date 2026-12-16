@@ -79,6 +79,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
     nativeInitialBookmarkRef: ref(null),
+    nativeInitialTailRef: ref<{ pending: boolean } | null>(null),
     reopeningAnchorRef: ref<{
       anchor: { key: string; viewportOffset: number };
       expires: number;
@@ -188,6 +189,26 @@ it('notifies the session when the user drags the message list without history po
 });
 
 describe('late native positioning after task reentry', () => {
+  it('leaves both content-size callbacks to the native entry until it reports completion', () => {
+    const h = harness();
+    const entry = { pending: true };
+    h.state.nativeInitialTailRef.current = entry;
+    h.state.scrollMetricsRef.current.offsetY = 0;
+    h.handleContentSize(402, 1211);
+    h.handleScroll(h.scrollEvent(337, 1211, 874));
+    h.handleContentSize(402, 1271);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(337);
+    expect(h.setListRevealed).not.toHaveBeenCalled();
+
+    entry.pending = false;
+    h.handleScroll(h.scrollEvent(397, 1271, 874));
+    h.runStickToLatestVerify();
+    vi.advanceTimersByTime(200);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('pins the entry to the measured end while the first tail seek is still pending', () => {
     const h = harness();
     h.tailScroll.mockImplementationOnce(() => new Promise<void>(() => {}));

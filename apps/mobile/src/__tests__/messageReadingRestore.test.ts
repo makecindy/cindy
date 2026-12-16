@@ -44,6 +44,7 @@ function restore(
     historyPositioning: true,
     initialAnchorDoneRef: { current: false },
     nativeInitialBookmarkRef: { current: null },
+    nativeInitialTailRef: { current: null },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),
