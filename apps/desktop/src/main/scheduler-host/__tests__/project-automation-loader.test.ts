@@ -602,6 +602,37 @@ describe('project automation model resolution during saves', () => {
     });
   });
 
+  it('keeps a group-only model update in the project file and host row through reconcile', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      await loader.updateScheduleModelRoute(snapshot.id, async () => ({ modelGroup: 'daily' }), undefined, () => {});
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      expect(files.get(filename)).toContain('"modelGroup": "daily"');
+      expect(files.get(filename)).toContain('"followTeammateModel": true');
+      await expect(loader.readModelRouteForRun(snapshot)).resolves.toEqual({ kind: 'group', modelGroup: 'daily' });
+      await loader.reconcile(dir);
+      const [after] = await scheduler.list();
+      expect(after.modelGroup).toBe('daily');
+    });
+  });
+
+  it('clears a group-only model update in the project file and host row', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      await loader.updateScheduleModelRoute(snapshot.id, async () => ({ modelGroup: 'daily' }), undefined, () => {});
+      await loader.updateScheduleModelRoute(snapshot.id, async () => ({ modelGroup: undefined }), undefined, () => {});
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      expect(files.get(filename)).not.toContain('modelGroup');
+      await loader.reconcile(dir);
+      const [after] = await scheduler.list();
+      expect(after.modelGroup ?? null).toBeNull();
+    });
+  });
+
   it('ends a cancelled route read before deletion releases the project lock without letting later writes bypass it', async () => {
     await withConcurrentProject(async ({ dir, loader, scheduler }) => {
       const config = projectConfig({ followTeammateModel: true });

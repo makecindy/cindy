@@ -15,7 +15,8 @@ export async function resolveTeammateScheduleModel(schedule: Pick<Schedule, 'sou
   const modelRoute = await deps.readRoute?.();
   if (modelRoute?.kind === 'explicit') return modelRoute.route;
   if (modelRoute?.kind === 'default') return null;
-  if (modelRoute?.kind !== 'follow' && !await deps.follows?.(schedule.workingDir, schedule.projectConfigId)) return null;
+  if (modelRoute?.kind !== 'follow' && modelRoute?.kind !== 'group'
+    && !await deps.follows?.(schedule.workingDir, schedule.projectConfigId)) return null;
   const route = await deps.primaryModel(schedule.workingDir);
   const fields = routeModelFields(route);
   if (!fields || !fields.model?.trim())
@@ -23,5 +24,6 @@ export async function resolveTeammateScheduleModel(schedule: Pick<Schedule, 'sou
   return { agentKind: fields.agentKind, model: fields.model, modelAgentKind: fields.agentKind,
     modelAgentDeviceId: fields.agentDeviceId ?? '',
     agentDeviceId: fields.agentDeviceId, providerId: fields.providerId,
-    effort: fields.effort, fastMode: fields.fastMode ?? false };
+    effort: fields.effort, fastMode: fields.fastMode ?? false,
+    ...(modelRoute?.kind === 'group' ? { modelGroup: modelRoute.modelGroup } : {}) };
 }

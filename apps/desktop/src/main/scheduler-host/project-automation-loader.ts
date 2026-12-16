@@ -65,7 +65,8 @@ export interface ProjectScheduleConfig {
 
 export type ProjectRunModelRoute =
   | { kind: 'explicit'; route: ReturnType<typeof scheduleModelFields> }
-  | { kind: 'follow' | 'default' };
+  | { kind: 'follow' | 'default' }
+  | { kind: 'group'; modelGroup: string };
 
 export interface ReconcileResult {
   workingDir: string;
@@ -153,6 +154,10 @@ export class ProjectAutomationLoader {
       signal?.throwIfAborted();
       if (config.model?.trim()) {
         throw new Error('schedule route unavailable: project model has not been synchronized');
+      }
+      const modelGroup = current.modelGroup?.trim();
+      if (modelGroup) {
+        return config.followTeammateModel === true ? { kind: 'group', modelGroup } : { kind: 'default' };
       }
       return { kind: config.followTeammateModel === true ? 'follow' : 'default' };
     }, signal);
@@ -399,8 +404,10 @@ export class ProjectAutomationLoader {
         if (current.source !== 'project' || current.workingDir !== workingDir || current.projectConfigId !== projectConfigId) {
           throw new Error('Project automation changed; retry the model update');
         }
-        if (candidate.workingDir !== workingDir || candidate.projectConfigId !== projectConfigId ||
-            (!candidate.model?.trim() && !current.model?.trim())) return;
+        if (candidate.workingDir !== workingDir || candidate.projectConfigId !== projectConfigId) return;
+        const modelChanged = (candidate.model?.trim() ?? '') !== (current.model?.trim() ?? '');
+        const groupChanged = (candidate.modelGroup?.trim() ?? '') !== (current.modelGroup?.trim() ?? '');
+        if (!modelChanged && !groupChanged) return;
         const read = await this.readProjectAutomationsFromDisk(workingDir);
         const previous = read.kind === 'loaded' && read.schedules.find(item => item.id === projectConfigId);
         if (!previous || read.kind !== 'loaded') {
@@ -412,7 +419,7 @@ export class ProjectAutomationLoader {
         const config: ProjectScheduleConfig = {
           ...previous,
           ...scheduleModelFields(candidate),
-          followTeammateModel: undefined,
+          ...(candidate.model?.trim() ? { followTeammateModel: undefined } : {}),
           agentKind: projectAgentKind,
         };
         if (!isProjectScheduleConfig(config)) {

@@ -491,6 +491,26 @@ describe('MakerScheduleRunner model selection', () => {
       expect(opts.modelGroupStart).toBe('tok-1');
     });
 
+    it('keeps the buddy model when the group introduced by a refresh has nothing to pick', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = { prepare: vi.fn(async () => ({ token: 'tok-kept' })), canRoute: vi.fn(async () => false), exists: vi.fn(async () => true) };
+      const resolveInheritedModel = vi.fn(async () => ({
+        agentKind: 'codex' as const, modelAgentKind: 'codex' as const,
+        model: 'buddy-model', providerId: 'buddy-provider', modelGroup: 'daily',
+      }));
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
+        modelGroupStart,
+        resolveInheritedModel,
+        resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        source: 'project', projectConfigId: 'buddy-routine', agentKind: 'codex',
+      })) as { model: string; modelGroupStart?: string };
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, keptModelName: 'buddy-model', localOnly: false });
+      expect(opts.model).toBe('buddy-model');
+      expect(opts.modelGroupStart).toBe('tok-kept');
+    });
+
     it('keeps the refreshed fallback when the introduced group has nothing to pick', async () => {
       const h = createSessionHarness();
       const modelGroupStart = { prepare: vi.fn(async () => ({ token: 'tok-kept' })), canRoute: vi.fn(async () => false), exists: vi.fn(async () => true) };
