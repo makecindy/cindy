@@ -1,6 +1,6 @@
 import { CONFETTI_COLORS } from '@cindy/maker-shared/confetti-palette';
 
-export type ConfettiPreset = 'star' | 'quota';
+export type ConfettiPreset = 'star' | 'quota' | 'firework';
 
 export interface ConfettiPresetConfig {
   readonly particleCount: number;
@@ -34,6 +34,16 @@ export const CONFETTI_PRESETS: Record<ConfettiPreset, ConfettiPresetConfig> = {
     ticks: 105,
     scalar: 0.45,
   },
+  firework: {
+    particleCount: 48,
+    angle: 90,
+    spread: 360,
+    startVelocity: 16,
+    decay: 0.94,
+    gravity: 0.08,
+    ticks: 90,
+    scalar: 0.6,
+  },
 };
 
 export interface ConfettiCanvasBounds {
@@ -51,6 +61,7 @@ const PRESET_MARGINS: Record<
 > = {
   star: { left: 500, right: 500, top: 340, bottom: 1200 },
   quota: { left: 120, right: 120, top: 110, bottom: 130 },
+  firework: { left: 420, right: 420, top: 420, bottom: 440 },
 };
 
 const TWO_PI = Math.PI * 2;
@@ -127,6 +138,7 @@ export function runConfettiAnimation(
   random: () => number = Math.random,
 ): ConfettiAnimationHandle {
   const preset = CONFETTI_PRESETS[config.preset];
+  const drawsSparks = config.preset === 'firework';
   const palette = config.colors && config.colors.length > 0 ? config.colors : CONFETTI_COLORS;
   const colorCount = palette.length;
   const count = preset.particleCount;
@@ -236,7 +248,7 @@ export function runConfettiAnimation(
     let nextMaxY = 0;
     let anyStillInPlay = false;
 
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = drawsSparks ? alpha * 0.72 : alpha;
 
     for (let c = 0; c < colorCount; c += 1) {
       const start = bucketOffsets[c]!;
@@ -254,6 +266,21 @@ export function runConfettiAnimation(
           anyStillInPlay = true;
         }
         if (x < -cullMargin || x > width + cullMargin || y < -cullMargin || y > height + cullMargin) {
+          continue;
+        }
+
+        if (drawsSparks) {
+          const velocityX = vx[i]!;
+          const velocityY = vy[i]!;
+          const angle = Math.atan2(velocityY, velocityX);
+          const length = Math.max(1.5, Math.hypot(velocityX, velocityY) * 0.28 * alpha);
+          ctx.moveTo(x + length * Math.cos(angle), y + length * Math.sin(angle));
+          ctx.ellipse(x, y, length, 1.4, angle, 0, TWO_PI);
+          nextMinX = Math.min(nextMinX, x - length);
+          nextMinY = Math.min(nextMinY, y - length);
+          nextMaxX = Math.max(nextMaxX, x + length);
+          nextMaxY = Math.max(nextMaxY, y + length);
+          drewAny = true;
           continue;
         }
 

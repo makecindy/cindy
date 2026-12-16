@@ -12608,6 +12608,9 @@
       "lowCache": "A taxa de acerto da cache é baixa; foi faturado novamente mais contexto neste turno"
     }
   },
+  "usageFireworks": {
+    "surprise": "Uma pequena surpresa!"
+  },
   "usageHistory": {
     "description": "Utilização de tokens gerada no Cindy nos seus computadores, agregada por predefinição; também pode consultar um dispositivo de cada vez. Os outros computadores têm de estar online e permitir o controlo remoto para que os dados possam ser lidos; quando não é possível aceder a um deles, são usados os últimos dados lidos. Os registos começam a acumular-se quando a funcionalidade é disponibilizada; o histórico anterior não é recuperado.",
     "empty": "Ainda não há utilização registada. Os dados surgem quando iniciar uma conversa.",

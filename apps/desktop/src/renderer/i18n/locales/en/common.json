@@ -12505,6 +12505,9 @@
       "lowCache": "Cache hit rate is low; more context was billed again this turn"
     }
   },
+  "usageFireworks": {
+    "surprise": "A little surprise!"
+  },
   "usageHistory": {
     "description": "Token usage produced inside Cindy across your computers, combined by default; you can also view one device at a time. Other computers must be online and allow remote control to be read; when one can't be reached, its last-read data is used. Records start accumulating when the feature ships; earlier history is not backfilled.",
     "empty": "No usage recorded yet. This fills in once you start a chat.",

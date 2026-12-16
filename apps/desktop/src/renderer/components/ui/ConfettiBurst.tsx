@@ -11,16 +11,16 @@ import {
 import type { ConfettiWorkerRequest, ConfettiWorkerResponse } from './confetti.worker';
 import ConfettiWorker from './confetti.worker?worker&inline';
 
-const QUOTA_COLOR_TOKENS = [
+const CELEBRATION_COLOR_TOKENS = [
   '--card-status-done',
   '--card-status-awaiting',
   '--warning-accent',
   '--card-status-error',
 ];
 
-function readQuotaColors(): string[] {
+function readCelebrationColors(): string[] {
   const styles = getComputedStyle(document.documentElement);
-  return QUOTA_COLOR_TOKENS.flatMap((token) => {
+  return CELEBRATION_COLOR_TOKENS.flatMap((token) => {
     const color = parseCssColor(styles.getPropertyValue(token).trim());
     return color ? [toHex(color)] : [];
   });
@@ -35,6 +35,7 @@ export interface ConfettiBurstProps {
   onDone: () => void;
   zIndex?: number;
   preset?: ConfettiPreset;
+  container?: HTMLElement;
 }
 
 export function ConfettiBurst({
@@ -42,6 +43,7 @@ export function ConfettiBurst({
   onDone,
   zIndex = Z_INDEX_LAYERS['toast-top'],
   preset = 'star',
+  container,
 }: ConfettiBurstProps) {
   const originRef = useRef(origin);
   const presetRef = useRef(preset);
@@ -54,12 +56,12 @@ export function ConfettiBurst({
       computeConfettiCanvasBounds(
         originRef.current,
         {
-          width: typeof window !== 'undefined' ? window.innerWidth : 1,
-          height: typeof window !== 'undefined' ? window.innerHeight : 1,
+          width: container?.clientWidth ?? window.innerWidth,
+          height: container?.clientHeight ?? window.innerHeight,
         },
         presetRef.current,
       ),
-    [],
+    [container],
   );
 
   useEffect(() => {
@@ -87,8 +89,8 @@ export function ConfettiBurst({
     }
 
     const activePreset = presetRef.current;
-    const colors = activePreset === 'quota' ? readQuotaColors() : undefined;
-    if (colors && colors.length !== QUOTA_COLOR_TOKENS.length) {
+    const colors = activePreset === 'star' ? undefined : readCelebrationColors();
+    if (colors && colors.length !== CELEBRATION_COLOR_TOKENS.length) {
       finish();
       return;
     }
@@ -199,15 +201,15 @@ export function ConfettiBurst({
       data-confetti-burst
       data-confetti-preset={preset}
       aria-hidden="true"
-      className="pointer-events-none fixed"
+      className={container ? 'pointer-events-none absolute' : 'pointer-events-none fixed'}
       style={{
         left: bounds.left,
         top: bounds.top,
         width: bounds.width,
         height: bounds.height,
-        zIndex,
+        zIndex: container ? undefined : zIndex,
       }}
     />,
-    document.body,
+    container ?? document.body,
   );
 }

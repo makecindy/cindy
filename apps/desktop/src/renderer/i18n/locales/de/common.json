@@ -12506,6 +12506,9 @@
       "lowCache": "Cache-Trefferquote niedrig; mehr Kontext wurde in dieser Runde erneut berechnet"
     }
   },
+  "usageFireworks": {
+    "surprise": "Eine kleine Überraschung!"
+  },
   "usageHistory": {
     "description": "Token-Nutzung in Cindy auf deinen Computern, standardmäßig zusammengefasst. Du kannst auch einzelne Geräte anzeigen. Andere Computer müssen online sein und Fernsteuerung erlauben, damit ihre Daten gelesen werden können. Ist ein Computer nicht erreichbar, werden seine zuletzt gelesenen Daten verwendet. Die Aufzeichnung beginnt mit der Veröffentlichung dieser Funktion; frühere Daten werden nicht nachträglich erfasst.",
     "empty": "Noch keine Nutzung erfasst. Sobald du einen Chat startest, erscheinen hier Daten.",
