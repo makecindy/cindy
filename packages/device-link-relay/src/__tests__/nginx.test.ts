@@ -294,6 +294,11 @@ it('preserves the original website and ACME webroot through certificate rotation
 it.each([
   ['HTTP only', `server { listen 80 default_server; ${conditionalRedirect} }`],
   ['existing ACME webroot', originalSite.replace(httpsRedirect, `if ($http_x_forwarded_proto != "https") { ${httpsRedirect} }`)],
+  [
+    'capture in a different site',
+    `server { listen 80 default_server; ${conditionalRedirect} }
+     server { listen 80; server_name other.example.test; location ~ ^/(.+) { return 200 "$1"; } }`,
+  ],
 ])('preserves HTTP-01 across conditional redirect rollback, redeploy and removal (%s, #20929, #21020)', (_, original) => {
   h.files.set(site, original);
   prepare();
@@ -338,8 +343,17 @@ it.each([
      if ($http_x_forwarded_proto != https) { return 301 https://$host/$1; }`,
   ],
   ['a numbered capture in the ACME fallback', `location ^~ /.well-known/acme-challenge/ { root /var/www/$1; } ${conditionalRedirect}`],
+  [
+    'a capture in an earlier location',
+    `if ($host ~ ^([^.]+)) { set $matched 1; } location / { return 200 "tenant=$1"; } ${conditionalRedirect}`,
+  ],
+  [
+    'a capture in an earlier location include',
+    `if ($host ~ ^([^.]+)) { set $matched 1; } location / { include snippets/tenant.conf; } ${conditionalRedirect}`,
+  ],
   ['an existing guard variable', `set $cindy_relay_forwarded_proto original; ${conditionalRedirect}`],
 ])('refuses a conditional redirect with %s before applying patches', (_, rules) => {
+  if (rules.includes('include snippets/tenant.conf;')) h.files.set('/etc/nginx/snippets/tenant.conf', 'return 200 "tenant=$1";');
   h.files.set(site, `server { listen 80; ${rules} }
     server { listen 443 ssl; ssl_certificate /site/cert.pem; ssl_certificate_key /site/key.pem; }`);
   const before = new Map(h.files);

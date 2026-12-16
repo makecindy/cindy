@@ -351,8 +351,12 @@ export function planNginx(options: {
       after,
     });
   };
-  const exemptRedirect = (body: string, d: Directive, target: 'http-01' | 'api'): string => {
-    const pattern = target === 'http-01' ? CHALLENGE_PATTERN : API_PATTERN;
+  const usesNumberedCapture = (nodes: Directive[]): boolean =>
+    children(nodes, files, main).some(
+      (node) => node.args.some((arg) => /\$[1-9]/.test(arg)) || (node.children && usesNumberedCapture(node.children)),
+    );
+  const exemptRedirect = (body: string, d: Directive, target: 'api' | { httpSite: Directive[] }): string => {
+    const pattern = target === 'api' ? API_PATTERN : CHALLENGE_PATTERN;
     const replace = (rule: string) => body.slice(0, d.start) + rule + body.slice(d.end);
     if (d.name === 'return') return replace(`if ($uri !~ "${pattern}") { ${body.slice(d.start, d.end)} }`);
     if (d.name !== 'if') return body;
@@ -360,7 +364,7 @@ export function planNginx(options: {
       ? d.children?.find((child) => child.name === 'return' && child.args[0] === '301')
       : undefined;
     if (!redirect) {
-      if (target === 'http-01' && redirectsPlainHttp(d, files, main)) {
+      if (target !== 'api' && redirectsPlainHttp(d, files, main)) {
         throw new Error(
           'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
         );
@@ -368,9 +372,9 @@ export function planNginx(options: {
       return body;
     }
     const proto = '$cindy_relay_forwarded_proto';
-    const usesNumberedCaptures = /\$[1-9]/.test(body.slice(d.start));
+    const captureConflict = target === 'api' ? /\$[1-9]/.test(body.slice(d.start)) : usesNumberedCapture(target.httpSite);
     const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
-    if (d.children?.length !== 1 || usesNumberedCaptures || variableConflict) {
+    if (d.children?.length !== 1 || captureConflict || variableConflict) {
       throw new Error('Cannot safely preserve the Nginx conditional redirect');
     }
     return replace(`set ${proto} $http_x_forwarded_proto;
@@ -411,9 +415,8 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           fallback = body.slice(old.open, old.end - 1);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
-        body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
-        for (const d of [...parse('body', body)].reverse()) body = exemptRedirect(body, d, 'http-01');
-        return body;
+        for (const d of [...parse('body', body)].reverse()) body = exemptRedirect(body, d, { httpSite: directives });
+        return `${body}\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
       });
     }
     httpServer =
