@@ -474,8 +474,12 @@ describe('idle archive lifecycle', () => {
     expect(safeArchiveSkipReason(clean, { ...baseOpts, userEngaged: true })).toBe('user_engaged');
 
     const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    const imUserMeta = JSON.stringify({ origin: { kind: 'user', surface: 'im' } });
+    const schedulerMeta = JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 's1' } });
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }])).toBe(false);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: handoffMeta }])).toBe(false);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: schedulerMeta }])).toBe(false);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: imUserMeta }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: null }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: '{invalid' }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: null }, { agentMeta: null }])).toBe(false);

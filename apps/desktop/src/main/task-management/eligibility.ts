@@ -104,7 +104,16 @@ export function isHandoffTakenOverByMessages(
   for (let i = 1; i < userMessages.length; i++) {
     const meta = parseMetaRecord(userMessages[i]!.agentMeta);
     if (meta === 'invalid' || meta === null) return true;
-    if (!messageSourceSenderFromMeta(meta) && meta.origin == null) return true;
+    if (messageSourceSenderFromMeta(meta)) continue;
+    const origin = meta.origin;
+    if (origin == null) return true;
+    if (
+      typeof origin === 'object' &&
+      !Array.isArray(origin) &&
+      (origin as Record<string, unknown>).kind === 'user'
+    ) {
+      return true;
+    }
   }
   return false;
 }
