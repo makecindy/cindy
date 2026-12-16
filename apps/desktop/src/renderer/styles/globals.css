@@ -142,6 +142,7 @@
   }
 
   #root {
+    overflow: clip;
     contain: size layout style;
   }
 
