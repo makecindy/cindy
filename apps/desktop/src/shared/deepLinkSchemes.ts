@@ -1,5 +1,6 @@
 import {
   BRAND_IDENTITY,
+  DEEP_LINK_SCHEME_ALTERNATIVES,
   allDeepLinkSchemes,
   matchDeepLinkSchemePrefix,
 } from '@cindy/maker-shared/brand-identity';
@@ -38,9 +39,7 @@ export function isDeepLinkImBotApp(value: unknown): value is DeepLinkImBotApp {
   return typeof value === 'string' && (DEEP_LINK_IM_BOT_APPS as readonly string[]).includes(value);
 }
 
-export const DEEP_LINK_SCHEME_RE_GROUP = `(?:${DEEP_LINK_SCHEMES.map((scheme) =>
-  scheme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-).join('|')})`;
+export const DEEP_LINK_SCHEME_RE_GROUP = `(?:${DEEP_LINK_SCHEME_ALTERNATIVES})`;
 
 export function matchDeepLinkPrefix(url: string): string | null {
   return matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES);

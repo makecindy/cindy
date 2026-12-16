@@ -1,6 +1,6 @@
 import { isAccountUsageLimitReachedText, readProviderBillingCode } from './errorRedaction.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
-import { allDeepLinkSchemes, buildTaskDeepLink, matchDeepLinkSchemePrefix } from './brandIdentity.js';
+import { allDeepLinkSchemes, buildTaskDeepLink, DEEP_LINK_SCHEME_ALTERNATIVES, matchDeepLinkSchemePrefix } from './brandIdentity.js';
 
 export type ModelRecoveryAction = 'retry' | 'retry-source' | 'switch-source';
 
@@ -714,12 +714,9 @@ function isScopedSharedTaskDeviceId(deviceId: string | null | undefined): boolea
   return typeof deviceId === 'string' && deviceId.length > 128 && deviceId.startsWith('[');
 }
 
-function createPlainSessionDeepLinkRegex(): RegExp {
-  const schemeGroup = allDeepLinkSchemes()
-    .map((scheme) => scheme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|');
+export function createPlainSessionDeepLinkRegex(): RegExp {
   return new RegExp(
-    `(?:${schemeGroup}):\\/\\/session\\/([A-Za-z0-9%~_-]+)(?:\\?([A-Za-z0-9%&=~._-]*))?`,
+    `(?:${DEEP_LINK_SCHEME_ALTERNATIVES}):\\/\\/session\\/([A-Za-z0-9%~_-]+)(?:\\?([A-Za-z0-9%&=~._-]*))?`,
     'g',
   );
 }

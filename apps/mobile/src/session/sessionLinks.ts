@@ -1,6 +1,7 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   BRAND_IDENTITY,
+  DEEP_LINK_SCHEME_ALTERNATIVES as DEEP_LINK_SCHEME_GROUP,
   allDeepLinkSchemes,
   buildTaskDeepLink,
   matchDeepLinkSchemePrefix,
@@ -8,10 +9,9 @@ import {
 import type { RemoteSession } from '@/session/types';
 
 const DEEP_LINK_SCHEMES = allDeepLinkSchemes();
-export const DEEP_LINK_SCHEME_GROUP = DEEP_LINK_SCHEMES.join('|');
+export { DEEP_LINK_SCHEME_GROUP };
 
 const SESSION_LINK_PREFIX = `${BRAND_IDENTITY.primaryScheme}://session/`;
-const SESSION_LINK_PREFIXES = DEEP_LINK_SCHEMES.map((s) => `${s}://session/`);
 
 export function isCindyDeepLinkUrl(url: string): boolean {
   return matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES) !== null;
@@ -214,7 +214,7 @@ export function shortSessionId(sessionId: string): string {
 }
 
 export function extractSessionLinkIds(text: string): string[] {
-  if (!text || !SESSION_LINK_PREFIXES.some((p) => text.toLowerCase().includes(p))) return [];
+  if (!text || !text.includes('://session/')) return [];
   const ids = new Set<string>();
   const pattern = createSessionLinkPattern();
   let match: RegExpExecArray | null;

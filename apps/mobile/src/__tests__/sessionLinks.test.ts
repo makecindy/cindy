@@ -101,6 +101,7 @@ describe('session links', () => {
       '03e0c22d-19db-4ac5-814f-1ea04040b471',
       'aaaa1111-2222-3333-4444-555566667777',
     ]);
+    expect(extractSessionLinkIds('CindyCN://session/Task CINDYDEV://Session/Other')).toEqual(['Task']);
     expect(extractSessionLinkIds('没有链接')).toEqual([]);
   });
 

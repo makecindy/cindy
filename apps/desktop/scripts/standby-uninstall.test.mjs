@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { BRAND_IDENTITY } from '../../../packages/maker-shared/src/brandIdentity.ts';
 
-const installer = readFileSync(new URL('../resources/installer.nsh', import.meta.url), 'utf8');
+const installer = readFileSync(new URL('../resources/installer.nsh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const uninstall = installer.match(/!macro customUnInstall\b([\s\S]*?)!macroend/)?.[1] ?? '';
 const cleanup = installer.match(/!macro cindyRemoveDesktopStandby\b([\s\S]*?)!macroend/)?.[1] ?? '';
 

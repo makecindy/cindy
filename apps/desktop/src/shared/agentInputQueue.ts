@@ -21,6 +21,7 @@ import {
 import {
   agentInputMessageReferenceKey,
   collectInlineMessageReferenceKeys,
+  createPlainSessionDeepLinkRegex,
   describeAgentInputReference,
   projectAgentFacingText,
   projectLiteralUserText,
@@ -735,9 +736,6 @@ export function selectSessionRefsForHydration(
   return selected;
 }
 
-const SESSION_REF_LINK_RE =
-  /(?:cindy|xdt-maker):\/\/session\/([A-Za-z0-9%~_-]+)(?:\?([A-Za-z0-9%&=~._-]*))?/g;
-
 export function reconcileSessionRefsForText(
   text: string,
   previous: readonly AgentInputSessionRef[] | undefined,
@@ -746,7 +744,7 @@ export function reconcileSessionRefsForText(
   const hints = new Map((previous ?? []).map((ref) => [ref.sessionId, ref.deviceId]));
   const refs: AgentInputSessionRef[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(new RegExp(SESSION_REF_LINK_RE.source, 'g'))) {
+  for (const match of text.matchAll(createPlainSessionDeepLinkRegex())) {
     let sessionId: string;
     try {
       sessionId = decodeURIComponent(match[1] ?? '');

@@ -143,6 +143,12 @@ export function allDeepLinkSchemes(identity: BrandIdentity = BRAND_IDENTITY): re
   ]);
 }
 
+export const DEEP_LINK_SCHEME_ALTERNATIVES = allDeepLinkSchemes()
+  .map((scheme) => scheme
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/[a-z]/gi, (letter) => `[${letter.toLowerCase()}${letter.toUpperCase()}]`))
+  .join('|');
+
 export function matchDeepLinkSchemePrefix(
   url: string,
   schemes: readonly string[] = allDeepLinkSchemes(),
