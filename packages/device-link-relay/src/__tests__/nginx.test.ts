@@ -214,7 +214,7 @@ it('preserves quoted log format delimiters before a server in an included file (
 const conditionalRedirect = 'if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }';
 
 it.each([
-  [conditionalRedirect, ''],
+  [conditionalRedirect.replace('return 301', 'return 302'), ''],
   ['if ( $https != "on" ) { return 302 /secure; }', ''],
   ['include snippets/redirect.conf;', 'if ($scheme = http) { return 308 https://$host$request_uri; }'],
   ['if ($http_x_forwarded_proto != https) { include snippets/redirect.conf; }', 'return https://private.example.test;'],
@@ -228,6 +228,21 @@ it.each([
   expect(h.files).toEqual(before);
   expect(h.tests).toBe(0);
   expect(h.signals).toEqual([]);
+});
+
+it('exempts HTTP-01 from the exact conditional redirect of the default HTTP site and restores it (#21020)', () => {
+  const source = `server { listen 80 default_server; ${conditionalRedirect} }`;
+  h.files.set(site, source);
+  prepare();
+  const staged = h.files.get(site)!;
+  expect(staged).toContain(`set $cindy_relay_forwarded_proto $http_x_forwarded_proto;
+if ($uri ~ "^/[.]well-known/acme-challenge/") { set $cindy_relay_forwarded_proto https; }
+if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }`);
+  expect(staged).not.toContain(conditionalRedirect);
+  expect(staged).toContain('proxy_pass http://127.0.0.1:47822;');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+  expect(h.files.get(main)).toBe(originalMain);
 });
 
 it('preserves unrelated conditions, location redirects and other HTTP sites', () => {
@@ -262,7 +277,7 @@ it('preserves the original website and ACME webroot through certificate rotation
     challengePort: 47822,
     existingCertificate: false,
   });
-  expect(h.files.get(site)).toContain('if ($uri !~ "^/.well-known/acme-challenge/") { return 301 https://$host$request_uri; }');
+  expect(h.files.get(site)).toContain('if ($uri !~ "^/[.]well-known/acme-challenge/") { return 301 https://$host$request_uri; }');
   expect(h.files.get(site)).toContain('location @cindy_relay_existing_acme {  root /var/www/acme; try_files $uri =404;');
   expect(h.files.get(site)).toContain('ssl_certificate /website/cert.pem;');
   material('key-one');
