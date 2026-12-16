@@ -981,4 +981,35 @@ describe("Android device management follows iOS interactions", () => {
     (iosShares?.onPress as () => void)();
     expect(onOpenProviderShares).toHaveBeenCalledTimes(1);
   });
+
+  it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
+    '%s renders one offline WOL proxy upgrade hint using the feedback i18n key',
+    (_platform, List) => {
+      const offlineMac = device('offline-mac', false);
+      const html = renderToStaticMarkup(
+        createElement(List, {
+          busy: false,
+          onDelete: vi.fn(),
+          onOpen: vi.fn(),
+          onRename: vi.fn(),
+          onRefresh: vi.fn(async () => undefined),
+          rows: [row(offlineMac, 'Offline', 'Online 14 hours ago')],
+          wolTargets: new Map([
+            ['offline-mac', {
+              deviceId: 'offline-mac',
+              canWake: false,
+              proxyDeviceIds: [],
+              proxyUpdateRequired: true,
+              phase: 'idle' as const,
+            }],
+          ]),
+        }),
+      );
+      const key = 'devices.management.wol.feedback.proxyUpdateRequired';
+      expect(html.split(key)).toHaveLength(2);
+      expect(html).not.toContain('devices.management.wol.proxyUpdateRequired');
+      expect(i18n.exists(key)).toBe(true);
+      expect(i18n.t(key)).not.toBe(key);
+    },
+  );
 });
