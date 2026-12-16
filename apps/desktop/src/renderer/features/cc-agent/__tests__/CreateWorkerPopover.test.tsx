@@ -66,7 +66,7 @@ import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
-import { OrcaTeamEnableChatCard, OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
 import { useOrcaWorkerCreationDialog } from '../useOrcaWorkerCreationDialog';
 import { WorkerListToolbar } from '../RolePillDropdown';
 import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
@@ -696,11 +696,11 @@ describe('CreateWorkerPopover', () => {
   });
 
   it.each([
-    [false, 'global', '1', false],
-    [false, 'cn', '1', false],
-    [false, 'dev', undefined, false],
-    [false, 'dev', '1', true],
-    [true, 'global', undefined, false],
+    [false, 'global', undefined, true],
+    [false, 'cn', undefined, true],
+    [false, 'dev', undefined, true],
+    [false, 'global', '0', false],
+    [false, 'cn', '0', false],
     [true, 'global', '0', false],
     [true, 'global', '1', true],
   ] as const)('offers the team switch for the expected build (DEV %s, region %s, switch %s)', async (dev, region, flag, available) => {
@@ -2440,6 +2440,76 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
+  it('keeps remote member cards stable while the execution directory refreshes and rechecks them on return', async () => {
+    const draftKey = 'refresh-team-devices';
+    setUpNewTaskFavorites(draftKey);
+    const remote = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, supportsCompanionWorker: true };
+    const linked = { ...remote, online: true, remoteControlEnabled: true, controlEnabled: true };
+    mocks.linkedDevices = [linked];
+    setRemoteBotsSnapshot([{
+      deviceId: remote.deviceId, deviceName: remote.name, id: 'tutor', name: 'Tutor', online: true,
+      avatar: '🎓', avatarColor: '', description: '', preview: '', activityAt: 1, sessionId: 's', followingSessionIds: [],
+    }]);
+    onTestFinished(() => {
+      mocks.linkedDevices = [];
+      setRemoteBotsSnapshot([]);
+    });
+    const online = { devices: [remote] };
+    const pending = Promise.withResolvers<typeof online>();
+    const listExecutionDevices = vi.fn().mockResolvedValueOnce(online).mockReturnValueOnce(pending.promise).mockResolvedValue(online);
+    Object.assign(window.electronAPI.localDb.orcaWorkflows, { listExecutionDevices });
+    const values = { ...createWorkerDraft(false), executionDeviceId: remote.deviceId, model: 'codex/gpt-5.5' };
+    const editDraft = {
+      members: [
+        { id: 'dev', values: { ...values, selectedRole: 'developer' } },
+        { id: 'bot', values: { ...values, selectedBotKey: 'mini:tutor' } },
+      ],
+      pinnedDevices: [], customRoles: [],
+    };
+    const teamEnable = { leadName: 'Lead', newTask: { draftKey }, editDraft, onSubmit: vi.fn() };
+    const planner = () => <CreateWorkerPopover open executionDevicesEnabled projectSelectionEnabled={false}
+      onClose={vi.fn()} onCreate={vi.fn()} teamEnable={teamEnable} />;
+    const view = render(planner());
+    const submit = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    const checkCards = (offline: boolean) => {
+      for (const [id, name] of [
+        ['dev', 'orca.createWorker.templates.developer.name'],
+        ['bot', offline ? 'orca.teamView.companionUnavailable' : 'Tutor'],
+      ]) {
+        const card = canvas.getByRole('button', { name });
+        expect(card.querySelector('.lucide-triangle-alert') !== null).toBe(offline);
+        expect(card.getAttribute('aria-describedby')?.split(' ')).toEqual(
+          offline ? [`${id}-error`, `${id}-permission`] : [`${id}-permission`],
+        );
+        const warning = document.getElementById(`${id}-error`);
+        if (offline) expect(warning?.textContent).toContain('orca.teamView.favorites.fix.executionDevice');
+        else expect(warning).toBeNull();
+      }
+      expect(submit.closest('footer')?.textContent?.includes('orca.teamView.invalidMember')).toBe(offline);
+    };
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    checkCards(false);
+    fireEvent.click(canvas.getByRole('button', { name: 'Tutor' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    mocks.linkedDevices = [];
+    view.rerender(planner());
+    await waitFor(() => expect(listExecutionDevices).toHaveBeenCalledTimes(2));
+    expect(submit.disabled).toBe(true);
+    expect(canvas.getByRole('region', { name: remote.name }).textContent).toContain('orca.createWorker.deviceOnline');
+    checkCards(false);
+    expect(settings.getByText('bots.cloud.loadingDevices')).toBeTruthy();
+    expect(settings.queryByText('orca.teamView.companionUnavailable')).toBeNull();
+    await act(async () => pending.resolve({ devices: [] }));
+    checkCards(true);
+    expect(settings.getAllByText('orca.teamView.companionUnavailable').length).toBeGreaterThan(0);
+    expect(submit.disabled).toBe(true);
+    mocks.linkedDevices = [linked];
+    view.rerender(planner());
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    checkCards(false);
+  });
+
   it('keeps an unavailable previous-host companion visible until the member is reconfigured', async () => {
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
@@ -2697,9 +2767,9 @@ describe('CreateWorkerPopover', () => {
               }
             }}
           />
-          <OrcaTeamProgressViewContext.Provider value="lead-view">
+          <OrcaTeamCardActionsContext.Provider value={{ viewId: 'lead-view' }}>
             {runs.map(run => <OrcaTeamEnableChatCard key={run.id} sessionId={leadSessionId} runId={run.id} />)}
-          </OrcaTeamProgressViewContext.Provider>
+          </OrcaTeamCardActionsContext.Provider>
         </>;
       }
 
@@ -2849,9 +2919,9 @@ describe('CreateWorkerPopover', () => {
           appendTeamLimits={{ activeCount: 1, hardLimit: 8 }}
           teamEnable={{ leadName: 'Lead', editDraft: isTeam ? draft : undefined, onSubmit: start }}
           onSingleSubmit={(member, submittedDraft) => start([member], submittedDraft)} />
-        <OrcaTeamProgressViewContext.Provider value="member-view">
+        <OrcaTeamCardActionsContext.Provider value={{ viewId: 'member-view' }}>
           {runs.map(run => <OrcaTeamEnableChatCard key={run.id} sessionId={leadSessionId} runId={run.id} />)}
-        </OrcaTeamProgressViewContext.Provider>
+        </OrcaTeamCardActionsContext.Provider>
         {showSidebar && <WorkerListToolbar worker={selected} workers={roster} selectedWorkerId={selected.workerId}
           activeWorkerCount={roster.length} softLimit={4} hardLimit={8} onSwitchFocus={vi.fn()}
           onArchiveWorker={vi.fn()} onOpenCreate={vi.fn()} />}
@@ -2889,7 +2959,7 @@ describe('CreateWorkerPopover', () => {
     expect(append.mock.calls.map(([request]) => request.label)).toEqual(collision
       ? [...plannedLabels, ...actualLabels] : actualLabels);
 
-    fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.viewProgress' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.viewTeam' }));
     const progress = await screen.findByRole('dialog');
     const canvas = within(within(progress).getByTestId('worker-team-canvas'));
     const details = within(progress).getByRole('list', { hidden: true });

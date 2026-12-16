@@ -436,12 +436,12 @@ export function PluginTaskSettings({
           },
           agents: ["claude-code", "codex", "pi"],
           ...(taskModelGroupOptions ? { modelGroups: taskModelGroupOptions } : {}),
-          loadCapabilities: (kind) => loadMobileAgentCapabilities({
+          loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
             deviceId,
             agentKind: kind,
             openLink,
             getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
-            isCurrent: current,
+            isCurrent: () => isOpen() && current(),
           }),
           onSelect: async (value, source) => {
             const result = await save({

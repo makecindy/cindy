@@ -281,6 +281,79 @@ describe('MakerMemoryEntrySheet', () => {
     },
   );
 
+  it('surfaces a conflict instead of advancing the base when a refresh lands during an edit', async () => {
+    const v1 = { filename: 'edit.md', title: 'Entry', body: 'Original body', type: 'feedback', updatedAt: '2026-04-01T10:00:00.000Z' };
+    const v2 = { ...v1, body: 'Changed elsewhere', updatedAt: '2026-04-01T11:00:00.000Z' };
+    const updates: string[] = [];
+    let reads = 0;
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: reads === 1 ? v1 : v2 } } };
+      }
+      updates.push(req.input.expectedUpdatedAt);
+      return { effects: [], result: { ok: true, value: { ...v2, body: req.input.body, updatedAt: '2026-04-01T12:00:00.000Z' } } };
+    });
+    const render = () => act(async () => root.render(
+      <MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={v1} />,
+    ));
+    await render();
+    await settle();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'My edit');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    h.openLink = vi.fn(async () => {});
+    await render();
+    await settle();
+    expect(reads).toBe(2);
+    expect(updates).toEqual([]);
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
+    expect(host.textContent).toContain('Changed elsewhere');
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!.value).toBe('My edit');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.keepMine"]')!.click());
+    await settle();
+    expect(updates).toEqual([v2.updatedAt]);
+  });
+
+  it('does not let a slow read that started before a save roll the saved entry back', async () => {
+    const v1 = { filename: 'slow.md', title: 'Entry', body: 'Original body', type: 'feedback', updatedAt: '2026-04-01T10:00:00.000Z' };
+    let resolveSlow!: (value: unknown) => void;
+    let reads = 0;
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        if (reads === 1) return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v1 } } };
+        return new Promise((resolve) => { resolveSlow = resolve; });
+      }
+      return { effects: [], result: { ok: true, value: { ...v1, body: req.input.body, updatedAt: '2026-04-01T12:00:00.000Z' } } };
+    });
+    const render = () => act(async () => root.render(
+      <MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={v1} />,
+    ));
+    await render();
+    await settle();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    h.openLink = vi.fn(async () => {});
+    await render();
+    await settle();
+    expect(reads).toBe(2);
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Saved body');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!.click());
+    await settle();
+    expect(host.textContent).toContain('Saved body');
+    await act(async () => resolveSlow({ effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v1 } } }));
+    await settle();
+    expect(host.textContent).toContain('Saved body');
+    expect(host.textContent).not.toContain('Original body');
+  });
+
   it('keeps an unsaved draft when leaving fails and discard is canceled', async () => {
     const detail = { filename: 'draft.md', title: 'Entry', body: 'Original body', type: 'feedback' };
     const onClose = vi.fn();

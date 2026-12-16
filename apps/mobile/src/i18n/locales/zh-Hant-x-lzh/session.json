@@ -771,6 +771,8 @@
     "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
     "companionModelRequired": "同伴之主機尚無可用模型。請於彼機「規制 → 模型供方 → 智慧路由 → 同伴之模型」擇已啟之模型，再試原訊息。",
     "replyFailed": "回覆未竟",
+    "geminiSwitchSuggestion": "供方薦用 Gemini。擇定模型，再發此信。",
+    "thirdPartyUsageLimit": "他方模型之額已盡",
     "usageLimitReached": "模型名籍，耗用已達上限",
     "showErrorDetails": "謬誤詳情",
     "hideErrorDetails": "斂詳情",

@@ -14,6 +14,7 @@ export interface WorkerTeamEditorProps {
   inactive?: boolean;
   singleDevice?: boolean;
   companionChoices?: readonly SelectableCompanion[];
+  companionPending?: boolean;
 }
 
 export type WorkerTeamTaskVoice = Pick<ReturnType<typeof useFieldVoiceInput>, 'getState' | 'stop' | 'cancel'>;
@@ -30,7 +31,7 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, taskPlaceholder, suggestedTask,
+  member, onChange, voiceRef, settlingVoice, identity, companionPending, permission, model, moreSettings, feedback, companionLaunchContext, taskPlaceholder, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
@@ -52,7 +53,7 @@ export function WorkerTeamMemberFields({
 
   return (
     <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-      {identity && <WorkerMemberField {...identity} wrapCompanionNames />}
+      {identity && <WorkerMemberField {...identity} companionPending={companionPending} wrapCompanionNames />}
       <div className="min-w-0">
         <WorkerTaskField
           panel

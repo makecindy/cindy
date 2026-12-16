@@ -15,7 +15,6 @@ import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
-import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -581,6 +580,14 @@ import {
 } from '@/session/newSessionWorktree';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
 import { useMobileCheckout } from '@/session/useMobileCheckout';
+import {
+  captureWorktreeRepoCacheScope,
+  getCachedWorktreeBranches,
+  getCachedWorktreeDetectCwd,
+  invalidateWorktreeRepoCache,
+  putCachedWorktreeBranches,
+  putCachedWorktreeDetectCwd,
+} from '@/session/worktreeRepoCache';
 import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
 import { WorktreeCheckoutConflictSheet } from '@/session/WorktreeCheckoutConflictSheet';
 import {
@@ -1532,13 +1539,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? executionMakerForDevice(catalogDeviceId)
       : maker).getCapabilities(agent), [executionMakerForDevice, maker]);
   const capabilitiesForSelection = useModelPickerCapabilities(modelSheetOpen, selectedDeviceId, readNewSessionCapabilities);
-  const loadNewSessionCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+  const loadNewSessionCapabilities = useCallback((agent: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId: selectedDeviceIdRef.current,
     agentKind: agent,
     openLink,
     getCapabilities: (kind) => maker.getCapabilities(kind as AgentKind),
   }), [maker, openLink]);
-  const loadCollabCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+  const loadCollabCapabilities = useCallback((agent: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId: collabWorkerDeviceId,
     agentKind: agent,
     openLink,
@@ -2156,6 +2165,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const handleCheckoutBranchSwitched = useCallback((branch: string) => {
     const nextBranch = branch.trim();
     if (!nextBranch) return;
+    invalidateWorktreeRepoCache(selectedDeviceId, worktreeBranchBaseRepo || null);
     if (worktreeBranchSheetOpenRef.current) {
       loadWorktreeBranchesRef.current(true);
     } else {
@@ -2172,7 +2182,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       worktreeEligibilityRef.current = nextEligibility;
       return { ...prev, eligibility: nextEligibility };
     });
-  }, []);
+  }, [selectedDeviceId, worktreeBranchBaseRepo]);
   const worktreeCheckout = useMobileCheckout({
     invoke,
     deviceId: selectedDeviceId,
@@ -3560,14 +3570,32 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       hasWorkingDir: cwd.length > 0,
       online: deviceLinkStatus === 'online',
     });
-    worktreeEligibilityRef.current = initialEligibility;
-    setWorktreeProbe({ target, eligibility: initialEligibility });
+    const cachedDetect = selectedDeviceId && cwd && deviceLinkStatus === 'online'
+      ? getCachedWorktreeDetectCwd(selectedDeviceId, cwd)
+      : null;
+    if (cachedDetect) {
+      const cachedEligibility = resolveWorktreeEligibility(cachedDetect, cwd);
+      worktreeEligibilityRef.current = cachedEligibility;
+      setWorktreeProbe({
+        target,
+        eligibility: cachedEligibility,
+        supportsRecoveryKeyDiscard: cachedDetect.supportsRecoveryKeyDiscard === true,
+        supportsCheckout: cachedDetect.supportsCheckout === true,
+        supportsOnDemand: cachedDetect.supportsOnDemand === true,
+        recommendOnDemand: cachedDetect.recommendOnDemand === true,
+      });
+    } else {
+      worktreeEligibilityRef.current = initialEligibility;
+      setWorktreeProbe({ target, eligibility: initialEligibility });
+    }
     if (!selectedDeviceId || !cwd || deviceLinkStatus !== 'online') return undefined;
+    const cacheScope = captureWorktreeRepoCacheScope();
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.worktree.detectCwd(cwd);
     }, { maxAttempts: 2 })
       .then((result) => {
+        putCachedWorktreeDetectCwd(cacheScope, selectedDeviceId, cwd, result);
         if (cancelled || seq !== worktreeDetectSeqRef.current) return;
         const eligibility = resolveWorktreeEligibility(result, cwd);
         worktreeEligibilityRef.current = eligibility;
@@ -3829,7 +3857,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ) return;
 
     const seq = ++worktreeBranchListSeqRef.current;
-    setWorktreeBranchList({ target, branches: [], loading: true, failed: false });
+    const cachedBranches = getCachedWorktreeBranches(selectedDeviceId, worktreeEligibility.baseRepo);
+    const preserved = currentMatches && worktreeBranchList.branches.length > 0
+      ? {
+          branches: worktreeBranchList.branches,
+          remoteDefaultBranch: worktreeBranchList.remoteDefaultBranch,
+          remoteBranches: worktreeBranchList.remoteBranches,
+        }
+      : cachedBranches
+        ? {
+            branches: cachedBranches.branches,
+            remoteDefaultBranch: cachedBranches.remoteDefaultBranch,
+            remoteBranches: cachedBranches.remoteBranches,
+          }
+        : null;
+    setWorktreeBranchList({
+      target,
+      branches: preserved?.branches ?? [],
+      remoteDefaultBranch: preserved?.remoteDefaultBranch,
+      remoteBranches: preserved?.remoteBranches,
+      loading: true,
+      failed: false,
+    });
+    const cacheScope = captureWorktreeRepoCacheScope();
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.worktree.listBranches(worktreeEligibility.baseRepo);
@@ -3852,6 +3902,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           typeof result.remoteDefaultBranch === 'string' && result.remoteDefaultBranch.trim()
             ? result.remoteDefaultBranch.trim()
             : undefined;
+        putCachedWorktreeBranches(cacheScope, selectedDeviceId, worktreeEligibility.baseRepo, {
+          branches,
+          remoteDefaultBranch,
+          remoteBranches: result.remoteBranches,
+        });
         setWorktreeBranchList({
           target,
           branches,
@@ -3869,7 +3924,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           requestTarget: target,
           latestTarget,
         })) return;
-        setWorktreeBranchList({ target, branches: [], loading: false, failed: true });
+        setWorktreeBranchList({
+          target,
+          branches: preserved?.branches ?? [],
+          remoteDefaultBranch: preserved?.remoteDefaultBranch,
+          remoteBranches: preserved?.remoteBranches,
+          loading: false,
+          failed: !(preserved && preserved.branches.length > 0),
+        });
       });
   }, [
     draft.workingDir,
@@ -6876,7 +6938,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
-      <ChatSnowfall />
       {Platform.OS === 'ios' && paneLayout.persistent ? (
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
       ) : Platform.OS === 'ios' ? (
@@ -8926,7 +8987,6 @@ function NewSessionComposerInput({
           voicePlacement={composerVoicePlacement}
           floatingVoiceButton={voiceUiAvailable ? renderComposerVoiceButton : undefined}
         />
-        <ChatSnowcap />
       </View>
     </>
   );

@@ -110,7 +110,12 @@ function createBailianUsageSession(
         }
         const fetchedAt = Date.now();
         const snapshot = parseBailianCodingUsage(raw, fetchedAt);
-        const result: Result = snapshot ? { status: 'ready', stale: false, snapshot } : unavailable('invalid-response');
+        const previousReady = session.last?.result.status === 'ready' ? session.last.result : null;
+        const result: Result = snapshot
+          ? { status: 'ready', stale: false, snapshot }
+          : previousReady
+            ? { ...previousReady, stale: true, error: 'invalid-response' }
+            : unavailable('invalid-response');
         session.last = { result, readAt: fetchedAt, until: snapshot
           ? Math.min(fetchedAt + TTL, ...snapshot.windows.map(window => window.resetsAt ?? Infinity))
           : fetchedAt + MIN_RETRY };
@@ -127,13 +132,16 @@ function createBailianUsageSession(
         return owner !== currentOwner() ? unavailable('no-credentials') : unavailable('auth');
       }
       const fetchedAt = Date.now();
+      const previousReady = session.last?.result.status === 'ready' ? session.last.result : null;
       const result: Result = response.status === 'ready'
         ? { status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota', ...response.quota, fetchedAt } }
-        : unavailable('invalid-response');
+        : previousReady
+          ? { ...previousReady, stale: true, error: 'invalid-response' }
+          : unavailable('invalid-response');
       session.last = {
         result, readAt: fetchedAt,
-        until: result.status === 'ready'
-          ? Math.min(fetchedAt + TTL, response.status === 'ready' ? response.quota.resetsAt ?? Infinity : Infinity)
+        until: response.status === 'ready'
+          ? Math.min(fetchedAt + TTL, response.quota.resetsAt ?? Infinity)
           : fetchedAt + MIN_RETRY,
       };
       return result;
