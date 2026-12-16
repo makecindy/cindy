@@ -14,7 +14,11 @@ import { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../../../desktop/src/main/cindy-brain/pipeDispatcher.js';
-import { composePendingGhostCallLookup, isPluginHostToolSharedGuestCaller } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import {
+  composePendingGhostCallLookup,
+  isPluginHostToolSharedGuestCaller,
+  type PendingGhostBackgroundLookup,
+} from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { createGhostExecutionPipe } from '../../../desktop/src/main/cindy-brain/executionPipe.js';
 import { createGhostKvStore, removeGhostKvBestEffort } from '../../../desktop/src/main/cindy-brain/ghostKvStore.js';
@@ -146,6 +150,7 @@ interface PluginRuntimeOptions {
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
+  backgroundGuestWork?: readonly (PendingGhostBackgroundLookup | null | undefined)[];
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
@@ -815,7 +820,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   const dispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     spawn: ghost => runtime.spawnForTool(ghost), sendToGhost: sandbox.deliver, ownerScope, log });
-  const pendingCallLookup = composePendingGhostCallLookup(dispatcher, node, taskPlugins, [network, download])!;
+  const pendingCallLookup = composePendingGhostCallLookup(
+    dispatcher,
+    node,
+    taskPlugins,
+    [network, download, ...(options.backgroundGuestWork ?? [])],
+  )!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     isAvailable: id => current() && identityLookup.isGhostAvailableForActiveSession(id) && !suspended.has(id),

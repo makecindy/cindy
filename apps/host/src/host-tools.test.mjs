@@ -35,6 +35,7 @@ import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDisp
 import { GhostNodeRuntimeBroker } from '../../desktop/src/main/cindy-brain/nodeRuntimeBroker.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { GhostSubscriptionGateway } from '../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
+import { HostTerminalService } from '../../desktop/src/main/terminal/hostTerminalService.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
@@ -789,6 +790,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         approvedControlPoints: ['will-tool-call'],
         manifest: {
           ...ghost.manifest,
+          agent: { hostTools: ['terminal', 'groups-read', 'groups-write'] },
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
           network: { hosts: ['api.example.test'] },
           node: { entry: 'node/worker.cjs', entries: ['node/child.cjs'], protocol: 'json-rpc-stdio', lifecycle: 'resident', childSpawn: true },
@@ -835,11 +837,41 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         sendToGhost: (_id, event) => { deliveredHooks.push(event); },
         now: () => Date.now(),
       });
+      const hostPtys = [];
+      const hostTerminal = new HostTerminalService({
+        spawn: () => {
+          const exitListeners = [];
+          const pty = {
+            pid: 6321 + hostPtys.length,
+            cols: 80,
+            rows: 24,
+            process: 'sh',
+            handleFlowControl: false,
+            onData: () => ({ dispose: () => {} }),
+            onExit: listener => {
+              exitListeners.push(listener);
+              return { dispose: () => { const i = exitListeners.indexOf(listener); if (i >= 0) exitListeners.splice(i, 1); } };
+            },
+            write: () => {},
+            resize: () => {},
+            kill: () => {},
+            clear: () => {},
+            pause: () => {},
+            resume: () => {},
+          };
+          hostPtys.push({ exit: (exitCode = 0) => { for (const listener of [...exitListeners]) listener({ exitCode }); } });
+          return pty;
+        },
+      });
+      const hostTerminalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-terminal-guest-'));
       const composedLookup = composePendingGhostCallLookup(
         dispatcher,
         { hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id) },
         hookGateway,
-        [{ hasPendingSharedGuestWorkFor: id => hostNetwork.hasPendingSharedGuestWorkFor(id) }],
+        [
+          { hasPendingSharedGuestWorkFor: id => hostNetwork.hasPendingSharedGuestWorkFor(id) },
+          hostTerminal,
+        ],
       );
       hostNetwork = new GhostNetworkSlot({
         getGhost: id => (id === 'tavern' ? nodeGhost : null),
@@ -862,13 +894,14 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         isSupportedMediaMime: () => false,
       });
       const composedService = createHostToolService({
-        profileDir: '/fixture',
+        profileDir: hostTerminalDir,
         ownerId: 'owner',
         current: () => ownerCurrent,
         owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
         getGhost: id => (id === 'tavern' ? nodeGhost : null),
         getSession: () => undefined,
         confirmations,
+        terminal: hostTerminal,
         groupChat: groupService,
         getPluginPendingCallLookup: () => composedLookup,
         t: key => key,
@@ -1217,10 +1250,72 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
         assert.equal(body(await callFromWorker('host-stream-after-close', 'after host guest stream close')).ok, true);
         assert.equal(writes.length, 12);
+
+        const ownerHostStream = await hostNetwork.handleFetchRequest('tavern', {
+          url: 'https://api.example.test/owner-stream',
+          as: 'stream',
+        });
+        assert.equal(ownerHostStream.ok, true);
+        const ownerHostStreamId = ownerHostStream.connectionId;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const reuseStreamParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-reuse-stream',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const reusedHostRead = hostNetwork.handleNetworkRequest('tavern', {
+          op: 'read',
+          connectionId: ownerHostStreamId,
+          cursor: 0,
+          waitMs: 5_000,
+        });
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[7], ok: true, result: { reading: true } });
+        await reuseStreamParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-reused-stream-denied', 'during guest long-poll on reused host stream')).errorCode, 'PERMISSION_DENIED');
+        hostStreamControllers[1].enqueue(new TextEncoder().encode('data: host reused chunk\n\n'));
+        assert.equal((await reusedHostRead).ok, true);
+        assert.equal(body(await callFromWorker('host-reused-stream-after-read', 'after guest read on reused host stream')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 12);
+        assert.equal((await hostNetwork.handleNetworkRequest('tavern', { op: 'close', connectionId: ownerHostStreamId })).ok, true);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+
+        const termParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-terminal',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const startedTerm = body(await composedService.request('tavern', {
+          type: 'host-tool-request',
+          server: 'cindy_helper',
+          tool: 'terminal_start',
+          args: { cwd: hostTerminalDir },
+          callId: liveCallIds[8],
+        }, () => true));
+        assert.ok(startedTerm.job?.id);
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[8], ok: true, result: { jobId: startedTerm.job.id } });
+        await termParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(hostTerminal.hasPendingSharedGuestWorkFor('tavern'), true);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-terminal-denied', 'while host guest terminal running')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 12);
+        hostPtys[0].exit(0);
+        assert.equal(hostTerminal.hasPendingSharedGuestWorkFor('tavern'), false);
+        assert.equal(body(await callFromWorker('host-terminal-after-exit', 'after host guest terminal exit')).ok, true);
+        assert.equal(writes.length, 13);
       } finally {
         await hostNetwork.disposeAll();
         nodeBroker.destroyAll();
         composedService.close();
+        await fs.rm(hostTerminalDir, { recursive: true, force: true });
       }
     } finally {
       dispatcherService.close();

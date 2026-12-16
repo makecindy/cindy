@@ -49,6 +49,8 @@ import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, with
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
 import { GhostNetworkSlot } from '../networkSlot.js';
+import { HostTerminalService } from '../../terminal/hostTerminalService.js';
+import { createTerminalToolExecutor } from '../../terminal/terminalToolAccess.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
 
 const uiPipe = createGhostProductionCallbacks<{
@@ -2152,10 +2154,37 @@ it('retains shared-guest isolation for live network streams and async errands af
       as: 'stream',
     });
     expect(ownerOpen.ok).toBe(true);
+    const ownerStreamId = (ownerOpen as { connectionId: string }).connectionId;
     expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
     expect(payload(await callWorkerHostTool('owner-during-owner-stream', 'send_group_message', { group_id: ROOM_ID, text: 'owner during owner stream' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(2);
-    await networkSlot.handleNetworkRequest('dashboard', { op: 'close', connectionId: (ownerOpen as { connectionId: string }).connectionId });
+
+    const reuseGuestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-reuse-stream',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    const reusedReadPromise = networkSlot.handleNetworkRequest('dashboard', {
+      op: 'read',
+      connectionId: ownerStreamId,
+      cursor: 0,
+      waitMs: 5_000,
+    });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { reading: true } });
+    await expect(reuseGuestCall).resolves.toMatchObject({ ok: true });
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await callWorkerHostTool('reused-stream-pending-read', 'send_group_message', { group_id: ROOM_ID, text: 'during guest long-poll on reused stream' }))).toBe('PERMISSION_DENIED');
+    streamControllers[1]!.enqueue(new TextEncoder().encode('data: reused stream event\n\n'));
+    await expect(reusedReadPromise).resolves.toMatchObject({ ok: true });
+    expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await callWorkerHostTool('reused-stream-after-read', 'send_group_message', { group_id: ROOM_ID, text: 'after guest read on reused stream' }))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    await networkSlot.handleNetworkRequest('dashboard', { op: 'close', connectionId: ownerStreamId });
+    expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
 
     errandGate = new Promise<void>(resolve => { resolveErrand = resolve; });
     const errandGuestCall = dispatcher.callGhostTool({
@@ -2165,14 +2194,14 @@ it('retains shared-guest isolation for live network streams and async errands af
       sessionId: 'shared-page-errand',
       sharedGuest: true,
     });
-    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(3));
     const errandSubmitted = await errandSlot.handleRequest('dashboard', {
       type: 'agent-errand-request',
       kind: 'run',
       task: 'background guest errand',
     });
     expect(errandSubmitted).toMatchObject({ ok: true, status: 'running' });
-    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: errandSubmitted });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: errandSubmitted });
     await expect(errandGuestCall).resolves.toMatchObject({ ok: true });
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(code(await callWorkerHostTool('errand-write-denied', 'send_group_message', { group_id: ROOM_ID, text: 'during surviving guest errand' }))).toBe('PERMISSION_DENIED');
@@ -2184,6 +2213,197 @@ it('retains shared-guest isolation for live network streams and async errands af
   } finally {
     await networkSlot.disposeAll();
     broker.destroyAll();
+  }
+});
+
+it('retains shared-guest isolation for host-managed terminal jobs from start through exit', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000088';
+  const SELF_ID = '10000000-0000-4000-8000-000000000088';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['terminal', 'groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+
+  const ptys: Array<{
+    exit(code?: number): void;
+  }> = [];
+  const terminalService = new HostTerminalService({
+    spawn: () => {
+      const dataListeners: Array<(s: string) => void> = [];
+      const exitListeners: Array<(info: { exitCode: number; signal?: number }) => void> = [];
+      const pty = {
+        pid: 6000 + ptys.length,
+        cols: 80,
+        rows: 24,
+        process: 'sh',
+        handleFlowControl: false,
+        onData: (listener: (s: string) => void) => {
+          dataListeners.push(listener);
+          return { dispose: () => { const i = dataListeners.indexOf(listener); if (i >= 0) dataListeners.splice(i, 1); } };
+        },
+        onExit: (listener: (info: { exitCode: number; signal?: number }) => void) => {
+          exitListeners.push(listener);
+          return { dispose: () => { const i = exitListeners.indexOf(listener); if (i >= 0) exitListeners.splice(i, 1); } };
+        },
+        write: () => {},
+        resize: () => {},
+        kill: () => {},
+        clear: () => {},
+        pause: () => {},
+        resume: () => {},
+      };
+      ptys.push({
+        exit(exitCode = 0) {
+          for (const listener of [...exitListeners]) listener({ exitCode });
+        },
+      });
+      return pty as never;
+    },
+  });
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+  const lookup = composePendingGhostCallLookup(dispatcher, null, null, [terminalService])!;
+  const pluginWorkDir = tempDir('cindy-terminal-guest-');
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-16T04:45:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000004${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const terminalExecutor = createTerminalToolExecutor({
+    service: terminalService,
+    owner: f.ports.owner,
+    pending: () => false,
+    pluginCall: getPluginHostToolCaller,
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    getSession: () => undefined,
+    pluginDirectory: () => pluginWorkDir,
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        terminal: terminalExecutor,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+  const callHost = (tool: string, args: Record<string, unknown>, callId?: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool,
+    args,
+    ...(callId ? { callId } : {}),
+  }, () => true, ports);
+
+  try {
+    const guestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-terminal',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    const started = payload(await callHost('terminal_start', { cwd: pluginWorkDir }, sentToolCallIds[0])) as { job?: { id?: string } };
+    expect(started.job?.id).toBeTruthy();
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: started.job!.id } });
+    await expect(guestCall).resolves.toMatchObject({ ok: true });
+
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await callHost('send_group_message', { group_id: ROOM_ID, text: 'while guest terminal running' }))).toBe('PERMISSION_DENIED');
+    expect(code(await callHost('list_groups', {}))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(0);
+
+    ptys[0]!.exit(0);
+    expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await callHost('send_group_message', { group_id: ROOM_ID, text: 'owner after guest terminal exit' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    const ownerStarted = payload(await callHost('terminal_start', { cwd: pluginWorkDir })) as { job?: { id?: string } };
+    const ownerJobId = ownerStarted.job!.id!;
+    expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await callHost('send_group_message', { group_id: ROOM_ID, text: 'owner during owner terminal' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+
+    const reuseTermGuest = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-reuse-terminal',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    await callHost('terminal_write', { id: ownerJobId, data: 'echo guest\n' }, sentToolCallIds[1]);
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { ok: true } });
+    await expect(reuseTermGuest).resolves.toMatchObject({ ok: true });
+    expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await callHost('send_group_message', { group_id: ROOM_ID, text: 'while guest-reused terminal running' }))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    ptys[1]!.exit(0);
+    expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await callHost('send_group_message', { group_id: ROOM_ID, text: 'owner after reused terminal exit' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+  } finally {
+    terminalService.disposeScoped();
   }
 });
 

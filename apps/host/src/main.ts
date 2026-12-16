@@ -1851,6 +1851,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     isProfileHeld: () => Boolean(hostWriteRefusal()),
     assertWritable: assertHostIpcWritable,
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    backgroundGuestWork: [hostTools.terminal],
     hostVersion: layout.version,
     catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
     hasScheduler: hostTools.hasScheduler,

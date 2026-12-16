@@ -3123,7 +3123,7 @@ export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
     dispatcherSingleton,
     nodeRuntimeBrokerSingleton,
     runtimePluginHost,
-    [networkSlotSingleton, pluginDownloads, errandSlotSingleton],
+    [networkSlotSingleton, pluginDownloads, errandSlotSingleton, getDesktopHostTerminalService(false)],
   );
 }
 

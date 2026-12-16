@@ -767,7 +767,17 @@ export class GhostNetworkSlot {
   async handleNetworkRequest(instanceKey: string, payload: unknown): Promise<GhostPipeNetworkResult> {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: '网络请求格式不合法' };
     const p = payload as Record<string, unknown>;
-    if (p.op !== 'open') return this.connections.handle(instanceKey, p);
+    if (p.op !== 'open') {
+      if (p.op === 'close') return this.connections.handle(instanceKey, p);
+      const requestCallId = typeof p.callId === 'string' && p.callId.length > 0 ? p.callId : undefined;
+      const sharedGuest = this.deps.isSharedGuestCall?.(instanceKey, requestCallId) === true;
+      const guestToken = sharedGuest ? this.trackSharedGuestInflight(instanceKey, this.captureGuard(instanceKey)) : null;
+      try {
+        return await this.connections.handle(instanceKey, p, sharedGuest);
+      } finally {
+        if (guestToken) this.releaseSharedGuestInflight(instanceKey, guestToken);
+      }
+    }
     let reserved = false;
     let guestToken: { assertCurrent(): void } | null = null;
     const releaseReservation = () => {

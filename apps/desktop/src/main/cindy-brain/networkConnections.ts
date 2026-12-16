@@ -196,7 +196,7 @@ export class HostNetworkConnections {
     }
   }
 
-  async handle(owner: string, payload: Record<string, unknown>): Promise<GhostPipeNetworkResult> {
+  async handle(owner: string, payload: Record<string, unknown>, sharedGuest = false): Promise<GhostPipeNetworkResult> {
     const entry = typeof payload.connectionId === 'string' ? this.entries.get(payload.connectionId) : undefined;
     if (!entry || entry.owner !== owner) return { ok: false, errorCode: 'NETWORK_CONNECTION_UNAVAILABLE', message: '连接不存在或已失效' };
     const invalid = (): GhostPipeNetworkResult => ({ ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: '连接请求参数不合法' });
@@ -213,6 +213,7 @@ export class HostNetworkConnections {
         if (payload.binary !== undefined && typeof payload.binary !== 'boolean') return invalid();
         if (payload.binary === true && !isCanonicalBase64(payload.data)) return invalid();
         if (entry.socket.bufferedAmount > BUFFER_BYTES) return { ok: false, errorCode: 'NETWORK_BUSY', message: '连接发送缓冲区正忙' };
+        if (sharedGuest) entry.sharedGuest = true;
         await new Promise<void>((resolve, reject) => entry.socket!.send(payload.binary === true ? Buffer.from(payload.data as string, 'base64') : payload.data as string,
           { binary: payload.binary === true }, error => error ? reject(error) : resolve()));
         entry.assertCurrent();
@@ -224,6 +225,7 @@ export class HostNetworkConnections {
       const waitMs = payload.waitMs ?? 0;
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0 || (cursor as number) > entry.sequence ||
           typeof waitMs !== 'number' || !Number.isFinite(waitMs) || waitMs < 0 || waitMs > 20_000) return invalid();
+      if (sharedGuest) entry.sharedGuest = true;
       if (entry.sequence <= (cursor as number) && !entry.closed && waitMs > 0) {
         if (entry.waiters.size >= this.limit) return { ok: false, errorCode: 'NETWORK_BUSY', message: '连接读取正忙' };
         await new Promise<void>(resolve => {
