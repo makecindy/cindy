@@ -488,6 +488,7 @@ describe('composerDraftStore', () => {
       if (recovery) outbox.restoreLocalSave(recovery, 'recovery record unavailable');
       return outbox;
     };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let outbox = await start();
       await drafts.persistComposerDraftBeforeDetach(session, sent.draftHandoff!.before, () => {});
@@ -499,6 +500,7 @@ describe('composerDraftStore', () => {
       drafts.saveComposerDocumentDraft(session, next);
       await expect(save(failed, () => {})).rejects.toThrow('recovery record unavailable');
 
+      vi.clearAllTimers();
       // reset-modules: cold launch reconciles A while the newer B exists only in persisted recovery
       vi.resetModules();
       drafts = await import('@/session/composerDraftStore');
@@ -552,6 +554,8 @@ describe('composerDraftStore', () => {
       ]);
       expect(outbox.getLocalSaves()).toEqual([]);
     } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
       vi.mocked(storage.setItem).mockImplementation(write);
     }
   }, 20_000);
