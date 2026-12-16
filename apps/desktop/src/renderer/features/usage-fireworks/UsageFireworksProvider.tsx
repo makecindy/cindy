@@ -15,6 +15,7 @@ import { readReachedMilestone, tokenMilestoneProgress, type TokenMilestone, type
 
 const REFRESH_DELAY_MS = 2_000;
 const PEER_REFRESH_MS = 60_000;
+const HISTORY_REFRESH_MS = 5 * PEER_REFRESH_MS;
 const MAX_RETRIES = 2;
 const log = createLogger('usageFireworks');
 
@@ -88,7 +89,13 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     let pendingLive = false;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let baseline: { todayKey: string; peerVersion?: number; earlierDays: TokenUsageDay[] } | null = null;
+    let baseline: {
+      todayKey: string;
+      peerVersion?: number;
+      earlierDays: TokenUsageDay[];
+      recentDays: TokenUsageDay[];
+      checkedAt: number;
+    } | null = null;
     const isCurrent = () => !closed && isWindowShown() && isDataOwnerGenerationCurrent(owner);
 
     const schedule = (live: boolean) => {
@@ -148,19 +155,29 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         const previous = baseline;
         const recent = previous ? await read(1, live) : null;
         if (!isCurrent() || (previous && !recent)) return;
-        if (previous && recent && recent.todayKey === previous.todayKey && recent.peerVersion === previous.peerVersion) {
-          applyProgress(tokenMilestoneProgress([...previous.earlierDays, ...recent.days]), live);
+        const checkedAt = performance.now();
+        if (previous && recent && recent.todayKey === previous.todayKey && recent.peerVersion === previous.peerVersion
+          && checkedAt - previous.checkedAt < HISTORY_REFRESH_MS) {
+          previous.recentDays = recent.days;
+          applyProgress(tokenMilestoneProgress([...previous.earlierDays, ...recent.days]), live || pendingLive);
         } else {
-          const history = await read('all', live);
+          const history = await read('all', live || pendingLive);
           if (!isCurrent() || !history) return;
-          const liveRollover = live && previous !== null && history.todayKey > previous.todayKey
-            && history.peerVersion === previous.peerVersion;
+          const next = tokenMilestoneProgress(history.days);
+          const liveUnlock = (live || pendingLive) && previous !== null && history.todayKey >= previous.todayKey
+            && history.peerVersion === previous.peerVersion
+            && next.reached > tokenMilestoneProgress([
+              ...history.days.filter((day) => day.day < previous.todayKey),
+              ...previous.recentDays,
+            ]).reached;
           baseline = {
             todayKey: history.todayKey,
             peerVersion: history.peerVersion,
             earlierDays: history.days.filter((day) => day.day < history.todayKey),
+            recentDays: history.days.filter((day) => day.day >= history.todayKey),
+            checkedAt,
           };
-          applyProgress(tokenMilestoneProgress(history.days), liveRollover);
+          applyProgress(next, liveUnlock);
         }
         retries = 0;
       } catch {

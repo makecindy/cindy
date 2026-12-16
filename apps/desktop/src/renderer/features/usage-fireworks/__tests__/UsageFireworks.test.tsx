@@ -147,6 +147,73 @@ describe('desktop fireworks', () => {
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
   });
 
+  it.each([false, true])('keeps a live unlock during a background read with reduced motion = %s', async (reduced) => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(first - 1));
+    mount(reduced);
+    await act(async () => {});
+
+    const read = Promise.withResolvers<unknown>();
+    getHistory.mockReturnValueOnce(read.promise).mockResolvedValue(history(first));
+    await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
+    expect(getHistory).toHaveBeenCalledTimes(2);
+    notify();
+    await act(async () => { read.resolve(history(first)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(getHistory).toHaveBeenCalledTimes(3);
+    if (reduced) {
+      expect(screen.queryByLabelText('Celebrating')).toBeNull();
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith('usageHistory.achievements.unlocked 100,000,000', { icon: 'star', duration: 4_000 });
+    } else {
+      expect(screen.getByLabelText('Celebrating').textContent).toBe(String(first));
+      expect(toast.info).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reconciles local backfill with an unchanged peer version and corrects unlock dates quietly', async () => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(first));
+    mount();
+    await act(async () => {});
+    expect(screen.getByText('Dec 15, 2026')).toBeTruthy();
+
+    getHistory.mockImplementation(async ({ days }) => days === 'all'
+      ? history(first, 1, second)
+      : history(first));
+    notify();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(getHistory.mock.calls.map(([options]) => options.days)).toEqual(['all', 1]);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    expect(getHistory.mock.calls.map(([options]) => options.days)).toEqual(['all', 1, 1, 1, 1, 1, 1, 'all']);
+    expect(screen.getAllByText('Dec 14, 2026')).toHaveLength(2);
+    expect(screen.queryByText('Dec 15, 2026')).toBeNull();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(first + second));
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('only celebrates a new live tier during history reconciliation (new tier = %s)', async (crossesLiveTier) => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(10));
+    mount();
+    await act(async () => {});
+
+    const fullRead = Promise.withResolvers<unknown>();
+    const currentTokens = crossesLiveTier ? second - first + 10 : 10;
+    getHistory.mockImplementation(({ days }) => days === 'all'
+      ? fullRead.promise
+      : Promise.resolve(history(10)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(302_000); });
+    expect(getHistory).toHaveBeenLastCalledWith({ days: 'all', modelDays: 1, device: 'all', forceRefresh: true });
+
+    notify();
+    await act(async () => { fullRead.resolve(history(currentTokens, 1, first - 10)); });
+    expect(screen.getAllByText('Dec 15, 2026')).toHaveLength(crossesLiveTier ? 2 : 1);
+    expect(screen.queryByLabelText('Celebrating')?.textContent ?? null).toBe(crossesLiveTier ? String(second) : null);
+  });
+
   it('keeps checking while the initial device sync is pending and unlocks history quietly', async () => {
     const { getHistory, mount } = setup();
     getHistory.mockResolvedValue({ ...history(first), stale: true, devicesSyncing: true });
