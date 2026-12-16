@@ -1,10 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import {
-  HOST_IPC_CONTRACT_HEADER, HOST_IPC_DEFAULT_TIMEOUT_MS, HOST_IPC_MANIFEST_PATH, HOST_IPC_MANIFEST_TIMEOUT_MS,
-  HOST_IPC_REJECTION, hostIpcPath,
-} from '@cindy/maker-shared/host-ipc-registry';
 import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 
 const ENDPOINT_FILE = 'host-endpoint.json';
@@ -45,7 +41,7 @@ export function readHostEndpoint(profile) {
   return record;
 }
 
-async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000, headers = {}) {
+export async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000, headers = {}) {
   const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
   const response = await fetch(`${endpoint.baseUrl}${pathname}`, {
     method: body === undefined ? 'GET' : 'POST',
@@ -123,22 +119,6 @@ export async function requestHostProviders(profile) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/api/providers', {}, 30_000);
-}
-
-export async function requestHostIpc(profile, channel, args, timeoutMs = HOST_IPC_DEFAULT_TIMEOUT_MS) {
-  const endpoint = readHostEndpoint(profile);
-  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
-  const manifest = await controlRequest(profile, endpoint, HOST_IPC_MANIFEST_PATH, {}, HOST_IPC_MANIFEST_TIMEOUT_MS);
-  if (manifest?.instanceId !== endpoint.instanceId) throw new Error(`Host control request failed (409): ${HOST_IPC_REJECTION.instanceChanged}`);
-  const entry = Array.isArray(manifest.entries) ? manifest.entries.find(item => item?.channel === channel) : undefined;
-  if (typeof entry?.fingerprint !== 'string') throw new Error(`Host control request failed (501): ${HOST_IPC_REJECTION.channelUnsupported}`);
-  const auth = await controlRequest(profile, endpoint, '/api/auth/state', {});
-  if (auth?.canEnterApp !== true || typeof auth.dataOwnerId !== 'string' || !Number.isSafeInteger(auth.ownerGeneration))
-    throw new Error('Host control request failed (409): owner_runtime_unavailable');
-  const reply = await controlRequest(profile, endpoint, hostIpcPath(channel),
-    { args, owner: { dataOwnerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration } }, timeoutMs,
-    { [HOST_IPC_CONTRACT_HEADER]: entry.fingerprint });
-  return reply?.result;
 }
 
 export async function requestHostDiscord(profile, action, input) {

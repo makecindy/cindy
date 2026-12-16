@@ -1,4 +1,5 @@
-import { requestHostIpc, requestHostProviders } from './control.mjs';
+import { requestHostProviders } from './control.mjs';
+import { type HostIpcSession, openHostIpcSession } from './host-ipc-client.ts';
 
 type EngineKind = 'claude-code' | 'codex' | 'pi';
 
@@ -70,13 +71,10 @@ export interface ProvidersCliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly request?: (profile: string) => Promise<unknown>;
-  readonly setRemoteCalls?: (profile: string, providerId: string, enabled: boolean) => Promise<unknown>;
+  readonly openSession?: (profile: string) => Promise<HostIpcSession>;
 }
 
 export const PROVIDER_REMOTE_ACCESS_SET_CHANNEL = 'maker:provider:remote-access:set';
-
-const requestRemoteCallsChange = (profile: string, providerId: string, enabled: boolean) =>
-  requestHostIpc(profile, PROVIDER_REMOTE_ACCESS_SET_CHANNEL, [{ providerId, enabled }]);
 
 const ENGINES: readonly EngineKind[] = ['claude-code', 'codex', 'pi'];
 const ENGINE_NAMES: Record<EngineKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' };
@@ -284,7 +282,7 @@ export function formatRemoteCallsChange(summary: ProviderSummary, enabled: boole
   return lines.join('\n');
 }
 
-async function changeRemoteCalls(profile: string, provider: CliProvider, enabled: boolean, json: boolean, io: ProvidersCliIo): Promise<number> {
+async function changeRemoteCalls(session: HostIpcSession, provider: CliProvider, enabled: boolean, json: boolean, io: ProvidersCliIo): Promise<number> {
   const summary = summarizeProvider(provider);
   if (provider.subscriptionPoolAlias === true) {
     io.stderr(`${summary.name} (${summary.id}) is part of an account pool. Change remote calls on the pool provider instead.`);
@@ -292,7 +290,7 @@ async function changeRemoteCalls(profile: string, provider: CliProvider, enabled
   }
   let reply: unknown;
   try {
-    reply = await (io.setRemoteCalls ?? requestRemoteCallsChange)(profile, summary.id, enabled);
+    reply = await session.invoke(PROVIDER_REMOTE_ACCESS_SET_CHANNEL, [{ providerId: summary.id, enabled }]);
   } catch (error) {
     io.stderr(describeProvidersRequestFailure(error, 'change remote calls'));
     return 1;
@@ -319,11 +317,13 @@ export async function runProvidersCommand(profile: string, args: readonly string
     return 2;
   }
   let response: ProviderListResponse;
+  let session: HostIpcSession | null = null;
   try {
-    const raw = await (io.request ?? requestHostProviders)(profile);
+    if (action === 'remote') session = await (io.openSession ?? openHostIpcSession)(profile);
+    const raw = session ? await session.request('/api/providers', {}, 30_000) : await (io.request ?? requestHostProviders)(profile);
     response = raw && typeof raw === 'object' ? raw as ProviderListResponse : {};
   } catch (error) {
-    io.stderr(describeProvidersRequestFailure(error));
+    io.stderr(describeProvidersRequestFailure(error, action === 'remote' ? 'change remote calls' : 'list providers'));
     return 1;
   }
   const json = parsed.flags.has('--json');
@@ -342,7 +342,7 @@ export async function runProvidersCommand(profile: string, args: readonly string
     io.stderr(`No provider with ID '${wanted}'. Run 'cindy-host providers list --all' to see provider IDs.`);
     return 1;
   }
-  if (action === 'remote') return changeRemoteCalls(profile, match, SWITCH_VALUES[parsed.positional[1]], json, io);
+  if (session) return changeRemoteCalls(session, match, SWITCH_VALUES[parsed.positional[1]], json, io);
   const detail = describeProvider(match);
   io.stdout(json ? JSON.stringify(detail, null, 2) : formatProviderDetail(detail));
   return 0;

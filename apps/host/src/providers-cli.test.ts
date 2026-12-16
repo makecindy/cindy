@@ -57,7 +57,15 @@ async function run(args: string[], request: (profile: string) => Promise<unknown
     stdout: text => stdout.push(text),
     stderr: text => stderr.push(text),
     request: profile => { profiles.push(profile); return request(profile); },
-    setRemoteCalls: (profile, providerId, enabled) => { changes.push([profile, providerId, enabled]); return setRemoteCalls(profile, providerId, enabled); },
+    openSession: async profile => ({
+      request: async (pathname: string) => { assert.equal(pathname, '/api/providers'); profiles.push(profile); return request(profile); },
+      invoke: async (channel: string, callArgs: readonly unknown[]) => {
+        assert.equal(channel, PROVIDER_REMOTE_ACCESS_SET_CHANNEL);
+        const { providerId, enabled } = callArgs[0] as { providerId: string; enabled: boolean };
+        changes.push([profile, providerId, enabled]);
+        return setRemoteCalls(profile, providerId, enabled);
+      },
+    }),
   });
   return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), profiles, changes };
 }
@@ -205,15 +213,26 @@ test('remote maps Host refusals to actionable messages', async () => {
   }
 });
 
-async function startRealHost(t: test.TestContext, input: { authGeneration: number; routeGeneration: number; unsupported?: boolean }) {
+interface RealHostInput {
+  readonly authGeneration: number;
+  readonly routeGeneration: number;
+  readonly unsupported?: boolean;
+  readonly signedOut?: boolean;
+  readonly switchAccountWhileListing?: boolean;
+  readonly otherContract?: boolean;
+}
+
+async function startRealHost(t: test.TestContext, input: RealHostInput) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-remote-calls-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   const entry = findHostIpcEntry(PROVIDER_REMOTE_ACCESS_SET_CHANNEL);
   assert.ok(entry);
   const saved: (readonly unknown[])[] = [];
+  const owner = { id: 'owner-1', auth: input.authGeneration, route: input.routeGeneration };
   const route = createHostIpcRoute({
-    instanceId: 'host-1', entries: [entry], assertWritable() {},
-    readOwnerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: input.routeGeneration }),
+    instanceId: 'host-1', entries: [input.otherContract ? { ...entry, contractVersion: entry.contractVersion + 1 } : entry],
+    assertWritable() {},
+    readOwnerStamp: () => ({ dataOwnerId: owner.id, ownerGeneration: owner.route }),
     ...(input.unsupported ? { bindings: {}, unsupported: [PROVIDER_REMOTE_ACCESS_SET_CHANNEL] } : {
       bindings: { [PROVIDER_REMOTE_ACCESS_SET_CHANNEL]: async (args: readonly unknown[]) => {
         saved.push(args);
@@ -223,8 +242,12 @@ async function startRealHost(t: test.TestContext, input: { authGeneration: numbe
   });
   const server = createHostServer({
     instanceId: 'host-1', token: 'token-1', ipcRoute: route, events: createEventHub(), isOwnerReady: () => true,
-    providers: async () => RESPONSE,
-    getAuthState: async () => ({ canEnterApp: true, dataOwnerId: 'owner-1', ownerGeneration: input.authGeneration }),
+    providers: async () => {
+      if (input.switchAccountWhileListing) Object.assign(owner, { id: 'owner-2', auth: owner.auth + 1, route: owner.route + 1 });
+      return RESPONSE;
+    },
+    getAuthState: async () => (input.signedOut ? { canEnterApp: false }
+      : { canEnterApp: true, dataOwnerId: owner.id, ownerGeneration: owner.auth }),
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
@@ -256,6 +279,24 @@ test('remote changes nothing when the Host account changed or the Host does not 
   assert.equal(await older.exec(['remote', 'anthropic', 'off']), 1);
   assert.deepEqual(older.saved, []);
   assert.deepEqual(older.stderr, ['The running Cindy Host is a different version from this command. Restart the Host and try again.']);
+  const signedOut = await startRealHost(t, { authGeneration: 3, routeGeneration: 3, signedOut: true });
+  assert.equal(await signedOut.exec(['remote', 'anthropic', 'on']), 1);
+  assert.deepEqual(signedOut.saved, []);
+  assert.deepEqual(signedOut.stderr, ["Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check."]);
+});
+
+test('remote writes for the account it listed providers from, not one the Host switched to meanwhile', async (t) => {
+  const host = await startRealHost(t, { authGeneration: 3, routeGeneration: 3, switchAccountWhileListing: true });
+  assert.equal(await host.exec(['remote', 'anthropic', 'on']), 1);
+  assert.deepEqual(host.saved, []);
+  assert.deepEqual(host.stderr, ['The Host account or process changed during the request. Run the command again.']);
+});
+
+test('remote changes nothing when the Host offers the switch under a different contract', async (t) => {
+  const host = await startRealHost(t, { authGeneration: 3, routeGeneration: 3, otherContract: true });
+  assert.equal(await host.exec(['remote', 'anthropic', 'on']), 1);
+  assert.deepEqual(host.saved, []);
+  assert.deepEqual(host.stderr, ['The running Cindy Host is a different version from this command. Restart the Host and try again.']);
 });
 
 test('warns on stderr when the Host returned a partial list', async () => {
