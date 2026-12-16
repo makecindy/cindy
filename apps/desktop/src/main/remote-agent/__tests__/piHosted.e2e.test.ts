@@ -12,6 +12,7 @@ import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/hostedStartOptions';
 import { resolveExecutorShell } from '../executor/shell';
 import { MAX_ANCESTOR_LEVELS } from '../wire';
+import { createApprovalTarget } from './hostedApprovalFixture';
 import { exerciseConnectionPool } from './poolHarness';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
@@ -258,11 +259,11 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     const project = path.join(root, 'project-ask');
     const hostRoot = path.join(root, 'host-ask');
     fs.mkdirSync(project, { recursive: true });
-    const victim = path.join(root, 'victim-dir');
-    fs.mkdirSync(victim);
-    const commands = resolveExecutorShell().dialect === 'cmd'
-      ? ['type nul > approved.txt', 'rmdir /s /q ..\\victim-dir', 'type nul > denied.txt']
-      : ['touch approved.txt', 'rm -rf ../victim-dir', 'touch denied.txt'];
+    const { dialect } = resolveExecutorShell();
+    const target = createApprovalTarget(root, dialect);
+    const commands = dialect === 'cmd'
+      ? ['type nul > approved.txt', target.command, 'type nul > denied.txt']
+      : ['touch approved.txt', target.command, 'touch denied.txt'];
     steps = commands.map(command => ({ name: 'bash', input: { command } }));
     requests.length = 0;
     const agent = new PiAgent(piDeps(path.join(root, 'pi-home-ask')));
@@ -291,7 +292,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     handle.setInteractionResolver(async (request) => {
       if (request.kind !== 'permission') throw new Error('unexpected interaction');
       asked.push({ toolName: request.toolName, command: request.input.command });
-      const deny = String(request.input.command).includes('denied');
+      const deny = request.input.command === commands[2];
       return { kind: 'permission', behavior: deny ? 'deny' : 'allow' };
     });
     const done = (async () => {
@@ -304,7 +305,7 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     expect(asked.map((item) => item.command)).toEqual(commands);
     expect(asked.every((item) => item.toolName === 'bash')).toBe(true);
     expect(fs.existsSync(path.join(project, 'approved.txt'))).toBe(true);
-    expect(fs.existsSync(victim)).toBe(false);
+    expect(fs.existsSync(target.dir)).toBe(false);
     expect(fs.existsSync(path.join(project, 'denied.txt'))).toBe(false);
     const results = requests.at(-1)!.results;
     expect(results[2]).toMatch(/denied/i);

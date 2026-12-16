@@ -11,6 +11,7 @@ import { collectPersonalConfig } from '../controller/projectFiles';
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/hostedStartOptions';
+import { createApprovalTarget } from './hostedApprovalFixture';
 import { exerciseConnectionPool } from './poolHarness';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
@@ -316,27 +317,23 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
   });
 
   it('asks on this computer before Codex runs a risky command, and runs only what was approved', { timeout: 180_000 }, async () => {
-    const approvedVictim = path.join(root, 'victim-approved');
-    const deniedVictim = path.join(root, 'victim-denied');
-    fs.mkdirSync(approvedVictim);
-    fs.mkdirSync(deniedVictim);
-    const remove = (dir: string) => process.platform === 'win32'
-      ? `Remove-Item -LiteralPath '../${path.basename(dir)}' -Recurse -Force`
-      : `rm -rf ${dir}`;
-    steps = [approvedVictim, deniedVictim].map(dir => ({
-      kind: 'exec', cmd: remove(dir), requestEscalation: process.platform === 'win32',
+    const shell = process.platform === 'win32' ? 'powershell' : 'bash';
+    const approved = createApprovalTarget(root, shell);
+    const denied = createApprovalTarget(root, shell);
+    steps = [approved, denied].map(({ command }) => ({
+      kind: 'exec', cmd: command, requestEscalation: process.platform === 'win32',
     }));
     bodies.length = 0;
     const { asked } = await run('default', (request) =>
-      !(request.kind === 'permission' && String(request.input.command ?? '').includes('victim-denied')));
+      !(request.kind === 'permission' && String(request.input.command ?? '').includes(path.basename(denied.dir))));
     const commands = asked
       .filter((request): request is Extract<InteractionRequest, { kind: 'permission' }> => request.kind === 'permission')
       .map((request) => String(request.input.command));
     expect(commands).toEqual(expect.arrayContaining([
-      expect.stringContaining(remove(approvedVictim)),
-      expect.stringContaining(remove(deniedVictim)),
+      expect.stringContaining(approved.command),
+      expect.stringContaining(denied.command),
     ]));
-    expect(fs.existsSync(approvedVictim)).toBe(false);
-    expect(fs.existsSync(deniedVictim)).toBe(true);
+    expect(fs.existsSync(approved.dir)).toBe(false);
+    expect(fs.existsSync(denied.dir)).toBe(true);
   });
 });
