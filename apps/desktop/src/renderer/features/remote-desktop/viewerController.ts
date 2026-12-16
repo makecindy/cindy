@@ -188,6 +188,7 @@ export class DesktopViewerController {
   private opening = false;
   private epoch = 0;
   private resuming = false;
+  private hasPresentedFrame = false;
   private pendingDisplayId: string | null = null;
   private retryAt = 0;
   private retryDelay = 1000;
@@ -426,6 +427,7 @@ export class DesktopViewerController {
     this.scope = scope;
     this.videoRoute.restart();
     this.resuming = scope.resume === true;
+    this.hasPresentedFrame = false;
     this.pendingDisplayId = null;
     this.retryDelay = 1000;
     this.publish({
@@ -632,7 +634,7 @@ export class DesktopViewerController {
       (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code)
         ? 'controlUnavailable'
         : null);
-    const stopped = code === 'DESKTOP_STOPPED' || this.state.ready || this.state.status === 'reconnecting';
+    const stopped = code === 'DESKTOP_STOPPED' || this.hasPresentedFrame;
     const reconnecting = blocked === null;
     this.cancel(
       reconnecting,
@@ -1684,6 +1686,7 @@ export class DesktopViewerController {
     }
   }
   private present(status: string): void {
+    this.hasPresentedFrame = true;
     if (status === 'live') this.mediaChanging = false;
     this.retryDelay = 1000;
     this.pendingDisplayId = null;
